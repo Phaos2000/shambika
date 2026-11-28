@@ -189,6 +189,7 @@ int main (int argc, char** argv)
     presets.save (1, "Vox Choir", { "Vocal", "Pad" }, "eureka", "Male formant wavetable through the BP filter.", true);
     presets.save (2, "Acid Line", { "Bass", "Mono", "acid" }, "someone", {}, true);
     presets.save (3, "Glass Bell", { "Bell", "FX" }, {}, {}, true);
+    presets.saveMulti ("Split Setup", { "Keys" }, "eureka", "Keys below C3, choir above.", true);
     setParameter (processor, "p2_filter_resonance", 30.0f);
     editor->showPage (3);
     snapshot (*editor, dir, "presets");
@@ -393,6 +394,8 @@ int main (int argc, char** argv)
     editor->showPage (0);
     editor->showSaveDialog();
     snapshot (*editor, dir, "save-dialog");
+    editor->showSaveMultiDialog();
+    snapshot (*editor, dir, "save-multi-dialog");
 
     // Zoom: the window follows, and the setting is kept in the plug-in state.
     editor->setZoom (6);

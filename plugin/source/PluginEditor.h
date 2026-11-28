@@ -43,6 +43,7 @@ namespace ambika_plugin
         void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
         void editPart (int part);
         void showSaveDialog();
+        void showSaveMultiDialog();  // all six parts and the voice setup
         // Zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
         void setZoom (int halves);
         int zoom() const { return zoomHalves; }
@@ -81,7 +82,7 @@ namespace ambika_plugin
             std::function<void (int)> onWheel;
         };
 
-        enum class Dialog { None, Save, Rename, Init };
+        enum class Dialog { None, Save, SaveMulti, Rename, Init };
 
         void timerCallback() override;
         void handleAsyncUpdate() override;

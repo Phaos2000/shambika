@@ -71,6 +71,7 @@ namespace
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);  // keep the output when a check crashes
     if (argc < 2)
     {
         std::printf ("usage: %s <plugin.vst3>\n", argv[0]);

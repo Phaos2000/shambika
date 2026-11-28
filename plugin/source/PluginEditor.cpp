@@ -1289,6 +1289,13 @@ namespace ambika_plugin
             lines.add ("by: " + (info->author.isEmpty() ? juce::String ("-") : lower (info->author)));
             lines.add (info->factory ? juce::String ("factory program, read only")
                                      : "saved " + info->modified.formatted ("%Y-%m-%d %H:%M"));
+            if (info->multi)
+            {
+                lines.add ("multi: loads all six parts");
+                for (int p = 0; p < info->partNames.size(); p += 2)
+                    lines.add (juce::String (p + 1) + " " + lower (info->partNames[p]).substring (0, 14).paddedRight (' ', 15)
+                               + juce::String (p + 2) + " " + lower (info->partNames[p + 1]).substring (0, 14));
+            }
             lines.add ({});
             lines.addArray (wrap (lower (info->comment), cols));
         }
@@ -1324,8 +1331,9 @@ namespace ambika_plugin
             refreshLibrary();
             notify ("Library rescanned: " + juce::String ((int) library.size()) + " presets");
         }, false);
+        button (kLeft + 232, actionButtonY, 88, "SAVE MULTI...", false, [this] { showSaveMultiDialog(); }, false);
         if (selected != nullptr && selected->factory)
-            canvas.text7 ("FACTORY: READ ONLY", kLeft + 240, actionButtonY + 5, MID);
+            canvas.text7 ("READ ONLY", kLeft + 326, actionButtonY + 5, MID);
         sectionFrame (kLeft, actionY, leftW, actionH);
 
         // Ambika files.
@@ -1366,7 +1374,9 @@ namespace ambika_plugin
         const auto name = fieldText[0].trim();
         if (name.isEmpty())
             return false;
-        const auto file = presets.fileForName (name);
+        const bool multi = dialog == Dialog::SaveMulti
+                           || (dialog == Dialog::Rename && PresetManager::isEurekaMulti (renaming));
+        const auto file = multi ? presets.multiFileForName (name) : presets.fileForName (name);
         if (dialog == Dialog::Rename)
             return file.existsAsFile() && file != renaming;
         return file.existsAsFile();
@@ -1379,7 +1389,8 @@ namespace ambika_plugin
         constexpr int x0 = 56, y0 = 86, w0 = 528, h0 = 228, fx = 152, fw = 416;
         canvas.fill (x0 - 1, y0 - 1, w0 + 2, h0 + 1, BLK);
         canvas.well (x0, y0, w0, h0);
-        sectionBand (x0, y0, w0, rename ? juce::String ("RENAME PRESET")
+        sectionBand (x0, y0, w0, rename ? juce::String (PresetManager::isEurekaMulti (renaming) ? "RENAME MULTI" : "RENAME PRESET")
+                                 : dialog == Dialog::SaveMulti ? juce::String ("SAVE MULTI: ALL SIX PARTS AND THE VOICE SETUP")
                                         : "SAVE PART " + juce::String (audioProcessor.editedPart() + 1) + " AS PRESET");
         sectionFrame (x0, y0, w0, h0);
 
@@ -1406,7 +1417,9 @@ namespace ambika_plugin
 
         juce::String warning = dialogError;
         if (warning.isEmpty() && dialogClash())
-            warning = rename ? "Another preset already has this name." : "A preset with this name exists. Saving will replace it.";
+            warning = rename ? "Another file already has this name."
+                             : dialog == Dialog::SaveMulti ? "A multi with this name exists. Saving will replace it."
+                                                           : "A preset with this name exists. Saving will replace it.";
         if (warning.isNotEmpty())
         {
             auto text = warning;
@@ -1789,9 +1802,11 @@ namespace ambika_plugin
             return;
         const int part = audioProcessor.editedPart();
         const auto name = info->name;
+        const bool multi = info->multi;
         const auto result = presets.load (part, info->file);
         if (result.wasOk())
-            notify ("Loaded \"" + name + "\" into part " + juce::String (part + 1));
+            notify (multi ? "Loaded multi \"" + name + "\""
+                                : "Loaded \"" + name + "\" into part " + juce::String (part + 1));
         else
             notify (result.getErrorMessage(), true);
     }
@@ -1850,6 +1865,29 @@ namespace ambika_plugin
         focusedField = 0;
         dialogError.clear();
         dialog = Dialog::Save;
+        refresh();
+    }
+
+    void AmbikaAudioProcessorEditor::showSaveMultiDialog()
+    {
+        fieldText[0] = presets.multiName();
+        dialogTags.clear();
+        juce::StringArray extra;
+        for (const auto& tag : presets.multiTags())
+        {
+            if (tag.equalsIgnoreCase ("Multi"))
+                continue;
+            if (PresetManager::standardTags().contains (tag, true))
+                dialogTags.add (tag);
+            else
+                extra.add (tag);
+        }
+        fieldText[1] = extra.joinIntoString (", ");
+        fieldText[2] = presets.multiAuthor();
+        fieldText[3] = presets.multiComment();
+        focusedField = 0;
+        dialogError.clear();
+        dialog = Dialog::SaveMulti;
         refresh();
     }
 
@@ -1955,14 +1993,16 @@ namespace ambika_plugin
             }
             notify ("Renamed to \"" + name + "\"");
         }
-        else if (dialog == Dialog::Save)
+        else if (dialog == Dialog::Save || dialog == Dialog::SaveMulti)
         {
             auto tags = dialogTags;
             for (const auto& t : juce::StringArray::fromTokens (fieldText[1], ",", ""))
                 if (t.trim().isNotEmpty() && ! tags.contains (t.trim(), true))
                     tags.add (t.trim());
-            const auto result = presets.save (audioProcessor.editedPart(), name, tags, fieldText[2].trim(),
-                                              fieldText[3].trim(), true);
+            const auto result = dialog == Dialog::SaveMulti
+                                    ? presets.saveMulti (name, tags, fieldText[2].trim(), fieldText[3].trim(), true)
+                                    : presets.save (audioProcessor.editedPart(), name, tags, fieldText[2].trim(),
+                                                    fieldText[3].trim(), true);
             if (result.failed())
             {
                 dialogError = result.getErrorMessage();

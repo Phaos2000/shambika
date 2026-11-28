@@ -187,6 +187,10 @@ if(BUILD_TESTING)
 	add_executable(ambika_engine_test tests/engine_test.cc)
 	target_link_libraries(ambika_engine_test PRIVATE ambika_engine)
 	add_test(NAME ambika_engine_test COMMAND ambika_engine_test)
+	# Not a test: prints cost and accuracy of the filter cards per internal
+	# rate (the numbers behind the oversampling choice).
+	add_executable(ambika_filter_bench tests/filter_bench.cc)
+	target_link_libraries(ambika_filter_bench PRIVATE ambika_engine)
 endif()
 
 # --- Plug-in ------------------------------------------------------------------

@@ -34,6 +34,8 @@ void Engine::Init(double host_sample_rate) {
   uint8_t all_to_part_1[kNumVoices];
   memset(all_to_part_1, 0, sizeof(all_to_part_1));
   memset(voice_parts_, kNoPart, sizeof(voice_parts_));
+  voice_mode_ = VOICE_MODE_PER_PART;
+  ResetAllocation();
   SetVoiceAssignment(all_to_part_1);
 
   resampler_left_.Init(internal_rate, host_sample_rate);
@@ -48,7 +50,6 @@ void Engine::Init(double host_sample_rate) {
   pan_coefficient_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * internal_rate)));
   voice_mode_ = VOICE_MODE_PER_PART;
   unison_ = 1;
-  sustain_ = false;
   age_counter_ = 0;
   ResetAllocation();
   lfo_refresh_cycle_ = 0;
@@ -79,10 +80,13 @@ void Engine::SetTransport(bool playing, double ppq_position) {
       }
     }
   } else if (transport_playing_) {
+    // Stop is All Notes Off with the pedal lifted (firmware Multi::Stop).
+    ReleaseAllocatedVoices((1 << kNumVoices) - 1);
     for (uint8_t i = 0; i < kNumParts; ++i) {
       parts_[i].set_transport_running(false);
       parts_[i].Stop();
     }
+    ResetAllocation();
   }
   transport_playing_ = playing;
 }
@@ -99,7 +103,10 @@ void Engine::SetPartMapping(uint8_t part, const PartMapping& mapping) {
       clamped.keyrange_low != mappings_[part].keyrange_low ||
       clamped.keyrange_high != mappings_[part].keyrange_high) {
     // Notes held under the old mapping would never get their note-off.
-    parts_[part].AllNotesOff();
+    parts_[part].ReleaseAll();
+    if (voice_mode_ != VOICE_MODE_PER_PART) {
+      ReleaseAllocatedVoices(PartCards(part));
+    }
   }
   mappings_[part] = clamped;
 }
@@ -124,8 +131,16 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
       parts_[p].AssignVoices(new_masks[p]);
     }
   }
-  // Engine-allocated notes refer to cards that may have changed owner.
-  ResetAllocation();
+  // Engine-allocated notes on cards that changed owner are dropped (the
+  // parts above silenced them); the other parts keep their notes tracked.
+  uint8_t changed = 0;
+  for (uint8_t p = 0; p < kNumParts; ++p) {
+    if (new_masks[p] != old_masks[p]) changed |= old_masks[p] | new_masks[p];
+  }
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if (voice_parts_[v] == kNoPart) changed |= 1 << v;
+  }
+  DropAllocation(changed);
   // Voices nobody owns must not keep sounding.
   for (uint8_t v = 0; v < kNumVoices; ++v) {
     if (voice_parts_[v] == kNoPart) {
@@ -156,8 +171,10 @@ void Engine::SetVoiceMode(uint8_t mode, uint8_t unison) {
   if (unison < 1) unison = 1;
   if (unison > kNumVoices) unison = kNumVoices;
   if (mode != voice_mode_) {
-    // Notes held under the old scheme would not get their note-off.
-    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].AllNotesOff();
+    // Notes held under the old scheme would not get their note-off; the
+    // pedal is lifted so that sustained ones stop too.
+    ReleaseAllocatedVoices((1 << kNumVoices) - 1);
+    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].ReleaseAll();
     ResetAllocation();
   }
   voice_mode_ = mode;
@@ -174,6 +191,33 @@ void Engine::ResetAllocation() {
   memset(note_voices_, 0, sizeof(note_voices_));
   sustained_ = 0;
   cyclic_next_ = 0;
+}
+
+void Engine::DropAllocation(uint8_t mask) {
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if (!(mask & (1 << v))) continue;
+    if (voice_note_[v] != 0xff) {
+      note_voices_[voice_channel_[v]][voice_note_[v]] &= ~(1 << v);
+    }
+    voice_note_[v] = 0xff;
+    sustained_ &= ~(1 << v);
+  }
+}
+
+uint8_t Engine::PartCards(uint8_t part) const {
+  uint8_t mask = 0;
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if (voice_parts_[v] == part) mask |= 1 << v;
+  }
+  return mask;
+}
+
+void Engine::ReleaseAllocatedVoices(uint8_t mask) {
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if ((mask & (1 << v)) && (voice_note_[v] != 0xff || (sustained_ & (1 << v)))) {
+      ReleaseAllocatedVoice(v);
+    }
+  }
 }
 
 void Engine::ReleaseAllocatedVoice(uint8_t v) {
@@ -323,8 +367,9 @@ void Engine::NoteOff(uint8_t channel, uint8_t note) {
     const uint8_t mask = note_voices_[channel][note];
     for (uint8_t v = 0; v < kNumVoices; ++v) {
       if (!(mask & (1 << v))) continue;
-      if (sustain_) {
-        sustained_ |= 1 << v;  // Released when the pedal comes up.
+      const uint8_t owner = voice_parts_[v];
+      if (owner < kNumParts && parts_[owner].sustaining()) {
+        sustained_ |= 1 << v;  // Released when its part's pedal comes up.
       } else {
         ReleaseAllocatedVoice(v);
       }
@@ -347,32 +392,42 @@ void Engine::NoteOff(uint8_t channel, uint8_t note) {
 
 void Engine::ControlChange(uint8_t channel, uint8_t controller, uint8_t value) {
   if (controller == 64 && voice_mode_ != VOICE_MODE_PER_PART) {
-    // Sustain pedal for engine-allocated voices; arpeggiating parts hold
-    // their keys themselves.
-    sustain_ = value >= 64;
-    if (!sustain_) {
-      for (uint8_t v = 0; v < kNumVoices; ++v) {
-        if (sustained_ & (1 << v)) ReleaseAllocatedVoice(v);
-      }
-    }
+    // Sustain pedal, per part as on the hardware: the receiving parts take
+    // it (arpeggiating parts hold their keys themselves), then the
+    // engine-allocated cards of parts no longer sustaining are released.
     for (uint8_t i = 0; i < kNumParts; ++i) {
       if (mappings_[i].receive_channel(channel)) parts_[i].ControlChange(controller, value);
     }
+    for (uint8_t v = 0; v < kNumVoices; ++v) {
+      const uint8_t owner = voice_parts_[v];
+      if ((sustained_ & (1 << v)) && (owner >= kNumParts || !parts_[owner].sustaining())) {
+        ReleaseAllocatedVoice(v);
+      }
+    }
     return;
   }
-  if ((controller == kAllSoundOff || controller == kAllNotesOff) &&
-      voice_mode_ != VOICE_MODE_PER_PART) {
-    ResetAllocation();
-  }
+  const bool allocated = voice_mode_ != VOICE_MODE_PER_PART;
   for (uint8_t i = 0; i < kNumParts; ++i) {
     if (!mappings_[i].receive_channel(channel)) {
       continue;
     }
     switch (controller) {
-      case kAllSoundOff: parts_[i].AllSoundOff(); break;
-      case kResetAllControllers: parts_[i].ResetAllControllers(); break;
-      case kAllNotesOff: parts_[i].AllNotesOff(); break;
-      default: parts_[i].ControlChange(controller, value); break;
+      case kAllSoundOff:
+        parts_[i].AllSoundOff();
+        if (allocated) DropAllocation(PartCards(i));
+        break;
+      case kResetAllControllers:
+        parts_[i].ResetAllControllers();
+        break;
+      case kAllNotesOff:
+        // Ignored while the part's pedal is down (firmware Part::AllNotesOff):
+        // its cards stay tracked so that lifting the pedal releases them.
+        if (allocated && !parts_[i].sustaining()) ReleaseAllocatedVoices(PartCards(i));
+        parts_[i].AllNotesOff();
+        break;
+      default:
+        parts_[i].ControlChange(controller, value);
+        break;
     }
   }
 }
@@ -385,7 +440,7 @@ void Engine::PitchBend(uint8_t channel, uint16_t value) {
 
 void Engine::ChannelPressure(uint8_t channel, uint8_t value) {
   for (uint8_t i = 0; i < kNumParts; ++i) {
-    if (mappings_[i].receive_channel(channel)) parts_[i].Aftertouch(value << 1);
+    if (mappings_[i].receive_channel(channel)) parts_[i].Aftertouch(value);
   }
 }
 
@@ -394,20 +449,21 @@ void Engine::PolyPressure(uint8_t channel, uint8_t note, uint8_t value) {
     const uint8_t mask = note_voices_[channel & 0x0f][note & 0x7f];
     for (uint8_t v = 0; v < kNumVoices; ++v) {
       if ((mask & (1 << v)) && voice_parts_[v] < kNumParts) {
-        parts_[voice_parts_[v]].VoiceAftertouch(v, value << 1);
+        parts_[voice_parts_[v]].VoiceAftertouch(v, value);
       }
     }
     return;
   }
   for (uint8_t i = 0; i < kNumParts; ++i) {
     if (mappings_[i].receive_channel(channel) && mappings_[i].accept_note(note)) {
-      parts_[i].Aftertouch(note, value << 1);
+      parts_[i].Aftertouch(note, value);
     }
   }
 }
 
 void Engine::AllNotesOff() {
-  for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].AllNotesOff();
+  ReleaseAllocatedVoices((1 << kNumVoices) - 1);
+  for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].ReleaseAll();
   ResetAllocation();
 }
 

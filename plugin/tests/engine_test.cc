@@ -15,6 +15,8 @@
 using ambika::plugin::Engine;
 using ambika::plugin::PartSettings;
 
+bool AnyGateOpen(const Engine& engine);
+
 namespace {
 
 int g_failures = 0;
@@ -471,6 +473,176 @@ void TestVoiceModes() {
   Check(held && ActiveMask(engine) == 0, "cyclic: sustain holds notes until the pedal is released");
 }
 
+// Review bug 2 and item 15: no stuck notes in cyclic / poly; sustain per
+// part; transport stop releases everything; aftertouch not doubled.
+void TestStuckNotes() {
+  using namespace ambika::plugin;
+  const double rate = 48000.0;
+  const uint8_t two_parts[6] = { 0, 0, 0, 1, 1, 1 };
+  auto two_channels = [&](Engine& engine, uint8_t mode) {
+    engine.Init(rate);
+    engine.SetVoiceAssignment(two_parts);
+    PartMapping m;
+    m.midi_channel = 1;
+    engine.SetPartMapping(0, m);
+    m.midi_channel = 2;
+    engine.SetPartMapping(1, m);
+    engine.SetVoiceMode(mode, 1);
+  };
+
+  for (uint8_t mode : { VOICE_MODE_CYCLIC, VOICE_MODE_POLY }) {
+    const bool cyclic = mode == VOICE_MODE_CYCLIC;
+    {
+      // Sustain held, then All Notes Off: the pedal still holds the note
+      // (firmware Part::AllNotesOff), and lifting it releases it.
+      Engine engine;
+      engine.Init(rate);
+      engine.SetVoiceMode(mode, 1);
+      engine.ControlChange(0, 64, 127);
+      Play(engine, 60);
+      engine.NoteOff(0, 60);
+      engine.ControlChange(0, 123, 0);
+      Render(engine, rate, 0.5);
+      const bool held = AnyGateOpen(engine);
+      engine.ControlChange(0, 64, 0);
+      Render(engine, rate, 0.1);
+      Check(held && !AnyGateOpen(engine),
+            cyclic ? "cyclic: sustain + All Notes Off, pedal up releases the note"
+                   : "poly: sustain + All Notes Off, pedal up releases the note");
+    }
+    {
+      // Sustain held, then the voice mode changes: nothing keeps sounding.
+      Engine engine;
+      engine.Init(rate);
+      engine.SetVoiceMode(mode, 1);
+      engine.ControlChange(0, 64, 127);
+      Play(engine, 60);
+      engine.NoteOff(0, 60);
+      engine.SetVoiceMode(VOICE_MODE_PER_PART, 1);
+      Render(engine, rate, 0.1);
+      const bool released = !AnyGateOpen(engine);
+      // The part's pedal state was cleared too: a new note-off releases.
+      Play(engine, 62);
+      engine.NoteOff(0, 62);
+      Render(engine, rate, 0.1);
+      Check(released && !AnyGateOpen(engine),
+            cyclic ? "cyclic: sustained note released when the voice mode changes"
+                   : "poly: sustained note released when the voice mode changes");
+    }
+    {
+      // All Notes Off on channel 2 leaves channel 1's note tracked.
+      Engine engine;
+      two_channels(engine, mode);
+      Play(engine, 60);
+      engine.ControlChange(1, 123, 0);
+      engine.NoteOff(0, 60);
+      Render(engine, rate, 0.1);
+      Check(!AnyGateOpen(engine),
+            cyclic ? "cyclic: CC123 on another channel does not orphan held notes"
+                   : "poly: CC123 on another channel does not orphan held notes");
+    }
+    {
+      // All Sound Off on channel 2 leaves channel 1's note alone.
+      Engine engine;
+      two_channels(engine, mode);
+      Play(engine, 60);
+      engine.NoteOn(1, 64, 100);
+      Render(engine, rate, 0.02);
+      engine.ControlChange(1, 120, 0);
+      Render(engine, rate, 0.02);
+      const bool kept = engine.voice(0).gate() && engine.voice_level(3) == 0;
+      engine.NoteOff(0, 60);
+      Render(engine, rate, 0.1);
+      Check(kept && !engine.voice(0).gate(),
+            cyclic ? "cyclic: CC120 is per channel"
+                   : "poly: CC120 is per channel");
+    }
+    {
+      // The pedal on channel 2 does not hold channel 1's notes.
+      Engine engine;
+      two_channels(engine, mode);
+      engine.ControlChange(1, 64, 127);
+      Play(engine, 60);
+      engine.NoteOff(0, 60);
+      Render(engine, rate, 0.1);
+      const bool free1 = !engine.voice(0).gate();
+      engine.NoteOn(1, 64, 100);
+      Render(engine, rate, 0.02);
+      engine.NoteOff(1, 64);
+      Render(engine, rate, 0.1);
+      const bool held2 = engine.voice(3).gate();
+      engine.ControlChange(1, 64, 0);
+      Render(engine, rate, 0.1);
+      Check(free1 && held2 && !AnyGateOpen(engine),
+            cyclic ? "cyclic: sustain belongs to the channel's part"
+                   : "poly: sustain belongs to the channel's part");
+    }
+    {
+      // Routing change for part 2 while part 1 holds a note: part 1's
+      // note-off still reaches its card.
+      Engine engine;
+      two_channels(engine, mode);
+      Play(engine, 60);
+      const uint8_t moved[6] = { 0, 0, 0, 1, 1, kNoPart };
+      engine.SetVoiceAssignment(moved);
+      engine.NoteOff(0, 60);
+      Render(engine, rate, 0.1);
+      Check(!AnyGateOpen(engine),
+            cyclic ? "cyclic: routing change of another part keeps held notes tracked"
+                   : "poly: routing change of another part keeps held notes tracked");
+    }
+    {
+      // Routing change for the part holding the note: it is released.
+      Engine engine;
+      two_channels(engine, mode);
+      Play(engine, 60);
+      const uint8_t moved[6] = { 0, 0, 1, 1, 1, 1 };
+      engine.SetVoiceAssignment(moved);
+      Render(engine, rate, 0.1);
+      Check(ActiveMask(engine) == 0,
+            cyclic ? "cyclic: routing change of the playing part releases its notes"
+                   : "poly: routing change of the playing part releases its notes");
+    }
+  }
+
+  // Transport stop is All Notes Off, as the firmware's Part::Stop.
+  for (uint8_t mode : { VOICE_MODE_PER_PART, VOICE_MODE_POLY }) {
+    Engine engine;
+    engine.Init(rate);
+    engine.SetVoiceMode(mode, 1);
+    engine.SetTransport(true, 0.0);
+    Render(engine, rate, 0.05);
+    Play(engine, 60);
+    engine.SetTransport(false, 0.1);
+    Render(engine, rate, 0.1);
+    Check(!AnyGateOpen(engine),
+          mode == VOICE_MODE_POLY ? "poly: transport stop releases held keys (firmware Stop)"
+                                  : "per part: transport stop releases held keys (firmware Stop)");
+  }
+
+  // Aftertouch reaches the voices as received (0..127), as the firmware.
+  {
+    Engine engine;
+    engine.Init(rate);
+    Play(engine, 60);
+    engine.ChannelPressure(0, 100);
+    Render(engine, rate, 0.01);
+    const bool channel = engine.voice(0).modulation_source(ambika::MOD_SRC_AFTERTOUCH) == 100;
+    engine.PolyPressure(0, 60, 90);
+    Render(engine, rate, 0.01);
+    const bool poly = engine.voice(0).modulation_source(ambika::MOD_SRC_AFTERTOUCH) == 90;
+    engine.SetVoiceMode(VOICE_MODE_POLY, 1);
+    Play(engine, 62);
+    engine.PolyPressure(0, 62, 80);
+    Render(engine, rate, 0.01);
+    bool engine_poly = false;
+    for (int v = 0; v < kNumVoices; ++v) {
+      engine_poly = engine_poly || engine.voice(v).modulation_source(ambika::MOD_SRC_AFTERTOUCH) == 80;
+    }
+    Check(channel && poly && engine_poly, "aftertouch: not doubled (channel, poly, engine poly)");
+  }
+}
+
 }  // namespace
 
 // Notes started on the voicecards while rendering: a card counts as
@@ -838,6 +1010,7 @@ int main() {
   TestRetiredFilterModels();
   TestPan();
   TestVoiceModes();
+  TestStuckNotes();
   TestYamOscillators();
   std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "OK",
               g_failures, g_failures == 1 ? "" : "s");

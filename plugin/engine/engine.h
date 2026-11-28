@@ -145,6 +145,12 @@ class Engine : private PartNoteSink {
   void PartAllNotesOff(uint8_t part) override;
   void ReleaseAllocatedVoice(uint8_t voice);
   void ResetAllocation();
+  // Forgets the engine-allocated notes of the cards in mask (no release).
+  void DropAllocation(uint8_t mask);
+  // Cards owned by part, as a mask.
+  uint8_t PartCards(uint8_t part) const;
+  // Releases the engine-allocated notes of the cards in mask.
+  void ReleaseAllocatedVoices(uint8_t mask);
 
   VoiceCard voices_[kNumVoices];
   AnalogVoice analog_[kNumVoices];
@@ -172,7 +178,6 @@ class Engine : private PartNoteSink {
   uint8_t voice_channel_[kNumVoices];
   uint32_t voice_age_[kNumVoices];    // When each card was last (re)assigned.
   uint32_t age_counter_ = 0;
-  bool sustain_ = false;
   uint8_t sustained_ = 0;             // Cards whose note-off waits for the pedal.
   uint8_t note_voices_[16 + kNumParts][128];  // Cards each held note plays, by slot.
   uint8_t lfo_refresh_cycle_ = 0;

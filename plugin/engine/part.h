@@ -141,6 +141,13 @@ class Part {
   void Aftertouch(uint8_t velocity);
   void AllSoundOff();
   void AllNotesOff();
+  // All Notes Off that also lifts the sustain pedal (firmware Part::Stop).
+  void ReleaseAll() {
+    ignore_note_off_messages_ = 0;
+    AllNotesOff();
+  }
+  // True while the sustain pedal holds note-offs.
+  bool sustaining() const { return ignore_note_off_messages_ != 0; }
 
   // Engine-level voice allocation (cyclic / poly across parts): the engine
   // picks the voicecard (global index 0..5, owned by this part) and the part
@@ -169,7 +176,8 @@ class Part {
 
   // Transport. Start() puts the sequencers where they would be at a given
   // clock tick (24 per quarter note from the song start), so that the next
-  // Clock() is that tick. Stop() releases the generated notes.
+  // Clock() is that tick. Stop() lifts the sustain pedal and releases every
+  // note, held keys too (firmware Part::Stop).
   // While the host transport is stopped the clock runs free, and the first
   // key pressed restarts the sequencers.
   void Start(uint32_t next_tick);

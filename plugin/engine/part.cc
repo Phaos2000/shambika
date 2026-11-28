@@ -139,8 +139,7 @@ void Part::SetSettings(const PartSettings& settings) {
     // Keys held under the old mode were routed differently: stop everything
     // rather than leave notes without their note-off.
     const uint8_t ignore = ignore_note_off_messages_;
-    ignore_note_off_messages_ = 0;
-    AllNotesOff();
+    ReleaseAll();
     ignore_note_off_messages_ = ignore;
   }
   settings_ = settings;
@@ -413,11 +412,8 @@ void Part::Start(uint32_t next_tick) {
 }
 
 void Part::Stop() {
-  ignore_note_off_messages_ = 0;
-  if (sequencing()) {
-    // Held keys stay held; only what the sequencers play stops.
-    Start(0);
-  }
+  // As the firmware: lifts the pedal and releases everything, held keys too.
+  ReleaseAll();
 }
 
 void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {

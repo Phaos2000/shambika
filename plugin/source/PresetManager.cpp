@@ -182,11 +182,13 @@ namespace ambika_plugin
         return values;
     }
 
-    void PresetManager::applyValues (int part, const std::vector<int>& values)
+    void PresetManager::applyValues (int part, const std::vector<int>& values, bool patchOnly)
     {
         for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
         {
             const auto& info = ambika::plugin::GetParameter (i);
+            if (patchOnly && info.target != ambika::plugin::TARGET_PATCH)
+                continue;
             auto* parameter = state.getParameter (partParameterId (part, info));
             const int value = juce::jlimit<int> (info.min_value, info.max_value, values[(size_t) i]);
             const float denormalised = (float) (info.choices != nullptr ? value - info.min_value : value);
@@ -229,7 +231,18 @@ namespace ambika_plugin
         if (json.isVoid())
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not an eureka! preset.");
 
-        applyValues (part, valuesFromJson (json.getProperty ("parameters", {})));
+        // A preset saved before the arpeggiator and sequences were stored
+        // leaves the part's ones as they are.
+        const auto parameters = json.getProperty ("parameters", {});
+        auto values = valuesFromJson (parameters);
+        const auto before = captureValues (part);
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+        {
+            const auto& p = ambika::plugin::GetParameter (i);
+            if (ambika_format::isSequenceField (p.target, p.address, true) && ! parameters.hasProperty (p.id))
+                values[(size_t) i] = before[(size_t) i];
+        }
+        applyValues (part, values);
 
         auto& c = current[(size_t) part];
         PresetInfo info;
@@ -573,7 +586,7 @@ namespace ambika_plugin
                 const auto* settings = bundle.find (kPart, p + 1);
                 if (patch == nullptr)
                     continue;
-                applyValues (p, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr));
+                applyValues (p, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr), settings == nullptr);
                 remember (p, bundle.name + " " + juce::String (p + 1));
             }
             if (const auto* multi = bundle.find (kMulti, 0))
@@ -634,7 +647,10 @@ namespace ambika_plugin
             }
             return juce::Result::ok();
         }
-        applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr));
+        // A .PAT or SysEx patch dump replaces the patch only and leaves the
+        // part settings, as on the hardware.
+        applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr),
+                     settings == nullptr);
         remember (part, bundle.name);
         return juce::Result::ok();
     }

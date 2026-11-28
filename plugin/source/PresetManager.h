@@ -148,7 +148,8 @@ namespace ambika_plugin
                                       const juce::String& author, const juce::String& comment,
                                       const std::vector<int>& values) const;
         void setParameter (const juce::String& id, float denormalisedValue);
-        void applyValues (int part, const std::vector<int>& values);
+        // patchOnly: set the patch parameters and leave the part settings.
+        void applyValues (int part, const std::vector<int>& values, bool patchOnly = false);
         static juce::String sanitiseFileName (const juce::String& name);
         static std::vector<int> valuesFromJson (const juce::var& parameters);
         static juce::StringArray multiParameterIds();

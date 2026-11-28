@@ -259,6 +259,28 @@ int main()
     static_cast<uint8_t*> (corrupt.getData())[20] ^= 0x01;
     syxFile.replaceWithData (corrupt.getData(), corrupt.getSize());
     check (presets.load (3, syxFile).failed(), "a SysEx dump with a bad checksum is rejected");
+    // A patch on its own replaces the patch only, as on the hardware: the
+    // part's settings, arpeggiator and sequences stay (bug 5).
+    {
+        set (processor, "p4_part_volume", 50.0f);
+        set (processor, "p4_arp_mode", 1.0f);
+        set (processor, "p4_arp_divider", 3.0f);
+        set (processor, "p4_seq1_step3", 7.0f);
+        set (processor, "p4_pattern_note2", 41.0f);
+        syxFile.replaceWithData (sysex (1, 0, rawPatch->data).getData(), rawPatch->data.size() * 2 + 11);
+        check (presets.load (3, syxFile).wasOk() && get (processor, "p4_part_volume") == 50.0f
+                   && get (processor, "p4_arp_mode") == 1.0f && get (processor, "p4_arp_divider") == 3.0f
+                   && get (processor, "p4_seq1_step3") == 7.0f && get (processor, "p4_pattern_note2") == 41.0f,
+               "a patch dump keeps the part's settings, arpeggiator and sequences");
+        const auto older = dir.getChildFile ("No Sequences.eurekapreset");
+        older.replaceWithText (R"({ "format": "eureka-preset", "version": 1, "name": "No Sequences",
+            "parameters": { "filter_cutoff": 44 } })");
+        check (presets.load (3, older).wasOk() && get (processor, "p4_filter_cutoff") == 44.0f
+                   && get (processor, "p4_arp_mode") == 1.0f && get (processor, "p4_seq1_step3") == 7.0f
+                   && get (processor, "p4_pattern_note2") == 41.0f,
+               "a preset without sequence settings keeps the part's arpeggiator and sequences");
+        older.deleteFile();
+    }
 
     // A multi (.MUL): part 1 = 000.PRO on voices 1,3,5 below C4; part 2 =
     // 005.PRO on voices 2,4,6 from C4.

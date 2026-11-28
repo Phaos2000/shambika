@@ -737,6 +737,31 @@ void TestArpeggiatorAndSequencer() {
     Check(after.empty() && !AnyGateOpen(engine), "arp: stops when the keys are released");
   }
 
+  // Count-in: the host starts before the song (negative position). The
+  // sequencers wait for bar 1 instead of running through the pre-roll.
+  for (int mode : { VOICE_MODE_PER_PART, VOICE_MODE_POLY }) {
+    Engine engine;
+    engine.Init(rate);
+    engine.SetVoiceAssignment(all_part_1);
+    engine.SetVoiceMode(static_cast<uint8_t>(mode), 1);
+    engine.SetTempo(120.0);
+    PartSettings settings = engine.part(0).settings();
+    settings.arp_mode = ARP_SEQUENCER_MODE_ARPEGGIATOR;
+    settings.arp_pattern = 0;
+    settings.arp_divider = 10;
+    engine.part(0).SetSettings(settings);
+    engine.SetTransport(true, -1.0);  // one beat of count-in = 0.5 s
+    engine.NoteOn(0, 60, 100);
+    engine.NoteOn(0, 64, 100);
+    const auto events = RenderNotes(engine, rate, 1.0);
+    const double first = events.empty() ? -1.0 : events[0].time;
+    std::printf("      count-in (%s): first note at %.3f s\n",
+                mode == VOICE_MODE_POLY ? "poly" : "per part", first);
+    Check(first > 0.45 && first < 0.55, mode == VOICE_MODE_POLY
+              ? "count-in (poly): the arp starts at the song start, not during the pre-roll"
+              : "count-in (per part): the arp starts at the song start, not during the pre-roll");
+  }
+
   // Note pattern, transposed by the key (60 in the pattern = the key).
   {
     Engine engine;

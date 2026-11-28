@@ -477,8 +477,13 @@ void Engine::RenderControlBlock() {
   const double control_rate = kNativeSampleRate / kAudioBlockSize;
   // Ticks due by the start of this block, then advance the clock.
   while (static_cast<double>(next_tick_) <= song_ticks_) {
+    // Ticks before the song start (a count-in) do not clock the parts:
+    // Start() set them up for tick 0.
+    const bool in_song = next_tick_ >= 0;
     ++next_tick_;
-    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
+    if (in_song) {
+      for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
+    }
   }
   song_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;
   ++lfo_refresh_cycle_;

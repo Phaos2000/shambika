@@ -405,8 +405,29 @@ namespace ambika_plugin
             if (settings == nullptr && o.type == kPart) settings = &o;
         }
         if (patch == nullptr)
-            return juce::Result::fail ("\"" + bundle.name + "\" has no patch (eureka! has no sequencer to load "
-                                       "sequences into).");
+        {
+            // A sequence on its own (.SEQ): set the arpeggiator and step
+            // settings of the current part and keep its patch, as the
+            // hardware does. The preset itself is unchanged.
+            const Object* sequence = nullptr;
+            for (const auto& o : bundle.objects)
+                if (sequence == nullptr && o.type == kSequence)
+                    sequence = &o;
+            if (sequence == nullptr || sequence->data.size() < (size_t) kSequenceSize)
+                return juce::Result::fail ("\"" + bundle.name + "\" has no patch or sequence.");
+            const auto data = sequenceAsPart (sequence->data.data(), nullptr);
+            const auto values = toEngineValues (nullptr, data.data());
+            for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+            {
+                const auto& info = ambika::plugin::GetParameter (i);
+                if (! isSequenceField (info.target, info.address, false))
+                    continue;
+                const int value = values[(size_t) i];
+                setParameter (partParameterId (part, info),
+                              (float) (info.choices != nullptr ? value - info.min_value : value));
+            }
+            return juce::Result::ok();
+        }
         applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr));
         remember (part, bundle.name);
         return juce::Result::ok();
@@ -468,7 +489,8 @@ namespace ambika_plugin
                     if (settings == nullptr && o.type == kPart) settings = &o;
                 }
                 if (patch == nullptr)
-                    errors.add (file.getFileName() + ": no patch (sequences are not imported)");
+                    errors.add (file.getFileName() + ": a sequence on its own has no sound to keep as a preset; "
+                                "load it onto a part instead (it sets only the arpeggiator and steps)");
                 else
                     add (bundle.name, patch, settings, file.getFileName());
             }

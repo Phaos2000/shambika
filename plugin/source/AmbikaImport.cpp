@@ -189,11 +189,62 @@ namespace ambika_plugin::ambika_format
                         // meaning in a plug-in: poly.
                         value = part[15] <= 3 ? part[15] : 1;
                         break;
-                    default: break;  // Pan: not in Ambika parts.
+                    case PART_ARP_MODE: value = part[7]; break;
+                    case PART_ARP_DIRECTION: value = part[8]; break;
+                    case PART_ARP_OCTAVE: value = part[9]; break;
+                    case PART_ARP_PATTERN: value = part[10]; break;
+                    case PART_ARP_DIVIDER: value = part[11]; break;
+                    default:
+                    {
+                        // Sequence lengths at 12..14 (the hardware allows up to
+                        // 32, reading into the next sequence's steps; eureka!
+                        // has 16 steps per sequence, so longer ones are clamped),
+                        // then sequence_data: 16 steps of sequence 1, 16 of
+                        // sequence 2, and 16 pattern steps of two bytes each,
+                        // (note | 0x80 if gate), (velocity | 0x80 if tie).
+                        const int a = (int) info.address;
+                        if (a >= PART_SEQUENCE_LENGTH && a < PART_SEQUENCE_LENGTH + 3)
+                            value = part[12 + a - PART_SEQUENCE_LENGTH];
+                        else if (a >= PART_SEQ1_STEP && a < PART_SEQ2_STEP + kNumSteps)
+                            value = part[16 + a - PART_SEQ1_STEP];
+                        else if (a >= PART_PATTERN_NOTE && a < PART_FIELD_LAST)
+                        {
+                            const int block = (a - PART_PATTERN_NOTE) / kNumSteps;
+                            const int step = (a - PART_PATTERN_NOTE) % kNumSteps;
+                            const uint8_t noteByte = part[48 + step * 2], velocityByte = part[49 + step * 2];
+                            switch (block)
+                            {
+                                case 0: value = noteByte & 0x7f; break;
+                                case 1: value = velocityByte & 0x7f; break;
+                                case 2: value = (noteByte & 0x80) ? 1 : 0; break;
+                                default: value = (velocityByte & 0x80) ? 1 : 0; break;
+                            }
+                        }
+                        break;  // Pan: not in Ambika parts.
+                    }
                 }
             }
             values.push_back (juce::jlimit<int> (info.min_value, info.max_value, value));
         }
         return values;
+    }
+
+    std::array<uint8_t, kPartSize> sequenceAsPart (const uint8_t* sequence, const uint8_t* part)
+    {
+        // A sequence object is PartData from byte 8 (arpeggiator direction)
+        // to the end of the step data; the rest comes from the part, if any.
+        std::array<uint8_t, kPartSize> data {};
+        if (part != nullptr)
+            std::copy (part, part + kPartSize, data.begin());
+        std::copy (sequence, sequence + kSequenceSize, data.begin() + 8);
+        return data;
+    }
+
+    bool isSequenceField (int target, int address, bool withMode)
+    {
+        using namespace ambika::plugin;
+        return target == TARGET_PART
+               && ((withMode && address == PART_ARP_MODE)
+                   || (address >= PART_ARP_DIRECTION && address < PART_FIELD_LAST));
     }
 }

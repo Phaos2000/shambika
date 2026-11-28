@@ -22,7 +22,7 @@ namespace ambika_plugin
         enum ObjectType
         {
             kPatch = 0,     // 112 bytes, struct Patch
-            kSequence = 1,  // 72 bytes (not used by eureka!)
+            kSequence = 1,  // 72 bytes: PartData from byte 8 (arpeggiator and steps)
             kProgram = 2,   // never stored as such: patch + part
             kMulti = 3,     // 56 bytes, struct MultiData
             kPart = 4,      // 84 bytes, struct PartData
@@ -55,11 +55,22 @@ namespace ambika_plugin
         juce::Result parseFile (const juce::File& file, Bundle& out);
 
         // File patterns for choosers.
-        inline constexpr const char* kFilePatterns = "*.pat;*.pro;*.mul;*.syx;*.PAT;*.PRO;*.MUL;*.SYX";
+        inline constexpr const char* kFilePatterns = "*.pat;*.pro;*.mul;*.seq;*.syx;*.PAT;*.PRO;*.MUL;*.SEQ;*.SYX";
 
         // Engine parameter values (engine table order) for a patch and,
         // optionally, part settings. Values not covered keep their defaults
         // (e.g. pan, the filter model: Ambika patches use the Ambika SVF).
+        // Part settings include the arpeggiator, the two step sequences and
+        // the note pattern.
         std::vector<int> toEngineValues (const uint8_t* patch, const uint8_t* part);
+
+        // Part settings with a sequence object's data in place of the part's
+        // own (part may be null).
+        std::array<uint8_t, kPartSize> sequenceAsPart (const uint8_t* sequence, const uint8_t* part);
+
+        // Whether an engine parameter (target, address) is one of the
+        // sequencer settings a sequence object carries; withMode adds the
+        // arp/seq mode, which lives in the part settings.
+        bool isSequenceField (int target, int address, bool withMode);
     }
 }

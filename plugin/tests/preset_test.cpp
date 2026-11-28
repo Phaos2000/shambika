@@ -290,6 +290,82 @@ int main()
     check (get (processor, "p2_osc1_shape") == get (processor, "p4_osc1_shape") && presets.presetName (0) == "split test 1",
            "a .MUL multi loads each part's patch");
 
+    // Sequencer settings in Ambika part data and .SEQ objects.
+    {
+        auto valueOf = [] (const std::vector<int>& values, const char* id)
+        {
+            for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+                if (juce::String (ambika::plugin::GetParameter (i).id) == id)
+                    return values[(size_t) i];
+            return -999;
+        };
+        std::vector<uint8_t> part (kPartSize, 0);
+        part[7] = 2; part[8] = 1; part[9] = 3; part[10] = 5; part[11] = 4;
+        part[12] = 8; part[13] = 32; part[14] = 0;      // 32 and 0 are clamped to 16 and 1
+        part[16 + 3] = 200; part[32 + 0] = 77;
+        part[48 + 0] = 64; part[49 + 0] = 10;           // step 1: no gate, no tie
+        part[48 + 4] = 60 | 0x80; part[49 + 4] = 100 | 0x80;  // step 3: gate and tie
+        const auto v = toEngineValues (nullptr, part.data());
+        check (valueOf (v, "arp_mode") == 2 && valueOf (v, "arp_direction") == 1 && valueOf (v, "arp_octave") == 3
+                   && valueOf (v, "arp_pattern") == 5 && valueOf (v, "arp_divider") == 4,
+               "part data sets the arpeggiator");
+        check (valueOf (v, "seq1_length") == 8 && valueOf (v, "seq2_length") == 16 && valueOf (v, "pattern_length") == 1,
+               "part data sets the sequence lengths, clamped to 1..16");
+        check (valueOf (v, "seq1_step4") == 200 && valueOf (v, "seq2_step1") == 77, "part data sets the Seq 1/2 steps");
+        check (valueOf (v, "pattern_note3") == 60 && valueOf (v, "pattern_velocity3") == 100
+                   && valueOf (v, "pattern_gate3") == 1 && valueOf (v, "pattern_legato3") == 1
+                   && valueOf (v, "pattern_note1") == 64 && valueOf (v, "pattern_velocity1") == 10
+                   && valueOf (v, "pattern_gate1") == 0 && valueOf (v, "pattern_legato1") == 0,
+               "part data sets the pattern notes, velocities, gates and ties");
+
+        const std::vector<uint8_t> sequence (part.begin() + 8, part.begin() + 8 + kSequenceSize);
+        const auto asPart = sequenceAsPart (sequence.data(), nullptr);
+        const auto s = toEngineValues (nullptr, asPart.data());
+        check (valueOf (s, "arp_mode") == 0 && valueOf (s, "arp_direction") == 1 && valueOf (s, "seq1_step4") == 200
+                   && valueOf (s, "pattern_gate3") == 1,
+               "a sequence object is part data from byte 8, without the arp mode");
+
+        // A .SEQ file on part 3 sets the steps and keeps the patch.
+        juce::MemoryOutputStream seqBody;
+        seqBody.write ("MBKS", 4);
+        seqBody.write ("name", 4);
+        seqBody.writeInt (16);
+        seqBody.write ("seq test        ", 16);
+        riffObject (seqBody, kSequence, 0, sequence);
+        juce::MemoryOutputStream seq;
+        seq.write ("RIFF", 4);
+        seq.writeInt ((int) seqBody.getDataSize());
+        seq.write (seqBody.getData(), seqBody.getDataSize());
+        const auto seqFile = dir.getChildFile ("TEST.SEQ");
+        seqFile.replaceWithData (seq.getData(), seq.getDataSize());
+        const auto cutoffBefore = get (processor, "p3_filter_cutoff");
+        const auto nameBefore = presets.presetName (2);
+        result = presets.load (2, seqFile);
+        check (result.wasOk() && get (processor, "p3_seq1_step4") == 200.0f && get (processor, "p3_pattern_gate3") == 1.0f
+                   && get (processor, "p3_seq2_length") == 16.0f,
+               "a .SEQ sets the part's sequencer: " + result.getErrorMessage());
+        check (get (processor, "p3_filter_cutoff") == cutoffBefore && presets.presetName (2) == nameBefore,
+               "a .SEQ keeps the part's patch and preset name");
+        juce::StringArray seqErrors;
+        check (presets.importToLibrary ({ seqFile }, seqErrors) == 0 && seqErrors.size() == 1,
+               "a .SEQ on its own is not imported as a preset");
+
+        // Factory programs carry their sequences.
+        bool found = false;
+        for (int n = 0; n < 128 && ! found; ++n)
+        {
+            Bundle b;
+            if (parseFile (programsDir.getChildFile (juce::String (n).paddedLeft ('0', 3) + ".PRO"), b).failed())
+                continue;
+            if (const auto* pd = b.find (kPart, 0); pd != nullptr && pd->data[16] != 0)
+            {
+                result = presets.load (4, factory[(size_t) n].file);
+                found = result.wasOk() && get (processor, "p5_seq1_step1") == (float) pd->data[16];
+            }
+        }
+        check (found, "a factory program loads its Seq 1 steps");
+    }
+
     // Library import: files and folders become eureka! presets.
     juce::StringArray errors;
     const int added = presets.importToLibrary ({ programsDir.getChildFile ("001.PRO"), mulFile }, errors);

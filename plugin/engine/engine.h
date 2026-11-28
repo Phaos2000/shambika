@@ -111,6 +111,20 @@ class Engine : private PartNoteSink {
   // on the hardware. Voice modes and outputs are the caller's to force.
   void SetAdditions(bool on);
   bool additions() const { return additions_; }
+
+  // The voicecard each voice is built with: 0 = SVF, 1 = 4P, 2 = SMR4, and
+  // for the SMR4 its 2-pole jumper. A property of the voice, as on the
+  // hardware, not of the patch. Changing the card clears that filter.
+  void SetVoiceCard(uint8_t voice, uint8_t card, bool two_pole);
+  uint8_t voice_card(uint8_t voice) const {
+    return voice < kNumVoices ? voice_card_[voice] : 0;
+  }
+  bool voice_two_pole(uint8_t voice) const {
+    return voice < kNumVoices && voice_two_pole_[voice];
+  }
+  // Shruthi 4-Pole Mission mode (0..14) and flavour (0..3) of a 4P card.
+  // A plug-in addition: heard only while the additions are on.
+  void SetVoiceFourPoleExtras(uint8_t voice, uint8_t pole_mix, uint8_t flavour);
   uint8_t direct_outputs() const { return direct_mask_; }
 
   // Renders stereo output at the host rate. voice_outputs, if not null,
@@ -173,6 +187,12 @@ class Engine : private PartNoteSink {
   float pan_[kNumVoices];  // Smoothed pan per voice, 0..1.
   float pan_coefficient_ = 0.0f;
   bool additions_ = true;
+  // Filter card per voice, kept here so it survives Init().
+  uint8_t voice_card_[kNumVoices] = {};
+  bool voice_two_pole_[kNumVoices] = {};
+  uint8_t voice_pole_mix_[kNumVoices] = {};
+  uint8_t voice_flavour_[kNumVoices] = {};
+  void ApplyVoiceCard(uint8_t voice);
 
   uint8_t voice_mode_ = VOICE_MODE_PER_PART;
   uint8_t unison_ = 1;

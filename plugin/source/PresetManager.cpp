@@ -140,6 +140,9 @@ namespace ambika_plugin
         {
             ids.add (voicePartId (voice));
             ids.add (voiceOutputId (voice));
+            ids.add (voiceCardId (voice));
+            ids.add (voicePoleMixId (voice));
+            ids.add (voiceFlavourId (voice));
         }
         for (int part = 0; part < kNumParts; ++part)
         {

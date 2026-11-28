@@ -9,6 +9,7 @@
 
 #include "ambika_filters.h"
 #include "analog.h"
+#include "avrlib/random.h"
 #include "engine.h"
 #include "parameters.h"
 #include "preview.h"
@@ -552,6 +553,185 @@ void TestFilterCards() {
   }
 }
 
+
+// ---- Filter card per voice (Engine) ----------------------------------------
+
+// How far two renders are apart: rms of the difference over the rms of a.
+double RelativeDifference(const std::vector<float>& a, const std::vector<float>& b) {
+  double difference = 0.0, reference = 0.0;
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    const double d = static_cast<double>(a[i]) - b[i];
+    difference += d * d;
+    reference += static_cast<double>(a[i]) * a[i];
+  }
+  if (reference <= 0.0) return difference > 0.0 ? 1.0 : 0.0;
+  return std::sqrt(difference / reference);
+}
+
+// One held note through a half-open, resonant filter on a fresh engine. The
+// noise generator is reseeded so two renders can be compared sample by sample.
+template <typename Setup>
+std::vector<float> RenderCards(Setup setup, int* sounding_voice = nullptr) {
+  const double rate = 48000.0;
+  avrlib::Random::Seed(0x21);
+  Engine engine;
+  engine.Init(rate);
+  ambika::Patch patch = engine.part(0).patch();
+  patch.filter[0].mode = ambika::FILTER_MODE_LP;
+  patch.filter[0].cutoff = 70;
+  patch.filter[0].resonance = 40;
+  engine.part(0).SetPatch(patch);
+  setup(engine);
+  engine.NoteOn(0, 48, 110);
+  std::vector<float> out = Render(engine, rate, 0.3);
+  if (sounding_voice) {
+    *sounding_voice = -1;
+    for (int v = 0; v < ambika::plugin::kNumVoices; ++v) {
+      if (engine.voice_level(v) > 0) *sounding_voice = v;
+    }
+  }
+  return out;
+}
+
+void TestVoiceCards() {
+  const int voices = ambika::plugin::kNumVoices;
+  const auto all = [voices](int card, bool two_pole) {
+    return [=](Engine& engine) {
+      for (int v = 0; v < voices; ++v) {
+        engine.SetVoiceCard(static_cast<uint8_t>(v), static_cast<uint8_t>(card), two_pole);
+      }
+    };
+  };
+  const auto extras = [voices](int pole_mix, int flavour) {
+    return [=](Engine& engine) {
+      for (int v = 0; v < voices; ++v) {
+        engine.SetVoiceCard(static_cast<uint8_t>(v), af::CARD_4P, false);
+        engine.SetVoiceFourPoleExtras(static_cast<uint8_t>(v), static_cast<uint8_t>(pole_mix),
+                                      static_cast<uint8_t>(flavour));
+      }
+    };
+  };
+
+  {
+    Engine engine;
+    engine.Init(48000.0);
+    bool svf = true;
+    for (int v = 0; v < voices; ++v) {
+      svf = svf && engine.voice_card(static_cast<uint8_t>(v)) == af::CARD_SVF
+            && !engine.voice_two_pole(static_cast<uint8_t>(v));
+    }
+    Check(svf, "cards: every voice starts with the SVF card");
+    engine.SetVoiceCard(2, 9, false);
+    engine.SetVoiceCard(9, af::CARD_4P, false);
+    engine.SetVoiceFourPoleExtras(2, 200, 200);
+    engine.SetVoiceFourPoleExtras(9, 1, 1);
+    Check(engine.voice_card(2) == af::CARD_SVF && engine.voice_card(9) == af::CARD_SVF,
+          "cards: an unknown card or voice number is refused");
+  }
+
+  // The four settings of the card choice sound different.
+  int sounding = -1;
+  const std::vector<float> svf = RenderCards([](Engine&) {}, &sounding);
+  const std::vector<float> again = RenderCards(all(af::CARD_SVF, false));
+  const std::vector<float> four_pole = RenderCards(all(af::CARD_4P, false));
+  const std::vector<float> smr4 = RenderCards(all(af::CARD_SMR4, false));
+  const std::vector<float> smr4_two_pole = RenderCards(all(af::CARD_SMR4, true));
+  Check(sounding >= 0 && RelativeDifference(svf, again) < 1e-6,
+        "cards: (two renders of the same setup match)");
+  const std::vector<float>* renders[] = { &svf, &four_pole, &smr4, &smr4_two_pole };
+  bool sound = true, differ = true;
+  for (int a = 0; a < 4; ++a) {
+    const Stats stats = Measure(*renders[a]);
+    sound = sound && stats.finite && stats.rms > 0.01 && stats.peak < 4.0;
+    for (int b = a + 1; b < 4; ++b) {
+      const double d = RelativeDifference(*renders[a], *renders[b]);
+      if (d < 0.02) {
+        differ = false;
+        std::printf("      cards %d and %d differ by only %g\n", a, b, d);
+      }
+    }
+  }
+  Check(sound, "cards: SVF, 4P, SMR4 and SMR4 2-pole all play, finite and bounded");
+  Check(differ, "cards: SVF, 4P, SMR4 and SMR4 2-pole each sound different");
+
+  // The card belongs to one voice: changing another voice's card changes
+  // nothing, changing the sounding voice's card is the whole change.
+  const int other = sounding == 0 ? 1 : 0;
+  const std::vector<float> other_voice = RenderCards([other](Engine& engine) {
+    engine.SetVoiceCard(static_cast<uint8_t>(other), af::CARD_4P, false);
+  });
+  const std::vector<float> this_voice = RenderCards([sounding](Engine& engine) {
+    engine.SetVoiceCard(static_cast<uint8_t>(sounding), af::CARD_4P, false);
+  });
+  Check(RelativeDifference(svf, other_voice) < 1e-6 && RelativeDifference(four_pole, this_voice) < 1e-6,
+        "cards: a card change reaches its own voice only");
+
+  // The cards are the engine's, not the patch's: Init() keeps them.
+  {
+    Engine engine;
+    engine.Init(44100.0);
+    engine.SetVoiceCard(0, af::CARD_4P, false);
+    engine.SetVoiceCard(1, af::CARD_SMR4, true);
+    engine.SetVoiceCard(5, af::CARD_SMR4, false);
+    engine.Init(48000.0);
+    Check(engine.voice_card(0) == af::CARD_4P && engine.voice_card(1) == af::CARD_SMR4
+              && engine.voice_two_pole(1) && engine.voice_card(5) == af::CARD_SMR4
+              && !engine.voice_two_pole(5) && engine.voice_card(3) == af::CARD_SVF,
+          "cards: a change of sample rate keeps every voice's card");
+  }
+  const std::vector<float> reinitialised = RenderCards([&](Engine& engine) {
+    all(af::CARD_SMR4, true)(engine);
+    engine.Init(48000.0);
+    ambika::Patch patch = engine.part(0).patch();
+    patch.filter[0].mode = ambika::FILTER_MODE_LP;
+    patch.filter[0].cutoff = 70;
+    patch.filter[0].resonance = 40;
+    engine.part(0).SetPatch(patch);
+    avrlib::Random::Seed(0x21);
+  });
+  Check(RelativeDifference(smr4_two_pole, reinitialised) < 1e-6,
+        "cards: after a change of sample rate the voices still play their card");
+
+  // 4-Pole Mission modes and flavours: an addition, so heard only with the
+  // additions on, and kept while they are off.
+  const std::vector<float> hp3 = RenderCards(extras(af::PM_COUNT > 6 ? 6 : 0, 0));
+  const std::vector<float> wobbly = RenderCards(extras(0, 2));
+  Check(Measure(hp3).finite && RelativeDifference(four_pole, hp3) > 0.05,
+        "cards: a 4P pole-mix mode changes the sound");
+  Check(Measure(wobbly).finite && RelativeDifference(four_pole, wobbly) > 0.001,
+        "cards: a 4P flavour changes the sound");
+  bool modes_finite = true;
+  for (int mode = 0; mode < af::PM_COUNT; ++mode) {
+    for (int flavour = 0; flavour < af::FLAVOUR_COUNT; ++flavour) {
+      const Stats stats = Measure(RenderCards(extras(mode, flavour)));
+      modes_finite = modes_finite && stats.finite && stats.peak < 8.0;
+    }
+  }
+  Check(modes_finite, "cards: all 15 modes x 4 flavours render finite, bounded audio");
+  const auto hardware = [](Engine& engine) { engine.SetAdditions(false); };
+  const std::vector<float> plain_off = RenderCards([&](Engine& engine) {
+    all(af::CARD_4P, false)(engine);
+    hardware(engine);
+  });
+  const std::vector<float> extras_off = RenderCards([&](Engine& engine) {
+    extras(6, 2)(engine);
+    hardware(engine);
+  });
+  const std::vector<float> extras_set_while_off = RenderCards([&](Engine& engine) {
+    hardware(engine);
+    extras(6, 2)(engine);
+  });
+  Check(RelativeDifference(plain_off, extras_off) < 1e-6
+            && RelativeDifference(plain_off, extras_set_while_off) < 1e-6,
+        "cards: with the additions off a 4P card is the hardware's 4-pole low-pass");
+  const std::vector<float> back_on = RenderCards([&](Engine& engine) {
+    extras(6, 0)(engine);
+    engine.SetAdditions(false);
+    engine.SetAdditions(true);
+  });
+  Check(RelativeDifference(hp3, back_on) < 1e-6,
+        "cards: the 4P mode comes back when the additions are switched on again");
+}
 
 void TestPan() {
   const double rate = 48000.0;
@@ -1379,6 +1559,7 @@ int main() {
   TestMultiPart();
   TestRetiredFilterModels();
   TestFilterCards();
+  TestVoiceCards();
   TestPan();
   TestVoiceModes();
   TestStuckNotes();

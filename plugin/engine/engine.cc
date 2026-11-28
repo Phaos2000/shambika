@@ -26,6 +26,7 @@ void Engine::Init(double host_sample_rate) {
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     voices_[i].Init();
     analog_[i].Init(internal_rate, kOversampling);
+    ApplyVoiceCard(i);
   }
   for (uint8_t i = 0; i < kNumParts; ++i) {
     parts_[i].Init(voices_, i);
@@ -153,6 +154,32 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
 void Engine::SetAdditions(bool on) {
   additions_ = on;
   for (auto& voice : voices_) voice.set_additions(on);
+  for (uint8_t v = 0; v < kNumVoices; ++v) ApplyVoiceCard(v);
+}
+
+void Engine::SetVoiceCard(uint8_t voice, uint8_t card, bool two_pole) {
+  if (voice >= kNumVoices) return;
+  voice_card_[voice] = card < ambika_filters::CARD_COUNT ? card : 0;
+  voice_two_pole_[voice] = two_pole;
+  ApplyVoiceCard(voice);
+}
+
+void Engine::SetVoiceFourPoleExtras(uint8_t voice, uint8_t pole_mix,
+                                    uint8_t flavour) {
+  if (voice >= kNumVoices) return;
+  voice_pole_mix_[voice] = pole_mix < ambika_filters::PM_COUNT ? pole_mix : 0;
+  voice_flavour_[voice] =
+      flavour < ambika_filters::FLAVOUR_COUNT ? flavour : 0;
+  ApplyVoiceCard(voice);
+}
+
+void Engine::ApplyVoiceCard(uint8_t voice) {
+  AnalogVoice& analog = analog_[voice];
+  analog.SetCard(voice_card_[voice]);
+  analog.SetTwoPole(voice_two_pole_[voice]);
+  // The 4-Pole Mission modes follow the additions switch.
+  analog.SetFourPoleExtras(additions_, voice_pole_mix_[voice],
+                           voice_flavour_[voice]);
 }
 
 void Engine::SetDirectOutputs(uint8_t mask) {

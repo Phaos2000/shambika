@@ -32,6 +32,17 @@ namespace ambika_plugin
     // Where each voice card is heard: 0 = the main output, 1 = its own
     // output bus ("Voice 1".."Voice 6"), if the host has that bus enabled.
     juce::String voiceOutputId (int voice);
+    // The filter card each voice is built with (hardware: one card type per
+    // voice): SVF, 4P, SMR4, or SMR4 with its 2-pole jumper set.
+    juce::String voiceCardId (int voice);
+    inline constexpr int kNumVoiceCards = 4;
+    // Shruthi 4-Pole Mission mode and flavour of a 4P card (additions).
+    juce::String voicePoleMixId (int voice);
+    juce::String voiceFlavourId (int voice);
+    // Display names, in parameter order.
+    juce::StringArray voiceCardNames();
+    juce::StringArray poleMixNames();
+    juce::StringArray flavourNames();
     // Keyboard split per part (same IDs as earlier builds, so their key
     // ranges load again).
     juce::String partKeyLowId (int part);

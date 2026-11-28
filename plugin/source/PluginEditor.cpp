@@ -700,7 +700,7 @@ namespace ambika_plugin
                 }
                 auto value = valueText (group[(size_t) i]->param);
                 if (value.length() > 4)
-                    value = value.replace ("part ", "p").replace ("yam_", "y").removeCharacters (" ");
+                    value = value.replace ("part ", "p").replace ("yam_", "y").replace ("smr4 2-pole", "sm2p").removeCharacters (" ");
                 cell << name.paddedRight (' ', 4) << ' ' << value.substring (0, 4).paddedLeft (' ', 4);
             }
             else
@@ -1065,32 +1065,73 @@ namespace ambika_plugin
         const int edited = audioProcessor.editedPart();
 
         // Voice cards.
-        constexpr int cardY = kRowY[0], cardH = 100;
+        constexpr int cardY = kRowY[0], cardH = 106;
+        const bool additions = audioProcessor.additionsOn();
         for (int v = 0; v < kNumVoices; ++v)
         {
             const int x = kLeft + v * (kRight - kLeft + kGap) / kNumVoices;
             const int w = kLeft + (v + 1) * (kRight - kLeft + kGap) / kNumVoices - kGap - x;
             const int owner = rawInt (voicePartId (v)) - 1;  // -1 = off
             sectionBand (x, cardY, w, "VOICE " + juce::String (v + 1));
-            canvas.well (x, cardY + 12, w, 31);
-            canvas.fill (x + 2, cardY + 14, w - 4, 27, BLK);
-            const juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
-                                                     : juce::StringArray { "part " + juce::String (owner + 1),
-                                                                           lower (presets.presetName (owner)) };
-            canvas.vfd (x + 2 + (w - 4 - 83) / 2, cardY + 20, text, 14);
-            canvas.band (x, cardY + 88, w);
-            knob (x + 22, cardY + 65, kKnobR, cardY + 88, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
+            // Display: the part, its patch, and the filter card the voice is
+            // built with. On a 4P card with the additions on, the Shruthi
+            // 4-Pole Mission mode and flavour follow the card name, marked +.
+            canvas.well (x, cardY + 12, w, 40);
+            canvas.fill (x + 2, cardY + 14, w - 4, 36, BLK);
+            const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
+            const bool extras = card == 1 && additions;
+            const auto modeName = poleMixNames()[rawInt (voicePoleMixId (v))];
+            const auto flavourName = flavourNames()[rawInt (voiceFlavourId (v))].substring (0, 3);
+            const auto cardName = extras ? juce::String ("4p") : lower (voiceCardNames()[card]);
+            juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
+                                               : juce::StringArray { "part " + juce::String (owner + 1),
+                                                                     lower (presets.presetName (owner)) };
+            text.add (extras ? cardName + " " + modeName.paddedRight (' ', 6) + " " + flavourName.paddedRight (' ', 3) + "+"
+                             : cardName);
+            const int tx = x + 2 + (w - 4 - 83) / 2, ty = cardY + 20, cardLineY = ty + 18;
+            canvas.vfd (tx, ty, text, 14);
+            canvas.band (x, cardY + 94, w);
+            knob (x + 22, cardY + 71, kKnobR, cardY + 94, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
+            // The fields of the card line turn like knobs: drag up or down,
+            // or use the wheel; a double click resets. The one being edited
+            // is underlined.
+            const juce::String voiceNumber (v + 1), cardSection = "card " + voiceNumber;
+            const auto field = [&] (const juce::String& id, const char* shortName, const juce::String& longName,
+                                    int column, int columns, int inkColumns)
+            {
+                auto* p = parameter (id);
+                if (p == nullptr)
+                    return;
+                Knob k;
+                k.param = p;
+                k.shortName = shortName;
+                k.longName = longName;
+                k.section = cardSection;
+                knobs.push_back (k);
+                Hit h;
+                h.area = { tx + column * 6 - 1, cardLineY - 2, columns * 6 + 1, 11 };
+                h.knob = (int) knobs.size() - 1;
+                hits.push_back (std::move (h));
+                if (focus.param == p && focus.section == cardSection)
+                    canvas.fill (tx + column * 6, cardLineY + 8, inkColumns * 6 - 1, 1, VON);
+            };
+            field (voiceCardId (v), "card", "voice " + voiceNumber + " card", 0, extras ? 2 : 14, cardName.length());
+            if (extras)
+            {
+                field (voicePoleMixId (v), "mode", "voice " + voiceNumber + " 4p mode", 3, 6, modeName.length());
+                field (voiceFlavourId (v), "flav", "voice " + voiceNumber + " 4p flavour", 10, 3, flavourName.length());
+            }
             // EDIT (LED: the card is sounding) and OUT: on = the card plays on
             // its own output bus; its LED lights only while the host has that
             // bus enabled, otherwise the card stays in the main mix.
-            const int by = cardY + 60;
+            const int by = cardY + 66;
             const auto row = buttonRow (x + 38, w - 38, { "EDIT", "OUT" });
             const int ex = row[0].getStart(), ew = row[0].getLength();
             const int ox = row[1].getStart(), ow = row[1].getLength();
             canvas.button (ex, by, ew, "EDIT", owner >= 0 && owner == edited, true);
             canvas.led (ex + (ew >> 1) - 2, by - 8, audioProcessor.voiceLevel (v) > 8);
             const bool ownOutput = rawInt (voiceOutputId (v)) == 1;
-            canvas.button (ox, by, ow, "OUT", ownOutput, audioProcessor.additionsOn());
+            canvas.button (ox, by, ow, "OUT", ownOutput, additions);
             additionMark (ox + ow - 5, by - 8);
             canvas.led (ox + (ow >> 1) - 2, by - 8, audioProcessor.voiceDirect (v));
             sectionFrame (x, cardY, w, cardH);
@@ -1145,7 +1186,7 @@ namespace ambika_plugin
         canvas.well (kLeft, y2 + 66, allocW, bottom - 1 - (y2 + 66));
         canvas.fill (kLeft + 2, y2 + 68, allocW - 4, bottom - 5 - (y2 + 68), BLK);
         auto lines = wrap (lower (description), 23);
-        lines.removeRange (11, lines.size());
+        lines.removeRange (10, lines.size());
         canvas.vfd (kLeft + 5, y2 + 70, lines, 23);
         sectionFrame (kLeft, y2, allocW, bottom - y2);
 
@@ -1156,7 +1197,7 @@ namespace ambika_plugin
         canvas.fill (keysX + 2, y2 + 14, keysW - 4, keysH - 17, BLK);
         for (int p = 0; p < kNumParts; ++p)
         {
-            const int y = y2 + 20 + p * 13;
+            const int y = y2 + 19 + p * 12;
             const int low = rawInt (partKeyLowId (p)), high = rawInt (partKeyHighId (p));
             const int ink = p == edited ? VON : VHALO;
             // Click the channel to step it: all, 1 .. 16.
@@ -1627,7 +1668,7 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void AmbikaAudioProcessorEditor::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 4, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 5, h = 12 + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
@@ -1662,8 +1703,25 @@ namespace ambika_plugin
             notify (i == 1 ? "All six voices on part 1, every part on all channels"
                            : "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)");
         }, true);
+        // The filter card of all six voices at once (per voice: the Multi
+        // page). Lit when all six agree. A hardware choice, so not marked.
+        int allCards = rawInt (voiceCardId (0));
+        for (int v = 1; v < kNumVoices; ++v)
+            if (rawInt (voiceCardId (v)) != allCards)
+                allCards = -1;
+        row (2, "cards", { "SVF", "4P", "SMR4", "2-POLE" }, allCards, [this] (int i)
+        {
+            for (int v = 0; v < kNumVoices; ++v)
+                if (auto* p = parameter (voiceCardId (v)))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->convertTo0to1 ((float) i));
+                    p->endChangeGesture();
+                }
+            notify ("All six voices: " + voiceCardNames()[i] + " filter card");
+        });
         const bool custom = audioProcessor.additionsOn() && (audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0);
-        row (2, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        row (3, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
         {
             if (i == 0)
             {
@@ -1675,11 +1733,11 @@ namespace ambika_plugin
             else
                 dialog = Dialog::Colours;
         }, true);
-        row (3, "additions", { "ON", "OFF (HW)" }, audioProcessor.additionsOn() ? 0 : 1, [this] (int i)
+        row (4, "additions", { "ON", "OFF (HW)" }, audioProcessor.additionsOn() ? 0 : 1, [this] (int i)
         {
             audioProcessor.setAdditions (i == 0);
             notify (i == 0 ? "Plug-in additions on (marked +)"
-                           : "Additions off: pan, voice modes, unison, YAM, own outputs, output gain, colours act as on the hardware");
+                           : "Additions off: pan, voice modes, unison, YAM, own outputs, output gain, 4P modes, colours act as on the hardware");
         }, true);
     }
 

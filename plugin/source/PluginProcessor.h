@@ -119,6 +119,9 @@ namespace ambika_plugin
         bool allOnPart1Setting = false;
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};
+        // Filter card per voice: card, 4P mode, 4P flavour.
+        std::array<std::array<std::atomic<float>*, 3>, kNumVoices> rawVoiceCards {};
+        std::array<std::array<int, 3>, kNumVoices> appliedVoiceCards {};
         std::atomic<float>* outputGain = nullptr;
         std::array<std::array<std::atomic<float>*, 3>, kNumParts> rawKeyRange {};  // low, high, channel
         std::array<std::array<int, 3>, kNumParts> appliedKeyRange {};

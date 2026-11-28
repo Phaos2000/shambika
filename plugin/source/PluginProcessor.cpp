@@ -118,6 +118,10 @@ namespace ambika_plugin
         {
             rawVoiceParts[(size_t) voice] = state.getRawParameterValue (voicePartId (voice));
             rawVoiceOutputs[(size_t) voice] = state.getRawParameterValue (voiceOutputId (voice));
+            rawVoiceCards[(size_t) voice] = { state.getRawParameterValue (voiceCardId (voice)),
+                                              state.getRawParameterValue (voicePoleMixId (voice)),
+                                              state.getRawParameterValue (voiceFlavourId (voice)) };
+            appliedVoiceCards[(size_t) voice] = { -1, -1, -1 };
         }
         outputGain = state.getRawParameterValue (kOutputGainId);
         voiceMode = state.getRawParameterValue (kVoiceModeId);
@@ -185,6 +189,23 @@ namespace ambika_plugin
         }
         if (assignmentChanged)
             engine->SetVoiceAssignment (voiceParts);
+
+        // Filter cards. Choice index: SVF, 4P, SMR4, SMR4 with the 2-pole
+        // jumper. The engine mutes the 4P mode and flavour while the
+        // additions are off.
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            const auto& raw = rawVoiceCards[(size_t) v];
+            auto& applied = appliedVoiceCards[(size_t) v];
+            const int card = juce::roundToInt (raw[0]->load (std::memory_order_relaxed));
+            const int mix = juce::roundToInt (raw[1]->load (std::memory_order_relaxed));
+            const int flavour = juce::roundToInt (raw[2]->load (std::memory_order_relaxed));
+            if (card != applied[0])
+                engine->SetVoiceCard ((uint8_t) v, (uint8_t) juce::jmin (card, 2), card == 3);
+            if (mix != applied[1] || flavour != applied[2])
+                engine->SetVoiceFourPoleExtras ((uint8_t) v, (uint8_t) mix, (uint8_t) flavour);
+            applied = { card, mix, flavour };
+        }
 
         // Additions off: voicing per part, as on the hardware.
         const bool extras = additions.load (std::memory_order_relaxed);
@@ -459,6 +480,13 @@ namespace ambika_plugin
                     keep (voicePartId (v), 1);
                 for (int p = 0; p < kNumParts; ++p)
                     keep (partChannelId (p), 0);
+                // States from before the filter cards: every voice an SVF card.
+                for (int v = 0; v < kNumVoices; ++v)
+                {
+                    keep (voiceCardId (v), 0);
+                    keep (voicePoleMixId (v), 0);
+                    keep (voiceFlavourId (v), 0);
+                }
                 state.replaceState (tree);
                 presetManager.readState (tree);
             }

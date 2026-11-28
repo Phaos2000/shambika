@@ -59,6 +59,18 @@ namespace ambika_plugin
     juce::String partKeyHighId (int part) { return "multi_part" + juce::String (part + 1) + "_key_high"; }
     juce::String voicePartId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_part"; }
     juce::String voiceOutputId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_output"; }
+    juce::String voiceCardId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_card"; }
+    juce::String voicePoleMixId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_4p_mode"; }
+    juce::String voiceFlavourId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_4p_flavour"; }
+
+    juce::StringArray voiceCardNames() { return { "SVF", "4P", "SMR4", "SMR4 2-pole" }; }
+    // The names the Shruthi 4-Pole Mission shows, in its order.
+    juce::StringArray poleMixNames()
+    {
+        return { "lp4", "lp3", "lp2", "lp1", "hp1", "hp2", "hp3", "bp2", "bp4", "notch", "phaser",
+                 "h2lp", "h3lp", "n+lp", "p+lp" };
+    }
+    juce::StringArray flavourNames() { return { "liquid", "ms", "wobbly", "whacky" }; }
 
     juce::String noteName (int note)
     {
@@ -128,6 +140,21 @@ namespace ambika_plugin
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (
                 juce::ParameterID { voiceOutputId (voice), 1 }, "Voice " + juce::String (voice + 1) + " Output",
                 juce::StringArray { "main", "own output" }, 0));
+        // The filter card of each voice. The card and the SMR4's 2-pole jumper
+        // are hardware; the 4-Pole Mission mode and flavour are additions.
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            multi->addChild (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { voiceCardId (voice), 1 }, "Voice " + juce::String (voice + 1) + " Filter Card",
+                voiceCardNames(), 0));
+        for (int voice = 0; voice < kNumVoices; ++voice)
+        {
+            multi->addChild (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { voicePoleMixId (voice), 1 }, "Voice " + juce::String (voice + 1) + " 4P Mode",
+                poleMixNames(), 0));
+            multi->addChild (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { voiceFlavourId (voice), 1 }, "Voice " + juce::String (voice + 1) + " 4P Flavour",
+                flavourNames(), 0));
+        }
         const auto noteAttributes = juce::AudioParameterIntAttributes()
                                         .withStringFromValueFunction ([] (int v, int) { return noteName (v); })
                                         .withValueFromStringFunction ([] (const juce::String& text)

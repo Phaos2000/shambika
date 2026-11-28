@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 
 #include "PluginProcessor.h"
 
@@ -468,6 +469,13 @@ int main()
         set (processor, voicePartId (0), 2.0f);
         set (processor, voicePartId (5), 6.0f);
         set (processor, voiceOutputId (3), 1.0f);
+        // Filter cards: voice 2 an SMR4, voice 5 an SMR4 with the 2-pole
+        // jumper, voice 3 a 4P in a 4-Pole Mission mode and flavour.
+        set (processor, voiceCardId (1), 2.0f);
+        set (processor, voiceCardId (4), 3.0f);
+        set (processor, voiceCardId (2), 1.0f);
+        set (processor, voicePoleMixId (2), 7.0f);
+        set (processor, voiceFlavourId (2), 2.0f);
         set (processor, partKeyHighId (0), 59.0f);
         set (processor, partKeyLowId (1), 60.0f);
         set (processor, kVoiceModeId, 1.0f);
@@ -476,7 +484,8 @@ int main()
         // Everything a multi covers, by host parameter ID.
         juce::StringArray ids { kVoiceModeId, kUnisonId };
         for (int voice = 0; voice < kNumVoices; ++voice)
-            ids.addArray ({ voicePartId (voice), voiceOutputId (voice) });
+            ids.addArray ({ voicePartId (voice), voiceOutputId (voice),
+                            voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) });
         for (int part = 0; part < kNumParts; ++part)
         {
             ids.addArray ({ partKeyLowId (part), partKeyHighId (part) });
@@ -515,6 +524,13 @@ int main()
         presets.initialiseAll();
         set (processor, voiceOutputId (3), 0.0f);
         check (get (processor, voicePartId (0)) == 1.0f, "(everything initialised)");
+        // Initialising the sounds leaves the hardware as built: the cards stay.
+        check (get (processor, voiceCardId (1)) == 2.0f && get (processor, voiceCardId (4)) == 3.0f
+                   && get (processor, voicePoleMixId (2)) == 7.0f,
+               "initialising all parts keeps the voices' filter cards");
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            for (const auto& id : { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) })
+                set (processor, id, 0.0f);
 
         check (presets.load (4, multiFile).wasOk(), "load the multi");
         bool same = true;
@@ -539,6 +555,70 @@ int main()
         processor.setStateInformation (project.getData(), (int) project.getSize());
         check (presets.multiName() == "My Setup" && presets.multiFile() == multiFile && presets.presetName (1) == "Multi Pad",
                "a project restores the multi's name");
+        check (get (processor, voiceCardId (1)) == 2.0f && get (processor, voiceCardId (4)) == 3.0f
+                   && get (processor, voiceCardId (2)) == 1.0f && get (processor, voicePoleMixId (2)) == 7.0f
+                   && get (processor, voiceFlavourId (2)) == 2.0f && get (processor, voiceCardId (0)) == 0.0f,
+               "a project restores each voice's filter card, 4P mode and flavour");
+
+        // A project or multi from before the filter cards: every voice an SVF.
+        {
+            auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
+            int removed = 0;
+            const std::function<void (juce::ValueTree)> strip = [&] (juce::ValueTree node)
+            {
+                for (int i = node.getNumChildren(); --i >= 0;)
+                {
+                    auto child = node.getChild (i);
+                    const auto id = child.getProperty ("id").toString();
+                    if (id.startsWith ("multi_voice") && (id.endsWith ("_card") || id.contains ("_4p_")))
+                    {
+                        node.removeChild (i, nullptr);
+                        ++removed;
+                    }
+                    else
+                        strip (child);
+                }
+            };
+            strip (tree);
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+            processor.setStateInformation (old.getData(), (int) old.getSize());
+            bool allSvf = true;
+            for (int voice = 0; voice < kNumVoices; ++voice)
+                allSvf = allSvf && get (processor, voiceCardId (voice)) == 0.0f
+                         && get (processor, voicePoleMixId (voice)) == 0.0f && get (processor, voiceFlavourId (voice)) == 0.0f;
+            check (removed == 3 * kNumVoices && allSvf && get (processor, kUnisonId) == 3.0f,
+                   "a project saved before the filter cards loads with every voice on the SVF card");
+
+            // The multi file is JSON: drop the card entries of its "multi" object.
+            juce::String oldMultiError = "the multi file holds no card entries";
+            auto root = juce::JSON::parse (multiFile);
+            if (auto* multi = root["multi"].getDynamicObject())
+            {
+                removed = 0;
+                for (int voice = 0; voice < kNumVoices; ++voice)
+                    for (const auto& id : { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) })
+                        if (multi->hasProperty (id))
+                        {
+                            multi->removeProperty (id);
+                            ++removed;
+                        }
+                const auto oldMulti = dir.getChildFile ("Multis").getChildFile ("Old Setup.eurekamulti");
+                if (removed == 3 * kNumVoices && oldMulti.replaceWithText (juce::JSON::toString (root)))
+                {
+                    set (processor, voiceCardId (3), 2.0f);
+                    const auto result = presets.load (0, oldMulti);
+                    oldMultiError = result.wasOk() ? juce::String() : result.getErrorMessage();
+                    if (result.wasOk() && get (processor, voiceCardId (3)) != 0.0f)
+                        oldMultiError = "voice 4 kept its card";
+                    oldMulti.deleteFile();
+                }
+            }
+            if (oldMultiError.isNotEmpty())
+                std::printf ("      %s\n", oldMultiError.toRawUTF8());
+            check (oldMultiError.isEmpty(), "a multi saved before the filter cards loads with every voice on the SVF card");
+            processor.setStateInformation (project.getData(), (int) project.getSize());
+        }
 
         check (presets.rename (multiFile, "Our Setup").wasOk() && presets.multiName() == "Our Setup"
                    && dir.getChildFile ("Multis").getChildFile ("Our Setup.eurekamulti").existsAsFile(),

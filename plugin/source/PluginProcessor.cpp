@@ -41,21 +41,25 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setAllVoicesOnPart1 (bool on)
     {
+        // Choosing the other layout applies it now; clicking the lit option
+        // leaves the song's routing alone.
+        const bool changed = on != allOnPart1Setting;
         allOnPart1Setting = on;
         presetManager.allVoicesOnPart1 = on && additionsOn();
-        presetManager.applyLayout (on && additionsOn());
+        if (changed)
+            presetManager.applyLayout (on && additionsOn());
         userSettingsFile().getParentDirectory().createDirectory();
         openUserSettings()->setValue ("allVoicesOnPart1", on);
     }
 
-    void AmbikaAudioProcessor::setAdditions (bool on)
+    void AmbikaAudioProcessor::setAdditions (bool on, bool saveAsDefault)
     {
-        const bool wasAllOn = presetManager.allVoicesOnPart1;
+        // The song's voice routing stays as it is either way: the layout
+        // option only decides what INIT ALL and new instances get.
         additions = on;
         presetManager.allVoicesOnPart1 = allOnPart1Setting && on;
-        // The all-on-part-1 layout is itself an addition: leave or restore it.
-        if (presetManager.allVoicesOnPart1 != wasAllOn)
-            presetManager.applyLayout (presetManager.allVoicesOnPart1);
+        if (! saveAsDefault)
+            return;
         userSettingsFile().getParentDirectory().createDirectory();
         openUserSettings()->setValue ("additions", on);
     }
@@ -393,6 +397,12 @@ namespace ambika_plugin
 
     juce::AudioProcessorEditor* AmbikaAudioProcessor::createEditor()
     {
+        // The palette is shared by every instance in the process and the
+        // colours are a per-user setting: pick up a change another instance
+        // saved since this one started.
+        auto settings = openUserSettings();
+        displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
+        ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
         return new AmbikaAudioProcessorEditor (*this);
     }
 
@@ -401,6 +411,7 @@ namespace ambika_plugin
         auto tree = state.copyState();
         tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("editedPart", editedPart(), nullptr);
+        tree.setProperty ("additions", additionsOn(), nullptr);
         presetManager.writeState (tree);
         if (auto xml = tree.createXml())
             copyXmlToBinary (*xml, destData);
@@ -414,6 +425,11 @@ namespace ambika_plugin
             {
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
+                // The additions switch travels with the song; older songs keep
+                // the user's current setting.
+                if (tree.hasProperty ("additions"))
+                    setAdditions ((bool) tree.getProperty ("additions"), false);
+                tree.removeProperty ("additions", nullptr);
                 // Older states also carry "editorZoomHalves" / "editorZoom"; the zoom
                 // is a per-user setting now, so a song never changes it.
                 tree.removeProperty ("editorZoomHalves", nullptr);

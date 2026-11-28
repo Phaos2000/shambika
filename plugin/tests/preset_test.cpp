@@ -38,6 +38,9 @@ int main()
     juce::ScopedJuceInitialiser_GUI juceInit;
     const auto dir = juce::File::createTempFile ("eureka-preset-test");
     dir.createDirectory();
+    // Keep the user's real settings file out of the test.
+    const auto settingsFile = juce::File::createTempFile ("eureka-preset-test.settings");
+    AmbikaAudioProcessor::userSettingsFile() = settingsFile;
 
     AmbikaAudioProcessor processor;
     auto& presets = processor.presets();
@@ -483,7 +486,53 @@ int main()
                "a renamed multi still loads");
     }
 
+    // The additions switch and the voices option never rewrite a song's
+    // routing (bug 3); the switch is saved with the project (bug 4).
+    {
+        AmbikaAudioProcessor song;
+        const auto routing = [&song]
+        {
+            juce::String s;
+            for (int v = 0; v < 6; ++v)
+                s << (int) get (song, voicePartId (v));
+            for (int p = 0; p < 6; ++p)
+                s << "/" << (int) get (song, partChannelId (p));
+            return s;
+        };
+        song.setAdditions (true);
+        song.setAllVoicesOnPart1 (true);
+        set (song, voicePartId (2), 4.0f);
+        set (song, partChannelId (3), 5.0f);
+        const auto custom = routing();
+        song.setAdditions (false);
+        check (routing() == custom, "additions off keeps the song's voice routing");
+        song.setAdditions (true);
+        check (routing() == custom, "additions on keeps the song's voice routing");
+        song.setAllVoicesOnPart1 (true);
+        check (routing() == custom, "clicking the lit voices option keeps the routing");
+
+        song.setAdditions (false);
+        juce::MemoryBlock project;
+        song.getStateInformation (project);
+        song.setAdditions (true);  // the per-user default is now on
+        AmbikaAudioProcessor other;
+        check (other.additionsOn(), "a new instance takes the per-user additions setting");
+        other.setStateInformation (project.getData(), (int) project.getSize());
+        check (! other.additionsOn(), "a project restores its additions switch");
+
+        // A project saved before the switch was stored keeps the user's setting.
+        auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
+        tree.removeProperty ("additions", nullptr);
+        juce::MemoryBlock old;
+        AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+        other.setAdditions (true);
+        other.setStateInformation (old.getData(), (int) old.getSize());
+        check (other.additionsOn(), "an older project without the switch keeps the user's setting");
+        song.setAllVoicesOnPart1 (false);
+    }
+
     dir.deleteRecursively();
+    settingsFile.deleteFile();
     std::printf ("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

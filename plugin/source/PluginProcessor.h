@@ -76,14 +76,15 @@ namespace ambika_plugin
         // Voice layout for new instances and INIT ALL, a per-user setting: off =
         // the hardware's (voices 1, 3, 5 on part 1 / channel 1, voices 2, 4, 6
         // on part 2 / channel 2), on = all six voices on part 1, all channels.
-        // Changing it also applies that layout now.
+        // Choosing the other layout also applies it now.
         bool allVoicesOnPart1() const { return allOnPart1Setting; }
         void setAllVoicesOnPart1 (bool on);
         // Plug-in additions (features the hardware lacks: pan, pan modulation,
         // cross-card voice modes and unison, YAM shapes, separate outputs, the
-        // voice layout switch, colours). Off = hardware behaviour. Per user.
+        // voice layout switch, colours). Off = hardware behaviour. Saved with
+        // the project; the per-user setting is the default for new instances.
         bool additionsOn() const { return additions.load (std::memory_order_relaxed); }
-        void setAdditions (bool on);
+        void setAdditions (bool on, bool saveAsDefault = true);  // saveAsDefault: also the per-user default
         // Faceplate colours (an addition): the lit display colour and the lit
         // LED colour, 0xrrggbb, 0 = the default. Per user; the editor shows the
         // defaults while the additions are off.

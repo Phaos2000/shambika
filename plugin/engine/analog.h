@@ -6,21 +6,25 @@
 // - cutoff and resonance are PWM outputs smoothed by RC filters into CVs;
 // - the VCA level is written to the DAC's second channel once per block.
 //
-// The filter here is a model of the 2-pole state-variable filter card
-// (SSM2164 SVF): a TPT state-variable filter with soft saturation in the
-// resonance path. It covers the three modes the firmware exposes (LP, BP, HP).
-// It is a musical approximation, not a circuit-level simulation.
+// The filter is one of the three Ambika voicecards (SVF, 4P, SMR4), modelled
+// from the schematics in ambika_filters.h. The hardware is built with one
+// card type per voice, so the card is a property of the voice, not the patch.
 
 #ifndef AMBIKA_PLUGIN_ANALOG_H_
 #define AMBIKA_PLUGIN_ANALOG_H_
 
 #include <stdint.h>
 
+#include "ambika_filters.h"
+
 namespace ambika {
 namespace plugin {
 
 class AnalogVoice {
  public:
+  // Solver steps per output sample for the 4P and SMR4 ladders.
+  static constexpr int kSolverSteps = 2;
+
   // sample_rate is the rate at which Process() runs (oversample x native).
   void Init(double sample_rate, int oversampling);
 
@@ -32,36 +36,31 @@ class AnalogVoice {
 
   void Reset();
 
+  // Which voicecard this voice is: 0 = SVF, 1 = 4P, 2 = SMR4.
+  void SetCard(int card);
+  int card() const { return filter_.card(); }
+
+  // SMR4 hardware jumper: 2-pole instead of 4-pole output.
+  void SetTwoPole(bool on) { filter_.SetTwoPole(on); }
+  bool two_pole() const { return filter_.two_pole(); }
+
+  // Shruthi 4-Pole Mission modes and flavours on the 4P card (an addition).
+  void SetFourPoleExtras(bool on, int pole_mix, int flavour);
+
   // Cutoff frequency for an 8-bit cutoff CV. 2 steps per semitone, so the
-  // firmware's note tracking (pitch added to cutoff) tracks the keyboard.
+  // firmware's note tracking (pitch added to cutoff) tracks the keyboard;
+  // CV 120 is 440 Hz.
   static double CutoffToHz(double cutoff_cv);
 
  private:
-  double sample_rate_ = 78431.0;
+  double sample_rate_ = 78400.0;
   int oversampling_ = 2;
 
-  // DAC state.
+  // DAC state, volts.
   float dac_value_ = 0.0f;
   uint8_t crush_counter_ = 0;
 
-  // Smoothed control voltages (0..255 scale).
-  float cutoff_cv_ = 255.0f;
-  float resonance_cv_ = 0.0f;
-  float vca_cv_ = 0.0f;
-  float cv_coefficient_ = 0.0f;
-  float vca_coefficient_ = 0.0f;
-
-  // Filter state.
-  float s1_ = 0.0f;
-  float s2_ = 0.0f;
-
-  // SVF coefficients for the CVs they were computed from. The smoothed CVs
-  // settle on a fixed value, so tan() and exp2() run only while they move.
-  float coefficient_cutoff_cv_ = -1.0f;
-  float coefficient_resonance_cv_ = -1.0f;
-  float g_ = 0.0f;
-  float k_ = 0.0f;
-  float denominator_ = 0.0f;
+  ambika_filters::VoiceFilter filter_;
 
   // DC blocker on the output (the hardware is AC-coupled).
   float dc_x_ = 0.0f;

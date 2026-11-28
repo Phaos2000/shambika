@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "ambika_filters.h"
+#include "analog.h"
 #include "engine.h"
 #include "parameters.h"
 #include "preview.h"
@@ -329,6 +331,225 @@ void TestRetiredFilterModels() {
   part.SetPatchValue(ambika::plugin::kPatchRetiredFilterModel, 3);
   Check(part.GetPatchValue(ambika::plugin::kPatchRetiredFilterModel) == 0,
         "filter: the retired model byte cannot be set");
+}
+
+
+// ---- Filter cards (ambika_filters.h) ---------------------------------------
+
+namespace af = ambika_filters;
+
+const double kFilterRate = 78400.0;
+
+// Runs one card the way AnalogVoice does: one control tick per two samples.
+struct FilterRun {
+  af::VoiceFilter filter;
+  int phase = 0;
+  FilterRun(af::Card card, int cutoff, int resonance, int mode = 0) {
+    filter.Init(kFilterRate, kFilterRate / 2.0, 2);
+    filter.SetCard(card);
+    filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance),
+                       static_cast<uint8_t>(mode), 1.0f);
+  }
+  float Step(float in) {
+    if ((phase++ & 1) == 0) {
+      filter.Tick();
+    }
+    return filter.Process(in);
+  }
+};
+
+// Pitch and level of a card left alone with silence at its input: one second
+// to settle, one second measured (rising zero crossings, interpolated).
+void SelfOscillation(af::Card card, int cutoff, int resonance, double* hz, double* rms) {
+  FilterRun run(card, cutoff, resonance);
+  const int n = static_cast<int>(kFilterRate);
+  for (int i = 0; i < n; ++i) {
+    run.Step(0.0f);
+  }
+  double sum = 0.0, first = -1.0, last = -1.0;
+  int crossings = 0;
+  float previous = 0.0f;
+  for (int i = 0; i < n; ++i) {
+    const float y = run.Step(0.0f);
+    if (i > 0 && previous <= 0.0f && y > 0.0f) {
+      const double t = (i - 1) + previous / (previous - y);
+      if (first < 0.0) {
+        first = t;
+      }
+      last = t;
+      ++crossings;
+    }
+    previous = y;
+    sum += static_cast<double>(y) * y;
+  }
+  *hz = crossings > 1 ? (crossings - 1) * kFilterRate / (last - first) : 0.0;
+  *rms = std::sqrt(sum / n);
+}
+
+// Gain in dB for a small sine, resonance 0.
+double FilterGainDb(af::Card card, int cutoff, double hz, int mode = 0, bool two_pole = false) {
+  FilterRun run(card, cutoff, 0, mode);
+  run.filter.SetTwoPole(two_pole);
+  const int n = static_cast<int>(kFilterRate / 2);
+  double sum = 0.0;
+  for (int i = 0; i < 2 * n; ++i) {
+    const float y = run.Step(0.1f * static_cast<float>(std::sin(2.0 * af::kPi * hz * i / kFilterRate)));
+    if (i >= n) {
+      sum += static_cast<double>(y) * y;
+    }
+  }
+  return 20.0 * std::log10(std::sqrt(sum / n) / (0.1 / std::sqrt(2.0)) + 1e-12);
+}
+
+bool Near(double value, double target, double tolerance) {
+  return std::fabs(value - target) <= tolerance;
+}
+
+void TestFilterCards() {
+  using ambika::plugin::AnalogVoice;
+  const char* names[] = { "SVF", "4P", "SMR4" };
+  char what[160];
+
+  // Firmware cutoff value to hertz: 2 steps per semitone, value 120 = 440 Hz.
+  bool law = Near(AnalogVoice::CutoffToHz(120.0), 440.0, 0.01)
+             && Near(AnalogVoice::CutoffToHz(144.0), 880.0, 0.02)
+             && Near(AnalogVoice::CutoffToHz(122.0) / AnalogVoice::CutoffToHz(120.0),
+                     std::pow(2.0, 1.0 / 12.0), 1e-9);
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    law = law && Near(af::CutoffToHz(static_cast<af::Card>(c), 120.0), 440.0, 0.01);
+  }
+  Check(law, "filter: cutoff value 120 is 440 Hz on every card, 2 steps per semitone");
+
+  double worst = 0.0;
+  for (int i = -8000; i <= 8000; ++i) {
+    const float x = i * 0.001f;
+    worst = std::max(worst, std::fabs(static_cast<double>(af::FastTanh(x)) - std::tanh(static_cast<double>(x))));
+  }
+  Check(worst < 2e-4, "filter: the fast tanh is within 2e-4 of tanh");
+
+  // Self-oscillation at full resonance: tracks the cutoff value an octave per
+  // 24 steps. The SVF sits on the cutoff law; the 4P and SMR4 are pulled off
+  // it by their limiters (by a constant amount, under a semitone).
+  const double pitch_tolerance[] = { 20.0, 100.0, 100.0 };
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    const af::Card card = static_cast<af::Card>(c);
+    bool tracks = true, on_law = true, sounds = true;
+    double previous_hz = 0.0;
+    for (int cutoff = 96; cutoff <= 168; cutoff += 24) {
+      double hz, rms;
+      SelfOscillation(card, cutoff, 252, &hz, &rms);
+      const double cents = hz > 0.0 ? 1200.0 * std::log2(hz / af::CutoffToHz(card, cutoff)) : 1e9;
+      std::printf("  %s cutoff %d: %.1f Hz, %+.1f cents, %.2f V rms\n", names[c], cutoff, hz, cents, rms);
+      sounds = sounds && rms > 0.1;
+      on_law = on_law && std::fabs(cents) < pitch_tolerance[c];
+      if (previous_hz > 0.0) {
+        tracks = tracks && std::fabs(1200.0 * std::log2(hz / previous_hz) - 1200.0) < 12.0;
+      }
+      previous_hz = hz;
+    }
+    std::snprintf(what, sizeof(what), "filter %s: self-oscillates at full resonance", names[c]);
+    Check(sounds, what);
+    std::snprintf(what, sizeof(what), "filter %s: self-oscillation tracks an octave per 24 cutoff steps", names[c]);
+    Check(tracks, what);
+    std::snprintf(what, sizeof(what), "filter %s: self-oscillation pitch within %.0f cents of the cutoff value",
+                  names[c], pitch_tolerance[c]);
+    Check(on_law, what);
+  }
+
+  // Resonance value where each card starts to oscillate (from the schematics:
+  // SVF PWM 183, 4P 157, SMR4 210).
+  const int onset[] = { 188, 160, 216 };
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    double hz, below, above;
+    SelfOscillation(static_cast<af::Card>(c), 120, onset[c] - 16, &hz, &below);
+    SelfOscillation(static_cast<af::Card>(c), 120, onset[c] + 16, &hz, &above);
+    std::snprintf(what, sizeof(what), "filter %s: quiet below resonance %d, oscillating above",
+                  names[c], onset[c]);
+    Check(below < 0.01 && above > 0.05, what);
+  }
+
+  // Slopes at resonance 0, cutoff value 120 (440 Hz).
+  const double fc = 440.0;
+  Check(Near(FilterGainDb(af::CARD_SVF, 120, fc / 8), 0.0, 0.5)
+        && Near(FilterGainDb(af::CARD_SVF, 120, 2 * fc), -14.3, 1.0)
+        && Near(FilterGainDb(af::CARD_SVF, 120, 4 * fc), -24.7, 1.5),
+        "filter SVF: low-pass falls 12 dB per octave");
+  Check(Near(FilterGainDb(af::CARD_SVF, 120, fc, 1), -6.4, 1.0)
+        && FilterGainDb(af::CARD_SVF, 120, fc / 8, 1) < -15.0
+        && FilterGainDb(af::CARD_SVF, 120, fc * 8, 1) < -15.0,
+        "filter SVF: band-pass peaks at the cutoff");
+  Check(Near(FilterGainDb(af::CARD_SVF, 120, 8 * fc, 2), 0.0, 0.5)
+        && Near(FilterGainDb(af::CARD_SVF, 120, fc / 4, 2), -24.7, 1.5),
+        "filter SVF: high-pass rises 12 dB per octave");
+  {
+    FilterRun lp(af::CARD_SVF, 120, 100, 0), code3(af::CARD_SVF, 120, 100, 3);
+    bool same = true;
+    for (int i = 0; i < 4000; ++i) {
+      const float x = (i / 90) & 1 ? 1.0f : -1.0f;
+      same = same && lp.Step(x) == code3.Step(x);
+    }
+    Check(same, "filter SVF: mode code 3 plays low-pass (the card has no notch)");
+  }
+  for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+    const af::Card card = static_cast<af::Card>(c);
+    std::snprintf(what, sizeof(what), "filter %s: low-pass falls 24 dB per octave", names[c]);
+    Check(Near(FilterGainDb(card, 120, fc / 8), 0.0, 0.5)
+          && Near(FilterGainDb(card, 120, fc), -12.0, 1.0)
+          && Near(FilterGainDb(card, 120, 2 * fc), -28.0, 1.5)
+          && Near(FilterGainDb(card, 120, 4 * fc), -49.2, 2.0), what);
+  }
+  Check(Near(FilterGainDb(af::CARD_SMR4, 120, 4 * fc, 0, true), -24.6, 1.5),
+        "filter SMR4: the 2-pole jumper gives 12 dB per octave");
+
+  // Nothing blows up at the corners, with every 4-Pole Mission mode and
+  // flavour, driven by a full-level square.
+  bool bounded = true;
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    const int mixes = c == af::CARD_4P ? af::PM_COUNT : 1;
+    const int flavours = c == af::CARD_4P ? af::FLAVOUR_COUNT : 1;
+    for (int mix = 0; mix < mixes; ++mix) {
+      for (int flavour = 0; flavour < flavours; ++flavour) {
+        for (int corner = 0; corner < 4; ++corner) {
+          FilterRun run(static_cast<af::Card>(c), corner & 1 ? 255 : 0, corner & 2 ? 255 : 0, corner);
+          run.filter.SetExtras(true, static_cast<af::PoleMixMode>(mix), static_cast<af::Flavour>(flavour));
+          for (int i = 0; i < 12000; ++i) {
+            const float y = run.Step((i / 390) & 1 ? af::kDacVolts : -af::kDacVolts);
+            bounded = bounded && std::isfinite(y) && std::fabs(y) < 12.0f;
+          }
+        }
+      }
+    }
+  }
+  Check(bounded, "filter: finite and bounded at the corners on every card, mode and flavour");
+
+  // The whole analog stage: level through an open filter, silence with the
+  // VCA closed.
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    AnalogVoice analog;
+    analog.SetCard(c);
+    analog.Init(kFilterRate, 2);
+    uint8_t samples[40];
+    std::vector<float> open, closed;
+    for (int block = 0; block < 600; ++block) {
+      for (int i = 0; i < 40; ++i) {
+        samples[i] = ((block * 40 + i) / 98) & 1 ? 192 : 64;   // 200 Hz square
+      }
+      float out[80] = { 0.0f };
+      const bool is_open = block < 200;
+      analog.Process(samples, 40, 255, 0, 0, is_open ? 255 : 0, 1, out);
+      if (block >= 100 && block < 200) {
+        open.insert(open.end(), out, out + 80);
+      } else if (block >= 500) {   // after the 8 Hz DC blocker has settled
+        closed.insert(closed.end(), out, out + 80);
+      }
+    }
+    const Stats open_stats = Measure(open), closed_stats = Measure(closed);
+    std::snprintf(what, sizeof(what), "analog %s: half-scale square comes out near half scale (%.3f rms)",
+                  names[c], open_stats.rms);
+    Check(analog.card() == c && open_stats.finite && Near(open_stats.rms, 0.5, 0.06), what);
+    std::snprintf(what, sizeof(what), "analog %s: silent with the VCA closed", names[c]);
+    Check(closed_stats.finite && closed_stats.peak < 1e-4, what);
+  }
 }
 
 
@@ -1157,6 +1378,7 @@ int main() {
   TestPatchEdits();
   TestMultiPart();
   TestRetiredFilterModels();
+  TestFilterCards();
   TestPan();
   TestVoiceModes();
   TestStuckNotes();

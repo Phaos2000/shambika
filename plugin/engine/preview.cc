@@ -103,7 +103,11 @@ double FilterResponse(uint8_t cutoff, uint8_t resonance, uint8_t mode,
   const double resonance_cv = std::min(resonance * 4.0, 255.0);
   const double max_cutoff = 0.45 * Engine::kNativeSampleRate * Engine::kOversampling;
   const double fc = std::min(AnalogVoice::CutoffToHz(cutoff_cv), max_cutoff);
-  const double k = 1.41 - 1.39 * (resonance_cv / 255.0);
+  // Damping of the SVF card; it goes negative when the filter self-oscillates,
+  // which the curve shows as a tall, finite peak.
+  const double k = std::max(
+      0.03, static_cast<double>(ambika_filters::SvfDamping(
+                static_cast<float>(resonance_cv / 255.0))));
 
   const std::complex<double> s(0.0, frequency_hz / fc);
   const std::complex<double> denominator = s * s + k * s + 1.0;
@@ -111,8 +115,7 @@ double FilterResponse(uint8_t cutoff, uint8_t resonance, uint8_t mode,
   switch (mode) {
     case 1: numerator = s; break;            // BP
     case 2: numerator = s * s; break;        // HP
-    case 3: numerator = s * s + 1.0; break;  // Notch
-    default: numerator = 1.0; break;         // LP
+    default: numerator = 1.0; break;         // LP (code 3 also plays LP)
   }
   return std::abs(numerator / denominator);
 }

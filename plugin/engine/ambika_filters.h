@@ -1,0 +1,392 @@
+// Models of the three Ambika voicecard filters: SVF, 4P and SMR4, behind one
+// shared control front end (PWM smoothing, cutoff scale, resonance law, VCA).
+//
+// This is not Ambika firmware. The constants are worked out from the Mutable
+// Instruments schematics (Ambika-SVF-v05, Ambika-4P-v01, Ambika-SMR-v04,
+// Shruthi-Analog-PoleMixing-v02) and Emilie Gillet's published analysis
+// notes. No hardware was measured.
+//
+// The 4P core follows the structure of Tyler Coy's model of the Mutable
+// Instruments Ripples filter (GPL-3.0): four inverting gain-cell integrators,
+// transconductance feedback with a loudness-compensating feedforward, and a
+// two-stage Runge-Kutta step. No code was copied; the component values are
+// the Ambika's.
+//
+// Signals are in volts (the oscillator DAC swings +/-2.04 V).
+// Real-time safe: no allocation, no locks, plain members.
+
+#ifndef AMBIKA_PLUGIN_AMBIKA_FILTERS_H_
+#define AMBIKA_PLUGIN_AMBIKA_FILTERS_H_
+
+#include <cmath>
+#include <cstdint>
+
+namespace ambika_filters {
+
+enum Card { CARD_SVF = 0, CARD_4P = 1, CARD_SMR4 = 2, CARD_COUNT };
+
+// Shruthi 4-Pole Mission additions (only heard when extras are enabled).
+enum PoleMixMode {
+  PM_LP4 = 0, PM_LP3, PM_LP2, PM_LP1, PM_HP1, PM_HP2, PM_HP3, PM_BP2, PM_BP4,
+  PM_NOTCH, PM_PHASER, PM_HP2_LP1, PM_HP3_LP1, PM_NOTCH_LP1, PM_PHASER_LP1,
+  PM_COUNT
+};
+enum Flavour { FLAVOUR_LIQUID = 0, FLAVOUR_MS, FLAVOUR_WOBBLY, FLAVOUR_WHACKY,
+               FLAVOUR_COUNT };
+
+const double kPi = 3.14159265358979323846;
+const float kDacVolts = 2.04f;        // oscillator peak, volts
+const float kThermal2 = 0.052f;       // 2 * VT, OTA tanh scale, volts
+
+// tanh as a 7/6 Pade approximant; error below 2e-4 everywhere.
+inline float FastTanh(float x) {
+  if (x > 4.97f) return 1.0f;
+  if (x < -4.97f) return -1.0f;
+  const float x2 = x * x;
+  const float n = x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2)));
+  const float d = 135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f));
+  return n / d;
+}
+
+// ---- Per-card control front end -------------------------------------------
+
+struct CardConstants {
+  float cutoff_corner_hz;   // RC smoothing of the cutoff PWM
+  float reso_corner_hz;     // RC smoothing of the resonance PWM
+  float vca_corner_hz;      // RC smoothing of the VCA control
+  float f0_hz;              // cutoff at PWM 0 with the trimmer set as the
+                            // manual says (cutoff value 120 = 440 Hz)
+};
+
+inline const CardConstants& ConstantsFor(Card card) {
+  static const CardConstants table[CARD_COUNT] = {
+    // SVF: R9 15k / C19 68 nF; 15k||5k / 100 nF; 470R / 1 uF
+    { 156.0f, 424.0f, 339.0f, 13.75f },
+    // 4P: R17 10k / C17 100 nF; R12 2.2k / C15 100 nF; R1 2.2k / C2 100 nF
+    { 159.0f, 723.0f, 723.0f, 13.75f },
+    // SMR4: R19 2.2k / C14 220 nF; R15 2.2k / C12 100 nF; same for the VCA
+    { 329.0f, 723.0f, 723.0f, 13.75f },
+  };
+  return table[card];
+}
+
+// Firmware cutoff value (0..255, 2 steps per semitone) to hertz.
+inline double CutoffToHz(Card card, double cutoff_pwm) {
+  return ConstantsFor(card).f0_hz * std::pow(2.0, cutoff_pwm / 24.0);
+}
+
+// Resonance laws; r = smoothed resonance PWM / 255.
+// SVF: damping 1/Q = 2.2 * 10^(-1.5 * vq) - 0.1, vq = 1.25 V * r. Negative
+// above PWM 183: the filter oscillates and the Zener pair sets the level.
+inline float SvfDamping(float r) {
+  return 2.2f * std::pow(10.0f, -1.875f * r) - 0.1f;
+}
+// 4P: loop gain = 0.0449 * 19.2/A * (5 V * r / 22k) * 33k.
+inline float FourPoleLoopGain(float r) { return 6.47f * r; }
+// SMR4: loop gain = 0.0909 * 19.2/A * (5 V * r / 18k) * 10k.
+inline float Smr4LoopGain(float r) { return 4.84f * r; }
+
+// Back-to-back Zener pair across an integrator capacitor: transparent below
+// the knee, then a soft ceiling.
+inline float ZenerClamp(float x, float knee, float headroom) {
+  const float a = std::fabs(x);
+  if (a <= knee) return x;
+  const float y = knee + headroom * FastTanh((a - knee) / headroom);
+  return x < 0.0f ? -y : y;
+}
+
+inline float HardClip(float x, float limit) {
+  return x > limit ? limit : (x < -limit ? -limit : x);
+}
+
+// ---- One voice ------------------------------------------------------------
+
+class VoiceFilter {
+ public:
+  VoiceFilter() { Init(78400.0, 39200.0, 2); }
+
+  // sample_rate: rate at which Process() is called.
+  // control_rate: rate at which Tick() is called.
+  // substeps: solver steps per sample for the 4P and SMR4 ladders.
+  void Init(double sample_rate, double control_rate, int substeps) {
+    sample_rate_ = sample_rate;
+    control_rate_ = control_rate;
+    substeps_ = substeps < 1 ? 1 : substeps;
+    step_ = 1.0f / (static_cast<float>(sample_rate_) * substeps_);
+    card_ = CARD_SVF;
+    two_pole_ = false;
+    extras_ = false;
+    pole_mix_ = PM_LP4;
+    flavour_ = FLAVOUR_LIQUID;
+    UpdateSmoothing();
+    Reset();
+  }
+
+  void Reset() {
+    cutoff_ = 0.0f; reso_ = 0.0f; vca_ = 0.0f;
+    cutoff_target_ = 0.0f; reso_target_ = 0.0f; vca_target_ = 0.0f;
+    mode_ = 0;
+    first_controls_ = true;
+    ClearState();
+    noise_ = 0x12345678u;
+    UpdateCoefficients();
+  }
+
+  void SetCard(Card card) {
+    if (card == card_ || card < 0 || card >= CARD_COUNT) return;
+    card_ = card;
+    UpdateSmoothing();
+    ClearState();
+    UpdateCoefficients();
+  }
+  Card card() const { return card_; }
+
+  // SMR4 hardware jumper: take the output after stage 2.
+  void SetTwoPole(bool on) { two_pole_ = on; }
+  bool two_pole() const { return two_pole_; }
+
+  // The 4-Pole Mission additions. FourPoleExtrasEnabled() below is the one
+  // place that decides whether they are heard.
+  void SetExtras(bool on, PoleMixMode mix, Flavour flavour) {
+    extras_ = on;
+    pole_mix_ = (mix >= 0 && mix < PM_COUNT) ? mix : PM_LP4;
+    flavour_ = (flavour >= 0 && flavour < FLAVOUR_COUNT) ? flavour
+                                                         : FLAVOUR_LIQUID;
+  }
+
+  // Firmware values, once per control block. vca is 0..1.
+  void SetControls(uint8_t cutoff, uint8_t resonance, uint8_t mode, float vca) {
+    cutoff_target_ = cutoff;
+    reso_target_ = resonance * (1.0f / 255.0f);
+    vca_target_ = vca;
+    mode_ = mode & 3;
+    if (first_controls_) {
+      // No sweep from the reset state on the first note; the VCA still opens
+      // through its own RC.
+      first_controls_ = false;
+      cutoff_ = cutoff_target_;
+      reso_ = reso_target_;
+      UpdateCoefficients();
+    }
+  }
+
+  // Advances the RC-smoothed control voltages by one control-rate sample.
+  void Tick() {
+    const bool moved = Slew(&cutoff_, cutoff_target_, cutoff_coeff_, 1e-3f) |
+                       Slew(&reso_, reso_target_, reso_coeff_, 1e-5f);
+    Slew(&vca_, vca_target_, vca_coeff_, 1e-6f);
+    if (moved) UpdateCoefficients();
+  }
+
+  // One sample, volts in, volts out (after the VCA).
+  float Process(float in) {
+    // A trace of noise so self-oscillation can start from silence.
+    noise_ = noise_ * 1664525u + 1013904223u;
+    in += static_cast<float>(static_cast<int32_t>(noise_)) *
+          (1e-5f / 2147483648.0f);
+    float out;
+    switch (card_) {
+      case CARD_4P:   out = Process4P(in); break;
+      case CARD_SMR4: out = ProcessSmr4(in); break;
+      default:        out = ProcessSvf(in); break;
+    }
+    return out * vca_;
+  }
+
+  // Cutoff after smoothing, hertz (before the solver ceiling).
+  float cutoff_hz() const { return hz_; }
+
+ private:
+  bool FourPoleExtrasEnabled() const { return extras_; }
+
+  void ClearState() {
+    for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
+    s1_ = s2_ = 0.0f;
+  }
+
+  // One-pole step towards the target; lands exactly on it when close, so a
+  // settled control costs nothing and never decays into denormals.
+  static bool Slew(float* value, float target, float coeff, float snap) {
+    if (*value == target) return false;
+    const float error = target - *value;
+    *value = std::fabs(error) < snap ? target : *value + coeff * error;
+    return true;
+  }
+
+  void UpdateSmoothing() {
+    const CardConstants& c = ConstantsFor(card_);
+    cutoff_coeff_ = OnePole(c.cutoff_corner_hz);
+    reso_coeff_ = OnePole(c.reso_corner_hz);
+    vca_coeff_ = OnePole(c.vca_corner_hz);
+  }
+  float OnePole(float hz) const {
+    return static_cast<float>(1.0 - std::exp(-2.0 * kPi * hz / control_rate_));
+  }
+
+  void UpdateCoefficients() {
+    const float rate = static_cast<float>(sample_rate_);
+    hz_ = ConstantsFor(card_).f0_hz * std::exp2(cutoff_ * (1.0f / 24.0f));
+    switch (card_) {
+      case CARD_SVF: {
+        const float hz = hz_ > 0.45f * rate ? 0.45f * rate : hz_;
+        g_ = std::tan(static_cast<float>(kPi) * hz / rate);
+        damping_ = SvfDamping(reso_);
+        // Keep the implicit solve well-posed when the damping is negative.
+        float denom = 1.0f + damping_ * g_ + g_ * g_;
+        if (denom < 0.05f) denom = 0.05f;
+        inv_denom_ = 1.0f / denom;
+        break;
+      }
+      case CARD_4P:
+      case CARD_SMR4:
+      default: {
+        w_ = 2.0f * static_cast<float>(kPi) * hz_;
+        if (w_ * step_ > 0.7f) w_ = 0.7f / step_;   // solver stability ceiling
+        k_ = card_ == CARD_4P ? FourPoleLoopGain(reso_) : Smr4LoopGain(reso_);
+        break;
+      }
+    }
+  }
+
+  // -- SVF: zero-delay-feedback state variable, exponential-cell damping ----
+  float ProcessSvf(float in) {
+    const float g = g_;
+    const float hp = (in - (damping_ + g) * s1_ - s2_) * inv_denom_;
+    const float bp = g * hp + s1_;
+    s1_ = ZenerClamp(g * hp + bp, 3.6f, 0.7f);   // 2 x 3.6 V across the BP cap
+    const float lp = g * bp + s2_;
+    s2_ = HardClip(g * bp + lp, 6.5f);           // op-amp rail on +/-8 V
+    switch (mode_) {
+      case 1: return bp;
+      case 2: return hp;
+      default: return lp;                        // code 3 also plays LP
+    }
+  }
+
+  // -- 4P: four inverting 2164 cells, OTA feedback --------------------------
+  // dv1/dt = -w (x + v1), dvi/dt = -w (v[i-1] + vi);
+  // x = in - k S tanh((v4 - ff in) / S), S = 2VT / 0.0449.
+  struct FourPoleParams { float w; float k; float wobble; bool first_off; };
+
+  static void Derivative4P(const float* v, float in, const FourPoleParams& p,
+                           float* d, float* x_out) {
+    const float kS = kThermal2 / 0.0449f;    // 1.158 V
+    const float kFeedforward = 0.22f;        // 0.0099 / 0.0449
+    const float x = in - p.k * kS * FastTanh((v[3] - kFeedforward * in) / kS);
+    *x_out = x;
+    float w = p.w;
+    if (p.wobble != 0.0f) {
+      // LP1 into the cutoff summer through 47k (10k feedback): INFERENCE
+      // for the sign; 10^(1.5 * 0.213 * v1).
+      w *= std::exp2(HardClip(1.06f * p.wobble * v[0], 3.0f));
+    }
+    d[0] = p.first_off ? -w * v[0] : -w * (x + v[0]);
+    const float first = p.first_off ? -x : v[0];
+    d[1] = -w * (first + v[1]);
+    d[2] = -w * (v[1] + v[2]);
+    d[3] = -w * (v[2] + v[3]);
+  }
+
+  float Process4P(float in) {
+    // Output = -(a * first + b * v2 + c * v3 + d * v4); "first" is cell 1,
+    // or the inverted input when the mode switches cell 1 out.
+    static const float mix[PM_COUNT][4] = {
+      {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 1, 0, 0}, {0, 1, 0, 0},   // lp4 lp3 lp2 lp1
+      {1, 1, 0, 0}, {1, 2, 1, 0}, {1, 3, 3, 1},                 // hp1 hp2 hp3
+      {1, 1, 0, 0}, {0, 1, 2, 1},                               // bp2 bp4
+      {1, 2, 2, 0}, {1, 3, 6, 4},                               // notch phaser
+      {1, 2, 1, 0}, {1, 3, 3, 1}, {1, 2, 2, 0}, {1, 3, 6, 4},   // ...+lp1
+    };
+    static const bool first_on[PM_COUNT] = {
+      true, false, true, false, false, false, false, true, true,
+      false, false, true, true, true, true };
+
+    const bool extras = FourPoleExtrasEnabled();
+    const PoleMixMode pm = extras ? pole_mix_ : PM_LP4;
+    const Flavour fl = extras ? flavour_ : FLAVOUR_LIQUID;
+    const bool soft = fl == FLAVOUR_MS || fl == FLAVOUR_WHACKY;
+
+    FourPoleParams p;
+    p.w = w_;
+    p.k = k_;
+    p.wobble = (fl == FLAVOUR_WOBBLY || fl == FLAVOUR_WHACKY) ? 1.0f : 0.0f;
+    p.first_off = !first_on[pm];
+
+    const float h = step_;
+    float x = 0.0f;
+    for (int s = 0; s < substeps_; ++s) {
+      float d1[4], d2[4], mid[4];
+      Derivative4P(v_, in, p, d1, &x);
+      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
+      Derivative4P(mid, in, p, d2, &x);
+      for (int i = 0; i < 4; ++i) v_[i] += h * d2[i];
+      // Limiter across the first cell's capacitor: 3.6 V Zener pair on the
+      // Ambika; the "ms" flavour swaps in an ordinary diode pair (INFERENCE).
+      v_[0] = soft ? ZenerClamp(v_[0], 0.45f, 0.2f)
+                   : ZenerClamp(v_[0], 3.6f, 0.7f);
+      for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
+    }
+    if (pm == PM_LP4) return v_[3];
+    const float first = p.first_off ? -x : v_[0];
+    const float* m = mix[pm];
+    // The mixing op-amp cannot swing past its rails.
+    return HardClip(
+        -(m[0] * first + m[1] * v_[1] + m[2] * v_[2] + m[3] * v_[3]), 6.5f);
+  }
+
+  // -- SMR4: four LM13700 stages, each with its own tanh --------------------
+  // dvi/dt = w S tanh((v[i-1] - vi) / S), S = 2VT / 0.0211 = 2.46 V.
+  static void DerivativeSmr4(const float* v, float in, float w, float k,
+                             float* d) {
+    const float kS = kThermal2 / 0.0211f;
+    const float kInvS = 0.0211f / kThermal2;
+    const float kSfb = kThermal2 / 0.0909f;  // 0.572 V
+    const float kFeedforward = 0.237f;       // 0.0215 / 0.0909
+    const float kEven = 0.02f;               // buffer asymmetry (INFERENCE)
+    const float x =
+        in - k * kSfb * FastTanh((v[3] - kFeedforward * in) / kSfb);
+    float prev = x;
+    for (int i = 0; i < 4; ++i) {
+      const float e = (prev - v[i]) * kInvS;
+      const float e2 = e * e;
+      d[i] = w * kS * (FastTanh(e) + kEven * e2 / (1.0f + e2));
+      prev = v[i];
+    }
+  }
+
+  float ProcessSmr4(float in) {
+    const float h = step_;
+    for (int s = 0; s < substeps_; ++s) {
+      float d1[4], d2[4], mid[4];
+      DerivativeSmr4(v_, in, w_, k_, d1);
+      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
+      DerivativeSmr4(mid, in, w_, k_, d2);
+      for (int i = 0; i < 4; ++i) v_[i] = HardClip(v_[i] + h * d2[i], 6.5f);
+    }
+    return two_pole_ ? v_[1] : v_[3];
+  }
+
+  double sample_rate_;
+  double control_rate_;
+  int substeps_;
+  float step_;
+  Card card_;
+  bool two_pole_;
+  bool extras_;
+  PoleMixMode pole_mix_;
+  Flavour flavour_;
+  uint8_t mode_;
+  bool first_controls_;
+  float cutoff_, reso_, vca_;
+  float cutoff_target_, reso_target_, vca_target_;
+  float cutoff_coeff_, reso_coeff_, vca_coeff_;
+  // Coefficients for the current smoothed controls.
+  float hz_, g_, damping_, inv_denom_, w_, k_;
+  float v_[4];
+  float s1_, s2_;
+  uint32_t noise_;
+};
+
+}  // namespace ambika_filters
+
+#endif  // AMBIKA_PLUGIN_AMBIKA_FILTERS_H_

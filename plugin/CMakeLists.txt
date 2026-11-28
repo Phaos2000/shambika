@@ -125,6 +125,7 @@ add_library(ambika_engine STATIC
 	"${AMBIKA_GENERATED_DIR}/controller_tables.cc"
 	engine/analog.cc
 	engine/analog.h
+	engine/ambika_filters.h
 	engine/controller_tables.h
 	engine/engine.cc
 	engine/engine.h

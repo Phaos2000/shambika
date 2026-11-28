@@ -126,6 +126,31 @@ int main (int argc, char** argv)
     editor->focusParameter ("modifier2_operator");
     snapshot (*editor, dir, "mod-modifier");
 
+    // Seq page: an arpeggio running, a sequence ramp, a pattern with rests,
+    // a tie and varied velocities.
+    setParameter (processor, "arp_mode", 1.0f);
+    setParameter (processor, "arp_pattern", 5.0f);
+    for (int i = 1; i <= 16; ++i)
+    {
+        const juce::String n (i);
+        setParameter (processor, "seq1_step" + n, (float) (i * 15));
+        setParameter (processor, "seq2_step" + n, (float) ((i * 97) % 256));
+        setParameter (processor, "pattern_note" + n, (float) (48 + (i * 5) % 24));
+        setParameter (processor, "pattern_velocity" + n, (float) (40 + (i * 23) % 88));
+        setParameter (processor, "pattern_gate" + n, i % 5 == 0 ? 0.0f : 1.0f);
+        setParameter (processor, "pattern_legato" + n, i == 3 || i == 12 ? 1.0f : 0.0f);
+    }
+    setParameter (processor, "seq2_length", 12.0f);
+    juce::MidiBuffer arpChord;
+    for (int note : { 48, 52, 55 })
+        arpChord.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+    render (processor, arpChord);
+    editor->showPage (4);
+    snapshot (*editor, dir, "seq");
+    editor->focusParameter ("pattern_note3", true);
+    snapshot (*editor, dir, "seq-pattern-edit");
+    setParameter (processor, "arp_mode", 0.0f);
+
     editor->showPage (2);
     snapshot (*editor, dir, "multi");
 

@@ -28,6 +28,11 @@ namespace ambika_plugin
         constexpr int kRowY[] { 112, 184, 256, 328 };
         constexpr int kRowH = 64, kKnobDy = 31, kLabelDy = 52, kKnobR = 13;
         constexpr int kPitch = 38;
+        // Header: the PART box is three knob pitches wide and the PAGE box five
+        // (one per page button), so both end on the pitch grid at x = 320, where
+        // the right half of the panel (mixer, scope, rhythm) starts.
+        constexpr int kPartBoxW = 3 * kPitch, kPageBoxX = kLeft + kPartBoxW + kGap, kPageBoxW = 5 * kPitch;
+        static_assert (kPageBoxX + kPageBoxW == 320, "header boxes end on the grid");
 
         // Lays out buttons in a box from x to x + w: each as wide as its label
         // (at least minW) plus an even share of the room left over, 4 pixels apart.
@@ -135,6 +140,9 @@ namespace ambika_plugin
         mix ((juce::uint32) audioProcessor.editedPart());
         for (int v = 0; v < kNumVoices; ++v)
             mix (audioProcessor.voiceLevel (v) > 8 ? 1u : 0u);
+        if (page == 4)
+            for (int sequence = 0; sequence < 4; ++sequence)
+                mix ((juce::uint32) (audioProcessor.currentStep (audioProcessor.editedPart(), sequence) + 1));
         const auto now = juce::Time::getMillisecondCounter();
         mix (toast.isNotEmpty() && now - toastTime < kToastMs ? 1u : 0u);
         mix (lastEditTime != 0 && now - lastEditTime < kDetailMs ? 1u : 0u);
@@ -216,6 +224,7 @@ namespace ambika_plugin
             case 0: drawSynthPage(); break;
             case 1: drawModPage(); break;
             case 2: drawMultiPage(); break;
+            case 4: drawSeqPage(); break;
             default: drawPresetsPage(); break;
         }
         drawDisplay();
@@ -486,22 +495,27 @@ namespace ambika_plugin
             juce::StringArray labels;
             for (int i = 0; i < kNumParts; ++i)
                 labels.add (juce::String (i + 1));
-            const auto xs = buttonRow (kLeft, 152, labels, 12);
+            const auto xs = buttonRow (kLeft, kPartBoxW, labels, 12);
             for (int i = 0; i < kNumParts; ++i)
                 button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], i == part, [this, i] { editPart (i); });
         }
-        sectionBand (kLeft, bandY, 152, "PART");
-        sectionFrame (kLeft, boxY, 152, boxH);
+        sectionBand (kLeft, bandY, kPartBoxW, "PART");
+        sectionFrame (kLeft, boxY, kPartBoxW, boxH);
 
-        // Pages.
+        // Pages, one knob pitch each; the Seq page (index 4) sits after Mod.
         {
-            const juce::StringArray labels { "SYNTH", "MOD", "MULTI", "PRESET" };
-            const auto xs = buttonRow (168, 152, labels);
-            for (int i = 0; i < 4; ++i)
-                button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], i == page, [this, i] { showPage (i); });
+            const juce::StringArray labels { "SYNTH", "MOD", "SEQ", "MULTI", "PRESET" };
+            static const int pages[] = { 0, 1, 4, 2, 3 };
+            const auto xs = buttonRow (kPageBoxX, kPageBoxW, labels);
+            for (int i = 0; i < 5; ++i)
+            {
+                const int target = pages[i];
+                button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], target == page,
+                        [this, target] { showPage (target); });
+            }
         }
-        sectionBand (168, bandY, 152, "PAGE");
-        sectionFrame (168, boxY, 152, boxH);
+        sectionBand (kPageBoxX, bandY, kPageBoxW, "PAGE");
+        sectionFrame (kPageBoxX, boxY, kPageBoxW, boxH);
 
         // Program.
         {
@@ -1043,6 +1057,133 @@ namespace ambika_plugin
     }
 
     //==========================================================================
+    // Seq page: arpeggiator, the two step sequences and the note pattern
+
+    void AmbikaAudioProcessorEditor::setEngineValue (const juce::String& engineId, int value)
+    {
+        if (auto* p = partParameter (engineId))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+            p->endChangeGesture();
+            edited();
+        }
+    }
+
+    void AmbikaAudioProcessorEditor::drawSeqPage()
+    {
+        const int part = audioProcessor.editedPart();
+
+        // Row 0, under the header boxes: lengths under PART, the arpeggiator
+        // under PAGE, the rhythm of the arpeggiator on the right half.
+        auto smallRow = [this] (int x, const juce::String& title, const juce::String& section,
+                                std::initializer_list<KnobSpec> specs)
+        {
+            const int y = kRowY[0], w = (int) specs.size() * kPitch;
+            sectionBand (x, y, w, title);
+            canvas.band (x, y + kLabelDy, w);
+            sectionFrame (x, y, w, kRowH);
+            int i = 0;
+            for (const auto& s : specs)
+                knob (x + kPitch / 2 + kPitch * i++, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (s.id), s.label,
+                      s.shortName, section);
+        };
+        smallRow (kLeft, "LENGTH", "length",
+                  { { "seq1_length", "SEQ 1", "seq1" }, { "seq2_length", "SEQ 2", "seq2" }, { "pattern_length", "PATT", "patt" } });
+        smallRow (kPageBoxX, "ARPEGGIATOR", "arpeggiator",
+                  { { "arp_mode", "MODE", "mode" }, { "arp_direction", "DIR", "dir" }, { "arp_octave", "OCT", "oct" },
+                    { "arp_pattern", "RHYTHM", "rhy" }, { "arp_divider", "STEP", "step" } });
+        {
+            const int x = 326, y = kRowY[0], w = kRight - x;
+            const int pattern = engineValue ("arp_pattern");
+            const int playing = audioProcessor.currentStep (part, 3);
+            const juce::String bits (ambika::plugin::ArpeggiatorPatternName (pattern));
+            sectionBand (x, y, w, "RHYTHM", juce::String (pattern + 1).paddedLeft ('0', 2));
+            canvas.well (x, y + 12, w, kRowH - 13);
+            canvas.fill (x + 2, y + 14, w - 4, kRowH - 17, BLK);
+            const int cellsX = x + 8, cellsW = w - 16;
+            int step = 0;
+            for (auto c : bits)
+            {
+                if (c != 'x' && c != '.')
+                    continue;
+                const int cx0 = cellsX + step * cellsW / 16, cx1 = cellsX + (step + 1) * cellsW / 16 - 4;
+                const bool on = c == 'x';
+                const int ink = step == playing && on ? VON : on ? VHALO : VOFF;
+                canvas.fill (cx0, y + 22, cx1 - cx0, 14, ink);
+                canvas.text5 (juce::String (step + 1), cx0 + (cx1 - cx0 - Canvas::width5 (juce::String (step + 1))) / 2, y + 40,
+                              step == playing ? VON : VOFF);
+                ++step;
+            }
+            sectionFrame (x, y, w, kRowH);
+        }
+
+        // Rows 1-3: 16 steps across the whole panel; the display shows them
+        // eight at a time.
+        const auto stepX = [] (int i) { return kLeft + (2 * i + 1) * (kRight - kLeft) / 32; };
+        for (int s = 0; s < 2; ++s)
+        {
+            const int y = kRowY[1 + s], playing = audioProcessor.currentStep (part, s);
+            const juce::String n (s + 1), prefix = "seq" + n + "_step";
+            sectionBand (kLeft, y, kRight - kLeft, "SEQUENCE " + n, "LENGTH " + juce::String (engineValue ("seq" + n + "_length")));
+            canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
+            sectionFrame (kLeft, y, kRight - kLeft, kRowH);
+            for (int i = 0; i < 16; ++i)
+            {
+                const int cx = stepX (i);
+                const juce::String step (i + 1);
+                knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (prefix + step), step, "st" + step,
+                      "seq " + n + (i < 8 ? " 1-8" : " 9-16"));
+                canvas.led (cx - 2, y + 13, i == playing);
+            }
+        }
+        {
+            const int y = kRowY[3], playing = audioProcessor.currentStep (part, 2);
+            sectionBand (kLeft, y, kRight - kLeft, "PATTERN",
+                         "CLICK NAME: REST / NOTE / TIE   WHEEL ON NAME: VELOCITY   LENGTH "
+                             + juce::String (engineValue ("pattern_length")));
+            canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
+            sectionFrame (kLeft, y, kRight - kLeft, kRowH);
+            for (int i = 0; i < 16; ++i)
+            {
+                const int cx = stepX (i);
+                const juce::String step (i + 1);
+                const int note = engineValue ("pattern_note" + step);
+                const int velocity = engineValue ("pattern_velocity" + step);
+                const bool gate = engineValue ("pattern_gate" + step) != 0;
+                const bool tie = gate && engineValue ("pattern_legato" + step) != 0;
+                knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("pattern_note" + step),
+                      gate ? lower (noteName (note)) : juce::String ("-"), "nt" + step,
+                      juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16"), true);
+                canvas.led (cx - 2, y + 13, i == playing);
+                // Velocity: a thin bar right of the knob, full height = 127.
+                const int barH = 26, filled = (velocity * barH + 63) / 127;
+                canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, D1);
+                canvas.fill (cx + 15, y + kKnobDy - 13 + barH - filled, 2, filled, gate ? LT : D3);
+                // Tie: a bar joining the knob to the one before it.
+                if (tie && i > 0)
+                    canvas.fill (stepX (i - 1) + 18, y + kKnobDy, cx - stepX (i - 1) - 32, 2, LT);
+                Hit h;
+                h.area = { cx - 17, y + kLabelDy, 34, Canvas::bandHeight };
+                h.onClick = [this, step, gate, tie]
+                {
+                    // rest -> note -> tie -> rest
+                    setEngineValue ("pattern_gate" + step, tie ? 0 : 1);
+                    setEngineValue ("pattern_legato" + step, gate && ! tie ? 1 : 0);
+                    focusParameter ("pattern_note" + step);
+                };
+                h.onWheel = [this, step, velocity] (int direction)
+                {
+                    const int v = juce::jlimit (0, 127, velocity + 8 * direction);
+                    setEngineValue ("pattern_velocity" + step, v);
+                    notify ("Pattern step " + step + " velocity " + juce::String (v));
+                };
+                hits.push_back (std::move (h));
+            }
+        }
+    }
+
+    //==========================================================================
     // Presets page
 
     juce::StringArray AmbikaAudioProcessorEditor::libraryTags() const
@@ -1314,7 +1455,7 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::showPage (int index)
     {
-        page = juce::jlimit (0, 3, index);
+        page = juce::jlimit (0, 4, index);
         deleteArmed = false;
         if (page == 3)
             refreshLibrary();

@@ -39,7 +39,7 @@ namespace ambika_plugin
         bool keyPressed (const juce::KeyPress&) override;
 
         // For tools and tests.
-        void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets
+        void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq
         void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
         void editPart (int part);
         void showSaveDialog();
@@ -115,6 +115,8 @@ namespace ambika_plugin
         void drawSynthPage();
         void drawModPage();
         void drawMultiPage();
+        void drawSeqPage();
+        void setEngineValue (const juce::String& engineId, int value);  // one host gesture
         void drawPresetsPage();
         void drawDialog();
         void drawInitPopup();

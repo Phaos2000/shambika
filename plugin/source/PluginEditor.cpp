@@ -591,7 +591,7 @@ namespace ambika_plugin
                 }
                 auto value = valueText (group[(size_t) i]->param);
                 if (value.length() > 4)
-                    value = value.replace ("part ", "p").removeCharacters (" ");
+                    value = value.replace ("part ", "p").replace ("yam_", "y").removeCharacters (" ");
                 cell << name.paddedRight (' ', 4) << ' ' << value.substring (0, 4).paddedLeft (' ', 4);
             }
             else

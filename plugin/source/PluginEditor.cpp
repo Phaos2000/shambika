@@ -471,6 +471,20 @@ namespace ambika_plugin
         k.section = section;
         k.enabled = enabled;
         k.maxIndex = maxIndex;
+        // Additions off: the hardware ranges. The YAM shapes and the pan
+        // target sit at the end of their lists, so the knob stops before
+        // them (a value already there can still be turned back).
+        if (k.maxIndex < 0 && ! audioProcessor.additionsOn())
+        {
+            const auto engineId = engineIdOf (p->paramID);
+            int hardwareMax = -1;
+            if (engineId == "osc1_shape" || engineId == "osc2_shape")
+                hardwareMax = ambika::WAVEFORM_LAST - 1;
+            else if (engineId.startsWith ("mod") && engineId.endsWith ("_destination"))
+                hardwareMax = ambika::MOD_DST_LAST - 1;
+            if (hardwareMax >= 0)
+                k.maxIndex = juce::jmax (hardwareMax, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
+        }
         if (const auto* info = findParameterInfo (engineIdOf (p->paramID)))
             k.longName = lower (juce::String (info->name));
         else
@@ -506,7 +520,7 @@ namespace ambika_plugin
         if (p == nullptr)
             return false;
         const auto id = p->paramID;
-        return id == kVoiceModeId || id == kUnisonId || engineIdOf (id) == "part_pan";
+        return id == kVoiceModeId || id == kUnisonId || id == kOutputGainId || engineIdOf (id) == "part_pan";
     }
 
     bool AmbikaAudioProcessorEditor::isAddition (const juce::RangedAudioParameter* p) const
@@ -1648,7 +1662,7 @@ namespace ambika_plugin
         {
             audioProcessor.setAdditions (i == 0);
             notify (i == 0 ? "Plug-in additions on (marked +)"
-                           : "Additions off: pan, voice modes, unison, YAM, own outputs, colours act as on the hardware");
+                           : "Additions off: pan, voice modes, unison, YAM, own outputs, output gain, colours act as on the hardware");
         }, true);
     }
 

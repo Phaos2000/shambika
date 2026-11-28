@@ -142,14 +142,14 @@ int main()
 
     // Init everything also resets the voice routing.
     set (processor, ambika_plugin::voicePartId (3), 3.0f);
-    set (processor, ambika_plugin::kVoiceModeId, 0.0f);
+    set (processor, ambika_plugin::kVoiceModeId, 2.0f);
     set (processor, ambika_plugin::kUnisonId, 3.0f);
     set (processor, ambika_plugin::partKeyLowId (1), 60.0f);
     set (processor, "p5_filter_cutoff", 5.0f);
     presets.initialiseAll();
-    check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f && get (processor, ambika_plugin::kVoiceModeId) == 2.0f
+    check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f && get (processor, ambika_plugin::kVoiceModeId) == 0.0f
                && get (processor, ambika_plugin::kUnisonId) == 1.0f && get (processor, ambika_plugin::partKeyLowId (1)) == 0.0f,
-           "init everything resets voice cards (hardware split), voice mode (poly), unison and splits");
+           "init everything resets voice cards (hardware split), voice mode (per part), unison and splits");
     check (get (processor, ambika_plugin::voicePartId (0)) == 1.0f && get (processor, ambika_plugin::partChannelId (0)) == 1.0f
                && get (processor, ambika_plugin::partChannelId (1)) == 2.0f,
            "hardware layout: voice 1 on part 1, part 1 on channel 1, part 2 on channel 2");
@@ -551,6 +551,23 @@ int main()
         other.setStateInformation (old.getData(), (int) old.getSize());
         check (other.additionsOn(), "an older project without the switch keeps the user's setting");
         song.setAllVoicesOnPart1 (false);
+    }
+
+    // A new instance plays as the hardware: voicing per part (item 9).
+    {
+        AmbikaAudioProcessor fresh;
+        check (get (fresh, kVoiceModeId) == 0.0f, "a new instance defaults to the per-part voice mode");
+    }
+
+    // The output gain is an addition: 0 dB while the additions are off (item 12).
+    {
+        AmbikaAudioProcessor gain;
+        set (gain, kOutputGainId, -12.0f);
+        gain.setAdditions (true, false);
+        check (std::abs (gain.outputGainDb() + 12.0f) < 0.01f, "additions on: the output gain applies");
+        gain.setAdditions (false, false);
+        check (gain.outputGainDb() == 0.0f, "additions off: the output gain is 0 dB");
+        gain.setAdditions (true, false);
     }
 
     dir.deleteRecursively();

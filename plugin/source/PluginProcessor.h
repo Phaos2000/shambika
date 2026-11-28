@@ -81,9 +81,12 @@ namespace ambika_plugin
         void setAllVoicesOnPart1 (bool on);
         // Plug-in additions (features the hardware lacks: pan, pan modulation,
         // cross-card voice modes and unison, YAM shapes, separate outputs, the
-        // voice layout switch, colours). Off = hardware behaviour. Saved with
-        // the project; the per-user setting is the default for new instances.
+        // voice layout switch, colours, the output gain). Off = hardware
+        // behaviour. Saved with the project; the per-user setting is the
+        // default for new instances.
         bool additionsOn() const { return additions.load (std::memory_order_relaxed); }
+        // The output gain knob in dB; 0 dB while the additions are off.
+        float outputGainDb() const { return additionsOn() ? outputGain->load() : 0.0f; }
         void setAdditions (bool on, bool saveAsDefault = true);  // saveAsDefault: also the per-user default
         // Faceplate colours (an addition): the lit display colour and the lit
         // LED colour, 0xrrggbb, 0 = the default. Per user; the editor shows the

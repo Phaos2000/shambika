@@ -164,7 +164,7 @@ namespace ambika_plugin
         right.assign (left.size(), 0.0f);
         voiceScratch.assign (left.size() * 2 * kNumVoices, 0.0f);
         gainSmoothed.reset (sampleRate, 0.02);
-        gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outputGain->load()));
+        gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outputGainDb()));
     }
 
     void AmbikaAudioProcessor::applyParameters()
@@ -344,7 +344,7 @@ namespace ambika_plugin
             if (directMask & (1 << v))
                 for (int c = 0; c < 2; ++c)
                     direct[numDirect++] = voiceScratch.data() + (size_t) (2 * v + c) * stride;
-        gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outputGain->load()));
+        gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outputGainDb()));
         for (int i = 0; i < numSamples; ++i)
         {
             const float gain = gainSmoothed.getNextValue();

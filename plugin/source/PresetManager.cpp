@@ -139,6 +139,7 @@ namespace ambika_plugin
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             ids.add (voicePartId (voice));
+            ids.add (voiceOutputId (voice));
         }
         for (int part = 0; part < kNumParts; ++part)
         {

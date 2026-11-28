@@ -38,6 +38,10 @@ void Engine::Init(double host_sample_rate) {
 
   resampler_left_.Init(internal_rate, host_sample_rate);
   resampler_right_.Init(internal_rate, host_sample_rate);
+  for (auto& pair : voice_resamplers_) {
+    for (auto& r : pair) r.Init(internal_rate, host_sample_rate);
+  }
+  direct_mask_ = 0;
   latency_samples_ = static_cast<int>(std::lround(
       resampler_left_.latency_in_input_samples() * host_sample_rate / internal_rate));
   for (float& p : pan_) p = 0.5f;
@@ -128,6 +132,18 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
       voices_[v].Kill();
     }
   }
+}
+
+void Engine::SetDirectOutputs(uint8_t mask) {
+  mask &= (1 << kNumVoices) - 1;
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if ((mask & (1 << v)) && !(direct_mask_ & (1 << v))) {
+      // Joins from silence, aligned with the main output.
+      voice_resamplers_[v][0].SyncTo(resampler_left_);
+      voice_resamplers_[v][1].SyncTo(resampler_left_);
+    }
+  }
+  direct_mask_ = mask;
 }
 
 void Engine::SetVoiceMode(uint8_t mode, uint8_t unison) {
@@ -415,6 +431,15 @@ void Engine::RenderControlBlock() {
   memset(block_right_, 0, sizeof(block_right_));
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     VoiceCard& voice = voices_[i];
+    const bool direct = direct_mask_ & (1 << i);
+    float* mix_left = block_left_;
+    float* mix_right = block_right_;
+    if (direct) {
+      mix_left = voice_left_[i];
+      mix_right = voice_right_[i];
+      memset(mix_left, 0, sizeof(voice_left_[i]));
+      memset(mix_right, 0, sizeof(voice_right_[i]));
+    }
     voice.ProcessBlock();
     memset(voice_block_, 0, sizeof(voice_block_));
     analog_[i].Process(voice.output(), kAudioBlockSize,
@@ -432,22 +457,38 @@ void Engine::RenderControlBlock() {
       const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
       const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
       for (int k = s; k < s + 8 && k < n; ++k) {
-        block_left_[k] += voice_block_[k] * gain_left;
-        block_right_[k] += voice_block_[k] * gain_right;
+        mix_left[k] += voice_block_[k] * gain_left;
+        mix_right[k] += voice_block_[k] * gain_right;
       }
     }
     pan_[i] = pan;
+    if (direct) {
+      voice_resamplers_[i][0].Push(mix_left, n);
+      voice_resamplers_[i][1].Push(mix_right, n);
+    }
   }
   resampler_left_.Push(block_left_, n);
   resampler_right_.Push(block_right_, n);
 }
 
-void Engine::Render(float* left, float* right, int num_samples) {
+void Engine::Render(float* left, float* right, int num_samples,
+                    float* const* voice_outputs) {
   for (int i = 0; i < num_samples; ++i) {
     while (!resampler_left_.CanPop()) {
       RenderControlBlock();
     }
     resampler_left_.PopStereo(resampler_right_, &left[i], &right[i]);
+    if (!direct_mask_) continue;
+    for (uint8_t v = 0; v < kNumVoices; ++v) {
+      if (!(direct_mask_ & (1 << v))) continue;
+      // Popped even without a destination, to stay in step with the mix.
+      float l, r;
+      voice_resamplers_[v][0].PopStereo(voice_resamplers_[v][1], &l, &r);
+      if (voice_outputs != nullptr && voice_outputs[2 * v] != nullptr) {
+        voice_outputs[2 * v][i] = l;
+        voice_outputs[2 * v + 1][i] = r;
+      }
+    }
   }
 }
 

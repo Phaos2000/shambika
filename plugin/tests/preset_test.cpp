@@ -394,6 +394,7 @@ int main()
         check (presets.save (1, "Multi Pad", { "Pad" }, {}, {}, true).wasOk(), "save a preset for part 2");
         set (processor, voicePartId (0), 2.0f);
         set (processor, voicePartId (5), 6.0f);
+        set (processor, voiceOutputId (3), 1.0f);
         set (processor, partKeyHighId (0), 59.0f);
         set (processor, partKeyLowId (1), 60.0f);
         set (processor, kVoiceModeId, 1.0f);
@@ -402,7 +403,7 @@ int main()
         // Everything a multi covers, by host parameter ID.
         juce::StringArray ids { kVoiceModeId, kUnisonId };
         for (int voice = 0; voice < kNumVoices; ++voice)
-            ids.add (voicePartId (voice));
+            ids.addArray ({ voicePartId (voice), voiceOutputId (voice) });
         for (int part = 0; part < kNumParts; ++part)
         {
             ids.addArray ({ partKeyLowId (part), partKeyHighId (part) });
@@ -439,6 +440,7 @@ int main()
         check (skipped, "previous/next steps through sounds only, never onto a multi");
 
         presets.initialiseAll();
+        set (processor, voiceOutputId (3), 0.0f);
         check (get (processor, voicePartId (0)) == 1.0f, "(everything initialised)");
 
         check (presets.load (4, multiFile).wasOk(), "load the multi");

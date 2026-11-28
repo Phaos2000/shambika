@@ -139,7 +139,7 @@ namespace ambika_plugin
         }
         mix ((juce::uint32) audioProcessor.editedPart());
         for (int v = 0; v < kNumVoices; ++v)
-            mix (audioProcessor.voiceLevel (v) > 8 ? 1u : 0u);
+            mix ((audioProcessor.voiceLevel (v) > 8 ? 1u : 0u) | (audioProcessor.voiceDirect (v) ? 2u : 0u));
         if (page == 4)
             for (int sequence = 0; sequence < 4; ++sequence)
                 mix ((juce::uint32) (audioProcessor.currentStep (audioProcessor.editedPart(), sequence) + 1));
@@ -971,16 +971,34 @@ namespace ambika_plugin
             canvas.vfd (x + 2 + (w - 4 - 83) / 2, cardY + 20, text, 14);
             canvas.band (x, cardY + 88, w);
             knob (x + 22, cardY + 65, kKnobR, cardY + 88, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
-            const int bx = x + 44, bw = w - 50, by = cardY + 60;
-            canvas.button (bx, by, bw, "EDIT", owner >= 0 && owner == edited, true);
-            canvas.led (bx + (bw >> 1) - 2, by - 8, audioProcessor.voiceLevel (v) > 8);
+            // EDIT (LED: the card is sounding) and OUT: on = the card plays on
+            // its own output bus; its LED lights only while the host has that
+            // bus enabled, otherwise the card stays in the main mix.
+            const int by = cardY + 60;
+            const auto row = buttonRow (x + 38, w - 38, { "EDIT", "OUT" });
+            const int ex = row[0].getStart(), ew = row[0].getLength();
+            const int ox = row[1].getStart(), ow = row[1].getLength();
+            canvas.button (ex, by, ew, "EDIT", owner >= 0 && owner == edited, true);
+            canvas.led (ex + (ew >> 1) - 2, by - 8, audioProcessor.voiceLevel (v) > 8);
+            const bool ownOutput = rawInt (voiceOutputId (v)) == 1;
+            canvas.button (ox, by, ow, "OUT", ownOutput, true);
+            canvas.led (ox + (ow >> 1) - 2, by - 8, audioProcessor.voiceDirect (v));
             sectionFrame (x, cardY, w, cardH);
-            addHit ({ bx - 1, by - 1, bw + 2, Canvas::buttonHeight + 2 }, [this, owner]
+            addHit ({ ex - 1, by - 1, ew + 2, Canvas::buttonHeight + 2 }, [this, owner]
             {
                 if (owner >= 0)
                 {
                     editPart (owner);
                     showPage (0);
+                }
+            });
+            addHit ({ ox - 1, by - 1, ow + 2, Canvas::buttonHeight + 2 }, [this, v, ownOutput]
+            {
+                if (auto* p = parameter (voiceOutputId (v)))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (ownOutput ? 0.0f : 1.0f);
+                    p->endChangeGesture();
                 }
             });
         }

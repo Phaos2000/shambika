@@ -103,8 +103,17 @@ class Engine : private PartNoteSink {
   // or loop); while it is stopped the clock runs free at the tempo.
   void SetTransport(bool playing, double ppq_position);
 
-  // Renders stereo output at the host rate.
-  void Render(float* left, float* right, int num_samples);
+  // Voices whose bit is set (bit 0 = voice 1) leave the main mix and go to
+  // their own stereo output instead (plug-in extension).
+  void SetDirectOutputs(uint8_t mask);
+  uint8_t direct_outputs() const { return direct_mask_; }
+
+  // Renders stereo output at the host rate. voice_outputs, if not null,
+  // holds 2 * kNumVoices channel pointers (voice 1 left, voice 1 right,
+  // voice 2 left...); a direct-output voice is written to its pair if that
+  // pair is non-null. Pairs of voices in the main mix are not touched.
+  void Render(float* left, float* right, int num_samples,
+              float* const* voice_outputs = nullptr);
 
   int latency_samples() const { return latency_samples_; }
 
@@ -139,6 +148,10 @@ class Engine : private PartNoteSink {
   uint8_t voice_parts_[kNumVoices];
   Resampler resampler_left_;
   Resampler resampler_right_;
+  Resampler voice_resamplers_[kNumVoices][2];
+  float voice_left_[kNumVoices][kAudioBlockSize * kOversampling];
+  float voice_right_[kNumVoices][kAudioBlockSize * kOversampling];
+  uint8_t direct_mask_ = 0;
 
   float voice_block_[kAudioBlockSize * kOversampling];
   float block_left_[kAudioBlockSize * kOversampling];

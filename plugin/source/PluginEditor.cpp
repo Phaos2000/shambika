@@ -230,6 +230,8 @@ namespace ambika_plugin
         drawDisplay();
         if (dialog == Dialog::Init)
             drawInitPopup();
+        else if (dialog == Dialog::Options)
+            drawOptionsPopup();
         else if (dialog != Dialog::None)
             drawDialog();
     }
@@ -531,18 +533,13 @@ namespace ambika_plugin
         sectionBand (326, bandY, 154, "PROGRAM");
         sectionFrame (326, boxY, 154, boxH);
 
-        // Zoom.
+        // Setup: zoom and the options, in a popup.
         {
-            const juce::StringArray labels { "1X", "1.5X", "2X", "3X" };
-            static const int halves[] = { 2, 3, 4, 6 };
-            const auto xs = buttonRow (486, 100, labels);
-            for (int i = 0; i < 4; ++i)
-            {
-                const int h = halves[i];
-                button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], zoomHalves == h, [this, h] { setZoom (h); });
-            }
+            const auto xs = buttonRow (486, 100, { "OPTIONS" });
+            button (xs[0].getStart(), by, xs[0].getLength(), "OPTIONS", dialog == Dialog::Options,
+                    [this] { dialog = dialog == Dialog::Options ? Dialog::None : Dialog::Options; }, false);
         }
-        sectionBand (486, bandY, 100, "ZOOM");
+        sectionBand (486, bandY, 100, "SETUP");
         sectionFrame (486, boxY, 100, boxH);
 
         // Output level.
@@ -1039,7 +1036,7 @@ namespace ambika_plugin
 
         // Key ranges.
         constexpr int keysX = kLeft + allocW + kGap, keysW = kRight - keysX, keysH = kRowY[3] - 8 - y2;
-        sectionBand (keysX, y2, keysW, "KEY RANGES");
+        sectionBand (keysX, y2, keysW, "MIDI CHANNELS AND KEY RANGES");
         canvas.well (keysX, y2 + 12, keysW, keysH - 13);
         canvas.fill (keysX + 2, y2 + 14, keysW - 4, keysH - 17, BLK);
         for (int p = 0; p < kNumParts; ++p)
@@ -1047,17 +1044,28 @@ namespace ambika_plugin
             const int y = y2 + 20 + p * 13;
             const int low = rawInt (partKeyLowId (p)), high = rawInt (partKeyHighId (p));
             const int ink = p == edited ? VON : VHALO;
-            canvas.text5 ("p" + juce::String (p + 1) + " " + lower (noteName (low)).paddedRight (' ', 3) + " "
-                              + lower (noteName (high)),
+            // Click the channel to step it: all, 1 .. 16.
+            const int channel = rawInt (partChannelId (p));
+            canvas.text5 ("p" + juce::String (p + 1) + " " + (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel)).paddedRight (' ', 4)
+                              + " " + lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)),
                           keysX + 8, y, ink);
+            addHit ({ keysX + 26, y - 2, 24, 11 }, [this, p, channel]
+            {
+                if (auto* pc = parameter (partChannelId (p)))
+                {
+                    pc->beginChangeGesture();
+                    pc->setValueNotifyingHost (pc->convertTo0to1 ((float) ((channel + 1) % 17)));
+                    pc->endChangeGesture();
+                }
+            });
             for (int note = 0; note < 128; ++note)
             {
                 const int pc = note % 12;
                 const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
                 const bool in = note >= low && note <= high;
-                canvas.fill (keysX + 70 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
+                canvas.fill (keysX + 102 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
             }
-            canvas.text5 (lower (presets.presetName (p)).substring (0, 22), keysX + 332, y, ink);
+            canvas.text5 (lower (presets.presetName (p)).substring (0, 16), keysX + 364, y, ink);
         }
         sectionFrame (keysX, y2, keysW, keysH);
         for (int p = 0; p < kNumParts; ++p)
@@ -1481,6 +1489,39 @@ namespace ambika_plugin
         }, false);
     }
 
+    // Options popup, under the SETUP box: a caption column, then the choices.
+    void AmbikaAudioProcessorEditor::drawOptionsPopup()
+    {
+        constexpr int x = 366, y = 97, w = 220, rowH = 22, rows = 2, h = 12 + rows * rowH;
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
+        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x, y, w, h);
+        constexpr int cx = x + 8, bx = x + 64, bw = w - 72;
+        auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
+                        std::function<void (int)> pick)
+        {
+            const int ry = y + 7 + r * rowH;
+            canvas.text5 (caption, cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
+            const auto xs = buttonRow (bx, bw, labels);
+            for (int i = 0; i < labels.size(); ++i)
+                button (xs[(size_t) i].getStart(), ry, xs[(size_t) i].getLength(), labels[i], i == on,
+                        [pick, i] { pick (i); }, false);
+        };
+        static const int halves[] = { 2, 3, 4, 6 };
+        int zoomIndex = 0;
+        for (int i = 0; i < 4; ++i)
+            if (zoomHalves == halves[i])
+                zoomIndex = i;
+        row (0, "zoom", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i) { setZoom (halves[i]); });
+        row (1, "voices", { "SPLIT 1/2", "ALL ON 1" }, audioProcessor.allVoicesOnPart1() ? 1 : 0, [this] (int i)
+        {
+            audioProcessor.setAllVoicesOnPart1 (i == 1);
+            notify (i == 1 ? "All six voices on part 1, every part on all channels"
+                           : "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)");
+        });
+    }
+
     //==========================================================================
     // Navigation
 
@@ -1710,7 +1751,7 @@ namespace ambika_plugin
     bool AmbikaAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
     {
         bool handled = false;
-        if (dialog == Dialog::Init)
+        if (dialog == Dialog::Init || dialog == Dialog::Options)
         {
             if (key == juce::KeyPress::escapeKey)
             {

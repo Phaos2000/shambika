@@ -44,6 +44,7 @@ namespace ambika_plugin
         void editPart (int part);
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
+        void showOptions() { dialog = Dialog::Options; refresh(); }
         // Zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
         void setZoom (int halves);
         int zoom() const { return zoomHalves; }
@@ -82,7 +83,7 @@ namespace ambika_plugin
             std::function<void (int)> onWheel;
         };
 
-        enum class Dialog { None, Save, SaveMulti, Rename, Init };
+        enum class Dialog { None, Save, SaveMulti, Rename, Init, Options };
 
         void timerCallback() override;
         void handleAsyncUpdate() override;
@@ -121,6 +122,7 @@ namespace ambika_plugin
         void drawPresetsPage();
         void drawDialog();
         void drawInitPopup();
+        void drawOptionsPopup();
         void drawScope (int x, int y, int w, int h, juce::String& caption);
         void sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right = {});
         // Faint outline in the header colour around a section occupying rows y to y + h - 1.

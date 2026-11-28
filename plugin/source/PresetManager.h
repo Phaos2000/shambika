@@ -86,6 +86,11 @@ namespace ambika_plugin
         // All six parts, plus the voice routing (card assignment, voice mode,
         // unison, keyboard splits) back to the defaults.
         void initialiseAll();
+        // Voice cards and MIDI channels: the hardware layout (false) or every
+        // voice on part 1 listening on all channels (true). Key ranges stay.
+        void applyLayout (bool allOnPart1);
+        // The layout initialiseAll() uses (a per-user setting; see the processor).
+        bool allVoicesOnPart1 = false;
 
         juce::Result rename (const juce::File& file, const juce::String& newName);
         juce::Result remove (const juce::File& file);

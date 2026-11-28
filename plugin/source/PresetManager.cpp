@@ -145,6 +145,7 @@ namespace ambika_plugin
         {
             ids.add (partKeyLowId (part));
             ids.add (partKeyHighId (part));
+            ids.add (partChannelId (part));
         }
         return ids;
     }
@@ -299,6 +300,25 @@ namespace ambika_plugin
                 parameter->endChangeGesture();
             }
         }
+        applyLayout (allVoicesOnPart1);
+    }
+
+    void PresetManager::applyLayout (bool allOnPart1)
+    {
+        auto set = [this] (const juce::String& id, int value)
+        {
+            if (auto* parameter = state.getParameter (id))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (value < 0 ? parameter->getDefaultValue()
+                                                            : parameter->convertTo0to1 ((float) value));
+                parameter->endChangeGesture();
+            }
+        };
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            set (voicePartId (voice), allOnPart1 ? 1 : -1);
+        for (int part = 0; part < kNumParts; ++part)
+            set (partChannelId (part), allOnPart1 ? 0 : -1);
     }
 
     juce::Result PresetManager::writePresetFile (const juce::File& file, const juce::String& name,
@@ -474,8 +494,10 @@ namespace ambika_plugin
         {
             if (auto* parameter = state.getParameter (id))
             {
+                // Multis saved before part channels existed: all channels, as then.
                 const float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
-                                                           : parameter->getDefaultValue();
+                                    : id.endsWith ("_channel") ? 0.0f
+                                                               : parameter->getDefaultValue();
                 parameter->beginChangeGesture();
                 parameter->setValueNotifyingHost (value);
                 parameter->endChangeGesture();
@@ -566,6 +588,7 @@ namespace ambika_plugin
                     const auto* mapping = multi->data.data() + p * 4;
                     setParameter (partKeyLowId (p), (float) juce::jlimit (0, 127, (int) mapping[1]));
                     setParameter (partKeyHighId (p), (float) juce::jlimit (0, 127, (int) mapping[2]));
+                    setParameter (partChannelId (p), (float) juce::jlimit (0, 16, (int) mapping[0]));
                     for (int v = 0; v < kNumVoices; ++v)
                         if (mapping[3] & (1 << v))
                             owner[(size_t) v] = p + 1;

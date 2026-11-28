@@ -38,6 +38,9 @@ namespace
                                               .getChildFile ("eureka-render-baseline"));
         processor.setRateAndBufferSizeDetails (kRate, kBlock);
         processor.prepareToPlay (kRate, kBlock);
+        // The baselines were taken with every voice on part 1 and all
+        // channels; keep that, whatever the default layout is.
+        processor.presets().applyLayout (true);
         const auto result = processor.presets().load (0, program);
         if (result.failed())
             std::printf ("load failed %s: %s\n", program.getFileName().toRawUTF8(), result.getErrorMessage().toRawUTF8());

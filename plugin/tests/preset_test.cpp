@@ -144,9 +144,17 @@ int main()
     set (processor, ambika_plugin::partKeyLowId (1), 60.0f);
     set (processor, "p5_filter_cutoff", 5.0f);
     presets.initialiseAll();
-    check (get (processor, ambika_plugin::voicePartId (3)) == 1.0f && get (processor, ambika_plugin::kVoiceModeId) == 2.0f
+    check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f && get (processor, ambika_plugin::kVoiceModeId) == 2.0f
                && get (processor, ambika_plugin::kUnisonId) == 1.0f && get (processor, ambika_plugin::partKeyLowId (1)) == 0.0f,
-           "init everything resets voice cards, voice mode (poly), unison and splits");
+           "init everything resets voice cards (hardware split), voice mode (poly), unison and splits");
+    check (get (processor, ambika_plugin::voicePartId (0)) == 1.0f && get (processor, ambika_plugin::partChannelId (0)) == 1.0f
+               && get (processor, ambika_plugin::partChannelId (1)) == 2.0f,
+           "hardware layout: voice 1 on part 1, part 1 on channel 1, part 2 on channel 2");
+    presets.applyLayout (true);
+    check (get (processor, ambika_plugin::voicePartId (3)) == 1.0f && get (processor, ambika_plugin::partChannelId (1)) == 0.0f,
+           "layout switch: all voices on part 1, all channels");
+    presets.applyLayout (false);
+    check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f, "layout switch back to the hardware split");
     check (get (processor, "p5_filter_cutoff") == 96.0f && presets.presetName (4) == "Init",
            "init everything resets every part's sound");
     set (processor, ambika_plugin::voicePartId (2), 2.0f);

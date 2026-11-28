@@ -28,6 +28,9 @@ namespace ambika_plugin
     // Keyboard split per part (same IDs as earlier builds, so their key
     // ranges load again).
     juce::String partKeyLowId (int part);
+    // MIDI channel each part listens on: 0 = all, 1..16. Like the hardware,
+    // part N defaults to channel N.
+    juce::String partChannelId (int part);
     juce::String partKeyHighId (int part);
     inline constexpr const char* kVoiceModeId = "multi_voice_mode";
     inline constexpr const char* kUnisonId = "multi_unison";

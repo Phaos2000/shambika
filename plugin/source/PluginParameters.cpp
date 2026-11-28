@@ -12,6 +12,7 @@ namespace ambika_plugin
         return partParameterId (part, juce::String (info.id));
     }
 
+    juce::String partChannelId (int part) { return "multi_part" + juce::String (part + 1) + "_channel"; }
     juce::String partKeyLowId (int part) { return "multi_part" + juce::String (part + 1) + "_key_low"; }
     juce::String partKeyHighId (int part) { return "multi_part" + juce::String (part + 1) + "_key_high"; }
     juce::String voicePartId (int voice) { return "multi_voice" + juce::String (voice + 1) + "_part"; }
@@ -80,7 +81,7 @@ namespace ambika_plugin
         for (int voice = 0; voice < kNumVoices; ++voice)
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (
                 juce::ParameterID { voicePartId (voice), 1 }, "Voice " + juce::String (voice + 1) + " Part",
-                owners, 1));
+                owners, voice % 2 + 1));  // Hardware layout: 1, 3, 5 on part 1; 2, 4, 6 on part 2.
         for (int voice = 0; voice < kNumVoices; ++voice)
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (
                 juce::ParameterID { voiceOutputId (voice), 1 }, "Voice " + juce::String (voice + 1) + " Output",
@@ -101,6 +102,11 @@ namespace ambika_plugin
                 juce::ParameterID { partKeyLowId (part), 1 }, name + "Key Low", 0, 127, 0, noteAttributes));
             multi->addChild (std::make_unique<juce::AudioParameterInt> (
                 juce::ParameterID { partKeyHighId (part), 1 }, name + "Key High", 0, 127, 127, noteAttributes));
+            juce::StringArray channels { "all" };
+            for (int c = 1; c <= 16; ++c)
+                channels.add (juce::String (c));
+            multi->addChild (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { partChannelId (part), 1 }, name + "MIDI Channel", channels, part + 1));
         }
         multi->addChild (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { kVoiceModeId, 1 }, "Voice Mode",

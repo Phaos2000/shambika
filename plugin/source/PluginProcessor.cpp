@@ -39,6 +39,14 @@ namespace ambika_plugin
         openUserSettings()->setValue ("editorZoomHalves", halves);
     }
 
+    void AmbikaAudioProcessor::setAllVoicesOnPart1 (bool on)
+    {
+        presetManager.allVoicesOnPart1 = on;
+        presetManager.applyLayout (on);
+        userSettingsFile().getParentDirectory().createDirectory();
+        openUserSettings()->setValue ("allVoicesOnPart1", on);
+    }
+
     // The main mix, then one optional stereo output per voice card (off
     // until the host or the user enables it). The standalone app only has
     // the main output.
@@ -57,6 +65,9 @@ namespace ambika_plugin
           engine (std::make_unique<ambika::plugin::Engine>())
     {
         editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
+        presetManager.allVoicesOnPart1 = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
+        if (presetManager.allVoicesOnPart1)
+            presetManager.applyLayout (true);
         const int count = ambika::plugin::NumParameters();
         for (int part = 0; part < kNumParts; ++part)
         {
@@ -66,7 +77,8 @@ namespace ambika_plugin
                 raw.push_back (state.getRawParameterValue (partParameterId (part, ambika::plugin::GetParameter (i))));
             appliedValues[(size_t) part].assign ((size_t) count, INT_MIN);
             rawKeyRange[(size_t) part] = { state.getRawParameterValue (partKeyLowId (part)),
-                                           state.getRawParameterValue (partKeyHighId (part)) };
+                                           state.getRawParameterValue (partKeyHighId (part)),
+                                           state.getRawParameterValue (partChannelId (part)) };
         }
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
@@ -178,15 +190,17 @@ namespace ambika_plugin
             if (settingsChanged)
                 enginePart.SetSettings (settings);
 
-            // Keyboard split (every part listens on all MIDI channels).
-            const std::array<int, 2> range { juce::roundToInt (rawKeyRange[(size_t) part][0]->load (std::memory_order_relaxed)),
-                                             juce::roundToInt (rawKeyRange[(size_t) part][1]->load (std::memory_order_relaxed)) };
+            // MIDI channel and keyboard split.
+            const std::array<int, 3> range { juce::roundToInt (rawKeyRange[(size_t) part][0]->load (std::memory_order_relaxed)),
+                                             juce::roundToInt (rawKeyRange[(size_t) part][1]->load (std::memory_order_relaxed)),
+                                             juce::roundToInt (rawKeyRange[(size_t) part][2]->load (std::memory_order_relaxed)) };
             if (range != appliedKeyRange[(size_t) part])
             {
                 appliedKeyRange[(size_t) part] = range;
                 ambika::plugin::PartMapping mapping;
                 mapping.keyrange_low = (uint8_t) range[0];
                 mapping.keyrange_high = (uint8_t) range[1];
+                mapping.midi_channel = (uint8_t) range[2];
                 engine->SetPartMapping ((uint8_t) part, mapping);
             }
 
@@ -370,8 +384,23 @@ namespace ambika_plugin
                 // is a per-user setting now, so a song never changes it.
                 tree.removeProperty ("editorZoomHalves", nullptr);
                 tree.removeProperty ("editorZoom", nullptr);
-                // Version 1 states have no multi parameters; replaceState leaves
-                // them at their defaults (part 1, all voices, all channels).
+                // Older states lack some routing parameters: they get the layout
+                // those builds had (every voice on part 1, every part on all
+                // channels), not today's hardware defaults.
+                auto keep = [&tree] (const juce::String& id, int value)
+                {
+                    if (! tree.getChildWithProperty ("id", id).isValid())
+                    {
+                        juce::ValueTree child ("PARAM");
+                        child.setProperty ("id", id, nullptr);
+                        child.setProperty ("value", value, nullptr);
+                        tree.appendChild (child, nullptr);
+                    }
+                };
+                for (int v = 0; v < kNumVoices; ++v)
+                    keep (voicePartId (v), 1);
+                for (int p = 0; p < kNumParts; ++p)
+                    keep (partChannelId (p), 0);
                 state.replaceState (tree);
                 presetManager.readState (tree);
             }

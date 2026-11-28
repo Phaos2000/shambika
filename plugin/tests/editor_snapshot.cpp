@@ -402,6 +402,8 @@ int main (int argc, char** argv)
     snapshot (*editor, dir, "save-dialog");
     editor->showSaveMultiDialog();
     snapshot (*editor, dir, "save-multi-dialog");
+    editor->showOptions();
+    snapshot (*editor, dir, "options");
 
     // Zoom: the window follows, and the setting is kept in the plug-in state.
     editor->setZoom (6);

@@ -73,6 +73,12 @@ namespace ambika_plugin
         // to userSettingsFile() and every new instance opens at it.
         int editorZoomHalves() const { return editorZoomFactor.load(); }
         void setEditorZoomHalves (int halves);
+        // Voice layout for new instances and INIT ALL, a per-user setting: off =
+        // the hardware's (voices 1, 3, 5 on part 1 / channel 1, voices 2, 4, 6
+        // on part 2 / channel 2), on = all six voices on part 1, all channels.
+        // Changing it also applies that layout now.
+        bool allVoicesOnPart1() const { return presetManager.allVoicesOnPart1; }
+        void setAllVoicesOnPart1 (bool on);
 
         // %APPDATA%\eureka\eureka.settings (macOS ~/Library/eureka); tests point it elsewhere.
         static juce::File& userSettingsFile();
@@ -96,8 +102,8 @@ namespace ambika_plugin
         std::atomic<int> voiceBusMask { 0 }, voiceDirectMask { 0 };
         std::array<int, kNumVoices> appliedVoiceParts {};
         std::atomic<float>* outputGain = nullptr;
-        std::array<std::array<std::atomic<float>*, 2>, kNumParts> rawKeyRange {};
-        std::array<std::array<int, 2>, kNumParts> appliedKeyRange {};
+        std::array<std::array<std::atomic<float>*, 3>, kNumParts> rawKeyRange {};  // low, high, channel
+        std::array<std::array<int, 3>, kNumParts> appliedKeyRange {};
         std::atomic<float>* voiceMode = nullptr;
         std::atomic<float>* unison = nullptr;
         int appliedVoiceMode = -1, appliedUnison = -1;

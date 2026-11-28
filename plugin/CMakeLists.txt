@@ -312,6 +312,28 @@ if(AMBIKA_BUILD_PLUGIN)
 			juce::juce_recommended_config_flags)
 		add_test(NAME ambika_preset_test COMMAND ambika_preset_test)
 
+		# Development tool: renders every factory program to raw audio and
+		# compares with a reference render (not a test; see the source).
+		juce_add_console_app(ambika_render_baseline PRODUCT_NAME "ambika_render_baseline")
+		target_sources(ambika_render_baseline PRIVATE
+			tests/render_baseline.cpp
+			source/AmbikaImport.cpp
+			source/PixelGfx.cpp
+			source/PluginEditor.cpp
+			source/PluginParameters.cpp
+			source/PluginProcessor.cpp
+			source/PresetManager.cpp)
+		target_include_directories(ambika_render_baseline PRIVATE source)
+		target_compile_definitions(ambika_render_baseline PRIVATE
+			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
+			JUCE_WEB_BROWSER=0
+			JUCE_USE_CURL=0)
+		target_link_libraries(ambika_render_baseline PRIVATE
+			EurekaFactory
+			ambika_engine
+			juce::juce_audio_utils
+			juce::juce_recommended_config_flags)
+
 		# Development tool: renders the editor pages to PNG (not a test).
 		juce_add_console_app(ambika_editor_snapshot PRODUCT_NAME "ambika_editor_snapshot")
 		target_sources(ambika_editor_snapshot PRIVATE

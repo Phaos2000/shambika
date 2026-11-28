@@ -60,6 +60,19 @@ namespace ambika_plugin
         openUserSettings()->setValue ("additions", on);
     }
 
+    void AmbikaAudioProcessor::setColours (juce::uint32 display, juce::uint32 led, bool save)
+    {
+        displayColourSetting = display & 0xffffff;
+        ledColourSetting = led & 0xffffff;
+        if (! save)
+            return;
+        const auto hex = [] (juce::uint32 c) { return c == 0 ? juce::String() : juce::String::toHexString ((int) c); };
+        userSettingsFile().getParentDirectory().createDirectory();
+        auto settings = openUserSettings();
+        settings->setValue ("displayColour", hex (displayColourSetting));
+        settings->setValue ("ledColour", hex (ledColourSetting));
+    }
+
     // The main mix, then one optional stereo output per voice card (off
     // until the host or the user enables it). The standalone app only has
     // the main output.
@@ -80,6 +93,8 @@ namespace ambika_plugin
         editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
         additions = openUserSettings()->getBoolValue ("additions", true);
         allOnPart1Setting = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
+        displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
+        ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
         presetManager.allVoicesOnPart1 = allOnPart1Setting && additions.load();
         if (presetManager.allVoicesOnPart1)
             presetManager.applyLayout (true);

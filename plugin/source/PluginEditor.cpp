@@ -34,6 +34,15 @@ namespace ambika_plugin
         constexpr int kPartBoxW = 3 * kPitch, kPageBoxX = kLeft + kPartBoxW + kGap, kPageBoxW = 5 * kPitch;
         static_assert (kPageBoxX + kPageBoxW == 320, "header boxes end on the grid");
 
+        // The OPTIONS and colours popups, under the SETUP box: one grid, a
+        // caption column at x + 8 and the choices from x + 64 to x + w - 8.
+        constexpr int kPopX = 366, kPopY = 97, kPopW = 220, kPopRowH = 22;
+        constexpr int kPopCaptionX = kPopX + 8, kPopButtonX = kPopX + 64, kPopButtonW = kPopW - 72;
+        constexpr int popRowY (int row) { return kPopY + 7 + row * kPopRowH; }
+        // Colour wheel: a hue / saturation disc at one brightness, filling rows 1 to 3.
+        constexpr int kWheelR = 30, kWheelX = kPopButtonX + kWheelR, kWheelY = popRowY (1) + kWheelR;
+        constexpr float kWheelBrightness = 0.94f;  // the default display green's
+
         // Lays out buttons in a box from x to x + w: each as wide as its label
         // (at least minW) plus an even share of the room left over, 4 pixels apart.
         std::vector<juce::Range<int>> buttonRow (int x, int w, const juce::StringArray& labels, int minW = 18)
@@ -91,9 +100,11 @@ namespace ambika_plugin
         buildPlate();
         refreshLibrary();
         setSize (scaled (canvasWidth), scaled (canvasHeight));
+        shufflePalettes();
         render();
         canvas.toImage (image, zoomHalves);
         shownPixels = canvas.pixels();
+        shownPaletteVersion = pixel::paletteVersion();
         startTimerHz (30);
     }
 
@@ -110,6 +121,47 @@ namespace ambika_plugin
     {
         g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         g.drawImageAt (image, 0, 0);
+        if (overlayZoomed.isValid())
+            g.drawImageAt (overlayZoomed, overlayZoomedOrigin.x, overlayZoomedOrigin.y);
+    }
+
+    juce::Rectangle<int> AmbikaAudioProcessorEditor::buildOverlay()
+    {
+        if (! overlay1x.isValid())
+        {
+            overlayZoomed = {};
+            return {};
+        }
+        const auto out = Canvas::outputArea ({ overlayOrigin.x, overlayOrigin.y, overlay1x.getWidth(), overlay1x.getHeight() },
+                                             zoomHalves);
+        overlayZoomed = juce::Image (juce::Image::ARGB, out.getWidth(), out.getHeight(), true, juce::SoftwareImageType());
+        overlayZoomedOrigin = out.getPosition();
+        pixel::drawOverlay (overlayZoomed, overlayZoomedOrigin, overlay1x, overlayOrigin, zoomHalves);
+        return out;
+    }
+
+    juce::Image AmbikaAudioProcessorEditor::paintedImage (int halves)
+    {
+        render();
+        auto out = canvas.toImage (halves);
+        if (overlay1x.isValid())
+            pixel::drawOverlay (out, {}, overlay1x, overlayOrigin, halves);
+        return out;
+    }
+
+    void AmbikaAudioProcessorEditor::applyTint()
+    {
+        const bool on = audioProcessor.additionsOn();
+        const auto display = on ? audioProcessor.displayColour() : 0u;
+        const auto led = on ? audioProcessor.ledColour() : 0u;
+        // Only on a change here: another instance's editor may have set the
+        // shared palette since, and the last change wins.
+        if (tintApplied && display == appliedDisplay && led == appliedLed)
+            return;
+        pixel::setTint (display, led);
+        appliedDisplay = display;
+        appliedLed = led;
+        tintApplied = true;
     }
 
     void AmbikaAudioProcessorEditor::timerCallback()
@@ -146,6 +198,8 @@ namespace ambika_plugin
         const auto now = juce::Time::getMillisecondCounter();
         mix (toast.isNotEmpty() && now - toastTime < kToastMs ? 1u : 0u);
         mix (lastEditTime != 0 && now - lastEditTime < kDetailMs ? 1u : 0u);
+        mix ((juce::uint32) pixel::paletteVersion());
+        mix (audioProcessor.additionsOn() ? 1u : 0u);
         return hash;
     }
 
@@ -157,10 +211,18 @@ namespace ambika_plugin
     void AmbikaAudioProcessorEditor::refresh()
     {
         render();
+        const auto overlayArea = buildOverlay();
+        if (overlayArea != overlayShownArea)
+            repaint (overlayShownArea);
+        if (! overlayArea.isEmpty())
+            repaint (overlayArea);
+        overlayShownArea = overlayArea;
         const auto& px = canvas.pixels();
-        if (image.getWidth() != scaled (canvasWidth) || shownPixels.size() != px.size())
+        if (image.getWidth() != scaled (canvasWidth) || shownPixels.size() != px.size()
+            || shownPaletteVersion != pixel::paletteVersion())
         {
             shownPixels = px;
+            shownPaletteVersion = pixel::paletteVersion();
             canvas.toImage (image, zoomHalves);
             repaint();
             return;
@@ -215,6 +277,8 @@ namespace ambika_plugin
     {
         hits.clear();
         knobs.clear();
+        overlay1x = {};
+        applyTint();
         canvas.unclip();
         canvas.copyFrom (plateCache);
         drawHeader();
@@ -232,6 +296,8 @@ namespace ambika_plugin
             drawInitPopup();
         else if (dialog == Dialog::Options)
             drawOptionsPopup();
+        else if (dialog == Dialog::Colours)
+            drawColoursPopup();
         else if (dialog != Dialog::None)
             drawDialog();
     }
@@ -570,8 +636,9 @@ namespace ambika_plugin
         // Setup: zoom and the options, in a popup.
         {
             const auto xs = buttonRow (486, 100, { "OPTIONS" });
-            button (xs[0].getStart(), by, xs[0].getLength(), "OPTIONS", dialog == Dialog::Options,
-                    [this] { dialog = dialog == Dialog::Options ? Dialog::None : Dialog::Options; }, false);
+            const bool open = dialog == Dialog::Options || dialog == Dialog::Colours;
+            button (xs[0].getStart(), by, xs[0].getLength(), "OPTIONS", open,
+                    [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, false);
         }
         sectionBand (486, bandY, 100, "SETUP");
         sectionFrame (486, boxY, 100, boxH);
@@ -1529,16 +1596,16 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void AmbikaAudioProcessorEditor::drawOptionsPopup()
     {
-        constexpr int x = 366, y = 97, w = 220, rowH = 22, rows = 3, h = 12 + rows * rowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 4, h = 12 + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
         canvas.well (x, y, w, h);
-        constexpr int cx = x + 8, bx = x + 64, bw = w - 72;
+        constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
         auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
                         std::function<void (int)> pick, bool marked = false)
         {
-            const int ry = y + 7 + r * rowH;
+            const int ry = popRowY (r);
             canvas.text5 (caption, cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
             if (marked)
                 additionMark (cx + Canvas::width5 (caption) + 3, ry + (Canvas::buttonHeight - 7) / 2 + 1);
@@ -1564,12 +1631,193 @@ namespace ambika_plugin
             notify (i == 1 ? "All six voices on part 1, every part on all channels"
                            : "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)");
         }, true);
-        row (2, "additions", { "ON", "OFF (HW)" }, audioProcessor.additionsOn() ? 0 : 1, [this] (int i)
+        const bool custom = audioProcessor.additionsOn() && (audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0);
+        row (2, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        {
+            if (i == 0)
+            {
+                setColours (0, 0);
+                notify ("Default display and LED colours");
+            }
+            else if (! audioProcessor.additionsOn())
+                notify ("Turn the additions on to choose the colours", true);
+            else
+                dialog = Dialog::Colours;
+        }, true);
+        row (3, "additions", { "ON", "OFF (HW)" }, audioProcessor.additionsOn() ? 0 : 1, [this] (int i)
         {
             audioProcessor.setAdditions (i == 0);
             notify (i == 0 ? "Plug-in additions on (marked +)"
-                           : "Additions off: pan, voice modes, unison, YAM, own outputs act as on the hardware");
+                           : "Additions off: pan, voice modes, unison, YAM, own outputs, colours act as on the hardware");
         }, true);
+    }
+
+    void AmbikaAudioProcessorEditor::setColours (juce::uint32 display, juce::uint32 led, bool save)
+    {
+        audioProcessor.setColours (display, led, save);
+    }
+
+    void AmbikaAudioProcessorEditor::showColours (juce::int64 seed)
+    {
+        if (seed != 0)
+        {
+            random.setSeed (seed);
+            shufflePalettes();
+        }
+        dialog = Dialog::Colours;
+        refresh();
+    }
+
+    // Four display + LED pairs, one per scheme of the old colour wheel's
+    // random palettes: the LED hue sits where that scheme put the second
+    // part's colour (spread round the wheel 1/6, neighbours, three groups 1/3,
+    // two opposites 1/2), with a little jitter. Saturation and brightness stay
+    // where a lit display reads on black.
+    void AmbikaAudioProcessorEditor::shufflePalettes()
+    {
+        static constexpr float offsets[] = { 1.0f / 6.0f, 0.07f, 1.0f / 3.0f, 0.5f };
+        const auto make = [this] (float hue)
+        {
+            hue -= std::floor (hue);
+            const float saturation = 0.5f + random.nextFloat() * 0.35f;
+            const float brightness = 0.82f + random.nextFloat() * 0.15f;
+            return juce::Colour (hue, saturation, brightness, 1.0f).getARGB() & 0xffffffu;
+        };
+        for (size_t i = 0; i < palettes.size(); ++i)
+        {
+            const float base = random.nextFloat();
+            const float jitter = (random.nextFloat() - 0.5f) * 0.03f;
+            const auto display = make (base);
+            palettes[i] = { display, make (base + offsets[i] + jitter) };
+        }
+    }
+
+    void AmbikaAudioProcessorEditor::pickWheel (juce::Point<int> p)
+    {
+        const double dx = p.x - kWheelX, dy = p.y - kWheelY;
+        double hue = std::atan2 (-dy, dx) / juce::MathConstants<double>::twoPi;
+        hue -= std::floor (hue);
+        const double saturation = juce::jmin (1.0, std::sqrt (dx * dx + dy * dy) / kWheelR);
+        const auto colour = juce::Colour ((float) hue, (float) saturation, kWheelBrightness, 1.0f).getARGB() & 0xffffffu;
+        // Saved on mouse up, not on every move of a drag.
+        if (colourTarget == 0)
+            setColours (colour, audioProcessor.ledColour(), false);
+        else
+            setColours (audioProcessor.displayColour(), colour, false);
+    }
+
+    // Colours popup, over the OPTIONS popup and on its grid: what the wheel
+    // sets, the wheel with the colours it gives, four random palettes, then
+    // SHUFFLE and RESET.
+    void AmbikaAudioProcessorEditor::drawColoursPopup()
+    {
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 9, h = 12 + rows * kPopRowH;
+        constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
+        constexpr int textDy = (Canvas::buttonHeight - 7) / 2;
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
+        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x, y, w, h);
+        overlay1x = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        overlayOrigin = { x, y };
+        const auto overlayPut = [this] (int px, int py, juce::uint32 rgb)
+        {
+            const int ox = px - overlayOrigin.x, oy = py - overlayOrigin.y;
+            if (ox >= 0 && oy >= 0 && ox < overlay1x.getWidth() && oy < overlay1x.getHeight())
+                overlay1x.setPixelAt (ox, oy, juce::Colour (rgb | 0xff000000u));
+        };
+        const auto overlayFill = [&] (int fx, int fy, int fw, int fh, juce::uint32 rgb)
+        {
+            for (int yy = fy; yy < fy + fh; ++yy)
+                for (int xx = fx; xx < fx + fw; ++xx)
+                    overlayPut (xx, yy, rgb);
+        };
+        const auto caption = [&] (int r, const juce::String& s) { canvas.text5 (s, cx, popRowY (r) + textDy, VHALO); };
+        const auto hex = [] (juce::uint32 c) { return "#" + juce::String::toHexString ((int) (c & 0xffffff)).paddedLeft ('0', 6).toUpperCase(); };
+
+        // Row 0: what the wheel sets.
+        caption (0, "set");
+        {
+            const juce::StringArray labels { "DISPLAY", "LED" };
+            const auto xs = buttonRow (bx, bw, labels);
+            for (int i = 0; i < labels.size(); ++i)
+                button (xs[(size_t) i].getStart(), popRowY (0), xs[(size_t) i].getLength(), labels[i], i == colourTarget,
+                        [this, i] { colourTarget = i; }, false);
+        }
+
+        // Rows 1-3: the wheel, the target's colour marked on it; to its right
+        // the colours as the panel shows them, in the panel's own inks.
+        caption (1, "wheel");
+        const auto shownDisplay = pixel::argb (VON) & 0xffffffu, shownLed = pixel::argb (LED_ON) & 0xffffffu;
+        for (int dy = -kWheelR; dy <= kWheelR; ++dy)
+            for (int dx = -kWheelR; dx <= kWheelR; ++dx)
+            {
+                const double d = std::sqrt ((double) (dx * dx + dy * dy));
+                if (d > kWheelR + 0.3)
+                    continue;
+                double hue = std::atan2 ((double) -dy, (double) dx) / juce::MathConstants<double>::twoPi;
+                hue -= std::floor (hue);
+                overlayPut (kWheelX + dx, kWheelY + dy,
+                            juce::Colour ((float) hue, (float) juce::jmin (1.0, d / kWheelR), kWheelBrightness, 1.0f).getARGB());
+            }
+        {
+            const auto target = juce::Colour (colourTarget == 0 ? shownDisplay : shownLed);
+            const double angle = target.getHue() * juce::MathConstants<double>::twoPi;
+            const double radius = target.getSaturation() * kWheelR;
+            const int mx = kWheelX + (int) std::lround (std::cos (angle) * radius);
+            const int my = kWheelY - (int) std::lround (std::sin (angle) * radius);
+            for (int i : { -1, 1 })
+            {
+                overlayPut (mx + i, my, 0x000000);
+                overlayPut (mx, my + i, 0x000000);
+                overlayPut (mx + 2 * i, my, 0xffffff);
+                overlayPut (mx, my + 2 * i, 0xffffff);
+            }
+        }
+        addHit ({ kWheelX - kWheelR, kWheelY - kWheelR, 2 * kWheelR + 1, 2 * kWheelR + 1 }, [this]
+        {
+            wheelDragging = true;
+            pickWheel (clickPoint);
+        });
+        {
+            constexpr int rx = kPopButtonX + 2 * kWheelR + 8, rw = kPopButtonX + kPopButtonW - rx;
+            const int r1 = popRowY (1), r2 = popRowY (2), r3 = popRowY (3);
+            canvas.well (rx, r1, rw, Canvas::buttonHeight);
+            canvas.fill (rx + 2, r1 + 2, rw - 4, Canvas::buttonHeight - 4, BLK);
+            canvas.text5 ("EUREKA", rx + (rw - Canvas::width5 ("EUREKA")) / 2, r1 + textDy, VON);
+            canvas.fill (rx + 2, r2 + textDy + 2, 4, 3, VON);
+            canvas.fill (rx + 8, r2 + textDy + 2, 4, 3, VOFF);
+            canvas.text5 (hex (shownDisplay), rx + 16, r2 + textDy, VON);
+            canvas.led (rx + 2, r3 + textDy + 2, true);
+            canvas.led (rx + 8, r3 + textDy + 2, false);
+            canvas.text5 (hex (shownLed), rx + 16, r3 + textDy, LED_ON);
+        }
+
+        // Rows 4-7: random palettes, the display colour then the LED colour.
+        static const char* const schemes[] = { "spread", "near", "triad", "opposite" };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int ry = popRowY (4 + i);
+            const auto [display, led] = palettes[(size_t) i];
+            caption (4 + i, schemes[i]);
+            const bool on = audioProcessor.displayColour() == display && audioProcessor.ledColour() == led;
+            button (bx, ry, bw, {}, on, [this, display = display, led = led] { setColours (display, led); }, false);
+            constexpr int inner = kPopButtonW - 9, dw = inner * 2 / 3;
+            overlayFill (bx + 3, ry + 3 + (on ? 1 : 0), dw, Canvas::buttonHeight - 6, display);
+            overlayFill (bx + 6 + dw, ry + 3 + (on ? 1 : 0), inner - dw, Canvas::buttonHeight - 6, led);
+        }
+
+        // Row 8: new palettes, or back to the defaults.
+        {
+            const juce::StringArray labels { "SHUFFLE", "RESET" };
+            const auto xs = buttonRow (bx, bw, labels);
+            button (xs[0].getStart(), popRowY (8), xs[0].getLength(), labels[0], false, [this] { shufflePalettes(); }, false);
+            button (xs[1].getStart(), popRowY (8), xs[1].getLength(), labels[1], false, [this]
+            {
+                setColours (0, 0);
+                notify ("Default display and LED colours");
+            }, false);
+        }
     }
 
     //==========================================================================
@@ -1616,6 +1864,7 @@ namespace ambika_plugin
         render();
         shownPixels = canvas.pixels();
         canvas.toImage (image, zoomHalves);
+        overlayShownArea = buildOverlay();
         repaint();
     }
 
@@ -1673,6 +1922,7 @@ namespace ambika_plugin
             return;
         }
         const Hit h = *hit;
+        clickPoint = toCanvas (e.getPosition());
         if (h.knob >= 0)
         {
             const Knob k = knobs[(size_t) h.knob];
@@ -1695,6 +1945,12 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::mouseDrag (const juce::MouseEvent& e)
     {
+        if (wheelDragging)
+        {
+            pickWheel (toCanvas (e.getPosition()));
+            triggerAsyncUpdate();
+            return;
+        }
         if (dragParam == nullptr)
             return;
         // Knobs: up raises. Matrix rows: right raises, and the bar follows the mouse
@@ -1716,6 +1972,11 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::mouseUp (const juce::MouseEvent&)
     {
+        if (wheelDragging)
+        {
+            wheelDragging = false;
+            setColours (audioProcessor.displayColour(), audioProcessor.ledColour());
+        }
         if (dragParam != nullptr)
         {
             dragParam->endChangeGesture();
@@ -1801,7 +2062,7 @@ namespace ambika_plugin
     bool AmbikaAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
     {
         bool handled = false;
-        if (dialog == Dialog::Init || dialog == Dialog::Options)
+        if (dialog == Dialog::Init || dialog == Dialog::Options || dialog == Dialog::Colours)
         {
             if (key == juce::KeyPress::escapeKey)
             {

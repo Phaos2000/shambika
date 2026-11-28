@@ -24,7 +24,24 @@ namespace ambika_plugin::pixel
         GOLD, NAVY,
         kNumInks
     };
-    juce::uint32 argb (int ink);  // 0xffrrggbb
+    juce::uint32 argb (int ink);  // 0xffrrggbb, as tinted
+    juce::uint32 defaultArgb (int ink);
+
+    // Re-tints the display ramp (VOFF, VHALO from VON) and the LED pair
+    // (LED_OFF from LED_ON); 0 keeps the default for that one. The canvas
+    // stays indices, so only toImage changes; every other ink, GOLD (the
+    // additions mark) included, never changes. One palette for the process.
+    void setTint (juce::uint32 displayOn, juce::uint32 ledOn);
+    juce::uint32 displayTint();  // 0 = default
+    juce::uint32 ledTint();
+    int paletteVersion();        // changes whenever the palette does
+
+    // Copies the opaque pixels of `source`, a 1x image whose top left sits at
+    // canvasOrigin on the canvas, into `dest` (zoomed, with its top left at
+    // output pixel destOrigin), nearest-neighbour exactly as Canvas::toImage.
+    // For the few things drawn in colours outside the palette.
+    void drawOverlay (juce::Image& dest, juce::Point<int> destOrigin, const juce::Image& source,
+                      juce::Point<int> canvasOrigin, int zoomHalves);
 
     constexpr char kDelimiter = 0x07;  // dotted column separator on the display
     constexpr char kArrow = '~';       // right arrow on the display

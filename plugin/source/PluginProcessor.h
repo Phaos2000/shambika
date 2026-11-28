@@ -84,6 +84,12 @@ namespace ambika_plugin
         // voice layout switch, colours). Off = hardware behaviour. Per user.
         bool additionsOn() const { return additions.load (std::memory_order_relaxed); }
         void setAdditions (bool on);
+        // Faceplate colours (an addition): the lit display colour and the lit
+        // LED colour, 0xrrggbb, 0 = the default. Per user; the editor shows the
+        // defaults while the additions are off.
+        juce::uint32 displayColour() const { return displayColourSetting; }
+        juce::uint32 ledColour() const { return ledColourSetting; }
+        void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // save: write the settings file
 
         // %APPDATA%\eureka\eureka.settings (macOS ~/Library/eureka); tests point it elsewhere.
         static juce::File& userSettingsFile();
@@ -107,6 +113,7 @@ namespace ambika_plugin
         std::atomic<int> voiceBusMask { 0 }, voiceDirectMask { 0 };
         std::atomic<bool> additions { true };
         bool allOnPart1Setting = false;
+        juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};
         std::atomic<float>* outputGain = nullptr;
         std::array<std::array<std::atomic<float>*, 3>, kNumParts> rawKeyRange {};  // low, high, channel

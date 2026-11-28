@@ -45,6 +45,12 @@ namespace ambika_plugin
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() { dialog = Dialog::Options; refresh(); }
+        // The colours popup; a non-zero seed deals the random palettes from it.
+        void showColours (juce::int64 seed = 0);
+        // The editor as it paints at this zoom: the canvas plus the few things
+        // drawn outside the palette (the colours popup's wheel and swatches).
+        juce::Image paintedImage (int zoomHalves);
+        void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // 0 = default
         // Zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
         void setZoom (int halves);
         int zoom() const { return zoomHalves; }
@@ -83,7 +89,7 @@ namespace ambika_plugin
             std::function<void (int)> onWheel;
         };
 
-        enum class Dialog { None, Save, SaveMulti, Rename, Init, Options };
+        enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours };
 
         void timerCallback() override;
         void handleAsyncUpdate() override;
@@ -123,6 +129,14 @@ namespace ambika_plugin
         void drawDialog();
         void drawInitPopup();
         void drawOptionsPopup();
+        void drawColoursPopup();
+        void shufflePalettes();
+        void pickWheel (juce::Point<int> canvasPoint);
+        // Applies the colours the panel should show (the defaults while the
+        // additions are off) to the shared palette.
+        void applyTint();
+        // Rebuilds the zoomed overlay from overlay1x; returns the output area it covers.
+        juce::Rectangle<int> buildOverlay();
         // The marker on every control the hardware lacks (a plug-in addition).
         void additionMark (int x, int y);
         bool isAddition (const juce::RangedAudioParameter* p) const;
@@ -213,6 +227,22 @@ namespace ambika_plugin
         juce::StringArray dialogTags;
         int focusedField = 0;
         juce::String dialogError;
+
+        // Colours popup. The wheel and the palette swatches are the only
+        // colours outside the 16 inks: drawn at 1x into overlay1x (transparent
+        // elsewhere, top left at overlayOrigin on the canvas) and painted,
+        // zoomed, over the canvas image.
+        int colourTarget = 0;  // 0 display, 1 LED
+        std::array<std::pair<juce::uint32, juce::uint32>, 4> palettes {};  // display, LED per scheme
+        juce::Random random;
+        bool wheelDragging = false;
+        juce::Point<int> clickPoint;  // canvas point of the last mouse down
+        juce::Image overlay1x, overlayZoomed;
+        juce::Point<int> overlayOrigin, overlayZoomedOrigin;
+        juce::Rectangle<int> overlayShownArea;  // output pixels the overlay covered when last painted
+        juce::uint32 appliedDisplay = 0, appliedLed = 0;
+        bool tintApplied = false;
+        int shownPaletteVersion = -1;
 
         JUCE_DECLARE_WEAK_REFERENCEABLE (AmbikaAudioProcessorEditor)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmbikaAudioProcessorEditor)

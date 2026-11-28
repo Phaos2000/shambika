@@ -405,6 +405,40 @@ int main (int argc, char** argv)
     editor->showOptions();
     snapshot (*editor, dir, "options");
 
+    // Colours popup, in its own folder: the wheel and swatches are outside
+    // the 16 inks. Default colours, then a chosen pair with seeded palettes.
+    {
+        const auto coloursDir = dir.getSiblingFile ("colours-popup");
+        coloursDir.createDirectory();
+        const auto both = [&] (const juce::String& name)
+        {
+            writePng (editor->paintedImage (2), coloursDir.getChildFile (name + "-1x.png"));
+            writePng (editor->paintedImage (4), coloursDir.getChildFile (name + "-2x.png"));
+        };
+        editor->setColours (0, 0);
+        editor->showColours (20261128);
+        both ("colours-default");
+        editor->setColours (0x40c8f0, 0xf05030);
+        both ("colours-custom");
+        if ((ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u || (ambika_plugin::pixel::argb (ambika_plugin::pixel::LED_ON) & 0xffffffu) != 0xf05030u
+            || ambika_plugin::pixel::argb (ambika_plugin::pixel::GOLD) != ambika_plugin::pixel::defaultArgb (ambika_plugin::pixel::GOLD))
+        {
+            std::printf ("the chosen colours did not tint the display and LED inks only\n");
+            ++failures;
+        }
+        processor.setAdditions (false);
+        editor->paintedImage (2);
+        if (ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) != ambika_plugin::pixel::defaultArgb (ambika_plugin::pixel::VON))
+        {
+            std::printf ("additions off did not show the default colours\n");
+            ++failures;
+        }
+        processor.setAdditions (true);
+        editor->setColours (0, 0);
+        editor->showOptions();
+        editor->renderCanvas();
+    }
+
     // Zoom: the window follows, and the setting is kept in the plug-in state.
     editor->setZoom (6);
     if (editor->getWidth() != Editor::canvasWidth * 3 || processor.editorZoomHalves() != 6)

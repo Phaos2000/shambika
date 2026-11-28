@@ -75,6 +75,11 @@ ambika_extract_table(AMBIKA_TICKS_PER_STEP "${AMBIKA_ROOT}/controller/part.cc"
 ambika_extract_table(AMBIKA_PHASE_PER_TICK "${AMBIKA_ROOT}/controller/part.cc"
 	"static const prog_uint16_t lfo_phase_increment_per_clock_tick\\[15\\] PROGMEM = {[^}]*};"
 	"lfo_phase_increment_per_clock_tick")
+ambika_extract_table(AMBIKA_ARP_PATTERNS "${AMBIKA_ROOT}/controller/resources.cc"
+	"const prog_uint16_t lut_res_arpeggiator_patterns\\[\\] PROGMEM = {[^}]*};"
+	"lut_res_arpeggiator_patterns")
+string(REPLACE "lut_res_arpeggiator_patterns[]" "arpeggiator_patterns[kNumArpeggiatorPatterns]"
+	AMBIKA_ARP_PATTERNS "${AMBIKA_ARP_PATTERNS}")
 string(REPLACE "static const" "const" AMBIKA_TICKS_PER_STEP "${AMBIKA_TICKS_PER_STEP}")
 string(REPLACE "static const" "const" AMBIKA_PHASE_PER_TICK "${AMBIKA_PHASE_PER_TICK}")
 # The last entry is 65536, which wraps to 0 in the firmware's 16-bit table.
@@ -100,6 +105,8 @@ namespace plugin {
 ${AMBIKA_TICKS_PER_STEP}
 
 ${AMBIKA_PHASE_PER_TICK}
+
+${AMBIKA_ARP_PATTERNS}
 
 }  // namespace plugin
 }  // namespace ambika

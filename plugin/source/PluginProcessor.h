@@ -50,6 +50,14 @@ namespace ambika_plugin
         uint8_t voiceLevel (int voice) const { return voiceLevels[(size_t) voice].load (std::memory_order_relaxed); }
         uint8_t voiceOwner (int voice) const { return voiceOwners[(size_t) voice].load (std::memory_order_relaxed); }
 
+        // Where each part's sequencers are, for the editor: sequence 0..2
+        // (Seq 1, Seq 2, pattern) or 3 (arpeggiator rhythm); -1 = not started.
+        int currentStep (int part, int sequence) const
+        {
+            const auto step = currentSteps[(size_t) (part * 4 + sequence)].load (std::memory_order_relaxed);
+            return step == 0xff ? -1 : (int) step;
+        }
+
         // The part shown in the editor; saved with the project.
         int editedPart() const { return editedPartIndex.load(); }
         void setEditedPart (int part) { editedPartIndex = juce::jlimit (0, kNumParts - 1, part); }
@@ -87,6 +95,7 @@ namespace ambika_plugin
         std::vector<float> left, right;
         std::array<std::atomic<uint8_t>, kNumVoices> voiceLevels {};
         std::array<std::atomic<uint8_t>, kNumVoices> voiceOwners {};
+        std::array<std::atomic<uint8_t>, kNumParts * 4> currentSteps {};
         std::atomic<int> editedPartIndex { 0 };
         std::atomic<int> editorZoomFactor { 4 };
 

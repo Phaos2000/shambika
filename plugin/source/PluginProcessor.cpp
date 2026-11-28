@@ -67,6 +67,8 @@ namespace ambika_plugin
         engine->Init (48000.0);
         for (auto& owner : voiceOwners)
             owner = 0;
+        for (auto& step : currentSteps)
+            step = 0xff;
     }
 
     bool AmbikaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -197,10 +199,25 @@ namespace ambika_plugin
 
         applyParameters();
 
+        // Tempo and transport for synced LFOs, the arpeggiator and the
+        // sequencers. Without a song position (or a playhead, as in the
+        // standalone app) the clock runs free.
+        bool playing = false;
+        double ppq = 0.0;
         if (auto* playHead = getPlayHead())
+        {
             if (auto position = playHead->getPosition())
+            {
                 if (auto bpm = position->getBpm())
                     engine->SetTempo (*bpm);
+                if (auto songPosition = position->getPpqPosition(); songPosition && position->getIsPlaying())
+                {
+                    playing = true;
+                    ppq = *songPosition;
+                }
+            }
+        }
+        engine->SetTransport (playing, ppq);
 
         // Render between MIDI events so that note timing is sample-accurate.
         int rendered = 0;
@@ -243,6 +260,13 @@ namespace ambika_plugin
         {
             voiceLevels[(size_t) v].store (engine->voice_level (v), std::memory_order_relaxed);
             voiceOwners[(size_t) v].store (engine->voice_part ((uint8_t) v), std::memory_order_relaxed);
+        }
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const auto& part = engine->part ((uint8_t) p);
+            for (int k = 0; k < 3; ++k)
+                currentSteps[(size_t) (p * 4 + k)].store (part.current_step ((uint8_t) k), std::memory_order_relaxed);
+            currentSteps[(size_t) (p * 4 + 3)].store (part.current_rhythm_step(), std::memory_order_relaxed);
         }
     }
 

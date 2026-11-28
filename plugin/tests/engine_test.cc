@@ -775,6 +775,53 @@ void TestYamOscillators() {
     previews = previews && (*hi - *lo) > 32;
   }
   Check(previews, "yam: the oscillator display draws every YAM waveform");
+
+  // Bug 8: the fmfb preview with feedback must differ from a plain sine
+  // (the oscillator used to double its member parameter on every call).
+  {
+    uint8_t fb[160], sine[160];
+    RenderOscillatorPreview(kWaveformYamFmFb, 127, 0, fb, 160);
+    RenderOscillatorPreview(ambika::WAVEFORM_SINE, 0, 0, sine, 160);
+    int diff = 0;
+    for (int i = 0; i < 160; ++i) diff = std::max(diff, std::abs(fb[i] - sine[i]));
+    Check(diff > 32, "yam: the yam_fmfb preview shows feedback, not a sine");
+  }
+  // Bug 8, direct: rendering a block must not change the stored feedback
+  // amount. Oscillator a renders two blocks; b gets the same parameter again
+  // before its second block. Both second blocks must match.
+  {
+    YamOscillator a{}, b{};
+    a.set_parameter(40);
+    b.set_parameter(40);
+    uint24_t increment;
+    increment.integral = 0x0200;
+    increment.fractional = 0;
+    uint8_t sync_in[64] = { 0 }, sync_out[64], out_a[64], out_b[64];
+    a.Render(kWaveformYamFmFb, 60, increment, sync_in, sync_out, out_a);
+    b.Render(kWaveformYamFmFb, 60, increment, sync_in, sync_out, out_b);
+    b.set_parameter(40);
+    a.Render(kWaveformYamFmFb, 60, increment, sync_in, sync_out, out_a);
+    b.Render(kWaveformYamFmFb, 60, increment, sync_in, sync_out, out_b);
+    Check(std::equal(out_a, out_a + 40, out_b),
+          "yam: yam_fmfb keeps its feedback amount from block to block");
+  }
+
+  // Bug 1: an increment whose integral part is 0 (very low note, range -36,
+  // pitch bend down) must not hang the division loop.
+  {
+    bool finished = true;
+    for (int yam : { YAM_SQUARE, YAM_SAW, YAM_CSAW }) {
+      YamOscillator oscillator{};  // Before the fix this hangs (CTest timeout).
+      oscillator.set_parameter(64);
+      uint24_t increment;
+      increment.integral = 0;
+      increment.fractional = 3;
+      uint8_t sync_in[64] = { 0 }, sync_out[64], out[64];
+      oscillator.Render(kFirstYamWaveform + yam, 0, increment, sync_in, sync_out, out);
+      finished = finished && sync_out[0] <= 1 && out[0] <= 255;
+    }
+    Check(finished, "yam: square/saw/csaw render with a zero integral increment (no hang)");
+  }
 }
 
 int main() {

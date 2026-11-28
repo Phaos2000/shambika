@@ -84,7 +84,7 @@ inline uint8_t Blep(uint16_t index) {
 
 // 1 / increment, as a mantissa (128..255 -> quotient) and a shift count.
 #define CALCULATE_DIVISION_FACTOR(divisor, result_quotient, result_quotient_shifts) \
-  uint16_t div_table_index = divisor; \
+  uint16_t div_table_index = divisor ? divisor : 1; \
   int8_t result_quotient_shifts = 0; \
   while (div_table_index > 255) { \
     div_table_index >>= 1; \
@@ -316,17 +316,17 @@ void YamOscillator::RenderFmFeedback(uint8_t* buffer) {
       lut_res_fm_frequency_ratios, offset);
   uint16_t increment = (
       static_cast<int32_t>(phase_increment_.integral) * multiplier) >> 8;
-  parameter_ <<= 1;
+  const uint8_t parameter = parameter_ << 1;  // Local: the member must not double every block.
 
   uint16_t phase_2 = data_.secondary_phase;
   uint8_t last_output = data_.output_sample;
-  uint8_t fb_phase_mod = parameter_ < 128 ? 0 : parameter_ - 128;
+  uint8_t fb_phase_mod = parameter < 128 ? 0 : parameter - 128;
   BEGIN_SAMPLE_LOOP
     UPDATE_PHASE
     phase_2 += increment;
     uint8_t modulator = ReadSample(wav_res_sine,
         static_cast<uint16_t>(phase_2 + fb_phase_mod * last_output));
-    uint16_t modulation = modulator * parameter_;
+    uint16_t modulation = modulator * parameter;
     last_output = InterpolateSample(wav_res_sine,
         static_cast<uint16_t>(phase.integral + modulation));
     *buffer++ = last_output;

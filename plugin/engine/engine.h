@@ -151,6 +151,9 @@ class Engine : private PartNoteSink {
   uint8_t PartCards(uint8_t part) const;
   // Releases the engine-allocated notes of the cards in mask.
   void ReleaseAllocatedVoices(uint8_t mask);
+  // True while any key is held (or sustained), on a part or on a card the
+  // engine allocated.
+  bool KeysHeld() const;
 
   VoiceCard voices_[kNumVoices];
   AnalogVoice analog_[kNumVoices];
@@ -185,6 +188,11 @@ class Engine : private PartNoteSink {
   double song_ticks_ = 0.0;   // Clock position in ticks (24 per quarter note).
   int64_t next_tick_ = 0;     // Next tick to send to the parts.
   bool transport_playing_ = false;
+  // Host stopped: the clock runs from the first key until no key has been
+  // held for more than kClockReleaseTicks (firmware clock_release, 4 beats).
+  static const uint16_t kClockReleaseTicks = 4 * 24;
+  bool free_running_ = false;
+  uint16_t idle_ticks_ = 0;
   int latency_samples_ = 0;
 
   DISALLOW_COPY_AND_ASSIGN(Engine);

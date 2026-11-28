@@ -819,6 +819,28 @@ void TestArpeggiatorAndSequencer() {
           "seq 1: jumps with the song position (loop)");
   }
 
+  // A clock-synced LFO takes its place at the song position on a start or
+  // jump (firmware Part::Start resets lfo_step_), whatever ran before.
+  {
+    auto lfo_after_jump = [&](double seconds_before) {
+      Engine engine;
+      engine.Init(rate);
+      engine.SetVoiceAssignment(all_part_1);
+      engine.SetTempo(120.0);
+      ambika::Patch patch = engine.part(0).patch();
+      patch.env_lfo[0].rate = 0;  // synced, 96 ticks per cycle
+      engine.part(0).SetPatch(patch);
+      engine.SetTransport(true, 0.0);
+      RenderNotes(engine, rate, seconds_before);
+      engine.SetTransport(true, 0.0);
+      RenderNotes(engine, rate, 0.1);
+      return engine.voice(0).modulation_source(ambika::MOD_SRC_LFO_1);
+    };
+    const int a = lfo_after_jump(0.3), b = lfo_after_jump(0.2);
+    std::printf("  synced LFO after a jump: %d / %d\n", a, b);
+    Check(a == b, "synced LFO: restarts with the song position");
+  }
+
   // Switching the mode while keys are held leaves no stuck notes.
   {
     Engine engine;
@@ -839,6 +861,78 @@ void TestArpeggiatorAndSequencer() {
     engine.NoteOff(0, 64);
     RenderNotes(engine, rate, 0.2);
     Check(!AnyGateOpen(engine), "arp: no stuck notes after switching it off with keys held");
+  }
+
+  // Free-running clock (host stopped), as the hardware's internal clock: the
+  // first key after silence starts every part at step 1; a key while the
+  // clock runs joins the running grid; the clock stops after more than 4
+  // beats with no key held.
+  {
+    auto arp_engine = [&](Engine& engine) {
+      engine.Init(rate);
+      ambika::plugin::PartMapping mapping;
+      mapping.midi_channel = 1;
+      engine.SetPartMapping(0, mapping);
+      mapping.midi_channel = 2;
+      engine.SetPartMapping(1, mapping);
+      const uint8_t split[kNumVoices] = { 0, 0, 0, 1, 1, 1 };
+      engine.SetVoiceAssignment(split);
+      engine.SetVoiceMode(VOICE_MODE_PER_PART, 1);
+      engine.SetTempo(120.0);  // 1/16 = 0.125 s
+      for (uint8_t p = 0; p < 2; ++p) {
+        PartSettings settings = engine.part(p).settings();
+        settings.arp_mode = ARP_SEQUENCER_MODE_ARPEGGIATOR;
+        settings.arp_direction = ARPEGGIO_DIRECTION_UP;
+        settings.arp_octave = 1;
+        settings.arp_pattern = 0;
+        settings.arp_divider = 10;
+        engine.part(p).SetSettings(settings);
+      }
+    };
+    auto first_time = [](const std::vector<NoteEvent>& events, int first_voice) {
+      for (const auto& e : events) if (e.voice >= first_voice) return e.time;
+      return -1.0;
+    };
+    {
+      Engine engine;
+      arp_engine(engine);
+      engine.NoteOn(0, 60, 100);
+      RenderNotes(engine, rate, 0.3);
+      engine.NoteOn(1, 72, 100);  // part 2, 0.3 s into the running clock
+      const auto ev = RenderNotes(engine, rate, 0.3);
+      const double t = first_time(ev, 3);
+      double t1 = -1.0;
+      for (const auto& e : ev) if (e.voice < 3) { t1 = e.time; break; }
+      std::printf("  free-running: second part's first note after %.3f s (part 1: %.3f s)\n", t, t1);
+      // Pattern 0 skips some steps, so compare with part 1's next note
+      // rather than the next 1/16 (a part with its own clock gave ~0.01 s).
+      Check(t > 0.02 && t1 >= 0.0 && std::fabs(t - t1) < 0.002,
+            "free-running: a part joining plays on the running grid");
+    }
+    {
+      Engine engine;
+      arp_engine(engine);
+      engine.NoteOn(0, 60, 100);
+      RenderNotes(engine, rate, 0.2);
+      engine.NoteOff(0, 60);
+      RenderNotes(engine, rate, 1.0);  // 2 beats idle: still running
+      engine.NoteOn(0, 64, 100);
+      const double t = first_time(RenderNotes(engine, rate, 0.3), 0);
+      std::printf("  free-running: key after 2 idle beats plays after %.3f s\n", t);
+      Check(t > 0.04 && t < 0.07, "free-running: a key after a short pause stays on the grid (1.25 s)");
+    }
+    {
+      Engine engine;
+      arp_engine(engine);
+      engine.NoteOn(0, 60, 100);
+      RenderNotes(engine, rate, 0.2);
+      engine.NoteOff(0, 60);
+      RenderNotes(engine, rate, 2.5);  // 5 beats idle: the clock has stopped
+      engine.NoteOn(0, 64, 100);
+      const double t = first_time(RenderNotes(engine, rate, 0.3), 0);
+      std::printf("  free-running: key after 5 idle beats plays after %.3f s\n", t);
+      Check(t >= 0.0 && t < 0.01, "free-running: a key after more than 4 idle beats restarts at once");
+    }
   }
 
   // Host transport restart with keys held: as the hardware, the arpeggio

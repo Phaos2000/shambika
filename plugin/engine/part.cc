@@ -39,7 +39,6 @@ void Part::Init(VoiceCard* voices, uint8_t index) {
   voices_ = voices;
   index_ = index;
   note_sink_ = nullptr;
-  transport_running_ = false;
   previous_generated_note_ = 0xff;
   num_allocated_voices_ = 0;
   memset(controller_values_, 0, sizeof(controller_values_));
@@ -204,11 +203,6 @@ void Part::NoteOn(uint8_t note, uint8_t velocity) {
   if (velocity == 0) {
     NoteOff(note);
     return;
-  }
-  if (sequencing() && pressed_keys_.size() == 0 && !transport_running_) {
-    // Free-running clock: start the sequence on the first key, so it plays
-    // at once and from its first step.
-    Start(0);
   }
   pressed_keys_.NoteOn(note, velocity);
   if (!sequencing()) {
@@ -392,6 +386,14 @@ void Part::Start(uint32_t next_tick) {
   }
   previous_generated_note_ = 0xff;
   TouchClock();
+  // Clock-synced LFOs restart with the song (the firmware resets lfo_step_):
+  // at tick 0 this is the firmware's 0, later ticks take the step they would
+  // have reached.
+  TouchLfos();
+  for (uint8_t i = 0; i < kNumLfos; ++i) {
+    const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
+    lfo_step_[i] = static_cast<uint8_t>(next_tick % length);
+  }
   // Steps already played before next_tick, and where the next one falls.
   const uint32_t prescaler = midi_clock_prescaler_;
   uint32_t step = next_tick / prescaler;

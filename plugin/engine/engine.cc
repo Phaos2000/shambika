@@ -62,10 +62,10 @@ void Engine::SetTransport(bool playing, double ppq_position) {
   const double ticks = ppq_position * 24.0;
   if (playing && !transport_playing_) {
     // Start: the sequencers take their place at the song position.
+    free_running_ = false;
     song_ticks_ = ticks;
     next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
     for (uint8_t i = 0; i < kNumParts; ++i) {
-      parts_[i].set_transport_running(true);
       parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_));
     }
   } else if (playing) {
@@ -83,10 +83,11 @@ void Engine::SetTransport(bool playing, double ppq_position) {
     // Stop is All Notes Off with the pedal lifted (firmware Multi::Stop).
     ReleaseAllocatedVoices((1 << kNumVoices) - 1);
     for (uint8_t i = 0; i < kNumParts; ++i) {
-      parts_[i].set_transport_running(false);
       parts_[i].Stop();
     }
     ResetAllocation();
+    // The free-running clock waits for the next key.
+    free_running_ = false;
   }
   transport_playing_ = playing;
 }
@@ -252,6 +253,16 @@ void Engine::ReleaseSlotNote(uint8_t slot, uint8_t note) {
   }
 }
 
+bool Engine::KeysHeld() const {
+  for (uint8_t i = 0; i < kNumParts; ++i) {
+    if (parts_[i].num_pressed_keys()) return true;
+  }
+  for (uint8_t v = 0; v < kNumVoices; ++v) {
+    if (voice_note_[v] != 0xff && voice_channel_[v] < kPartSlot) return true;
+  }
+  return false;
+}
+
 void Engine::PartNoteOn(uint8_t part, uint8_t note, uint8_t velocity) {
   uint8_t allowed = 0;
   for (uint8_t v = 0; v < kNumVoices; ++v) {
@@ -338,6 +349,18 @@ void Engine::NoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
   if (velocity == 0) {
     NoteOff(channel, note);
     return;
+  }
+  if (!transport_playing_ && !free_running_) {
+    // Host stopped and the free-running clock idle: as the hardware's
+    // internal clock (Multi::NoteOn), the first key starts every part at
+    // step 1.
+    free_running_ = true;
+    idle_ticks_ = 0;
+    song_ticks_ = 0.0;
+    next_tick_ = 0;
+    for (uint8_t i = 0; i < kNumParts; ++i) {
+      parts_[i].Start(0);
+    }
   }
   if (voice_mode_ != VOICE_MODE_PER_PART) {
     // Arpeggiating parts take the key; the others play it on their cards.
@@ -476,13 +499,28 @@ void Engine::RenderControlBlock() {
   // Controller side: MIDI clock ticks for synced LFOs, then the part LFOs.
   const double control_rate = kNativeSampleRate / kAudioBlockSize;
   // Ticks due by the start of this block, then advance the clock.
-  while (static_cast<double>(next_tick_) <= song_ticks_) {
+  // With the host stopped the clock runs only while free-running
+  // (firmware Multi::Clock with running_ set).
+  const bool clocked = transport_playing_ || free_running_;
+  while (clocked && static_cast<double>(next_tick_) <= song_ticks_) {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
     const bool in_song = next_tick_ >= 0;
     ++next_tick_;
-    if (in_song) {
-      for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
+    if (!in_song) {
+      continue;
+    }
+    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
+    if (free_running_) {
+      // No key held anywhere for more than 4 beats (the hardware's default
+      // clock release): the clock stops and the next key restarts it.
+      if (KeysHeld()) {
+        idle_ticks_ = 0;
+      } else if (++idle_ticks_ > kClockReleaseTicks) {
+        for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Stop();
+        free_running_ = false;
+        break;
+      }
     }
   }
   song_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;

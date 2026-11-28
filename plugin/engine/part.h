@@ -178,11 +178,12 @@ class Part {
   // clock tick (24 per quarter note from the song start), so that the next
   // Clock() is that tick. Stop() lifts the sustain pedal and releases every
   // note, held keys too (firmware Part::Stop).
-  // While the host transport is stopped the clock runs free, and the first
-  // key pressed restarts the sequencers.
+  // While the host transport is stopped the engine runs the clock free, as
+  // the hardware's internal clock (see Engine::NoteOn).
   void Start(uint32_t next_tick);
   void Stop();
-  void set_transport_running(bool running) { transport_running_ = running; }
+  // Keys held (sustained ones too).
+  uint8_t num_pressed_keys() const { return pressed_keys_.size(); }
 
   // The step each sequence played last (for the editor), 0xff before the
   // first.
@@ -239,7 +240,6 @@ class Part {
   // Arpeggiator and sequencer state (controller/part.h).
   uint8_t index_ = 0;
   PartNoteSink* note_sink_ = nullptr;
-  bool transport_running_ = false;
   uint8_t midi_clock_counter_ = 0;
   uint8_t midi_clock_prescaler_ = 6;
   uint8_t sequencer_step_[kNumSequences];

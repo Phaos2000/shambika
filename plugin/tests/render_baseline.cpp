@@ -8,64 +8,124 @@
 //
 // Each program gets a fresh processor (same start state every time), 48 kHz,
 // 512-sample blocks, 2.5 s: a C-E-G chord at 0.0-0.8 s, then C5 at 1.0-1.6 s.
+// The per-user settings file is pointed at a temporary file, so the user's own
+// defaults (voice layout, additions) do not change the renders.
+//
+// Every program is also rendered in variants that are not compared with a
+// reference: 44.1 kHz with 333-sample blocks, 96 kHz with 1024, additions
+// off, a playing host transport with the arpeggiator on, and a YAM shape on
+// oscillator 1. A NaN or infinite sample in any render, or a variant that is
+// silent where the main render is not, also gives exit code 1.
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 
 #include "PluginProcessor.h"
+#include "yam_oscillator.h"
 
 using namespace ambika_plugin;
 
 namespace
 {
-    constexpr double kRate = 48000.0;
-    constexpr int kBlock = 512;
-    constexpr int kTotal = (int) (kRate * 2.5);
+    constexpr double kSeconds = 2.5;
 
-    struct Event { int sample; bool on; int note; };
+    struct Event { double time; bool on; int note; };
     const Event kPhrase[] = {
-        { 0, true, 60 }, { 0, true, 64 }, { 0, true, 67 },
-        { (int) (kRate * 0.8), false, 60 }, { (int) (kRate * 0.8), false, 64 }, { (int) (kRate * 0.8), false, 67 },
-        { (int) (kRate * 1.0), true, 72 }, { (int) (kRate * 1.6), false, 72 },
+        { 0.0, true, 60 }, { 0.0, true, 64 }, { 0.0, true, 67 },
+        { 0.8, false, 60 }, { 0.8, false, 64 }, { 0.8, false, 67 },
+        { 1.0, true, 72 }, { 1.6, false, 72 },
     };
 
-    std::vector<float> render (const juce::File& program)
+    struct Variant
+    {
+        const char* name = "main";
+        double rate = 48000.0;
+        int block = 512;
+        bool additions = true;
+        bool playing = false;
+        int arpMode = -1;    // -1: as the program
+        int osc1Shape = -1;  // -1: as the program
+    };
+
+    // A host transport playing from the song start at 120 BPM.
+    struct PlayingHead final : juce::AudioPlayHead
+    {
+        double rate = 48000.0;
+        juce::int64 sample = 0;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setBpm (120.0);
+            info.setIsPlaying (true);
+            info.setTimeInSamples (sample);
+            info.setPpqPosition ((double) sample / rate * 2.0);
+            return info;
+        }
+    };
+
+    bool setParameter (AmbikaAudioProcessor& processor, const char* id, int value)
+    {
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (processor.parameters().getParameter (id));
+        if (p == nullptr)
+            return false;
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+        return true;
+    }
+
+    std::vector<float> render (const juce::File& program, const Variant& variant)
     {
         AmbikaAudioProcessor processor;
+        processor.setAdditions (variant.additions, false);
         processor.presets().setDirectory (juce::File::getSpecialLocation (juce::File::tempDirectory)
                                               .getChildFile ("eureka-render-baseline"));
-        processor.setRateAndBufferSizeDetails (kRate, kBlock);
-        processor.prepareToPlay (kRate, kBlock);
+        processor.setRateAndBufferSizeDetails (variant.rate, variant.block);
+        processor.prepareToPlay (variant.rate, variant.block);
+        PlayingHead head;
+        head.rate = variant.rate;
+        if (variant.playing)
+            processor.setPlayHead (&head);
         // The baselines were taken with every voice on part 1 and all
         // channels; keep that, whatever the default layout is.
         processor.presets().applyLayout (true);
         const auto result = processor.presets().load (0, program);
         if (result.failed())
             std::printf ("load failed %s: %s\n", program.getFileName().toRawUTF8(), result.getErrorMessage().toRawUTF8());
+        if (variant.arpMode >= 0 && ! setParameter (processor, "arp_mode", variant.arpMode))
+            std::printf ("no parameter arp_mode\n");
+        if (variant.osc1Shape >= 0 && ! setParameter (processor, "osc1_shape", variant.osc1Shape))
+            std::printf ("no parameter osc1_shape\n");
 
+        const int total = (int) (variant.rate * kSeconds);
         std::vector<float> out;
-        out.reserve ((size_t) kTotal * 2);
-        juce::AudioBuffer<float> buffer (2, kBlock);
-        for (int start = 0; start < kTotal; start += kBlock)
+        out.reserve ((size_t) total * 2);
+        juce::AudioBuffer<float> buffer (2, variant.block);
+        for (int start = 0; start < total; start += variant.block)
         {
-            const int n = juce::jmin (kBlock, kTotal - start);
+            const int n = juce::jmin (variant.block, total - start);
             buffer.setSize (2, n, false, false, true);
             buffer.clear();
             juce::MidiBuffer midi;
             for (const auto& e : kPhrase)
-                if (e.sample >= start && e.sample < start + n)
+            {
+                const int sample = (int) (variant.rate * e.time);
+                if (sample >= start && sample < start + n)
                     midi.addEvent (e.on ? juce::MidiMessage::noteOn (1, e.note, (juce::uint8) 100)
                                         : juce::MidiMessage::noteOff (1, e.note),
-                                   e.sample - start);
+                                   sample - start);
+            }
             processor.processBlock (buffer, midi);
+            head.sample += n;
             for (int i = 0; i < n; ++i)
             {
                 out.push_back (buffer.getSample (0, i));
                 out.push_back (buffer.getSample (1, i));
             }
         }
+        processor.setPlayHead (nullptr);
         return out;
     }
 
@@ -76,6 +136,19 @@ namespace
         for (size_t i = 0; i < data.size() * sizeof (float); ++i)
             h = (h ^ p[i]) * 1099511628211ull;
         return juce::String::toHexString ((juce::int64) h).paddedLeft ('0', 16);
+    }
+
+    // Peak level; -1 if any sample is NaN or infinite.
+    float peakOf (const std::vector<float>& audio)
+    {
+        float peak = 0.0f;
+        for (float s : audio)
+        {
+            if (! std::isfinite (s))
+                return -1.0f;
+            peak = juce::jmax (peak, std::abs (s));
+        }
+        return peak;
     }
 }
 
@@ -91,17 +164,42 @@ int main (int argc, char** argv)
     outDir.createDirectory();
     const juce::File refDir = argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File();
 
+    const auto settingsFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("eureka-render-baseline.settings");
+    settingsFile.deleteFile();
+    AmbikaAudioProcessor::userSettingsFile() = settingsFile;
+
+    Variant variants[5];
+    variants[0].name = "44.1 kHz, 333-sample blocks";
+    variants[0].rate = 44100.0;
+    variants[0].block = 333;
+    variants[1].name = "96 kHz, 1024-sample blocks";
+    variants[1].rate = 96000.0;
+    variants[1].block = 1024;
+    variants[2].name = "additions off";
+    variants[2].additions = false;
+    variants[3].name = "transport playing, arpeggiator";
+    variants[3].playing = true;
+    variants[3].arpMode = ambika::plugin::ARP_SEQUENCER_MODE_ARPEGGIATOR;
+    variants[4].name = "YAM shape on osc 1";
+    variants[4].osc1Shape = ambika::plugin::kFirstYamWaveform;
+
     juce::String manifest;
-    int differing = 0, compared = 0;
+    int differing = 0, compared = 0, broken = 0;
+    std::vector<float> peaks;
     for (const auto& info : PresetManager::factoryPresets())
     {
-        const auto audio = render (info.file);
+        const auto audio = render (info.file, {});
         const auto base = info.file.getFileNameWithoutExtension();
         outDir.getChildFile (base + ".f32").replaceWithData (audio.data(), audio.size() * sizeof (float));
-        float peak = 0.0f;
-        for (float s : audio)
-            peak = juce::jmax (peak, std::abs (s));
+        const float peak = peakOf (audio);
+        peaks.push_back (peak);
         manifest << base << " " << fnv (audio) << " peak " << juce::String (peak, 6) << "\n";
+        if (peak < 0.0f)
+        {
+            ++broken;
+            std::printf ("NON-FINITE %s\n", base.toRawUTF8());
+        }
 
         if (refDir != juce::File())
         {
@@ -115,20 +213,52 @@ int main (int argc, char** argv)
             ++compared;
             const auto* r = static_cast<const float*> (ref.getData());
             const size_t count = ref.getSize() / sizeof (float);
-            double maxDiff = count == audio.size() ? 0.0 : 1.0;
-            for (size_t i = 0; i < juce::jmin (count, audio.size()); ++i)
-                maxDiff = juce::jmax (maxDiff, (double) std::abs (r[i] - audio[i]));
-            if (maxDiff != 0.0)
+            // Bit-exact: compare the bytes, so a NaN on either side differs.
+            bool same = count == audio.size() && std::memcmp (r, audio.data(), ref.getSize()) == 0;
+            if (! same)
             {
+                double maxDiff = count == audio.size() ? 0.0 : 1.0;
+                for (size_t i = 0; i < juce::jmin (count, audio.size()); ++i)
+                {
+                    const double d = std::abs ((double) r[i] - (double) audio[i]);
+                    maxDiff = std::isnan (d) ? INFINITY : juce::jmax (maxDiff, d);
+                    if (std::isinf (maxDiff))
+                        break;
+                }
                 ++differing;
                 std::printf ("DIFF %s max %g\n", base.toRawUTF8(), maxDiff);
             }
         }
     }
+    // The variants run after all the compared renders: the engine's random
+    // generator (avrlib Random) is shared by every processor in the process,
+    // so any extra render in between would change the later programs.
+    size_t index = 0;
+    for (const auto& info : PresetManager::factoryPresets())
+    {
+        const auto base = info.file.getFileNameWithoutExtension();
+        const float peak = peaks[index++];
+        for (const auto& variant : variants)
+        {
+            const float variantPeak = peakOf (render (info.file, variant));
+            if (variantPeak < 0.0f || (peak > 0.0f && variantPeak == 0.0f))
+            {
+                ++broken;
+                std::printf ("%s %s (%s)\n", variantPeak < 0.0f ? "NON-FINITE" : "SILENT", base.toRawUTF8(), variant.name);
+            }
+        }
+    }
     outDir.getChildFile ("manifest.txt").replaceWithText (manifest);
-    std::printf ("rendered %d programs", (int) PresetManager::factoryPresets().size());
+    std::printf ("rendered %d programs, %d variants each, %d non-finite or silent",
+                 (int) PresetManager::factoryPresets().size(), (int) std::size (variants), broken);
     if (refDir != juce::File())
+    {
         std::printf (", compared %d, differing %d", compared, differing);
+        const auto refManifest = refDir.getChildFile ("manifest.txt");
+        if (refManifest.existsAsFile() && refManifest.loadFileAsString().replace ("\r\n", "\n") != manifest)
+            std::printf (" (manifest differs from the reference's)");
+    }
     std::printf ("\n");
-    return differing == 0 ? 0 : 1;
+    settingsFile.deleteFile();
+    return differing == 0 && broken == 0 ? 0 : 1;
 }

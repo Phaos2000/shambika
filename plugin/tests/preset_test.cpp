@@ -359,32 +359,62 @@ int main()
                    && valueOf (s, "pattern_gate3") == 1,
                "a sequence object is part data from byte 8, without the arp mode");
 
-        // A .SEQ file on part 3 sets the steps and keeps the patch.
-        juce::MemoryOutputStream seqBody;
-        seqBody.write ("MBKS", 4);
-        seqBody.write ("name", 4);
-        seqBody.writeInt (16);
-        seqBody.write ("seq test        ", 16);
-        riffObject (seqBody, kSequence, 0, sequence);
-        juce::MemoryOutputStream seq;
-        seq.write ("RIFF", 4);
-        seq.writeInt ((int) seqBody.getDataSize());
-        seq.write (seqBody.getData(), seqBody.getDataSize());
-        const auto seqFile = dir.getChildFile ("TEST.SEQ");
-        seqFile.replaceWithData (seq.getData(), seq.getDataSize());
+        // A .SEQ file on part 3 sets the steps and keeps the patch. The
+        // object is written from the firmware's layout (controller/part.h,
+        // storage.cc: 72 bytes from PartData byte 8), not from the importer:
+        // 0 arp direction, 1 octave, 2 pattern, 3 divider, 4-6 lengths,
+        // 7 polyphony, 8-23 Seq 1, 24-39 Seq 2, 40-71 pattern note/velocity
+        // pairs (bit 7: gate / legato).
+        std::vector<uint8_t> seqObject (72, 0);
+        seqObject[1] = 2;                       // arp octave
+        seqObject[4] = 8; seqObject[5] = 32; seqObject[6] = 3;
+        seqObject[8 + 3] = 200;                 // Seq 1 step 4
+        seqObject[24 + 0] = 77;                 // Seq 2 step 1
+        seqObject[40 + 2 * 2] = 60 | 0x80;      // pattern step 3: note 60, gate
+        seqObject[41 + 2 * 2] = 100 | 0x80;     //   velocity 100, legato
+        auto seqFileWith = [&] (const std::vector<uint8_t>& object, const char* fileName)
+        {
+            juce::MemoryOutputStream seqBody;
+            seqBody.write ("MBKS", 4);
+            seqBody.write ("name", 4);
+            seqBody.writeInt (16);
+            seqBody.write ("seq test        ", 16);
+            riffObject (seqBody, kSequence, 0, object);
+            juce::MemoryOutputStream seq;
+            seq.write ("RIFF", 4);
+            seq.writeInt ((int) seqBody.getDataSize());
+            seq.write (seqBody.getData(), seqBody.getDataSize());
+            const auto file = dir.getChildFile (fileName);
+            file.replaceWithData (seq.getData(), seq.getDataSize());
+            return file;
+        };
+        const auto seqFile = seqFileWith (seqObject, "TEST.SEQ");
         const auto cutoffBefore = get (processor, "p3_filter_cutoff");
         const auto nameBefore = presets.presetName (2);
         result = presets.load (2, seqFile);
-        check (result.wasOk() && get (processor, "p3_seq1_step4") == 200.0f && get (processor, "p3_pattern_gate3") == 1.0f
-                   && get (processor, "p3_seq2_length") == 32.0f,
-               "a .SEQ sets the part's sequencer: " + result.getErrorMessage());
+        check (result.wasOk() && get (processor, "p3_arp_octave") == 2.0f
+                   && get (processor, "p3_seq1_length") == 8.0f && get (processor, "p3_seq2_length") == 32.0f
+                   && get (processor, "p3_pattern_length") == 3.0f
+                   && get (processor, "p3_seq1_step4") == 200.0f && get (processor, "p3_seq2_step1") == 77.0f
+                   && get (processor, "p3_pattern_note3") == 60.0f && get (processor, "p3_pattern_velocity3") == 100.0f
+                   && get (processor, "p3_pattern_gate3") == 1.0f && get (processor, "p3_pattern_legato3") == 1.0f
+                   && get (processor, "p3_pattern_gate1") == 0.0f,
+               "a .SEQ (firmware layout) sets the part's sequencer: " + result.getErrorMessage());
         check (get (processor, "p3_filter_cutoff") == cutoffBefore && presets.presetName (2) == nameBefore,
                "a .SEQ keeps the part's patch and preset name");
+        // A truncated sequence object is refused and changes nothing.
+        set (processor, "p3_seq1_step4", 9.0f);
+        std::vector<uint8_t> shortObject (seqObject.begin(), seqObject.begin() + 71);
+        result = presets.load (2, seqFileWith (shortObject, "SHORT.SEQ"));
+        check (result.failed() && get (processor, "p3_seq1_step4") == 9.0f,
+               "a .SEQ with a short sequence object is refused");
         juce::StringArray seqErrors;
         check (presets.importToLibrary ({ seqFile }, seqErrors) == 0 && seqErrors.size() == 1,
                "a .SEQ on its own is not imported as a preset");
 
-        // Factory programs carry their sequences.
+        // Factory programs carry their sequences. Every factory part block
+        // holds the engine's default steps (0xff), so the steps are zeroed
+        // first: the check then fails unless the load really writes them.
         bool found = false;
         for (int n = 0; n < 128 && ! found; ++n)
         {
@@ -393,8 +423,12 @@ int main()
                 continue;
             if (const auto* pd = b.find (kPart, 0); pd != nullptr && pd->data[16] != 0)
             {
+                for (int i = 1; i <= 16; ++i)
+                    set (processor, "p5_seq1_step" + juce::String (i), 0.0f);
                 result = presets.load (4, factory[(size_t) n].file);
-                found = result.wasOk() && get (processor, "p5_seq1_step1") == (float) pd->data[16];
+                found = result.wasOk();
+                for (int i = 1; i <= 16; ++i)
+                    found = found && get (processor, "p5_seq1_step" + juce::String (i)) == (float) pd->data[(size_t) (15 + i)];
             }
         }
         check (found, "a factory program loads its Seq 1 steps");

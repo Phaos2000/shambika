@@ -413,7 +413,7 @@ void VoiceCard::RenderOscillators() {
     if (i == 0) {
       sub_osc_.set_increment(U24ShiftRight(increment));
       const uint8_t shape = patch_.osc[0].shape;
-      if (IsYamWaveform(shape)) {
+      if (additions_ && IsYamWaveform(shape)) {
         yam_1_.Render(shape, midi_note, increment, no_sync_, sync_state_,
                       buffer_);
       } else {
@@ -423,7 +423,7 @@ void VoiceCard::RenderOscillators() {
     } else {
       const uint8_t shape = patch_.osc[1].shape;
       uint8_t* sync = patch_.mix_op == OP_SYNC ? sync_state_ : no_sync_;
-      if (IsYamWaveform(shape)) {
+      if (additions_ && IsYamWaveform(shape)) {
         yam_2_.Render(shape, midi_note, increment, sync, dummy_sync_state_,
                       osc2_buffer_);
       } else {

@@ -77,8 +77,13 @@ namespace ambika_plugin
         // the hardware's (voices 1, 3, 5 on part 1 / channel 1, voices 2, 4, 6
         // on part 2 / channel 2), on = all six voices on part 1, all channels.
         // Changing it also applies that layout now.
-        bool allVoicesOnPart1() const { return presetManager.allVoicesOnPart1; }
+        bool allVoicesOnPart1() const { return allOnPart1Setting; }
         void setAllVoicesOnPart1 (bool on);
+        // Plug-in additions (features the hardware lacks: pan, pan modulation,
+        // cross-card voice modes and unison, YAM shapes, separate outputs, the
+        // voice layout switch, colours). Off = hardware behaviour. Per user.
+        bool additionsOn() const { return additions.load (std::memory_order_relaxed); }
+        void setAdditions (bool on);
 
         // %APPDATA%\eureka\eureka.settings (macOS ~/Library/eureka); tests point it elsewhere.
         static juce::File& userSettingsFile();
@@ -100,6 +105,8 @@ namespace ambika_plugin
         std::array<std::atomic<float>*, kNumVoices> rawVoiceOutputs {};
         std::vector<float> voiceScratch;  // Direct outputs the host gave no room for.
         std::atomic<int> voiceBusMask { 0 }, voiceDirectMask { 0 };
+        std::atomic<bool> additions { true };
+        bool allOnPart1Setting = false;
         std::array<int, kNumVoices> appliedVoiceParts {};
         std::atomic<float>* outputGain = nullptr;
         std::array<std::array<std::atomic<float>*, 3>, kNumParts> rawKeyRange {};  // low, high, channel

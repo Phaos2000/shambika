@@ -106,6 +106,11 @@ class Engine : private PartNoteSink {
   // Voices whose bit is set (bit 0 = voice 1) leave the main mix and go to
   // their own stereo output instead (plug-in extension).
   void SetDirectOutputs(uint8_t mask);
+  // Plug-in additions on (default) or off: off centres every voice (pan and
+  // the pan modulation target are ignored) and silences the YAM shapes, as
+  // on the hardware. Voice modes and outputs are the caller's to force.
+  void SetAdditions(bool on);
+  bool additions() const { return additions_; }
   uint8_t direct_outputs() const { return direct_mask_; }
 
   // Renders stereo output at the host rate. voice_outputs, if not null,
@@ -158,6 +163,7 @@ class Engine : private PartNoteSink {
   float block_right_[kAudioBlockSize * kOversampling];
   float pan_[kNumVoices];  // Smoothed pan per voice, 0..1.
   float pan_coefficient_ = 0.0f;
+  bool additions_ = true;
 
   uint8_t voice_mode_ = VOICE_MODE_PER_PART;
   uint8_t unison_ = 1;

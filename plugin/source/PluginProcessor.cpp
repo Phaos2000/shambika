@@ -41,10 +41,23 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setAllVoicesOnPart1 (bool on)
     {
-        presetManager.allVoicesOnPart1 = on;
-        presetManager.applyLayout (on);
+        allOnPart1Setting = on;
+        presetManager.allVoicesOnPart1 = on && additionsOn();
+        presetManager.applyLayout (on && additionsOn());
         userSettingsFile().getParentDirectory().createDirectory();
         openUserSettings()->setValue ("allVoicesOnPart1", on);
+    }
+
+    void AmbikaAudioProcessor::setAdditions (bool on)
+    {
+        const bool wasAllOn = presetManager.allVoicesOnPart1;
+        additions = on;
+        presetManager.allVoicesOnPart1 = allOnPart1Setting && on;
+        // The all-on-part-1 layout is itself an addition: leave or restore it.
+        if (presetManager.allVoicesOnPart1 != wasAllOn)
+            presetManager.applyLayout (presetManager.allVoicesOnPart1);
+        userSettingsFile().getParentDirectory().createDirectory();
+        openUserSettings()->setValue ("additions", on);
     }
 
     // The main mix, then one optional stereo output per voice card (off
@@ -65,7 +78,9 @@ namespace ambika_plugin
           engine (std::make_unique<ambika::plugin::Engine>())
     {
         editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
-        presetManager.allVoicesOnPart1 = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
+        additions = openUserSettings()->getBoolValue ("additions", true);
+        allOnPart1Setting = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
+        presetManager.allVoicesOnPart1 = allOnPart1Setting && additions.load();
         if (presetManager.allVoicesOnPart1)
             presetManager.applyLayout (true);
         const int count = ambika::plugin::NumParameters();
@@ -152,8 +167,10 @@ namespace ambika_plugin
         if (assignmentChanged)
             engine->SetVoiceAssignment (voiceParts);
 
-        const int mode = juce::roundToInt (voiceMode->load (std::memory_order_relaxed));
-        const int voices = juce::roundToInt (unison->load (std::memory_order_relaxed));
+        // Additions off: voicing per part, as on the hardware.
+        const bool extras = additions.load (std::memory_order_relaxed);
+        const int mode = extras ? juce::roundToInt (voiceMode->load (std::memory_order_relaxed)) : 0;
+        const int voices = extras ? juce::roundToInt (unison->load (std::memory_order_relaxed)) : 1;
         if (mode != appliedVoiceMode || voices != appliedUnison)
         {
             appliedVoiceMode = mode;
@@ -248,10 +265,12 @@ namespace ambika_plugin
                                                                   && bus->getNumberOfChannels() > 0)
                 busMask |= 1 << v;
             if (juce::roundToInt (rawVoiceOutputs[(size_t) v]->load (std::memory_order_relaxed)) == 1
-                && (busMask & (1 << v)))
+                && (busMask & (1 << v)) && additionsOn())
                 directMask |= 1 << v;
         }
         engine->SetDirectOutputs ((uint8_t) directMask);
+        if (engine->additions() != additionsOn())
+            engine->SetAdditions (additionsOn());
         voiceBusMask.store (busMask, std::memory_order_relaxed);
         voiceDirectMask.store (directMask, std::memory_order_relaxed);
 

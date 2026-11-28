@@ -711,6 +711,27 @@ void TestYamOscillators() {
   }
   Check(all_sound, "yam: every YAM waveform sounds at parameter 0, 64 and 127");
 
+  {
+    // Additions off (hardware behaviour): a YAM shape renders as osc 1
+    // shape "none", exactly as with the oscillator switched off.
+    auto render_with = [&](uint8_t shape, bool additions) {
+      Engine engine;
+      engine.Init(rate);
+      engine.SetAdditions(additions);
+      auto& part = engine.part(0);
+      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, shape);
+      part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE, 0);
+      part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
+      engine.NoteOn(0, 57, 110);
+      return Measure(Render(engine, rate, 0.1));
+    };
+    const Stats yam_off = render_with(kFirstYamWaveform + YAM_SAW, false);
+    const Stats none = render_with(ambika::WAVEFORM_NONE, true);
+    const Stats yam_on = render_with(kFirstYamWaveform + YAM_SAW, true);
+    Check(yam_off.finite && std::fabs(yam_off.rms - none.rms) < 1e-6 && yam_on.rms > none.rms + 1e-3,
+          "yam: renders as shape none with the plug-in additions off");
+  }
+
   // Pitch: yam_saw on A3 (220 Hz).
   {
     Engine engine;

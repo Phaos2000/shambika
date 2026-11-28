@@ -134,6 +134,11 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
   }
 }
 
+void Engine::SetAdditions(bool on) {
+  additions_ = on;
+  for (auto& voice : voices_) voice.set_additions(on);
+}
+
 void Engine::SetDirectOutputs(uint8_t mask) {
   mask &= (1 << kNumVoices) - 1;
   for (uint8_t v = 0; v < kNumVoices; ++v) {
@@ -448,7 +453,7 @@ void Engine::RenderControlBlock() {
     // Constant-power pan, smoothed (the pan CV updates once per block).
     // 128 is exactly centre; 0 and 255 are hard left and right.
     const uint8_t pan_cv = voice.pan();
-    const float target = pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
+    const float target = !additions_ ? 0.5f : pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
     float pan = pan_[i];
     for (int s = 0; s < n; s += 8) {
       pan += (pan_coefficient_ * 8.0f) * (target - pan);

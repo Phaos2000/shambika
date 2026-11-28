@@ -123,6 +123,10 @@ namespace ambika_plugin
         void drawDialog();
         void drawInitPopup();
         void drawOptionsPopup();
+        // The marker on every control the hardware lacks (a plug-in addition).
+        void additionMark (int x, int y);
+        bool isAddition (const juce::RangedAudioParameter* p) const;
+        bool isAdditionControl (const juce::RangedAudioParameter* p) const;
         void drawScope (int x, int y, int w, int h, juce::String& caption);
         void sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right = {});
         // Faint outline in the header colour around a section occupying rows y to y + h - 1.

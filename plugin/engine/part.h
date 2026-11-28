@@ -60,7 +60,16 @@ enum ArpeggiatorDirection {
 };
 
 static const uint8_t kNumSequences = 3;  // Seq 1, Seq 2, note pattern.
-static const uint8_t kNumSteps = 16;
+static const uint8_t kNumSteps = 16;           // Steps stored per sequence.
+static const uint8_t kMaxSequenceLength = 32;  // As the hardware.
+
+// One step of the note pattern.
+struct PatternStep {
+  uint8_t note;
+  uint8_t velocity;
+  bool gate;
+  bool legato;
+};
 
 // The part settings used by this port (a subset of PartData). Defaults are
 // the controller's init_part.
@@ -79,8 +88,11 @@ struct PartSettings {
   uint8_t arp_octave = 1;    // 1..4
   uint8_t arp_pattern = 0;   // 0..kNumArpeggiatorPatterns-1
   uint8_t arp_divider = 10;  // Index into midi_clock_tick_per_step (1/16)
-  // 1..16 steps each. (The hardware allows 32, but its longer sequences
-  // read the memory of the neighbouring one.)
+  // 1..32 steps each, as the hardware. Each sequence stores 16 steps; as in
+  // the firmware's PartData.sequence_data, steps 17-32 read the memory that
+  // follows: Seq 1 reads Seq 2, Seq 2 reads Seq 1, and the note pattern
+  // reads the two modulation sequences as (note | gate) (velocity | tie)
+  // byte pairs. See sequence_value() and pattern_step().
   uint8_t sequence_length[kNumSequences] = { 16, 16, 16 };
   // Modulation sequences, 0..255 per step.
   uint8_t step_value[2][kNumSteps] = {
@@ -100,6 +112,36 @@ struct PartSettings {
     1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0 };
   uint8_t pattern_legato[kNumSteps] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+
+  // Byte 0..31 of the firmware's sequence_data: the two modulation sequences.
+  uint8_t modulation_byte(uint8_t byte) const {
+    return step_value[(byte >> 4) & 1][byte & 0x0f];
+  }
+  // PartData::step_value: step 0..31 of modulation sequence 0..1.
+  uint8_t sequence_value(uint8_t sequence, uint8_t step) const {
+    return modulation_byte((step + (sequence << 4)) & 0x1f);
+  }
+  // PartData::note_step: step 0..31 of the note pattern.
+  PatternStep pattern_step(uint8_t step) const {
+    step &= 0x1f;
+    PatternStep s;
+    if (step < kNumSteps) {
+      s.note = pattern_note[step] & 0x7f;
+      s.velocity = pattern_velocity[step] & 0x7f;
+      s.gate = pattern_gate[step] != 0;
+      s.legato = pattern_legato[step] != 0;
+    } else {
+      // Offset (32 + 2 * step) & 0x3f wraps into the modulation sequences.
+      const uint8_t offset = static_cast<uint8_t>(2 * (step - kNumSteps));
+      const uint8_t note = modulation_byte(offset);
+      const uint8_t velocity = modulation_byte(offset + 1);
+      s.note = note & 0x7f;
+      s.velocity = velocity & 0x7f;
+      s.gate = (note & 0x80) != 0;
+      s.legato = (velocity & 0x80) != 0;
+    }
+    return s;
+  }
 };
 
 // Receives the notes the arpeggiator and note pattern generate when the

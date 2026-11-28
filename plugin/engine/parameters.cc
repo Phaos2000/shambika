@@ -319,7 +319,7 @@ class ParameterTable {
     for (int i = 0; i < kNumSequences; ++i) {
       AddPart(std::string(kSequenceIds[i]) + "_length",
               std::string(kSequenceNames[i]) + " Length",
-              PART_SEQUENCE_LENGTH + i, 1, kNumSteps, nullptr, kSequenceGroups[i]);
+              PART_SEQUENCE_LENGTH + i, 1, kMaxSequenceLength, nullptr, kSequenceGroups[i]);
     }
     for (int seq = 0; seq < 2; ++seq) {
       for (int step = 0; step < kNumSteps; ++step) {
@@ -470,7 +470,7 @@ void SetPartField(PartSettings* settings, uint8_t field, int value) {
     default: break;
   }
   if (field >= PART_SEQUENCE_LENGTH && field < PART_SEQUENCE_LENGTH + kNumSequences) {
-    settings->sequence_length[field - PART_SEQUENCE_LENGTH] = clamp(1, kNumSteps);
+    settings->sequence_length[field - PART_SEQUENCE_LENGTH] = clamp(1, kMaxSequenceLength);
     return;
   }
   if (field >= PART_SEQ1_STEP && field < PART_FIELD_LAST) {

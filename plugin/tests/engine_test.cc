@@ -792,6 +792,36 @@ void TestArpeggiatorAndSequencer() {
     Check(!AnyGateOpen(engine), "pattern: stops with the key");
   }
 
+  // Lengths up to 32 as the hardware: steps 17-32 of a sequence read the
+  // next sequence's memory (Seq 1 -> Seq 2, Seq 2 -> Seq 1), and pattern
+  // steps 17-32 read the modulation bytes as note / velocity pairs.
+  {
+    Engine engine;
+    engine.Init(rate);
+    engine.SetVoiceAssignment(all_part_1);
+    engine.SetVoiceMode(VOICE_MODE_POLY, 1);
+    engine.SetTempo(120.0);
+    PartSettings settings = engine.part(0).settings();
+    settings.arp_mode = ARP_SEQUENCER_MODE_NOTE;
+    settings.sequence_length[0] = 32;
+    settings.sequence_length[2] = 17;
+    for (int i = 0; i < 16; ++i) settings.pattern_gate[i] = 0;
+    settings.step_value[0][0] = 0x80 | 64;  // Pattern step 17: gate, note 64.
+    settings.step_value[0][1] = 100;        // Its velocity, no legato.
+    settings.step_value[1][3] = 77;
+    engine.part(0).SetSettings(settings);
+    Check(engine.part(0).settings().sequence_length[0] == 32 &&
+              engine.part(0).settings().sequence_length[2] == 17,
+          "32 steps: lengths above 16 are kept");
+    Check(engine.part(0).settings().sequence_value(0, 19) == 77 &&
+              engine.part(0).settings().sequence_value(1, 19) == settings.step_value[0][3],
+          "32 steps: Seq 1 steps 17-32 read Seq 2, Seq 2 steps 17-32 read Seq 1");
+    engine.NoteOn(0, 60, 100);
+    const auto events = RenderNotes(engine, rate, 2.1);
+    Check(events.size() == 1 && events[0].note == 64 && events[0].time > 1.95,
+          "32 steps: pattern step 17 plays the note stored in the Seq 1 bytes");
+  }
+
   // Seq 1 / Seq 2 drive their modulation sources, and follow the host's
   // song position.
   {

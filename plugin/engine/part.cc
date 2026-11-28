@@ -151,7 +151,7 @@ void Part::SetSettings(const PartSettings& settings) {
   if (settings_.arp_pattern >= kNumArpeggiatorPatterns) settings_.arp_pattern = 0;
   if (settings_.arp_divider > 14) settings_.arp_divider = 14;
   for (uint8_t i = 0; i < kNumSequences; ++i) {
-    settings_.sequence_length[i] = Clip(settings_.sequence_length[i], 1, kNumSteps);
+    settings_.sequence_length[i] = Clip(settings_.sequence_length[i], 1, kMaxSequenceLength);
     if (sequencer_step_[i] >= settings_.sequence_length[i]) sequencer_step_[i] = 0;
   }
   WritePartDataToAllVoices();
@@ -441,23 +441,23 @@ void Part::ClockSequencer() {
   // Update the value of the sequencer in the modulation matrix.
   for (uint8_t i = 0; i < 2; ++i) {
     WriteModulationToAllVoices(MOD_SRC_SEQ_1 + i,
-                               settings_.step_value[i][sequencer_step_[i]]);
+                               settings_.sequence_value(i, sequencer_step_[i]));
   }
 
   // Trigger notes if there's a note sequence, and if a key is pressed on the
   // keyboard.
   if (settings_.arp_mode == ARP_SEQUENCER_MODE_NOTE && pressed_keys_.size()) {
-    const uint8_t step = sequencer_step_[2];
+    const PatternStep step = settings_.pattern_step(sequencer_step_[2]);
     const uint8_t note = static_cast<uint8_t>(Clip(
-        static_cast<int16_t>(settings_.pattern_note[step]) +
+        static_cast<int16_t>(step.note) +
         pressed_keys_.most_recent_note().note - 60, 0, 127));
-    const uint8_t velocity = settings_.pattern_velocity[step] & 0x7f;
-    if (!settings_.pattern_gate[step]) {
+    const uint8_t velocity = step.velocity;
+    if (!step.gate) {
       // Just kill the previous note.
       GeneratedNoteOff(previous_generated_note_);
       previous_generated_note_ = 0xff;
     } else {
-      if (!settings_.pattern_legato[step]) {
+      if (!step.legato) {
         // Kill the previous note and move to the new note.
         GeneratedNoteOff(previous_generated_note_);
         GeneratedNoteOn(note, velocity);

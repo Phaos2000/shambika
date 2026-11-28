@@ -335,7 +335,7 @@ int main()
         };
         std::vector<uint8_t> part (kPartSize, 0);
         part[7] = 2; part[8] = 1; part[9] = 3; part[10] = 5; part[11] = 4;
-        part[12] = 8; part[13] = 32; part[14] = 0;      // 32 and 0 are clamped to 16 and 1
+        part[12] = 8; part[13] = 32; part[14] = 0;      // 32 is kept (hardware range 1..32), 0 becomes 1
         part[16 + 3] = 200; part[32 + 0] = 77;
         part[48 + 0] = 64; part[49 + 0] = 10;           // step 1: no gate, no tie
         part[48 + 4] = 60 | 0x80; part[49 + 4] = 100 | 0x80;  // step 3: gate and tie
@@ -343,8 +343,8 @@ int main()
         check (valueOf (v, "arp_mode") == 2 && valueOf (v, "arp_direction") == 1 && valueOf (v, "arp_octave") == 3
                    && valueOf (v, "arp_pattern") == 5 && valueOf (v, "arp_divider") == 4,
                "part data sets the arpeggiator");
-        check (valueOf (v, "seq1_length") == 8 && valueOf (v, "seq2_length") == 16 && valueOf (v, "pattern_length") == 1,
-               "part data sets the sequence lengths, clamped to 1..16");
+        check (valueOf (v, "seq1_length") == 8 && valueOf (v, "seq2_length") == 32 && valueOf (v, "pattern_length") == 1,
+               "part data sets the sequence lengths, clamped to 1..32");
         check (valueOf (v, "seq1_step4") == 200 && valueOf (v, "seq2_step1") == 77, "part data sets the Seq 1/2 steps");
         check (valueOf (v, "pattern_note3") == 60 && valueOf (v, "pattern_velocity3") == 100
                    && valueOf (v, "pattern_gate3") == 1 && valueOf (v, "pattern_legato3") == 1
@@ -376,7 +376,7 @@ int main()
         const auto nameBefore = presets.presetName (2);
         result = presets.load (2, seqFile);
         check (result.wasOk() && get (processor, "p3_seq1_step4") == 200.0f && get (processor, "p3_pattern_gate3") == 1.0f
-                   && get (processor, "p3_seq2_length") == 16.0f,
+                   && get (processor, "p3_seq2_length") == 32.0f,
                "a .SEQ sets the part's sequencer: " + result.getErrorMessage());
         check (get (processor, "p3_filter_cutoff") == cutoffBefore && presets.presetName (2) == nameBefore,
                "a .SEQ keeps the part's patch and preset name");

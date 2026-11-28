@@ -1265,9 +1265,29 @@ namespace ambika_plugin
         // Rows 1-3: 16 steps across the whole panel; the display shows them
         // eight at a time.
         const auto stepX = [] (int i) { return kLeft + (2 * i + 1) * (kRight - kLeft) / 32; };
+        // The knob each playing step reads (steps 17-32 read the neighbouring
+        // memory, as the hardware: see PartSettings::sequence_value()).
+        bool lit[3][16] = {};
         for (int s = 0; s < 2; ++s)
         {
-            const int y = kRowY[1 + s], playing = audioProcessor.currentStep (part, s);
+            const int playing = audioProcessor.currentStep (part, s);
+            if (playing >= 0 && playing < ambika::plugin::kMaxSequenceLength)
+            {
+                const int byte = (playing + 16 * s) & 0x1f;
+                lit[byte >> 4][byte & 15] = true;
+            }
+        }
+        {
+            const int playing = audioProcessor.currentStep (part, 2);
+            if (playing >= 0 && playing < 16)
+                lit[2][playing] = true;
+            else if (playing >= 16 && playing < ambika::plugin::kMaxSequenceLength)
+                for (int b = 2 * (playing - 16); b < 2 * (playing - 16) + 2; ++b)
+                    lit[b >> 4][b & 15] = true;
+        }
+        for (int s = 0; s < 2; ++s)
+        {
+            const int y = kRowY[1 + s];
             const juce::String n (s + 1), prefix = "seq" + n + "_step";
             sectionBand (kLeft, y, kRight - kLeft, "SEQUENCE " + n, "LENGTH " + juce::String (engineValue ("seq" + n + "_length")));
             canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
@@ -1278,11 +1298,11 @@ namespace ambika_plugin
                 const juce::String step (i + 1);
                 knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (prefix + step), step, "st" + step,
                       "seq " + n + (i < 8 ? " 1-8" : " 9-16"));
-                canvas.led (cx - 2, y + 13, i == playing);
+                canvas.led (cx - 2, y + 13, lit[s][i]);
             }
         }
         {
-            const int y = kRowY[3], playing = audioProcessor.currentStep (part, 2);
+            const int y = kRowY[3];
             sectionBand (kLeft, y, kRight - kLeft, "PATTERN",
                          "CLICK NAME: REST / NOTE / TIE   WHEEL ON NAME: VELOCITY   LENGTH "
                              + juce::String (engineValue ("pattern_length")));
@@ -1299,7 +1319,7 @@ namespace ambika_plugin
                 knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("pattern_note" + step),
                       gate ? lower (noteName (note)) : juce::String ("-"), "nt" + step,
                       juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16"), true);
-                canvas.led (cx - 2, y + 13, i == playing);
+                canvas.led (cx - 2, y + 13, lit[2][i]);
                 // Velocity: a thin bar right of the knob, full height = 127.
                 const int barH = 26, filled = (velocity * barH + 63) / 127;
                 canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, D1);

@@ -196,9 +196,8 @@ namespace ambika_plugin::ambika_format
                     case PART_ARP_DIVIDER: value = part[11]; break;
                     default:
                     {
-                        // Sequence lengths at 12..14 (the hardware allows up to
-                        // 32, reading into the next sequence's steps; eureka!
-                        // has 16 steps per sequence, so longer ones are clamped),
+                        // Sequence lengths at 12..14 (1..32; steps
+                        // 17-32 read the next sequence's memory, as in the engine),
                         // then sequence_data: 16 steps of sequence 1, 16 of
                         // sequence 2, and 16 pattern steps of two bytes each,
                         // (note | 0x80 if gate), (velocity | 0x80 if tie).

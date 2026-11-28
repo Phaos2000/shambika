@@ -9,7 +9,6 @@
 
 #include "engine.h"
 #include "parameters.h"
-#include "surge_filter.h"
 
 using ambika::plugin::Engine;
 using ambika::plugin::PartSettings;
@@ -300,75 +299,32 @@ void TestMultiPart() {
 }
 
 
-void TestSurgeFilters() {
-  using ambika::plugin::SurgeFilter;
-  const double rate = 48000.0;
+void TestRetiredFilterModels() {
+  // Patch bytes 104/105 held the Surge (1..8) and Ripples (9) filter model
+  // and variant. Loading such a patch plays the Ambika SVF and keeps mode,
+  // cutoff and resonance.
   Engine engine;
-  engine.Init(rate);
+  engine.Init(48000.0);
   auto& part = engine.part(0);
-  engine.NoteOn(0, 48, 110);
-  engine.NoteOn(0, 55, 110);
-
-  // Every Surge type and variant, with cutoff and resonance swept.
-  bool finite = true;
-  double loudest = 0.0;
-  int combinations = 0;
-  for (int type = 1; type <= SurgeFilter::NumModels(); ++type) {
-    const int variants = std::max(1, SurgeFilter::NumSubtypes(type));
-    for (int variant = 0; variant < variants; ++variant) {
-      part.SetPatchValue(ambika::plugin::kPatchFilterModel, static_cast<uint8_t>(type));
-      part.SetPatchValue(ambika::plugin::kPatchFilterVariant, static_cast<uint8_t>(variant));
-      for (int cutoff : { 10, 70, 127 }) {
-        part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, static_cast<uint8_t>(cutoff));
-        part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE, cutoff == 70 ? 63 : 20);
-        Stats stats = Measure(Render(engine, rate, 0.01));
-        finite = finite && stats.finite;
-        loudest = std::max(loudest, stats.peak);
-      }
-      ++combinations;
-    }
+  bool cleared = true;
+  for (int model : { 1, 3, 8, 9, 10, 200 }) {
+    ambika::Patch patch = part.patch();
+    uint8_t* bytes = reinterpret_cast<uint8_t*>(&patch);
+    bytes[ambika::plugin::kPatchRetiredFilterModel] = static_cast<uint8_t>(model);
+    bytes[ambika::plugin::kPatchRetiredFilterVariant] = 3;
+    patch.filter[0].mode = ambika::FILTER_MODE_HP;
+    patch.filter[0].cutoff = 50;
+    patch.filter[0].resonance = 40;
+    part.SetPatch(patch);
+    cleared = cleared && part.GetPatchValue(ambika::plugin::kPatchRetiredFilterModel) == 0
+              && part.GetPatchValue(ambika::plugin::kPatchRetiredFilterVariant) == 0
+              && part.patch().filter[0].mode == ambika::FILTER_MODE_HP
+              && part.patch().filter[0].cutoff == 50 && part.patch().filter[0].resonance == 40;
   }
-  char label[160];
-  std::snprintf(label, sizeof(label),
-                "surge: %d filter type/variant combinations render finite audio (peak %.2f)",
-                combinations, loudest);
-  Check(finite && loudest < 4.0, label);
-
-  // A Surge low-pass actually filters: closing it lowers the level.
-  part.SetPatchValue(ambika::plugin::kPatchFilterModel, 2);  // LP Diode Ladder
-  part.SetPatchValue(ambika::plugin::kPatchFilterVariant, 3);  // 24 dB
-  part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE, 0);
-  part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
-  Render(engine, rate, 0.1);
-  Stats open = Measure(Render(engine, rate, 0.2));
-  part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 20);
-  Render(engine, rate, 0.1);
-  Stats closed = Measure(Render(engine, rate, 0.2));
-  std::snprintf(label, sizeof(label), "surge: closing the LP Diode Ladder lowers the level (%.3f -> %.3f)",
-                open.rms, closed.rms);
-  Check(open.rms > 0.01 && closed.rms < open.rms * 0.5, label);
-
-  // Back to the Ambika model works too.
-  part.SetPatchValue(ambika::plugin::kPatchFilterModel, 0);
-  part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
-  Render(engine, rate, 0.1);
-  Stats back = Measure(Render(engine, rate, 0.1));
-  Check(back.finite && back.rms > 0.01, "surge: switching back to the Ambika SVF still sounds");
-
-  // Names for the editor.
-  // The menu: exactly the requested models, in order.
-  const char* expected[] = { "Surge MULTI Xpander", "Surge LP Diode Ladder", "Surge LP Legacy Ladder",
-                             "Surge LP Vintage Ladder", "Surge FX Comb+", "Surge FX Comb-",
-                             "Surge FX Sample and Hold", "Surge FX Cutoff Warp AP" };
-  bool order = SurgeFilter::NumModels() == 8;
-  for (int m = 1; order && m <= 8; ++m) {
-    order = std::string(SurgeFilter::ModelName(m)) == expected[m - 1];
-  }
-  Check(order, "surge: the filter menu lists the eight chosen models in order");
-  Check(SurgeFilter::SubtypeName(2, 3) == "24 dB" && SurgeFilter::SubtypeName(1, 0) == "LP1",
-        "surge: variant names come from sst-filters");
-  const auto& model = ambika::plugin::GetParameter(0);  // Just to keep the table linked.
-  (void) model;
+  Check(cleared, "filter: retired models 1..8, 9 and 10+ load as the Ambika SVF, mode/cutoff/resonance kept");
+  part.SetPatchValue(ambika::plugin::kPatchRetiredFilterModel, 3);
+  Check(part.GetPatchValue(ambika::plugin::kPatchRetiredFilterModel) == 0,
+        "filter: the retired model byte cannot be set");
 }
 
 
@@ -525,7 +481,7 @@ int main() {
   TestIndependentInstances();
   TestPatchEdits();
   TestMultiPart();
-  TestSurgeFilters();
+  TestRetiredFilterModels();
   TestPan();
   TestVoiceModes();
   std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "OK",

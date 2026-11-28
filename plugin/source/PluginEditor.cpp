@@ -10,7 +10,6 @@
 #include "engine.h"
 #include "parameters.h"
 #include "preview.h"
-#include "surge_filter.h"
 
 namespace ambika_plugin
 {
@@ -333,20 +332,6 @@ namespace ambika_plugin
             return {};
         const auto engineId = engineIdOf (p->paramID);
         const int raw = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
-        if (engineId == "filter_variant")
-        {
-            const int model = rawInt (partParameterId (audioProcessor.editedPart(), "filter_model"));
-            if (model <= 0 || ambika::plugin::SurgeFilter::NumSubtypes (model) == 0)
-                return "-";
-            return lower (juce::String (ambika::plugin::SurgeFilter::SubtypeName (model, raw)));
-        }
-        if (engineId == "filter_model")
-        {
-            if (raw <= 0)
-                return "ambika svf";
-            return lower (juce::String (ambika::plugin::SurgeFilter::ModelName (raw)))
-                .replace ("surge ", "", true).trim();
-        }
         if (dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr)
             return juce::String::formatted ("%+.1f db", p->convertFrom0to1 (p->getValue()));
         auto text = lower (p->getCurrentValueAsText());
@@ -656,21 +641,9 @@ namespace ambika_plugin
                { "mix_sub_shape", "SUB", "sub" }, { "mix_sub_level", "SUB LV", "slvl" }, { "mix_noise", "NOISE", "nois" },
                { "mix_fuzz", "FUZZ", "fuzz" }, { "mix_crush", "CRUSH", "crsh" } });
 
-        const int model = engineValue ("filter_model");
-        const int variants = model > 0 ? ambika::plugin::SurgeFilter::NumSubtypes (model) : 0;
         row (kLeft, 1, "FILTER", "filter",
              { { "filter_cutoff", "CUTOFF", "cut" }, { "filter_resonance", "RESO", "res" }, { "filter_mode", "MODE", "mode" },
-               { "filter_model", "MODEL", "modl" }, { "filter_variant", "VAR", "var" }, { "filter_env", "ENV 2", "env2" },
-               { "filter_lfo", "LFO 2", "lfo2" } },
-             [&] (const juce::String& id)
-             {
-                 if (id == "filter_mode")
-                     return model == 0;
-                 if (id == "filter_variant")
-                     return variants > 0;
-                 return true;
-             },
-             [&] (const juce::String& id) { return id == "filter_variant" ? juce::jmax (0, variants - 1) : -1; });
+               { "filter_env", "ENV 2", "env2" }, { "filter_lfo", "LFO 2", "lfo2" } });
 
         for (int e = 1; e <= 3; ++e)
         {
@@ -740,40 +713,12 @@ namespace ambika_plugin
         else if (section == "filter")
         {
             const int cutoff = engineValue ("filter_cutoff"), resonance = engineValue ("filter_resonance");
-            const int mode = engineValue ("filter_mode"), model = engineValue ("filter_model");
-            const int variant = engineValue ("filter_variant");
+            const int mode = engineValue ("filter_mode");
             constexpr double minHz = 20.0, maxHz = 20000.0;
-            constexpr int points = 120;
-            if (model > 0)
-            {
-                const std::array<int, 5> key { cutoff, resonance, mode, model, variant };
-                if (key != surgeKey)
-                {
-                    surgeKey = key;
-                    std::vector<double> frequencies (points);
-                    for (int i = 0; i < points; ++i)
-                        frequencies[(size_t) i] = minHz * std::pow (maxHz / minHz, (double) i / (points - 1));
-                    surgeCurve.assign (points, 0.0);
-                    const double cv = juce::jlimit (0.0, 255.0, cutoff * 2.0 - 8.0);
-                    ambika::plugin::SurgeFilter::MeasureResponse (
-                        model, variant, ambika::plugin::AnalogVoice::CutoffToHz (cv), (float) (resonance * 4.0 / 255.0),
-                        ambika::plugin::Engine::kNativeSampleRate * ambika::plugin::Engine::kOversampling,
-                        frequencies.data(), surgeCurve.data(), points);
-                }
-            }
             for (int i = 0; i < w; ++i)
             {
                 const double t = (double) i / (w - 1);
-                double magnitude;
-                if (model > 0)
-                {
-                    const double position = t * (points - 1);
-                    const int index = juce::jlimit (0, points - 2, (int) position);
-                    const double frac = position - index;
-                    magnitude = surgeCurve[(size_t) index] * (1.0 - frac) + surgeCurve[(size_t) index + 1] * frac;
-                }
-                else
-                    magnitude = ambika::plugin::FilterResponse ((uint8_t) cutoff, (uint8_t) resonance, (uint8_t) mode,
+                const double magnitude = ambika::plugin::FilterResponse ((uint8_t) cutoff, (uint8_t) resonance, (uint8_t) mode,
                                                                 minHz * std::pow (maxHz / minHz, t));
                 const double db = juce::Decibels::gainToDecibels (magnitude, -100.0);
                 level[(size_t) i] = juce::jlimit (0.0, 1.0, (db + 36.0) / 54.0);
@@ -1397,7 +1342,6 @@ namespace ambika_plugin
             if (findParameterInfo (engineId) != nullptr)
                 focus.param = partParameter (engineId);
         }
-        surgeKey = { -1, -1, -1, -1, -1 };
         refresh();
     }
 

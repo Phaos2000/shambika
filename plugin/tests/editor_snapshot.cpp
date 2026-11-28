@@ -151,14 +151,12 @@ int main (int argc, char** argv)
     editor->focusParameter ("osc1_shape");
     snapshot (*editor, dir, "synth-part2");
 
-    // Part 2 with a Surge filter: Diode Ladder (model 2), 24 dB variant.
-    setParameter (processor, "p2_filter_model", 2.0f);
-    setParameter (processor, "p2_filter_variant", 3.0f);
+    // Part 2 with a resonant low-pass on the filter graph.
     setParameter (processor, "p2_filter_mode", 0.0f);
     setParameter (processor, "p2_filter_cutoff", 60.0f);
     setParameter (processor, "p2_filter_resonance", 45.0f);
-    editor->focusParameter ("filter_model");
-    snapshot (*editor, dir, "synth-surge");
+    editor->focusParameter ("filter_cutoff");
+    snapshot (*editor, dir, "synth-filter");
 
     // Presets: a few saved sounds.
     auto& presets = processor.presets();

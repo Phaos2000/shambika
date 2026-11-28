@@ -327,8 +327,7 @@ void Engine::RenderControlBlock() {
     memset(voice_block_, 0, sizeof(voice_block_));
     analog_[i].Process(voice.output(), kAudioBlockSize,
                        voice.cutoff(), voice.resonance(), voice.filter_mode(),
-                       voice.vca(), voice.crush(), voice.filter_model(),
-                       voice.filter_variant(), voice_block_);
+                       voice.vca(), voice.crush(), voice_block_);
     // Constant-power pan, smoothed (the pan CV updates once per block).
     // 128 is exactly centre; 0 and 255 are hard left and right.
     const uint8_t pan_cv = voice.pan();

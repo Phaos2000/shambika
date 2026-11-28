@@ -6,7 +6,7 @@ set(AMBIKA_PLUGIN_NAME "eureka!" CACHE STRING "Plug-in product name")
 
 project(AmbikaPlugin VERSION 0.1.0 LANGUAGES C CXX)
 
-# C++20: required by the Surge (sst) filter libraries.
+# C++20 (JUCE 8 needs at least C++17).
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -128,25 +128,11 @@ add_library(ambika_engine STATIC
 	engine/preview.cc
 	engine/preview.h
 	engine/random.cc
-	engine/surge_filter.cc
-	engine/surge_filter.h
 	engine/resampler.cc
 	engine/resampler.h
 	engine/voice_card.cc
 	engine/voice_card.h)
 
-# Surge XT filters: sst-filters (header only) with sst-basic-blocks and simde
-# (SSE intrinsics on Apple Silicon). Pinned to the commits Surge XT uses.
-set(AMBIKA_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
-foreach(lib sst-filters sst-basic-blocks simde)
-	if(NOT EXISTS "${AMBIKA_THIRD_PARTY}/${lib}/.git")
-		message(FATAL_ERROR "${lib} is missing. Run: git submodule update --init")
-	endif()
-endforeach()
-target_include_directories(ambika_engine SYSTEM PRIVATE
-	"${AMBIKA_THIRD_PARTY}/sst-filters/include"
-	"${AMBIKA_THIRD_PARTY}/sst-basic-blocks/include"
-	"${AMBIKA_THIRD_PARTY}/simde")
 
 # Include order matters: the generated op.h and the shims must win over the
 # upstream avrlib headers of the same name.

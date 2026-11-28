@@ -36,8 +36,6 @@ void AnalogVoice::Init(double sample_rate, int oversampling) {
   vca_coefficient_ = static_cast<float>(
       1.0 - std::exp(-1.0 / (kVcaTimeConstant * native_rate)));
   dc_coefficient_ = static_cast<float>(std::exp(-2.0 * kPi * 8.0 / sample_rate_));
-  // One control block (40 native samples) is one Surge coefficient block.
-  surge_.Init(sample_rate_, 40 * oversampling_);
   Reset();
 }
 
@@ -49,8 +47,6 @@ void AnalogVoice::Reset() {
   vca_cv_ = 0.0f;
   s1_ = s2_ = 0.0f;
   dc_x_ = dc_y_ = 0.0f;
-  surge_.Reset();
-  last_model_ = 0;
   coefficient_cutoff_cv_ = coefficient_resonance_cv_ = -1.0f;
 }
 
@@ -60,21 +56,9 @@ double AnalogVoice::CutoffToHz(double cutoff_cv) {
 
 void AnalogVoice::Process(const uint8_t* samples, int num_samples,
                           uint8_t cutoff, uint8_t resonance, uint8_t mode,
-                          uint8_t vca, uint8_t crush, uint8_t filter_model,
-                          uint8_t filter_variant, float* out) {
+                          uint8_t vca, uint8_t crush, float* out) {
   if (crush == 0) {
     crush = 1;
-  }
-  if (filter_model != last_model_) {
-    // Switching between filter engines: clear both so nothing rings over.
-    s1_ = s2_ = 0.0f;
-    surge_.Reset();
-    last_model_ = filter_model;
-  }
-  if (filter_model != 0 && num_samples * oversampling_ <= 256) {
-    ProcessSurge(samples, num_samples, cutoff, resonance, vca, crush,
-                 filter_model, filter_variant, out);
-    return;
   }
   const double max_cutoff = 0.45 * sample_rate_;
   const float cutoff_target = cutoff;
@@ -127,47 +111,6 @@ void AnalogVoice::Process(const uint8_t* samples, int num_samples,
       y *= gain;
 
       // DC blocker.
-      const float dc = y - dc_x_ + dc_coefficient_ * dc_y_;
-      dc_x_ = y;
-      dc_y_ = dc;
-      *out++ += dc;
-    }
-  }
-}
-
-void AnalogVoice::ProcessSurge(const uint8_t* samples, int num_samples,
-                               uint8_t cutoff, uint8_t resonance, uint8_t vca,
-                               uint8_t crush, uint8_t model, uint8_t variant,
-                               float* out) {
-  // Same DAC as the SVF path, held over the oversampled block.
-  const int total = num_samples * oversampling_;
-  for (int i = 0; i < num_samples; ++i) {
-    if (++crush_counter_ >= crush) {
-      crush_counter_ = 0;
-      dac_value_ = (static_cast<float>(samples[i]) - 128.0f) * (1.0f / 128.0f);
-    }
-    for (int j = 0; j < oversampling_; ++j) {
-      block_[i * oversampling_ + j] = dac_value_;
-    }
-  }
-
-  // Cutoff and resonance CVs, smoothed per block (Surge interpolates the
-  // coefficients across the block).
-  const float block_coefficient =
-      1.0f - std::pow(1.0f - cv_coefficient_, static_cast<float>(num_samples));
-  cutoff_cv_ += block_coefficient * (static_cast<float>(cutoff) - cutoff_cv_);
-  resonance_cv_ += block_coefficient * (static_cast<float>(resonance) - resonance_cv_);
-  surge_.SetParameters(model, variant, CutoffToHz(cutoff_cv_),
-                       resonance_cv_ * (1.0f / 255.0f));
-  surge_.Process(block_, total);
-
-  // VCA and output coupling, per sample as in the SVF path.
-  const float vca_target = vca;
-  for (int i = 0; i < num_samples; ++i) {
-    vca_cv_ += vca_coefficient_ * (vca_target - vca_cv_);
-    const float gain = vca_cv_ * (1.0f / 255.0f);
-    for (int j = 0; j < oversampling_; ++j) {
-      const float y = block_[i * oversampling_ + j] * gain;
       const float dc = y - dc_x_ + dc_coefficient_ * dc_y_;
       dc_x_ = y;
       dc_y_ = dc;

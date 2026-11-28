@@ -204,10 +204,6 @@ class VoiceCard {
   // Stereo position, 0 = left, 128 = centre, 255 = right.
   uint8_t pan() const { return static_cast<uint8_t>(modulation_destinations_[kModDstPan]); }
   uint8_t filter_mode() const { return patch_.filter[0].mode; }
-  // Plug-in extensions, stored in the patch padding (never read by the
-  // voicecard firmware): filter model and its variant. See parameters.cc.
-  uint8_t filter_model() const { return patch_.padding[0]; }
-  uint8_t filter_variant() const { return patch_.padding[1]; }
 
   const Patch& patch() const { return patch_; }
   uint8_t gate() const { return gate_; }

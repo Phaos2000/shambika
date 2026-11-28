@@ -188,10 +188,6 @@ namespace ambika_plugin
         juce::uint64 timerStateHash = 0;
         juce::uint32 timerRefreshTime = 0;
 
-        // Filter response of the Surge models (measured, so cached).
-        std::array<int, 5> surgeKey { -1, -1, -1, -1, -1 };
-        std::vector<double> surgeCurve;
-
         // Preset library.
         std::vector<PresetInfo> library, filtered;
         juce::String search;

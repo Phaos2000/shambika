@@ -193,7 +193,23 @@ int main()
                          get (processor, partParameterId (1, info)), rawPatch->data[info.address], expected);
     }
     check (matches, "every patch parameter matches the program's bytes");
-    check (get (processor, "p2_filter_model") == 0.0f, "Ambika programs use the Ambika SVF");
+    check (processor.parameters().getParameter ("p2_filter_model") == nullptr
+               && processor.parameters().getParameter ("p2_filter_variant") == nullptr,
+           "the retired filter model and variant are no host parameters");
+
+    // A preset from an earlier build with a Surge filter (model 3) loads as
+    // the Ambika SVF and keeps its filter mode, cutoff and resonance.
+    {
+        const auto old = dir.getChildFile ("Old Surge.eurekapreset");
+        old.replaceWithText (R"({ "format": "eureka-preset", "version": 1, "name": "Old Surge",
+            "parameters": { "filter_model": 3, "filter_variant": 2, "filter_mode": 2,
+                            "filter_cutoff": 33, "filter_resonance": 21 } })");
+        result = presets.load (3, old);
+        check (result.wasOk() && get (processor, "p4_filter_mode") == 2.0f && get (processor, "p4_filter_cutoff") == 33.0f
+                   && get (processor, "p4_filter_resonance") == 21.0f,
+               "a preset with filter model 3 loads as the Ambika SVF, mode/cutoff/resonance kept");
+        old.deleteFile();
+    }
     check (presets.rename (factory[5].file, "x").failed() && presets.remove (factory[5].file).failed(),
            "factory presets cannot be renamed or deleted");
 

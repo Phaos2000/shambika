@@ -12,8 +12,7 @@ Mutable Instruments Ambika.</b></p>
 </p>
 
 eureka! runs the original Ambika voicecard firmware natively on your
-computer. It adds a model of the analog filter and VCA, a choice of Surge XT
-filters and stereo panning.
+computer. It adds a model of the analog filter and VCA, and stereo panning.
 
 This is the Windows edition, a fork of
 [Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst). It adds
@@ -25,7 +24,7 @@ it to 1x, 1.5x, 2x or 3x. It comes as VST3 and as a standalone app.
 - 6 parts, each with its own patch, and 6 voices you can share between them
 - The Ambika's oscillators and wavetables, plus 3 envelopes, 4 LFOs and a
   14-slot modulation matrix
-- Ambika SVF filter model plus 8 Surge XT filters
+- A model of the Ambika SVF filter card
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
 - Preset library with search and tags, the 128 Ambika factory programs built
   in, and import of Ambika `.PAT` / `.PRO` / `.MUL` / `.syx` files
@@ -103,22 +102,9 @@ Drag a knob up and down to change it.
   noise...), parameter, range and tune.
 - **MIXER**: oscillator balance, cross-modulation (sum, sync, ring mod, xor,
   fold, bits), sub-oscillator, noise, fuzz and bit crush.
-- **FILTER**: choose the **MODEL**:
-  - **Ambika SVF**: low-pass, band-pass or high-pass.
-  - **Surge filters**:
-    - MULTI Xpander
-    - LP Diode Ladder
-    - LP Legacy Ladder
-    - LP Vintage Ladder
-    - FX Comb+
-    - FX Comb-
-    - FX Sample and Hold
-    - FX Cutoff Warp AP
-
-    **VAR** (variant) picks the filter's flavour.
-
-  Cutoff, resonance, the envelope 2 amount and the LFO 2 amount work with
-  every model. When you touch a filter control, the scope shows the
+- **FILTER**: a model of the Ambika SVF card: low-pass, band-pass or
+  high-pass, with cutoff, resonance, the envelope 2 amount and the LFO 2
+  amount. When you touch a filter control, the scope shows the
   response curve.
 - **ENVELOPE 1-3 + LFO 1-3**: three ADSR envelopes and three LFOs; the LFOs
   can sync to the host tempo. Envelope 2 shapes the filter (ENV 2 amount)
@@ -244,8 +230,6 @@ Windows port and the pixel faceplate are by Phaos2000. It is built on the
 **Ambika** by **Mutable Instruments**: the firmware and design are by Emilie
 Gillet. The original Ambika README is in [AMBIKA-README.md](AMBIKA-README.md),
 and the hardware and firmware sources are kept in this repository unchanged.
-The extra filters come from **Surge XT** (sst-filters, by the Surge Synth
-Team). The plug-in is built with **JUCE**.
+The plug-in is built with **JUCE**.
 
-eureka! is released under the **GPL-3.0**, like the Ambika firmware and the
-Surge filters.
+eureka! is released under the **GPL-3.0**, like the Ambika firmware.

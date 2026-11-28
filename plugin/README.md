@@ -12,7 +12,7 @@ Ambika name is kept only in credits.
 Requires CMake 3.22+ and the Xcode command line tools.
 
 ```sh
-git submodule update --init   # avrlib, tools, JUCE, sst-filters, sst-basic-blocks, simde
+git submodule update --init   # avrlib, tools, JUCE
 cmake -S plugin -B plugin/build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build plugin/build/release -j8
 (cd plugin/build/release && ctest --output-on-failure)
@@ -94,26 +94,16 @@ to cards whose part covers it.
 cards 1+2, then 3+4, then 5+6; with 3, cards 1-3 then 4-6. Unison voices are
 detuned by each part's Spread. The sustain pedal holds notes in all modes.
 
-## Filters
+## Filter
 
-Each part chooses its filter on the Synth page:
+The filter is a model of the 2-pole SVF voicecard (LP / BP / HP), driven by
+the firmware's cutoff, resonance, envelope 2 and LFO 2 amounts, key tracking
+and modulation matrix.
 
-- **Ambika SVF**: a model of the 2-pole SVF voicecard (LP / BP / HP).
-- **Surge filters** (from Surge XT's sst-filters), in menu order: MULTI
-  Xpander, LP Diode Ladder, LP Legacy Ladder, LP Vintage Ladder, FX Comb+,
-  FX Comb-, FX Sample and Hold, FX Cutoff Warp AP. **Variant** selects the
-  model's subtype (slope, mode, saturation...). The list lives in
-  `engine/surge_filter.cc` (`kModels`); sst-filters has more types if wanted.
-
-The firmware's cutoff, resonance, envelope 2 and LFO 2 amounts, key tracking
-and modulation matrix drive whichever filter is selected. The model and
-variant are stored in two padding bytes of the patch that the voicecard
-firmware never reads, so presets and projects from earlier builds load with
-the Ambika SVF.
-
-The Surge libraries are submodules in `plugin/third_party`, pinned to the
-commits Surge XT uses: `sst-filters`, `sst-basic-blocks` and `simde` (SSE on
-Apple Silicon). They require C++20, which the whole plug-in builds with.
+Earlier builds offered Surge XT filters, stored as a filter model and variant
+in patch bytes 104 and 105 (padding the voicecard firmware never reads).
+These are retired: a preset or project that used one loads with the SVF and
+keeps its filter mode, cutoff and resonance. Files on disk are not rewritten.
 
 ## Pan
 
@@ -207,13 +197,10 @@ ignored, as eureka! has no sequencer.
 
 - Arpeggiator and step sequencer (the Seq. 1/2 and Arp modulation sources stay
   at 0), ragas/microtuning, CC-to-parameter mapping and NRPN.
-- The two 4-pole Ambika filter cards are not modelled (the Ambika SVF and the
-  Surge filters are available instead).
+- The two 4-pole Ambika filter cards are not modelled (only the SVF card is).
 - One stereo output; no separate outputs per part or voice.
 
 ## License
 
-GPL-3.0, like the Ambika firmware. The Surge XT filter libraries
-(sst-filters, sst-basic-blocks, by the Surge Synth Team) are GPL-3.0 as well;
-simde is MIT. JUCE 8 is used under its AGPLv3 option, which GPLv3 allows
+GPL-3.0, like the Ambika firmware. JUCE 8 is used under its AGPLv3 option, which GPLv3 allows
 combining with.

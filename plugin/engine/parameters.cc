@@ -6,8 +6,6 @@
 
 #include "voicecard/resources.h"
 
-#include "surge_filter.h"
-
 namespace ambika {
 namespace plugin {
 
@@ -214,13 +212,6 @@ class ParameterTable {
              PRM_PATCH_FILTER1_RESONANCE, 0, 63);
     AddPatch("filter_mode", "Filter Mode", "Filter", PRM_PATCH_FILTER1_MODE,
              FILTER_MODE_LP, FILTER_MODE_HP, kFilterModes);
-    // Plug-in extension in the patch padding: 0 = the Ambika SVF model,
-    // 1.. = the Surge XT filters eureka! offers (SurgeFilter's model list),
-    // with a per-model variant.
-    AddPatch("filter_model", "Filter Model", "Filter", kPatchFilterModel,
-             0, SurgeFilter::NumModels(), FilterModelNames());
-    AddPatch("filter_variant", "Filter Variant", "Filter", kPatchFilterVariant,
-             0, kMaxFilterVariants - 1);
     AddPatch("filter_env", "Env 2 > Cutoff", "Filter", PRM_PATCH_FILTER1_ENV,
              0, 63);
     AddPatch("filter_lfo", "LFO 2 > Cutoff", "Filter", PRM_PATCH_FILTER1_LFO,
@@ -288,16 +279,6 @@ class ParameterTable {
             0, POLYPHONY_MODE_LAST - 1, kPolyphonyModes);
   }
 
-  const char* const* FilterModelNames() {
-    if (filter_model_names_.empty()) {
-      filter_model_names_.push_back("Ambika SVF");
-      for (int model = 1; model <= SurgeFilter::NumModels(); ++model) {
-        filter_model_names_.push_back(SurgeFilter::ModelName(model));
-      }
-    }
-    return filter_model_names_.data();
-  }
-
   // LFO rates 0..14 are clock divisions, then free-running rates 0..127.
   const char* const* LfoRateNames() {
     if (lfo_rate_names_.empty()) {
@@ -318,7 +299,6 @@ class ParameterTable {
   // deque: push_back never moves existing strings, so c_str() stays valid.
   std::deque<std::string> strings_;
   std::vector<const char*> lfo_rate_names_;
-  std::vector<const char*> filter_model_names_;
 };
 
 const ParameterTable& Table() {
@@ -344,6 +324,9 @@ const ParameterInfo& GetParameter(int index) { return Table().parameters[index];
 uint8_t ClampPatchByte(uint8_t address, uint8_t value) {
   if (address >= sizeof(Patch)) {
     return value;
+  }
+  if (address == kPatchRetiredFilterModel || address == kPatchRetiredFilterVariant) {
+    return 0;  // Retired filter models load as the Ambika SVF (see parameters.h).
   }
   const PatchByteRange& range = Table().ranges[address];
   if (!range.used) {

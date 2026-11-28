@@ -16,8 +16,6 @@
 
 #include <stdint.h>
 
-#include "surge_filter.h"
-
 namespace ambika {
 namespace plugin {
 
@@ -28,21 +26,11 @@ class AnalogVoice {
 
   // Converts one control block of 8-bit voicecard samples into
   // num_samples * oversampling analog samples, added to out.
-  // filter_model 0 is the SVF model below; 1.. selects a Surge XT filter
-  // type (see SurgeFilter), with filter_variant as its subtype.
   void Process(const uint8_t* samples, int num_samples,
                uint8_t cutoff, uint8_t resonance, uint8_t mode,
-               uint8_t vca, uint8_t crush, uint8_t filter_model,
-               uint8_t filter_variant, float* out);
+               uint8_t vca, uint8_t crush, float* out);
 
   void Reset();
-
- private:
-  void ProcessSurge(const uint8_t* samples, int num_samples, uint8_t cutoff,
-                    uint8_t resonance, uint8_t vca, uint8_t crush, uint8_t model,
-                    uint8_t variant, float* out);
-
- public:
 
   // Cutoff frequency for an 8-bit cutoff CV. 2 steps per semitone, so the
   // firmware's note tracking (pitch added to cutoff) tracks the keyboard.
@@ -74,11 +62,6 @@ class AnalogVoice {
   float g_ = 0.0f;
   float k_ = 0.0f;
   float denominator_ = 0.0f;
-
-  // Surge filter path. block_ holds one oversampled block before the VCA.
-  SurgeFilter surge_;
-  float block_[256];
-  uint8_t last_model_ = 0;
 
   // DC blocker on the output (the hardware is AC-coupled).
   float dc_x_ = 0.0f;

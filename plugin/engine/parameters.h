@@ -15,10 +15,14 @@
 namespace ambika {
 namespace plugin {
 
-// Patch padding bytes used by the plug-in (the voicecard ignores them).
-static const uint8_t kPatchFilterModel = 104;    // 0 = Ambika SVF, 1.. Surge models
-static const uint8_t kPatchFilterVariant = 105;  // Surge filter subtype
-static const int kMaxFilterVariants = 15;        // Largest Surge subtype count
+// Patch padding bytes 104 and 105 (the voicecard ignores them) held the
+// filter model and its variant in earlier versions: 1..8 the Surge XT
+// filters, 9 Ripples in Milkman's fork. Only the Ambika SVF remains, so both
+// bytes are cleared whenever a patch is loaded or edited: such presets play
+// with the SVF and keep their filter mode, cutoff and resonance. The numbers
+// stay reserved and are never reused.
+static const uint8_t kPatchRetiredFilterModel = 104;
+static const uint8_t kPatchRetiredFilterVariant = 105;
 
 enum ParameterTarget {
   TARGET_PATCH,  // address = byte offset into struct Patch

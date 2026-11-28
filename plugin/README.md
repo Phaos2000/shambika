@@ -68,10 +68,13 @@ tracks at 2 CV steps per semitone, matching the firmware's note tracking.
 There are six parts, each with its own patch (and preset), and six voice
 cards. On the **Multi** page each card chooses the part it plays; cards on
 the same part share its patch, a card set to off is silent. Every part
-receives every MIDI channel. Choose the part to edit with the coloured
-**Edit part** buttons at the top, or a card's **Edit part** button.
+listens on its own MIDI channel (or all channels). Choose the part to edit
+with the coloured **Edit part** buttons at the top, or a card's **Edit part**
+button.
 
-By default all six cards play part 1, which is how earlier builds behaved.
+By default the cards are laid out as on the hardware: cards 1, 3 and 5 on
+part 1 (MIDI channel 1), cards 2, 4 and 6 on part 2 (channel 2).
+**OPTIONS > voices > ALL ON 1** (an addition) puts all six on part 1 instead.
 Part 1 keeps its original parameter IDs, so projects saved with earlier
 builds load unchanged; parts 2-6 use IDs prefixed `p2_` ... `p6_`.
 
@@ -190,15 +193,39 @@ six parts with their keyboard splits and voice assignment), or add files and
 whole folders to the library as eureka! presets in `presets/Imported`
 (multis become one preset per part). The patch maps one to one; from the part
 settings, volume, octave, tuning, spread, legato, portamento and voicing are
-used (chain mode becomes poly). Sequences, arpeggiator settings and ragas are
-ignored, as eureka! has no sequencer.
+used (chain mode becomes poly), with the arpeggiator settings and the step
+sequences (longer than 16 steps are clamped). Ragas are ignored.
+
+## Original firmware and plug-in additions
+
+The engine runs the original Ambika firmware: voice card synthesis, the
+modulation matrix and modifiers, the arpeggiator and step sequencers, per-part
+voicing, keyboard splits, part MIDI channels and the default voice layout. The
+SVF filter and the VCA are modelled on the analog card (the VCA is linear).
+
+Plug-in additions are features the hardware lacks. Each is marked on the
+faceplate with a gold cross (`additionMark` in `PluginEditor.cpp`), and the
+**additions** switch in the OPTIONS popup (`AmbikaAudioProcessor::setAdditions`,
+saved per user in `eureka.settings`) turns them all off for hardware
+behaviour:
+
+- Pan (a per-part control) and pan as a modulation destination.
+- Cross-card voice modes (Poly, Cyclic); with the additions off every part
+  uses its own voicing, as on the hardware.
+- Unison 1-6 in Poly and Cyclic.
+- YAM oscillator shapes.
+- The voice routing switch (all six voices on part 1).
+- Separate outputs, one stereo bus per voice card.
+- Colours: a colour wheel and random palettes (spread, neighbours, three
+  groups, two opposites) for the display and LED inks. The 640x400 canvas
+  stays 16 ink indices; only the conversion to pixels is re-tinted
+  (`pixel::setTint`). The wheel and swatches are the only pixels outside
+  the palette, drawn as an overlay over the canvas image.
 
 ## Not in this version
 
-- Arpeggiator and step sequencer (the Seq. 1/2 and Arp modulation sources stay
-  at 0), ragas/microtuning, CC-to-parameter mapping and NRPN.
+- Ragas/microtuning, NRPN receive and groove.
 - The two 4-pole Ambika filter cards are not modelled (only the SVF card is).
-- One stereo output; no separate outputs per part or voice.
 
 ## License
 

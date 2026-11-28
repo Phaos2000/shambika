@@ -146,7 +146,8 @@ Drag a knob up and down to change it.
   a bass on the left hand and a lead on the right, or set overlapping ranges
   for layers.
 
-eureka! listens on every MIDI channel. The sustain pedal works in all modes.
+Each part listens on its own MIDI channel, or on all channels. The sustain
+pedal works in all modes.
 
 **Example layouts**
 - *Big poly*: all six voices on part 1, mode Poly.
@@ -181,10 +182,37 @@ files. You can copy them to share them, and sub-folders are included.
 The 128 Ambika factory programs are built in. They are tagged **Factory**
 and are read only: load one and use **SAVE...** to keep your own version.
 
+## Original firmware and plug-in additions
+
+The sound engine is the original Ambika voicecard and motherboard firmware:
+oscillators, mixer, envelopes, LFOs, modulation matrix and modifiers, the
+arpeggiator and step sequencers, the per-part voicing modes, keyboard splits
+and MIDI channels, and the default voice layout. The SVF filter and VCA are
+modelled on the analog voice card; the VCA stays linear, as on the hardware.
+
+Anything the hardware does not have is a plug-in addition, marked on the
+faceplate with a small gold cross. **OPTIONS > additions** turns them all off
+at once (**OFF (HW)**): the panel and the sound then behave as the hardware
+does. It is a per-user setting, kept for every new instance. The additions:
+
+- **Pan**: a pan control for each part.
+- **Pan modulation**: pan as a modulation matrix destination.
+- **Cross-card voice modes**: **Poly** and **Cyclic** on the Multi page share
+  the six voices between parts. The hardware only has **Per part**.
+- **Unison 1-6**: voices per note in Poly and Cyclic.
+- **YAM shapes**: the extra oscillator shapes of the YAM firmware.
+- **Voice routing switch**: **OPTIONS > voices > ALL ON 1** puts all six
+  voices on part 1. The hardware layout is voices 1, 3 and 5 on part 1
+  (MIDI channel 1) and voices 2, 4 and 6 on part 2 (channel 2).
+- **Separate outputs**: each voice can play on its own stereo output.
+- **Colours**: **OPTIONS > colours > CHOOSE** opens a colour wheel and four
+  random palettes for the display and LED colours. **SHUFFLE** deals new
+  palettes and **RESET** restores the defaults.
+
 ## Not included (yet)
 
-- The Ambika's arpeggiator and step sequencer, ragas and microtuning
-- Separate outputs for each part; eureka! has one stereo output
+- Ragas and microtuning, NRPN receive and the groove setting
+- The two 4-pole Ambika filter cards (only the SVF card is modelled)
 
 ---
 

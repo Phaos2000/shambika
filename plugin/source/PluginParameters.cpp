@@ -2,9 +2,51 @@
 
 namespace ambika_plugin
 {
+    namespace
+    {
+        // Engine parameters whose range grew past what master builds had
+        // (bug 7): the host sees them under a new ID, so automation recorded
+        // with the old range (stored by hosts as a 0..1 position) is ignored
+        // instead of landing on other values.
+        const char* const kRenamedHostIds[][2] = {
+            { "osc1_shape", "osc1_waveform" },     // + YAM shapes
+            { "osc2_shape", "osc2_waveform" },
+            { "seq1_length", "seq1_steps" },       // 1..16 -> 1..32
+            { "seq2_length", "seq2_steps" },
+            { "pattern_length", "pattern_steps" },
+        };
+    }
+
     juce::String partParameterId (int part, const juce::String& engineId)
     {
-        return part == 0 ? engineId : "p" + juce::String (part + 1) + "_" + engineId;
+        juce::String hostId = engineId;
+        for (const auto& r : kRenamedHostIds)
+            if (engineId == r[0])
+                hostId = r[1];
+        return part == 0 ? hostId : "p" + juce::String (part + 1) + "_" + hostId;
+    }
+
+    juce::String engineParameterId (const juce::String& hostId)
+    {
+        juce::String id = hostId;
+        if (id.length() > 3 && id[0] == 'p' && juce::CharacterFunctions::isDigit (id[1]) && id[2] == '_')
+            id = id.substring (3);
+        for (const auto& r : kRenamedHostIds)
+            if (id == r[1])
+                return r[0];
+        return id;
+    }
+
+    std::vector<std::pair<juce::String, juce::String>> renamedHostIds()
+    {
+        std::vector<std::pair<juce::String, juce::String>> ids;
+        for (int part = 0; part < kNumParts; ++part)
+            for (const auto& r : kRenamedHostIds)
+            {
+                const juce::String prefix = part == 0 ? juce::String() : "p" + juce::String (part + 1) + "_";
+                ids.emplace_back (prefix + r[0], prefix + r[1]);
+            }
+        return ids;
     }
 
     juce::String partParameterId (int part, const ambika::plugin::ParameterInfo& info)

@@ -369,10 +369,7 @@ namespace ambika_plugin
 
     juce::String AmbikaAudioProcessorEditor::engineIdOf (const juce::String& parameterId)
     {
-        if (parameterId.length() > 3 && parameterId[0] == 'p' && juce::CharacterFunctions::isDigit (parameterId[1])
-            && parameterId[2] == '_')
-            return parameterId.substring (3);
-        return parameterId;
+        return ambika_plugin::engineParameterId (parameterId);
     }
 
     int AmbikaAudioProcessorEditor::stepCount (const Knob& k)

@@ -209,6 +209,16 @@ does. It is a per-user setting, kept for every new instance. The additions:
   random palettes for the display and LED colours. **SHUFFLE** deals new
   palettes and **RESET** restores the defaults.
 
+### Projects saved with earlier builds
+
+The oscillator waveform parameters now include the YAM shapes, and the
+sequence and pattern lengths go up to 32 steps as on the hardware. Hosts
+store automation as a position within a parameter's range, so these
+parameters have new host IDs (Osc 1/2 Waveform, Seq 1/2 Length and Pattern
+Length, on every part). Projects and presets saved with earlier builds load
+with their values unchanged. Automation lanes recorded for these parameters
+with earlier builds are no longer played: record them again.
+
 ## Not included (yet)
 
 - Ragas and microtuning, NRPN receive and the groove setting

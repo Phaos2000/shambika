@@ -140,7 +140,7 @@ int main (int argc, char** argv)
         setParameter (processor, "pattern_gate" + n, i % 5 == 0 ? 0.0f : 1.0f);
         setParameter (processor, "pattern_legato" + n, i == 3 || i == 12 ? 1.0f : 0.0f);
     }
-    setParameter (processor, "seq2_length", 12.0f);
+    setParameter (processor, "seq2_steps", 12.0f);
     juce::MidiBuffer arpChord;
     for (int note : { 48, 52, 55 })
         arpChord.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
@@ -160,7 +160,7 @@ int main (int argc, char** argv)
         setParameter (processor, ambika_plugin::voicePartId (v), v < 3 ? 1.0f : 2.0f);
     setParameter (processor, ambika_plugin::kVoiceModeId, 1.0f);  // cyclic
     setParameter (processor, ambika_plugin::kUnisonId, 2.0f);
-    setParameter (processor, "p2_osc1_shape", 21.0f);
+    setParameter (processor, "p2_osc1_waveform", 21.0f);
     setParameter (processor, "p2_filter_mode", 1.0f);
     setParameter (processor, "p2_filter_resonance", 50.0f);
     setParameter (processor, "p2_env1_attack", 60.0f);
@@ -392,9 +392,9 @@ int main (int argc, char** argv)
     }
 
     // YAM oscillators: yam_csaw (notch) on osc 1, yam_square with PWM on osc 2.
-    setParameter (processor, "p2_osc1_shape", 43.0f);  // yam_csaw
+    setParameter (processor, "p2_osc1_waveform", 43.0f);  // yam_csaw
     setParameter (processor, "p2_osc1_parameter", 70.0f);
-    setParameter (processor, "p2_osc2_shape", 38.0f);  // yam_square
+    setParameter (processor, "p2_osc2_waveform", 38.0f);  // yam_square
     setParameter (processor, "p2_osc2_parameter", 60.0f);
     snapshot (*editor, dir, "synth-yam");
     editor->showPage (0);

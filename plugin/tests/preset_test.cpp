@@ -24,12 +24,18 @@ namespace
     void set (AmbikaAudioProcessor& p, const juce::String& id, float value)
     {
         auto* parameter = p.parameters().getParameter (id);
+        if (parameter == nullptr)
+        {
+            check (false, "parameter " + id + " exists");
+            return;
+        }
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     }
 
     float get (AmbikaAudioProcessor& p, const juce::String& id)
     {
-        return p.parameters().getRawParameterValue (id)->load();
+        auto* raw = p.parameters().getRawParameterValue (id);
+        return raw == nullptr ? NAN : raw->load();
     }
 }
 
@@ -51,7 +57,7 @@ int main()
 
     // Edit part 1 and save it.
     set (processor, "filter_cutoff", 20.0f);
-    set (processor, "osc1_shape", 16.0f);  // fm
+    set (processor, "osc1_waveform", 16.0f);  // fm
     set (processor, "mod3_amount", -40.0f);
     set (processor, "part_polyphony", 0.0f);  // mono
     check (presets.isModified (0), "editing a part marks it modified");
@@ -77,7 +83,7 @@ int main()
     // Load back.
     result = presets.load (0, file);
     check (result.wasOk(), "load: " + result.getErrorMessage());
-    check (get (processor, "filter_cutoff") == 20.0f && get (processor, "osc1_shape") == 16.0f
+    check (get (processor, "filter_cutoff") == 20.0f && get (processor, "osc1_waveform") == 16.0f
                && get (processor, "mod3_amount") == -40.0f && get (processor, "part_polyphony") == 0.0f,
            "load restores patch and part settings (incl. negative values)");
     check (presets.presetTags (0).contains ("dark") && presets.presetAuthor (0) == "tester",
@@ -92,7 +98,7 @@ int main()
 
     // A second preset; scan, neighbours, tags.
     presets.initialise (1);
-    set (processor, "p2_osc1_shape", 22.0f);
+    set (processor, "p2_osc1_waveform", 22.0f);
     result = presets.save (1, "Airy Pad", { "Pad" }, {}, {}, false);
     std::vector<PresetInfo> mine;
     const auto all = presets.scan();
@@ -252,7 +258,7 @@ int main()
     const auto syxFile = dir.getChildFile ("dump.syx");
     syxFile.replaceWithData (sysex (1, 0, rawPatch->data).getData(), rawPatch->data.size() * 2 + 11);
     result = presets.load (3, syxFile);
-    check (result.wasOk() && get (processor, "p4_osc1_shape") == get (processor, "p2_osc1_shape")
+    check (result.wasOk() && get (processor, "p4_osc1_waveform") == get (processor, "p2_osc1_waveform")
                && get (processor, "p4_filter_cutoff") == get (processor, "p2_filter_cutoff"),
            "load an Ambika SysEx patch dump");
     auto corrupt = sysex (1, 0, rawPatch->data);
@@ -321,7 +327,7 @@ int main()
            "a .MUL multi sets the voice cards (1,3,5 -> part 1; 2,4,6 -> part 2)");
     check (get (processor, partKeyHighId (0)) == 59.0f && get (processor, partKeyLowId (1)) == 60.0f,
            "a .MUL multi sets the keyboard splits");
-    check (get (processor, "p2_osc1_shape") == get (processor, "p4_osc1_shape") && presets.presetName (0) == "split test 1",
+    check (get (processor, "p2_osc1_waveform") == get (processor, "p4_osc1_waveform") && presets.presetName (0) == "split test 1",
            "a .MUL multi loads each part's patch");
 
     // Sequencer settings in Ambika part data and .SEQ objects.
@@ -393,8 +399,8 @@ int main()
         const auto nameBefore = presets.presetName (2);
         result = presets.load (2, seqFile);
         check (result.wasOk() && get (processor, "p3_arp_octave") == 2.0f
-                   && get (processor, "p3_seq1_length") == 8.0f && get (processor, "p3_seq2_length") == 32.0f
-                   && get (processor, "p3_pattern_length") == 3.0f
+                   && get (processor, "p3_seq1_steps") == 8.0f && get (processor, "p3_seq2_steps") == 32.0f
+                   && get (processor, "p3_pattern_steps") == 3.0f
                    && get (processor, "p3_seq1_step4") == 200.0f && get (processor, "p3_seq2_step1") == 77.0f
                    && get (processor, "p3_pattern_note3") == 60.0f && get (processor, "p3_pattern_velocity3") == 100.0f
                    && get (processor, "p3_pattern_gate3") == 1.0f && get (processor, "p3_pattern_legato3") == 1.0f
@@ -585,6 +591,51 @@ int main()
         other.setStateInformation (old.getData(), (int) old.getSize());
         check (other.additionsOn(), "an older project without the switch keeps the user's setting");
         song.setAllVoicesOnPart1 (false);
+    }
+
+    // Bug 7: the waveform and sequence-length ranges grew, so their host
+    // parameters have new IDs (old automation lanes are not replayed on other
+    // values); a project saved with the old IDs keeps its values.
+    {
+        AmbikaAudioProcessor fresh;
+        const char* const renamed[][2] = { { "osc1_shape", "osc1_waveform" }, { "osc2_shape", "osc2_waveform" },
+                                            { "seq1_length", "seq1_steps" }, { "seq2_length", "seq2_steps" },
+                                            { "pattern_length", "pattern_steps" } };
+        bool idsOk = true;
+        for (const auto& r : renamed)
+            for (const juce::String prefix : { "", "p2_", "p6_" })
+                idsOk = idsOk && fresh.parameters().getParameter (prefix + r[0]) == nullptr
+                        && fresh.parameters().getParameter (prefix + r[1]) != nullptr;
+        check (idsOk, "waveform and length host parameters use the new IDs on every part");
+        check (engineParameterId ("p2_osc1_waveform") == "osc1_shape" && engineParameterId ("pattern_steps") == "pattern_length"
+                   && engineParameterId ("p6_filter_cutoff") == "filter_cutoff" && partParameterId (3, "seq1_length") == "p4_seq1_steps",
+               "host and engine IDs map both ways");
+
+        // An old project: write the values under the old IDs.
+        set (fresh, "osc1_waveform", 43.0f);
+        set (fresh, "p2_osc2_waveform", 38.0f);
+        set (fresh, "p3_seq2_steps", 9.0f);
+        set (fresh, "pattern_steps", 5.0f);
+        juce::MemoryBlock project;
+        fresh.getStateInformation (project);
+        auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
+        for (auto child : tree)
+            for (const auto& r : renamed)
+                for (const juce::String prefix : { "", "p2_", "p3_", "p4_", "p5_", "p6_" })
+                    if (child.getProperty ("id").toString() == prefix + r[1])
+                        child.setProperty ("id", prefix + r[0], nullptr);
+        juce::MemoryBlock old;
+        AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+        AmbikaAudioProcessor loaded;
+        loaded.setStateInformation (old.getData(), (int) old.getSize());
+        check (loaded.parameters().getParameter ("osc1_waveform") != nullptr
+                   && get (loaded, "osc1_waveform") == 43.0f && get (loaded, "p2_osc2_waveform") == 38.0f
+                   && get (loaded, "p3_seq2_steps") == 9.0f && get (loaded, "pattern_steps") == 5.0f,
+               "a project with the old IDs loads its waveforms and lengths");
+        AmbikaAudioProcessor again;
+        again.setStateInformation (project.getData(), (int) project.getSize());
+        check (again.parameters().getParameter ("osc1_waveform") != nullptr && get (again, "osc1_waveform") == 43.0f,
+               "a project with the new IDs loads unchanged");
     }
 
     // A new instance plays as the hardware: voicing per part (item 9).

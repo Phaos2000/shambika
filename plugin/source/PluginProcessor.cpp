@@ -447,6 +447,14 @@ namespace ambika_plugin
                         tree.appendChild (child, nullptr);
                     }
                 };
+                // Projects from before the waveform and length ranges grew
+                // store those values under the old host IDs (bug 7).
+                for (const auto& [oldId, newId] : renamedHostIds())
+                {
+                    auto child = tree.getChildWithProperty ("id", oldId);
+                    if (child.isValid() && ! tree.getChildWithProperty ("id", newId).isValid())
+                        child.setProperty ("id", newId, nullptr);
+                }
                 for (int v = 0; v < kNumVoices; ++v)
                     keep (voicePartId (v), 1);
                 for (int p = 0; p < kNumParts; ++p)

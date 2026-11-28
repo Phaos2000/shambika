@@ -96,8 +96,8 @@ namespace
             std::printf ("load failed %s: %s\n", program.getFileName().toRawUTF8(), result.getErrorMessage().toRawUTF8());
         if (variant.arpMode >= 0 && ! setParameter (processor, "arp_mode", variant.arpMode))
             std::printf ("no parameter arp_mode\n");
-        if (variant.osc1Shape >= 0 && ! setParameter (processor, "osc1_shape", variant.osc1Shape))
-            std::printf ("no parameter osc1_shape\n");
+        if (variant.osc1Shape >= 0 && ! setParameter (processor, "osc1_waveform", variant.osc1Shape))
+            std::printf ("no parameter osc1_waveform\n");
 
         const int total = (int) (variant.rate * kSeconds);
         std::vector<float> out;

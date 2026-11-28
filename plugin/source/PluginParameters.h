@@ -16,8 +16,15 @@ namespace ambika_plugin
     // Host parameter ID of an engine parameter for a part (0-based).
     // Part 1 keeps the plain IDs used before multi-part mode existed, so
     // projects saved with earlier builds load unchanged; parts 2-6 use p2_...
+    // A few engine parameters get another host ID; see renamedHostIds().
     juce::String partParameterId (int part, const ambika::plugin::ParameterInfo& info);
     juce::String partParameterId (int part, const juce::String& engineId);
+    // Old host IDs and the IDs that replaced them (all parts), for loading
+    // projects saved before the waveform and length ranges grew (bug 7).
+    std::vector<std::pair<juce::String, juce::String>> renamedHostIds();
+    // The engine parameter ID of a host parameter ID (the reverse of
+    // partParameterId, without the part).
+    juce::String engineParameterId (const juce::String& hostId);
 
     // Multi parameters: the part each voice card plays, and how notes are
     // given to the cards.

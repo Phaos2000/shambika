@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #include "Extras.h"
 
 namespace ambika_plugin

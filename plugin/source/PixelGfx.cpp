@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #include "PixelGfx.h"
 
 #include <algorithm>
@@ -171,16 +173,79 @@ namespace ambika_plugin::pixel
             return row >= 0 && row < 7 && col >= 0 && col < 5 && ((g[row] >> (4 - col)) & 1) != 0;
         }
 
-        // Hand-drawn logo glyphs.
-        struct LogoGlyph { char c; const char* rows[11]; };
-        const LogoGlyph kLogo[] = {
-            { 'e', { "", "", "", "", ".1111.", "11..11", "111111", "11....", "11....", "11..11", ".1111." } },
-            { 'u', { "", "", "", "", "11..11", "11..11", "11..11", "11..11", "11..11", "11.111", ".11.11" } },
-            { 'r', { "", "", "", "", "11.11.", "111.11", "111...", "11....", "11....", "11....", "11...." } },
-            { 'k', { "11....", "11....", "11....", "11....", "11..11", "11.11.", "1111..", "111...", "1111..", "11.11.", "11..11" } },
-            { 'a', { "", "", "", "", ".1111.", "....11", ".11111", "11..11", "11..11", "11.111", ".11.11" } },
-            { '!', { "11", "11", "11", "11", "11", "11", "11", "11", "", "11", "11" } },
-        };
+        // The Shambika logo at one canvas pixel per pen stroke: the same
+        // construction as the hardware panel's sprite (mockups/themes/sprites/
+        // make_sprites.js), on a 12-pixel letter grid. Mark: a light box with a
+        // dark eight-petalled lotus (one quadrant, mirrored both ways); wordmark:
+        // whole-pixel bars and circle rings, cap height = mark height, x-height
+        // half of it. 1 = ink.
+        constexpr int kLogoH = 12, kLogoMaxW = 96;
+        struct LogoMask { int w = 0; uint8_t px[kLogoH][kLogoMaxW] {}; };
+        LogoMask makeLogo()
+        {
+            LogoMask l;
+            constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 1, G = 1, top = H - xh;
+            auto set = [&l] (int x, int y, uint8_t v) { if (x >= 0 && x < kLogoMaxW && y >= 0 && y < H) l.px[y][x] = v; };
+            for (int y = 0; y < MK; ++y)
+                for (int x = 0; x < MK; ++x)
+                    set (x, y, 1);
+            const char* q[] = { "......", ".....#", ".#...#", "..#..#", "...#..", ".###.." };
+            for (int y = 0; y < 6; ++y)
+                for (int x = 0; x < 6; ++x)
+                    if (q[y][x] == '#')
+                        for (auto [px, py] : { std::pair { x, y }, { MK - 1 - x, y }, { x, MK - 1 - y }, { MK - 1 - x, MK - 1 - y } })
+                            set (px, py, 0);
+            auto inRR = [] (int px, int py, int x, int y, int w, int h, double rr)
+            {
+                if (px < x || py < y || px >= x + w || py >= y + h)
+                    return false;
+                if (rr <= 0)
+                    return true;
+                const double cx = std::max (x + rr, std::min (x + w - rr, px + 0.5));
+                const double cy = std::max (y + rr, std::min (y + h - rr, py + 0.5));
+                return std::hypot (px + 0.5 - cx, py + 0.5 - cy) <= rr;
+            };
+            auto ring = [&] (int x, int y, int w, int h, auto keep)
+            {
+                const double rr = std::min (w, h) / 2.0;
+                for (int py = std::max (y, 0); py < std::min (y + h, H); ++py)
+                    for (int px = x; px < x + w; ++px)
+                        if (inRR (px, py, x, y, w, h, rr) && ! inRR (px, py, x + P, y + P, w - 2 * P, h - 2 * P, rr - P) && keep (px, py))
+                            set (px, py, 1);
+            };
+            auto all = [] (int, int) { return true; };
+            auto bar = [&] (int x, int y, int w, int h) { for (int yy = y; yy < y + h; ++yy) for (int xx = x; xx < x + w; ++xx) set (xx, yy, 1); };
+            auto arch = [&] (int ax, int w) { ring (ax, top, w, xh + w, all); };
+            int x = MK + xh;
+            {   // s: two equal rings, the lower one the upper turned half round
+                const int a = (H + P) >> 1, hk = (W + 1) / 2;
+                const double m2 = x + W / 2.0;
+                ring (x, 0, W, a, [&] (int px, int py) { return px < m2 || py < hk; });
+                ring (x, H - a, W, a, [&] (int px, int py) { return px >= m2 || py >= H - hk; });
+                x += W + G;
+            }
+            bar (x, 0, P, H); arch (x, W); x += W + G;                                   // h
+            auto letterA = [&] { ring (x, top, W, xh, all); bar (x + W - P, top, P, xh); x += W + G; };
+            letterA();
+            bar (x, top, P, xh); arch (x, Wm); arch (x + Wm - P, Wm); x += 2 * Wm - P + G;   // m
+            bar (x, 0, P, H); ring (x, top, W, xh, all); x += W + G;                     // b
+            bar (x, top, P, xh); bar (x, top - 2 * P, P, P); x += P + G;                 // i
+            {   // k: stem and two 45 degree arms meeting at half x-height
+                bar (x, 0, P, H);
+                const int ym = H - xh / 2, n = ym - top;
+                for (int i = 0; i < n; ++i)
+                {
+                    bar (x + P + i, ym - 1 - i, P + 1, 1);
+                    if (ym + i < H)
+                        bar (x + P + i, ym + i, P + 1, 1);
+                }
+                x += 2 * P + n + G;
+            }
+            letterA();
+            l.w = x - G;
+            return l;
+        }
+        const LogoMask& logoMask() { static const LogoMask mask = makeLogo(); return mask; }
     }
 
     namespace
@@ -365,34 +430,23 @@ namespace ambika_plugin::pixel
         }
     }
 
+    int Canvas::logoWidth (int k) { return logoMask().w * k; }
+    int Canvas::logoHeight (int k) { return kLogoH * k; }
+
     void Canvas::logo (int x, int y, int k, int look)
     {
-        int cx = 0;
-        for (const char ch : std::string ("eureka!"))
-        {
-            for (const auto& g : kLogo)
-            {
-                if (g.c != ch)
-                    continue;
-                int gw = 0;
-                for (int i = 0; i < 11; ++i)
+        const auto& mask = logoMask();
+        for (int i = 0; i < kLogoH; ++i)
+            for (int j = 0; j < mask.w; ++j)
+                if (mask.px[i][j] != 0)
                 {
-                    const int len = (int) std::strlen (g.rows[i]);
-                    gw = std::max (gw, len);
-                    for (int j = 0; j < len; ++j)
-                        if (g.rows[i][j] == '1')
-                        {
-                            const double f = i / 10.0;
-                            const int ink = look == 1 ? (int) BLK
-                                          : look == 2 ? ramp ({ WH, WH, WH, LT }, f, cx + j, i)
-                                          : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, cx + j, i)
-                                                      : ramp ({ WH, LT, LT, MID, D3 }, f, cx + j, i);
-                            fill (x + (cx + j) * k, y + i * k, k, k, ink);
-                        }
+                    const double f = i / (double) (kLogoH - 1);
+                    const int ink = look == 1 ? (int) BLK
+                                  : look == 2 ? ramp ({ WH, WH, WH, LT }, f, j, i)
+                                  : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, j, i)
+                                              : ramp ({ WH, LT, LT, MID, D3 }, f, j, i);
+                    fill (x + j * k, y + i * k, k, k, ink);
                 }
-                cx += gw + 1;
-            }
-        }
     }
 
     void Canvas::plate()

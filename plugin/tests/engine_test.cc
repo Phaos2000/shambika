@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Smoke tests for the plug-in engine (no JUCE needed).
 
 #include <cmath>

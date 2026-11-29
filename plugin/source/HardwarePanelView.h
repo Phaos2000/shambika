@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -76,6 +78,7 @@ namespace ambika_plugin
             std::function<void()> onClick;  // a key
             bool fixedText = false;  // shows `fixedValue` instead of the value (and does not edit)
             juce::String fixedValue, note;
+            int cardVoice = -1;  // a filter-card knob: turns over the three cards and keeps the jumper
         };
 
         // Drawing.
@@ -86,7 +89,8 @@ namespace ambika_plugin
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y) const;
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
-                   const juce::String& section);
+                   const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {});
+        void cardKnob (juce::Graphics&, int col, int row, int voice, const juce::String& label, const juce::String& section);
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
                   const juce::String& section = {}, const juce::String& note = {});
         void section (juce::Graphics&, const juce::String& title, int col, int span, int row) const;
@@ -113,6 +117,12 @@ namespace ambika_plugin
         void selectPage (int newPage);
         void setNormalised (juce::RangedAudioParameter*, float);
         void stepParameter (juce::RangedAudioParameter*, int delta);
+        // Filter cards: the stored choice, a card set with the jumper kept, the jumper.
+        int storedCardOf (int voice) const;
+        juce::String cardText (int voice) const;
+        void setCard (int voice, int card);
+        void stepCard (int voice, int delta);
+        void setJumper (int voice, bool on);
         void savePreset();
         void loadGeometry();
         void rescan();
@@ -125,7 +135,9 @@ namespace ambika_plugin
         juce::Colour ink[16];
         std::vector<Control> controls;
         int page = 0, subPage = 0;
-        bool viewOn = false, viewPeek = false;
+        bool viewOn = false;
+        juce::uint32 viewPressTime = 0;  // when VIEW went down (0: not held)
+        static constexpr int kPeekMs = 400;
         bool dirty = true;
         juce::uint64 shownHash = 0;
 
@@ -134,6 +146,8 @@ namespace ambika_plugin
         juce::RangedAudioParameter* focused = nullptr;  // the DATA knob edits it
         juce::String focusLabel, focusSection, focusNote;
         juce::String focusFixed;
+        int focusCard = -1, cardDrag = -1, cardDragStart = 0;  // a filter-card knob touched or dragged
+        std::array<bool, kNumVoices> jumperMemory {};  // the jumper stays on the card while another card is chosen
         bool dataDrag = false;
         float dragStart = 0.0f;
         int dragStartY = 0, dataSteps = 0;

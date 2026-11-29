@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Band-limited sample rate converter (Kaiser-windowed sinc).
 //
 // Converts the engine's fixed internal rate to the host rate. The cutoff is

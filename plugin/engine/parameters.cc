@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 #include "parameters.h"
 
 #include "yam_oscillator.h"

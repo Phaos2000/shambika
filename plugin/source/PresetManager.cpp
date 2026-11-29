@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 #include "PresetManager.h"
 
 #include "EurekaFactory.h"
@@ -233,7 +235,7 @@ namespace ambika_plugin
         }
         const auto json = parseFile (file);
         if (json.isVoid())
-            return juce::Result::fail ("\"" + file.getFileName() + "\" is not an eureka! preset.");
+            return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
 
         // A preset saved before the arpeggiator and sequences were stored
         // leaves the part's ones as they are.
@@ -507,7 +509,7 @@ namespace ambika_plugin
     {
         const auto json = parseFile (file);
         if (json.isVoid() || json.getProperty ("format", {}).toString() != kMultiFormat)
-            return juce::Result::fail ("\"" + file.getFileName() + "\" is not an eureka! multi.");
+            return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika multi.");
         const auto* parts = json.getProperty ("parts", {}).getArray();
         if (parts == nullptr)
             return juce::Result::fail ("\"" + file.getFileName() + "\" has no parts.");
@@ -760,7 +762,7 @@ namespace ambika_plugin
             return juce::Result::fail ("Please give the preset a name.");
         const auto json = parseFile (file);
         if (json.isVoid())
-            return juce::Result::fail ("\"" + file.getFileName() + "\" is not an eureka! preset.");
+            return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
         const auto target = file.getParentDirectory().getChildFile (sanitiseFileName (newName)
                                                                     + file.getFileExtension());
         if (target != file && target.existsAsFile())

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Loads the built VST3 the way a DAW does and exercises it: instantiate,
 // play notes, change parameters, save/restore state, open the editor.
 //

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #include "PageModel.h"
 
 #include "PluginParameters.h"
@@ -41,6 +43,19 @@ namespace ambika_plugin::page_model
             if (row.hostId == hostId)
                 return &row;
         return nullptr;
+    }
+
+    bool partOnSmr4 (int part, const std::function<int (const juce::String&)>& raw)
+    {
+        bool any = false;
+        for (int v = 0; v < kNumVoices; ++v)
+            if (raw (voicePartId (v)) == part + 1)
+            {
+                if (cardOf (raw (voiceCardId (v))) != kSmr4Card)
+                    return false;
+                any = true;
+            }
+        return any;
     }
 
     juce::String extrasSummary (bool master, uint32_t switches)

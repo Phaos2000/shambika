@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #pragma once
 
 // Hand-pixelled faceplate drawing: a 16-colour indexed canvas, ordered-dither
@@ -128,6 +130,8 @@ namespace ambika_plugin::pixel
         void plate();
         // Letter looks: 0 silver ramp, 1 black, 2 white, 3 red ramp.
         void logo (int x, int y, int k, int look = 0);
+        static int logoWidth (int k = 1);
+        static int logoHeight (int k = 1);
         void well (int x, int y, int width, int height);
         void band (int x, int y, int width);
         // Section header: style 0 grey, 1 solid navy, 2 navy under the title dithering into black.

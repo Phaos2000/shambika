@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Development tool (not a ctest test): renders every factory program through
 // the real processor with one fixed MIDI phrase and writes the audio, so later
 // changes can be checked for unintended sound changes.

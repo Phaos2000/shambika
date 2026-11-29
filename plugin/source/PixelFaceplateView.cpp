@@ -1,4 +1,8 @@
+// Modified 2026 by Phaos: the pixel faceplate theme, moved here from eureka's PluginEditor.cpp and changed for Shambika.
+
 #include "PixelFaceplateView.h"
+
+#include "Scope.h"
 
 #include <cstring>
 
@@ -82,11 +86,6 @@ namespace ambika_plugin
                 if (engineId == ambika::plugin::GetParameter (i).id)
                     return &ambika::plugin::GetParameter (i);
             return nullptr;
-        }
-
-        double shaped (double t)
-        {
-            return (1.0 - std::exp (-4.0 * t)) / (1.0 - std::exp (-4.0));
         }
     }
 
@@ -329,9 +328,9 @@ namespace ambika_plugin
                                 : headerStyle == 9 ? Canvas::ramp ({ LED_ON, LED_ON, LED_OFF }, f, xx, yy)
                                                    : Canvas::ramp ({ LED_OFF, LED_OFF, LED_OFF, BLK }, f, xx, yy));
                     }
-            // Optically centred: the lowercase letters (not the k and ! stems)
-            // sit in the middle of the box, so the stems reach a little higher.
-            c.logo (kLeft + 8, 15, 2, logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0);
+            // Centred in the box, on the canvas grid.
+            c.logo (kLeft + 2 + (100 - Canvas::logoWidth()) / 2, 10 + (38 - Canvas::logoHeight()) / 2, 1,
+                    logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0);
         }
         c.well (122, 8, 256, 42);
         c.fill (126, 12, 248, 34, BLK);
@@ -371,6 +370,8 @@ namespace ambika_plugin
 
     int PixelFaceplateView::stepCount (const Knob& k)
     {
+        if (k.card >= 0)
+            return page_model::kSmr4Card + 1;
         if (k.maxIndex >= 0)
             return k.maxIndex + 1;
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (k.param))
@@ -386,6 +387,8 @@ namespace ambika_plugin
         const auto& range = k.param->getNormalisableRange();
         const float step = dynamic_cast<juce::AudioParameterFloat*> (k.param) != nullptr ? 0.5f : 1.0f;
         const float raw = k.param->convertFrom0to1 (k.param->getValue());
+        if (k.card >= 0)
+            return page_model::cardOf (juce::roundToInt (raw));
         return juce::jlimit (0, stepCount (k) - 1, juce::roundToInt ((raw - range.start) / step));
     }
 
@@ -394,7 +397,27 @@ namespace ambika_plugin
         const auto& range = k.param->getNormalisableRange();
         const float step = dynamic_cast<juce::AudioParameterFloat*> (k.param) != nullptr ? 0.5f : 1.0f;
         index = juce::jlimit (0, stepCount (k) - 1, index);
+        if (k.card >= 0)
+        {
+            const int now = juce::roundToInt (k.param->convertFrom0to1 (k.param->getValue()));
+            auto& jumper = jumperMemory[(size_t) k.card];
+            if (page_model::cardOf (now) == page_model::kSmr4Card)
+                jumper = page_model::jumperOf (now);
+            k.param->setValueNotifyingHost (k.param->convertTo0to1 ((float) page_model::storedCard (index, jumper)));
+            return;
+        }
         k.param->setValueNotifyingHost (k.param->convertTo0to1 (range.start + (float) index * step));
+    }
+
+    void PixelFaceplateView::setJumper (int voice, bool on)
+    {
+        jumperMemory[(size_t) voice] = on;
+        auto* p = parameter (voiceCardId (voice));
+        if (p == nullptr || page_model::cardOf (rawInt (voiceCardId (voice))) != page_model::kSmr4Card)
+            return;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) page_model::storedCard (page_model::kSmr4Card, on)));
+        p->endChangeGesture();
     }
 
     juce::String PixelFaceplateView::valueText (const juce::RangedAudioParameter* p) const
@@ -461,7 +484,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p,
                                            const juce::String& label, const juce::String& shortName,
-                                           const juce::String& section, bool enabled, int maxIndex)
+                                           const juce::String& section, bool enabled, int maxIndex,
+                                           const juce::String& fixedValue)
     {
         if (p == nullptr)
             return;
@@ -470,8 +494,10 @@ namespace ambika_plugin
         k.label = label;
         k.shortName = shortName;
         k.section = section;
-        k.enabled = enabled;
+        k.enabled = enabled && fixedValue.isEmpty();
+        enabled = k.enabled;
         k.maxIndex = maxIndex;
+        k.fixedValue = fixedValue;
         // An EXTRA off: the hardware ranges. The YAM shapes and the pan
         // target sit at the end of their lists, so the knob stops before
         // them (a value already there can still be turned back).
@@ -492,7 +518,7 @@ namespace ambika_plugin
         else
             k.longName = lower (p->getName (32));
         const int steps = stepCount (k);
-        const float value = steps > 1 ? (float) indexOf (k) / (float) (steps - 1) : 0.0f;
+        const float value = steps > 1 && fixedValue.isEmpty() ? (float) indexOf (k) / (float) (steps - 1) : 0.0f;
         // A whole control the hardware lacks is greyed out while its EXTRA
         // is off; a knob merely showing an added value (a YAM shape, the pan
         // target) stays usable so it can be turned back.
@@ -732,7 +758,8 @@ namespace ambika_plugin
                     name = name.substring (0, 1).toUpperCase() + name.substring (1);
                     focusLine = i / 4;
                 }
-                auto value = valueText (group[(size_t) i]->param);
+                auto value = group[(size_t) i]->fixedValue.isNotEmpty() ? group[(size_t) i]->fixedValue
+                                                                         : valueText (group[(size_t) i]->param);
                 if (value.length() > 4)
                     value = value.replace ("part ", "p").replace ("yam_", "y").replace ("smr4 2-pole", "sm2p").removeCharacters (" ");
                 cell << name.paddedRight (' ', 4) << ' ' << value.substring (0, 4).paddedLeft (' ', 4);
@@ -746,7 +773,7 @@ namespace ambika_plugin
         {
             juce::String detail;
             detail << ' ' << focus.longName.substring (0, 18).paddedRight (' ', 18) << kDelimiter
-                   << valueText (focus.param).substring (0, 20).paddedLeft (' ', 20);
+                   << (focus.fixedValue.isNotEmpty() ? focus.fixedValue : valueText (focus.param)).substring (0, 20).paddedLeft (' ', 20);
             lines[focusLine] = detail;
         }
         line0 = lines[0];
@@ -767,7 +794,8 @@ namespace ambika_plugin
     {
         auto row = [this] (int x, int rowIndex, const juce::String& title, const juce::String& section,
                            std::initializer_list<KnobSpec> specs, std::function<bool (const juce::String&)> enabled = {},
-                           std::function<int (const juce::String&)> maxIndex = {})
+                           std::function<int (const juce::String&)> maxIndex = {},
+                           std::function<juce::String (const juce::String&)> fixed = {})
         {
             const int y = kRowY[rowIndex];
             const int w = (int) specs.size() * kPitch;
@@ -779,7 +807,7 @@ namespace ambika_plugin
             {
                 const juce::String id (s.id);
                 knob (x + kPitch / 2 + i * kPitch, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (id), s.label, s.shortName, section,
-                      enabled ? enabled (id) : true, maxIndex ? maxIndex (id) : -1);
+                      enabled ? enabled (id) : true, maxIndex ? maxIndex (id) : -1, fixed ? fixed (id) : juce::String());
                 ++i;
             }
         };
@@ -798,9 +826,13 @@ namespace ambika_plugin
                { "mix_sub_shape", "SUB", "sub" }, { "mix_sub_level", "SUB LV", "slvl" }, { "mix_noise", "NOISE", "nois" },
                { "mix_fuzz", "FUZZ", "fuzz" }, { "mix_crush", "CRUSH", "crsh" } });
 
+        // On an SMR4 card the mode has no effect (the card is low-pass only):
+        // MODE is greyed and reads LP; the stored mode is kept.
+        const bool smr4 = page_model::partOnSmr4 (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
         row (kLeft, 1, "FILTER", "filter",
              { { "filter_cutoff", "CUTOFF", "cut" }, { "filter_resonance", "RESO", "res" }, { "filter_mode", "MODE", "mode" },
-               { "filter_env", "ENV 2", "env2" }, { "filter_lfo", "LFO 2", "lfo2" } });
+               { "filter_env", "ENV 2", "env2" }, { "filter_lfo", "LFO 2", "lfo2" } },
+             {}, {}, [smr4] (const juce::String& id) { return smr4 && id == "filter_mode" ? juce::String ("lp") : juce::String(); });
 
         for (int e = 1; e <= 3; ++e)
         {
@@ -842,96 +874,22 @@ namespace ambika_plugin
     {
         canvas.fill (x - 2, y - 2, w + 4, h + 4, BLK);
         canvas.fill (x, y, w, h, VOFF);
-        std::vector<double> level ((size_t) w, -1.0);
-
         const auto id = focus.param != nullptr ? engineIdOf (focus.param->paramID) : juce::String();
         const auto& section = focus.section;
-        constexpr int n = 280;
-        uint8_t buffer[n];
-
-        auto plotBuffer = [&]
-        {
-            for (int i = 0; i < w; ++i)
-                level[(size_t) i] = buffer[i * n / w] / 255.0;
-        };
-        auto oscillator = [&] (int o, uint8_t* out)
-        {
-            const juce::String p = "osc" + juce::String (o);
-            ambika::plugin::RenderOscillatorPreview ((uint8_t) engineValue (p + "_shape"), (uint8_t) engineValue (p + "_parameter"),
-                                                     (int8_t) engineValue (p + "_range"), out, n);
-        };
-
-        if (section == "osc 1" || section == "osc 2")
-        {
-            oscillator (section.getTrailingIntValue(), buffer);
-            plotBuffer();
-            caption = "OSC " + juce::String (section.getTrailingIntValue());
-        }
+        auto kind = scope::Kind::Mix;
+        int index = section.getTrailingIntValue();
+        if (section == "osc 1")
+            kind = scope::Kind::Osc1;
+        else if (section == "osc 2")
+            kind = scope::Kind::Osc2;
         else if (section == "filter")
-        {
-            const int cutoff = engineValue ("filter_cutoff"), resonance = engineValue ("filter_resonance");
-            const int mode = engineValue ("filter_mode");
-            constexpr double minHz = 20.0, maxHz = 20000.0;
-            for (int i = 0; i < w; ++i)
-            {
-                const double t = (double) i / (w - 1);
-                const double magnitude = ambika::plugin::FilterResponse ((uint8_t) cutoff, (uint8_t) resonance, (uint8_t) mode,
-                                                                minHz * std::pow (maxHz / minHz, t));
-                const double db = juce::Decibels::gainToDecibels (magnitude, -100.0);
-                level[(size_t) i] = juce::jlimit (0.0, 1.0, (db + 36.0) / 54.0);
-            }
-            caption = "FILTER 20HZ-20KHZ";
-        }
-        else if (section.startsWith ("env/lfo") && id.startsWith ("lfo"))
-        {
-            const juce::String e (section.getTrailingIntValue());
-            ambika::plugin::RenderLfoPreview ((uint8_t) engineValue ("lfo" + e + "_shape"), buffer, n);
-            plotBuffer();
-            caption = "LFO " + e;
-        }
+            kind = scope::Kind::Filter;
         else if (section.startsWith ("env/lfo"))
-        {
-            const juce::String e (section.getTrailingIntValue());
-            const double wa = std::sqrt (ambika::plugin::EnvelopeSegmentSeconds ((uint8_t) engineValue ("env" + e + "_attack")));
-            const double wd = std::sqrt (ambika::plugin::EnvelopeSegmentSeconds ((uint8_t) engineValue ("env" + e + "_decay")));
-            const double wr = std::sqrt (ambika::plugin::EnvelopeSegmentSeconds ((uint8_t) engineValue ("env" + e + "_release")));
-            const double sustain = engineValue ("env" + e + "_sustain") / 127.0;
-            const double hold = w * 0.18;
-            const double scale = (w - hold) / juce::jmax (wa + wd + wr, 2.4);
-            const double xa = wa * scale, xd = xa + wd * scale, xs = xd + hold, xr = xs + wr * scale;
-            for (int i = 0; i < w; ++i)
-            {
-                const double px = i;
-                double v = 0.0;
-                if (px < xa)
-                    v = shaped (px / juce::jmax (1.0, xa));
-                else if (px < xd)
-                    v = 1.0 + (sustain - 1.0) * shaped ((px - xa) / juce::jmax (1.0, xd - xa));
-                else if (px < xs)
-                    v = sustain;
-                else if (px < xr)
-                    v = sustain * (1.0 - shaped ((px - xs) / juce::jmax (1.0, xr - xs)));
-                level[(size_t) i] = v;
-            }
-            caption = "ENVELOPE " + e;
-        }
+            kind = id.startsWith ("lfo") ? scope::Kind::Lfo : scope::Kind::Envelope;
         else if (section == "voice lfo")
-        {
-            ambika::plugin::RenderLfoPreview ((uint8_t) engineValue ("voice_lfo_shape"), buffer, n);
-            plotBuffer();
-            caption = "VOICE LFO";
-        }
-        else
-        {
-            uint8_t second[n];
-            oscillator (1, buffer);
-            oscillator (2, second);
-            const int balance = engineValue ("mix_balance");
-            for (int i = 0; i < n; ++i)
-                buffer[i] = (uint8_t) ((buffer[i] * (63 - balance) + second[i] * balance) / 63);
-            plotBuffer();
-            caption = "OSC 1 + OSC 2";
-        }
+            kind = scope::Kind::VoiceLfo;
+        const auto level = scope::levels (kind, index, w, [this] (const juce::String& engineId) { return engineValue (engineId); },
+                                          caption);
 
         // Curve, then a halo around it.
         auto yOf = [&] (double v) { return y + h - 2 - juce::roundToInt (juce::jlimit (0.0, 1.0, v) * (h - 3)); };
@@ -1117,12 +1075,14 @@ namespace ambika_plugin
             const bool extras = card == 1 && fourPoleModes;
             const auto modeName = poleMixNames()[rawInt (voicePoleMixId (v))];
             const auto flavourName = flavourNames()[rawInt (voiceFlavourId (v))].substring (0, 3);
-            const auto cardName = extras ? juce::String ("4p") : lower (voiceCardNames()[card]);
+            const bool smr4Card = page_model::cardOf (card) == page_model::kSmr4Card, jumper = page_model::jumperOf (card);
+            const auto cardName = extras ? juce::String ("4p") : lower (voiceCardNames()[page_model::cardOf (card)]);
+            const juce::String jumperName = jumper ? "2-pole" : "4-pole";
             juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
                                                : juce::StringArray { "part " + juce::String (owner + 1),
                                                                      lower (presets.presetName (owner)) };
             text.add (extras ? cardName + " " + modeName.paddedRight (' ', 6) + " " + flavourName.paddedRight (' ', 3)
-                             : cardName);
+                             : smr4Card ? cardName + " " + jumperName : cardName);
             const int tx = x + 2 + (w - 4 - 83) / 2, ty = cardY + 20, cardLineY = ty + 18;
             canvas.vfd (tx, ty, text, 14);
             canvas.band (x, cardY + 94, w);
@@ -1142,6 +1102,8 @@ namespace ambika_plugin
                 k.shortName = shortName;
                 k.longName = longName;
                 k.section = cardSection;
+                if (id == voiceCardId (v))
+                    k.card = v;
                 knobs.push_back (k);
                 Hit h;
                 h.area = { tx + column * 6 - 1, cardLineY - 2, columns * 6 + 1, 11 };
@@ -1150,7 +1112,19 @@ namespace ambika_plugin
                 if (focus.param == p && focus.section == cardSection)
                     canvas.fill (tx + column * 6, cardLineY + 8, inkColumns * 6 - 1, 1, VON);
             };
-            field (voiceCardId (v), "card", "voice " + voiceNumber + " card", 0, extras ? 2 : 14, cardName.length());
+            field (voiceCardId (v), "card", "voice " + voiceNumber + " card", 0, extras ? 2 : smr4Card ? 4 : 14, cardName.length());
+            if (smr4Card)
+            {
+                // The SMR4 jumper, a switch of its own on the hardware card: a
+                // click or the wheel sets it.
+                const int jx = tx + 5 * 6;
+                const auto flip = [this, v, jumper] { setJumper (v, ! jumper); notify (page_model::kJumperNote); };
+                Hit h;
+                h.area = { jx - 1, cardLineY - 2, 6 * 6 + 1, 11 };
+                h.onClick = flip;
+                h.onWheel = [flip] (int) { flip(); };
+                hits.push_back (std::move (h));
+            }
             if (extras)
             {
                 field (voicePoleMixId (v), "mode", "voice " + voiceNumber + " 4p mode", 3, 6, modeName.length());
@@ -1815,7 +1789,7 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void PixelFaceplateView::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 5, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 6, h = 12 + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
@@ -1851,31 +1825,51 @@ namespace ambika_plugin
         });
         // The filter card of all six voices at once (per voice: the Multi
         // page). Lit when all six agree. A hardware choice.
-        int allCards = rawInt (voiceCardId (0));
-        for (int v = 1; v < kNumVoices; ++v)
-            if (rawInt (voiceCardId (v)) != allCards)
+        int allCards = page_model::cardOf (rawInt (voiceCardId (0)));
+        int smr4Cards = 0, twoPole = 0;
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            const int stored = rawInt (voiceCardId (v));
+            if (page_model::cardOf (stored) != allCards)
                 allCards = -1;
-        row (2, "cards", { "SVF", "4P", "SMR4", "2-POLE" }, allCards, [this] (int i)
+            if (page_model::cardOf (stored) == page_model::kSmr4Card)
+            {
+                ++smr4Cards;
+                twoPole += page_model::jumperOf (stored) ? 1 : 0;
+            }
+        }
+        row (2, "cards", { "SVF", "4P", "SMR4" }, allCards, [this] (int i)
         {
             for (int v = 0; v < kNumVoices; ++v)
                 if (auto* p = parameter (voiceCardId (v)))
                 {
+                    Knob k;
+                    k.param = p;
+                    k.card = v;
                     p->beginChangeGesture();
-                    p->setValueNotifyingHost (p->convertTo0to1 ((float) i));
+                    setIndex (k, i);
                     p->endChangeGesture();
                 }
             notify ("All six voices: " + voiceCardNames()[i] + " filter card");
         });
+        // The SMR4 jumper of every SMR4 card. Lit when they all agree.
+        row (3, "jumper", { "4-POLE", "2-POLE" }, smr4Cards == 0 ? -1 : twoPole == smr4Cards ? 1 : twoPole == 0 ? 0 : -1,
+             [this] (int i)
+        {
+            for (int v = 0; v < kNumVoices; ++v)
+                setJumper (v, i == 1);
+            notify (page_model::kJumperNote);
+        });
         // The EXTRAS in one word; the button opens their page.
         const auto summary = page_model::extrasSummary (audioProcessor.extrasMasterOn(), audioProcessor.extrasMask());
-        row (3, "extras", { summary }, -1, [this] (int)
+        row (4, "extras", { summary }, -1, [this] (int)
         {
             dialog = Dialog::None;
             showPage (page_model::kExtras);
         });
         // The colours are the plug-in's look, not an EXTRA.
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (4, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        row (5, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
         {
             if (i == 0)
             {
@@ -2019,7 +2013,7 @@ namespace ambika_plugin
             const int r1 = popRowY (1), r2 = popRowY (2), r3 = popRowY (3);
             canvas.well (rx, r1, rw, Canvas::buttonHeight);
             canvas.fill (rx + 2, r1 + 2, rw - 4, Canvas::buttonHeight - 4, BLK);
-            canvas.text5 ("EUREKA", rx + (rw - Canvas::width5 ("EUREKA")) / 2, r1 + textDy, VON);
+            canvas.text5 ("SHAMBIKA", rx + (rw - Canvas::width5 ("SHAMBIKA")) / 2, r1 + textDy, VON);
             canvas.fill (rx + 2, r2 + textDy + 2, 4, 3, VON);
             canvas.fill (rx + 8, r2 + textDy + 2, 4, 3, VOFF);
             canvas.text5 (hex (shownDisplay), rx + 16, r2 + textDy, VON);
@@ -2174,6 +2168,8 @@ namespace ambika_plugin
                 dragStartX = e.x;
                 dragParam->beginChangeGesture();
             }
+            else if (k.fixedValue.isNotEmpty())
+                notify (page_model::kSmr4ModeNote);  // the one fixed knob: MODE on an SMR4 card
         }
         if (h.onClick)
             h.onClick();
@@ -2562,7 +2558,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::importToLibrary()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the eureka! library", juce::File(),
+        chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library", juce::File(),
                                                        ambika_format::kFilePatterns);
         juce::Component::SafePointer<PixelFaceplateView> safe (this);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles

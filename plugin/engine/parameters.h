@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Editable parameters of the synth, with the ranges and value names of the
 // Ambika controller UI (controller/parameter.cc and controller/resources.cc).
 //

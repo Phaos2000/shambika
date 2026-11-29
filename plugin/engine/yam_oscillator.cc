@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Port of the YAM oscillators (YAM firmware by bjoeri, on Emilie Gillet's
 // Ambika firmware; source: github.com/barnabywalters/ambika-yam,
 // voicecard/oscillator.cc and resources.cc). GPL-3.0. See yam_oscillator.h.

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Renders one note through a chosen filter card to raw mono float32, for
 // comparing the card models with recordings. Not a test.
 //

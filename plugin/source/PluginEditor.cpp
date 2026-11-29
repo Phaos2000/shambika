@@ -12,6 +12,9 @@ namespace ambika_plugin
         : AudioProcessorEditor (p), audioProcessor (p)
     {
         setOpaque (true);
+        setName ("Shambika");
+        setTitle ("Shambika");
+        setDescription ("Shambika by Phaos: a VST3 port of the Mutable Instruments Ambika, based on eureka. GPL v3.");
         install (makeView (p.theme()));
         startTimerHz (30);
     }

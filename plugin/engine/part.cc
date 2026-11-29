@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Copyright 2011 Emilie Gillet (original controller firmware).
 // Plug-in port of the voice-driving parts of controller/part.cc.
 //

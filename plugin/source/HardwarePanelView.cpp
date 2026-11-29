@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #include "HardwarePanelView.h"
 
 #include <cstring>
@@ -5,6 +7,7 @@
 #include "CharLcd.h"
 #include "PageModel.h"
 #include "PluginParameters.h"
+#include "Scope.h"
 #include "ShambikaHardware.h"
 
 namespace ambika_plugin
@@ -294,23 +297,103 @@ namespace ambika_plugin
     }
 
     void HardwarePanelView::knob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
-                                  const juce::String& label, const juce::String& sectionName)
+                                  const juce::String& label, const juce::String& sectionName,
+                                  const juce::String& fixedValue, const juce::String& note)
     {
+        // A fixed value: the knob has no effect here, so it rests at its first
+        // position with a grey legend and shows what applies instead.
+        const bool fixed = fixedValue.isNotEmpty();
         const int cx = g.colX (col), cy = g.rowY (row);
-        const float v = p != nullptr ? p->getValue() : 0.0f;
+        const float v = p != nullptr && ! fixed ? p->getValue() : 0.0f;
         const int frame = juce::jlimit (0, kFrames - 1, juce::roundToInt (v * (kFrames - 1)));
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frame * g.KN, g.KN, g.KN);
         const bool isFocused = p != nullptr && p == focused;
         if (isFocused)
             plateLabel (gr, label, cx, cy + 2 * g.U);
         else
-            drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr ? kLegend : kGrey], true);
+            drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
         Control c;
         c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD };
         c.param = p;
         c.label = label;
         c.section = sectionName;
+        c.fixedText = fixed;
+        c.fixedValue = fixedValue;
+        c.note = note;
         controls.push_back (c);
+    }
+
+    void HardwarePanelView::cardKnob (juce::Graphics& gr, int col, int row, int voice, const juce::String& label,
+                                      const juce::String& sectionName)
+    {
+        // Three positions, SVF, 4P and SMR4; the SMR4 jumper is its own switch
+        // (the Multi page's second half, and OPTIONS).
+        auto* p = parameter (voiceCardId (voice));
+        const int card = page_model::cardOf (storedCardOf (voice));
+        const int cx = g.colX (col), cy = g.rowY (row);
+        const int frame = juce::roundToInt ((float) card / (float) page_model::kSmr4Card * (float) (kFrames - 1));
+        gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frame * g.KN, g.KN, g.KN);
+        if (p != nullptr && p == focused)
+            plateLabel (gr, label, cx, cy + 2 * g.U);
+        else
+            drawText (gr, label, cx, cy + 2 * g.U, ink[kLegend], true);
+        Control c;
+        c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD };
+        c.param = p;
+        c.label = label;
+        c.section = sectionName;
+        c.fixedText = true;  // edited through the card, not the stored choice
+        c.fixedValue = cardText (voice);
+        c.cardVoice = voice;
+        controls.push_back (c);
+    }
+
+    int HardwarePanelView::storedCardOf (int voice) const
+    {
+        auto* p = parameter (voiceCardId (voice));
+        return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
+    }
+
+    juce::String HardwarePanelView::cardText (int voice) const
+    {
+        const int stored = storedCardOf (voice), card = page_model::cardOf (stored);
+        auto text = voiceCardNames()[card].toLowerCase();
+        if (card == page_model::kSmr4Card)
+            text << (page_model::jumperOf (stored) ? " 2-pole" : " 4-pole");
+        return text;
+    }
+
+    void HardwarePanelView::setCard (int voice, int card)
+    {
+        auto* p = parameter (voiceCardId (voice));
+        if (p == nullptr)
+            return;
+        const int now = storedCardOf (voice);
+        if (page_model::cardOf (now) == page_model::kSmr4Card)
+            jumperMemory[(size_t) voice] = page_model::jumperOf (now);
+        card = juce::jlimit (0, page_model::kSmr4Card, card);
+        setNormalised (p, p->convertTo0to1 ((float) page_model::storedCard (card, jumperMemory[(size_t) voice])));
+    }
+
+    void HardwarePanelView::stepCard (int voice, int delta)
+    {
+        auto* p = parameter (voiceCardId (voice));
+        if (p == nullptr || delta == 0)
+            return;
+        p->beginChangeGesture();
+        setCard (voice, page_model::cardOf (storedCardOf (voice)) + delta);
+        p->endChangeGesture();
+    }
+
+    void HardwarePanelView::setJumper (int voice, bool on)
+    {
+        jumperMemory[(size_t) voice] = on;
+        auto* p = parameter (voiceCardId (voice));
+        if (p == nullptr || page_model::cardOf (storedCardOf (voice)) != page_model::kSmr4Card)
+            return;
+        p->beginChangeGesture();
+        setNormalised (p, p->convertTo0to1 ((float) page_model::storedCard (page_model::kSmr4Card, on)));
+        p->endChangeGesture();
     }
 
     void HardwarePanelView::key (juce::Graphics& gr, int cx, int y, const juce::String& label, bool down, Led led,
@@ -370,7 +453,9 @@ namespace ambika_plugin
         juce::String lines[2];
         const auto now = juce::Time::getMillisecondCounter();
         const int part = audioProcessor.editedPart();
-        const bool recent = dragging != nullptr || (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs);
+        if (focusCard >= 0)
+            focusFixed = cardText (focusCard);  // follows the knob while it turns
+        const bool recent = dragging != nullptr || cardDrag >= 0 || (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs);
         if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
         {
             lines[0] = (focusSection.isNotEmpty() ? focusSection.toLowerCase() + " " : juce::String()) + focusLabel.toLowerCase();
@@ -381,6 +466,11 @@ namespace ambika_plugin
                 lines[1] = focusNote;
             else if (focusFixed.isEmpty())
                 lines[1] = {};
+            if (focusFixed.isNotEmpty() && focusNote.isNotEmpty())
+            {
+                lines[0] = lines[0].paddedRight (' ', 24) + focusFixed;
+                lines[1] = focusNote;
+            }
         }
         else
         {
@@ -391,6 +481,51 @@ namespace ambika_plugin
             lines[1] = name + (subPage == 1 ? " 2/2" : "");
         }
         const int tx = x0 + (W - (39 * g.CHX + 5 * g.DOT)) / 2, ty = y0 + (H - (g.CHY + 8 * g.DOT)) / 2;
+        if (viewOn)
+        {
+            // VIEW: the curve of the section touched last across all 200 x 16
+            // dots (the dots keep their places in the character cells).
+            constexpr int dotsW = char_lcd::kColumns * 5, dotsH = 16;
+            auto kind = scope::Kind::Mix;
+            if (focusSection == "osc 1")
+                kind = scope::Kind::Osc1;
+            else if (focusSection == "osc 2")
+                kind = scope::Kind::Osc2;
+            else if (focusSection == "filter")
+                kind = scope::Kind::Filter;
+            else if (focusSection.startsWith ("lfo"))
+                kind = scope::Kind::Lfo;
+            else if (focusSection.startsWith ("env"))
+                kind = scope::Kind::Envelope;
+            else if (focusSection == "voice lfo")
+                kind = scope::Kind::VoiceLfo;
+            juce::String caption;
+            const auto level = scope::levels (kind, juce::jlimit (1, 3, focusSection.getTrailingIntValue()), dotsW,
+                                              [this] (const juce::String& id)
+                                              {
+                                                  auto* p = partParameter (id);
+                                                  return p == nullptr ? 0 : juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+                                              },
+                                              caption);
+            bool on[dotsH][dotsW] {};
+            auto yOf = [] (double v) { return dotsH - 1 - juce::roundToInt (juce::jlimit (0.0, 1.0, v) * (dotsH - 1)); };
+            for (int i = 0; i < dotsW; ++i)
+            {
+                if (level[(size_t) i] < 0.0)
+                    continue;
+                const int y1 = yOf (level[(size_t) i]);
+                const int yPrev = i > 0 && level[(size_t) i - 1] >= 0.0 ? yOf (level[(size_t) i - 1]) : y1;
+                for (int yy = juce::jmin (yPrev, y1); yy <= juce::jmax (yPrev, y1); ++yy)
+                    on[yy][i] = true;
+            }
+            for (int dy = 0; dy < dotsH; ++dy)
+                for (int dx = 0; dx < dotsW; ++dx)
+                {
+                    gr.setColour (ink[on[dy][dx] ? kLcdOn : kLcdOff]);
+                    gr.fillRect (tx + (dx / 5) * g.CHX + (dx % 5) * g.DOT, ty + (dy / 8) * g.CHY + (dy % 8) * g.DOT, g.DOT, g.DOT);
+                }
+            return;
+        }
         for (int r = 0; r < 2; ++r)
         {
             const auto codes = char_lcd::fit (lines[r]);
@@ -454,7 +589,8 @@ namespace ambika_plugin
         key (gr, g.colX (13), keyY, "SIZE", false, Led::None,
              [this] { setSizeHalves (halves == 4 ? 2 : halves + 1); }, {}, "size: 1x, 1.5x, 2x (not on the hardware)");
         key (gr, g.colX (15), keyY, "VIEW", viewOn, viewOn ? Led::Green : Led::Off,
-             [this] { setView (! viewOn); }, {}, "view: waveform preview (not on the hardware)");
+             [this] { setView (! viewOn); viewPressTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); }, {},
+             "view: waveform preview, tap to keep, hold to peek (not on the hardware)");
 
         drawPage (gr);
 
@@ -504,13 +640,22 @@ namespace ambika_plugin
 
     void HardwarePanelView::synthPage (juce::Graphics& gr)
     {
+        const bool smr4 = page_model::partOnSmr4 (audioProcessor.editedPart(), [this] (const juce::String& id)
+        {
+            auto* p = parameter (id);
+            return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
+        });
         const auto row = [&] (const juce::String& title, const juce::String& sectionName, int col, int r,
                               std::initializer_list<std::pair<const char*, const char*>> knobs, int span = 0)
         {
             section (gr, title, col, span > 0 ? span : (int) knobs.size(), r);
             int i = 0;
             for (const auto& [id, label] : knobs)
-                knob (gr, col + i++, r, partParameter (id), label, sectionName);
+            {
+                const bool lpOnly = smr4 && juce::String (id) == "filter_mode";
+                knob (gr, col + i++, r, partParameter (id), label, sectionName, lpOnly ? "lp" : "",
+                      lpOnly ? "smr4: low-pass only, as on the hardware" : "");
+            }
         };
         row ("OSC 1", "osc 1", 0, 0, { { "osc1_shape", "SHAPE" }, { "osc1_parameter", "PARAM" },
                                        { "osc1_range", "RANGE" }, { "osc1_tune", "TUNE" } });
@@ -615,7 +760,7 @@ namespace ambika_plugin
             {
                 const juce::String label = "VOICE " + juce::String (v + 1), sec = "voice " + juce::String (v + 1);
                 knob (gr, v, 0, parameter (voicePartId (v)), label, sec);
-                knob (gr, v, 1, parameter (voiceCardId (v)), label, sec);
+                cardKnob (gr, v, 1, v, label, sec);
                 knob (gr, v, 2, parameter (voiceOutputId (v)), label, sec);
             }
             section (gr, "MIDI CHANNEL", 7, 6, 0);
@@ -635,11 +780,18 @@ namespace ambika_plugin
         }
         section (gr, "POLE MIX", 0, 6, 0);
         section (gr, "FLAVOUR", 0, 6, 1);
+        section (gr, "SMR4 JUMPER", 0, 6, 2);
         for (int v = 0; v < kNumVoices; ++v)
         {
             const juce::String label = "VOICE " + juce::String (v + 1), sec = "voice " + juce::String (v + 1);
             knob (gr, v, 0, parameter (voicePoleMixId (v)), label, sec);
             knob (gr, v, 1, parameter (voiceFlavourId (v)), label, sec);
+            // The jumper: lit = 2-pole. No LED on a voice without an SMR4 card.
+            const int stored = storedCardOf (v);
+            const bool smr4 = page_model::cardOf (stored) == page_model::kSmr4Card, on = page_model::jumperOf (stored);
+            key (gr, g.colX (v), g.rowY (2), label, on, smr4 ? (on ? Led::Green : Led::Off) : Led::None,
+                 [this, v, on] { setJumper (v, ! on); }, sec + " 2-pole",
+                 smr4 ? "jumper: 2-pole 12 db/oct, else 24 db/oct" : "no smr4 card on this voice");
         }
     }
 
@@ -700,6 +852,23 @@ namespace ambika_plugin
             key (gr, g.colX (7 + i), g.rowY (0), juce::String (factor) + "X", on, on ? Led::Green : Led::Off,
                  [this, factor] { audioProcessor.setOversampling (factor); dirty = true; repaint(); },
                  "oversampling", "filter oversampling " + juce::String (factor) + "x");
+        }
+        // The SMR4 jumper of every voice at once (per voice: the Multi page,
+        // second half). Lit when every SMR4 card agrees.
+        section (gr, "SMR4 JUMPER", 10, 2, 0);
+        int smr4Cards = 0, twoPole = 0;
+        for (int v = 0; v < kNumVoices; ++v)
+            if (const int stored = storedCardOf (v); page_model::cardOf (stored) == page_model::kSmr4Card)
+            {
+                ++smr4Cards;
+                twoPole += page_model::jumperOf (stored) ? 1 : 0;
+            }
+        for (int i = 0; i < 2; ++i)
+        {
+            const bool on = smr4Cards > 0 && (i == 1 ? twoPole == smr4Cards : twoPole == 0);
+            key (gr, g.colX (10 + i), g.rowY (0), i == 0 ? "4-POLE" : "2-POLE", on, on ? Led::Green : Led::Off,
+                 [this, i] { for (int v = 0; v < kNumVoices; ++v) setJumper (v, i == 1); }, "smr4 jumper",
+                 i == 0 ? "every smr4 card: 24 db/oct (4th stage)" : "every smr4 card: 12 db/oct (2nd stage)");
         }
     }
 
@@ -823,6 +992,7 @@ namespace ambika_plugin
         focusSection = c.section;
         focusNote = c.note;
         focusFixed = c.fixedText ? c.fixedValue : juce::String();
+        focusCard = c.cardVoice;
         touchTime = juce::Time::getMillisecondCounter();
         if (touchTime == 0)
             touchTime = 1;
@@ -875,6 +1045,14 @@ namespace ambika_plugin
             repaint();
             return;
         }
+        if (c->cardVoice >= 0 && c->param != nullptr)
+        {
+            cardDrag = c->cardVoice;
+            cardDragStart = page_model::cardOf (storedCardOf (cardDrag));
+            dragStartY = e.y;
+            c->param->beginChangeGesture();
+            return;
+        }
         if (c->param != nullptr && ! c->fixedText)
         {
             dragging = c->param;
@@ -891,7 +1069,13 @@ namespace ambika_plugin
         {
             // The encoder: one step per 6 pixels, applied to the control touched last.
             const int steps = (dragStartY - e.y) / 6;
-            if (focused != nullptr && steps != dataSteps)
+            if (focusCard >= 0 && steps != dataSteps)
+            {
+                setCard (focusCard, page_model::cardOf (storedCardOf (focusCard)) + steps - dataSteps);
+                dataSteps = steps;
+                touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+            }
+            else if (focused != nullptr && steps != dataSteps)
             {
                 const auto& range = focused->getNormalisableRange();
                 const float step = range.interval > 0.0f ? range.interval : (range.end - range.start) / 100.0f;
@@ -903,6 +1087,14 @@ namespace ambika_plugin
             }
             return;
         }
+        if (cardDrag >= 0)
+        {
+            // Three positions over the knob's travel.
+            const int moved = juce::roundToInt ((float) (dragStartY - e.y) / (pixels / (float) page_model::kSmr4Card));
+            setCard (cardDrag, cardDragStart + moved);
+            touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+            return;
+        }
         if (dragging == nullptr)
             return;
         const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
@@ -912,12 +1104,20 @@ namespace ambika_plugin
 
     void HardwarePanelView::mouseUp (const juce::MouseEvent&)
     {
+        // VIEW held down longer than a tap only peeks: letting go turns it back.
+        if (viewPressTime != 0 && juce::Time::getMillisecondCounter() - viewPressTime > (juce::uint32) kPeekMs)
+            setView (! viewOn);
+        viewPressTime = 0;
         if (dataDrag && focused != nullptr)
             focused->endChangeGesture();
         dataDrag = false;
         if (dragging != nullptr)
             dragging->endChangeGesture();
         dragging = nullptr;
+        if (cardDrag >= 0)
+            if (auto* p = parameter (voiceCardId (cardDrag)))
+                p->endChangeGesture();
+        cardDrag = -1;
         touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
         dirty = true;
         repaint();
@@ -934,6 +1134,13 @@ namespace ambika_plugin
             audioProcessor.presets().load (audioProcessor.editedPart(), library[(size_t) librarySelected].file);
             return;
         }
+        if (c->cardVoice >= 0 && c->param != nullptr)
+        {
+            c->param->beginChangeGesture();
+            setCard (c->cardVoice, page_model::cardOf (juce::roundToInt (c->param->convertFrom0to1 (c->param->getDefaultValue()))));
+            c->param->endChangeGesture();
+            return;
+        }
         if (c->param != nullptr && ! c->fixedText)
         {
             c->param->beginChangeGesture();
@@ -945,6 +1152,18 @@ namespace ambika_plugin
     void HardwarePanelView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
         const auto* c = controlAt (toBase (e.getPosition()));
+        const int wheelStep = wheel.deltaY > 0 ? 1 : wheel.deltaY < 0 ? -1 : 0;
+        if (c != nullptr && c->cardVoice >= 0)
+        {
+            touch (*c);
+            stepCard (c->cardVoice, wheelStep);
+            return;
+        }
+        if (c != nullptr && c->label == "data" && focusCard >= 0)
+        {
+            stepCard (focusCard, wheelStep);
+            return;
+        }
         auto* p = c != nullptr && c->param != nullptr && ! c->fixedText ? c->param : (c != nullptr && c->label == "data" ? focused : nullptr);
         if (p == nullptr)
             return;
@@ -955,6 +1174,12 @@ namespace ambika_plugin
 
     bool HardwarePanelView::keyPressed (const juce::KeyPress& k)
     {
+        if (focusCard >= 0 && (k == juce::KeyPress::upKey || k == juce::KeyPress::rightKey
+                               || k == juce::KeyPress::downKey || k == juce::KeyPress::leftKey))
+        {
+            stepCard (focusCard, k == juce::KeyPress::upKey || k == juce::KeyPress::rightKey ? 1 : -1);
+            return true;
+        }
         if (k == juce::KeyPress::upKey || k == juce::KeyPress::rightKey)
         {
             stepParameter (focused, 1);

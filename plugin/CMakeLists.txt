@@ -1,3 +1,5 @@
+# Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 cmake_minimum_required(VERSION 3.22)
 
 # Working name. The original product name belongs to Mutable Instruments; see
@@ -263,6 +265,8 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/Extras.h
 		source/PageModel.cpp
 		source/PageModel.h
+		source/Scope.cpp
+		source/Scope.h
 		source/PresetManager.cpp
 		source/PresetManager.h
 		source/PluginEditor.cpp
@@ -323,6 +327,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PluginProcessor.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
+			source/Scope.cpp
 			source/PresetManager.cpp)
 		target_include_directories(ambika_preset_test PRIVATE source)
 		target_compile_definitions(ambika_preset_test PRIVATE
@@ -354,6 +359,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PluginProcessor.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
+			source/Scope.cpp
 			source/PresetManager.cpp)
 		target_include_directories(ambika_render_baseline PRIVATE source)
 		target_compile_definitions(ambika_render_baseline PRIVATE
@@ -376,6 +382,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PluginParameters.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
+			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp

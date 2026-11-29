@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Desktop stand-in for avr-libc's <avr/pgmspace.h>.
 //
 // On the AVR, constant tables live in flash and must be read with special

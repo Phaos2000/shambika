@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #pragma once
 
 #include <juce_core/juce_core.h>

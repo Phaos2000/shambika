@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>

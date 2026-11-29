@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Cost and accuracy of the three filter cards at different internal rates.
 // Not a test: it prints the numbers behind the oversampling decision.
 //

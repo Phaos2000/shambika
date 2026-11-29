@@ -1,8 +1,11 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 #pragma once
 
 #include <juce_core/juce_core.h>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "Extras.h"
@@ -51,6 +54,21 @@ namespace ambika_plugin::page_model
     // off), ALL ON (the master and every switch on), else "n OF m" (how many
     // EXTRAS are on). switches: bit n = the switch of AdditionId n.
     juce::String extrasSummary (bool master, uint32_t switches);
+
+    // Filter cards. The stored choice is SVF, 4P, SMR4, or SMR4 with its
+    // 2-pole jumper set; the interface shows three cards and the jumper as a
+    // switch of its own, as on the hardware.
+    inline constexpr int kSmr4Card = 2;
+    inline int cardOf (int stored) { return stored < kSmr4Card ? stored : kSmr4Card; }
+    inline bool jumperOf (int stored) { return stored > kSmr4Card; }
+    inline int storedCard (int card, bool jumper) { return card == kSmr4Card && jumper ? kSmr4Card + 1 : card; }
+    inline constexpr const char* kJumperNote = "Hardware jumper on the SMR4 card: 2-POLE takes the output after the second "
+                                               "stage (12 dB/oct) instead of the fourth (24 dB/oct).";
+    inline constexpr const char* kSmr4ModeNote = "The SMR4 card is low-pass only; the mode setting has no effect on it, "
+                                                 "as on the hardware.";
+    // True when every voice playing the part is on an SMR4 card (and at
+    // least one does). raw: a parameter id to its stored value.
+    bool partOnSmr4 (int part, const std::function<int (const juce::String&)>& raw);
 
     // The host parameters a page edits, where they follow from the layout
     // (the multi page and the EXTRAS page; the synth, mod and seq pages show

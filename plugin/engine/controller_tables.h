@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Tables taken from the controller firmware. The build extracts them from
 // controller/part.cc into controller_tables.cc (see plugin/CMakeLists.txt),
 // so the values always match the upstream source.

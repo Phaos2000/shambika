@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: the pixel faceplate theme, moved here from eureka's PluginEditor.h and changed for Shambika.
+
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -86,6 +88,8 @@ namespace ambika_plugin
             int maxIndex = -1;  // limits the range (filter variants)
             bool enabled = true;
             bool horizontal = false;  // drags sideways (modulation matrix rows)
+            int card = -1;  // a voice's filter card: three positions, the SMR4 jumper kept
+            juce::String fixedValue;  // shown instead of the value (a setting with no effect here)
         };
 
         // A clickable area: a knob, or anything with a click handler.
@@ -120,7 +124,9 @@ namespace ambika_plugin
         int rawInt (const juce::String& id) const;
         static int stepCount (const Knob& k);
         static int indexOf (const Knob& k);
-        static void setIndex (const Knob& k, int index);
+        void setIndex (const Knob& k, int index);
+        void setJumper (int voice, bool on);
+        std::array<bool, kNumVoices> jumperMemory {};  // the SMR4 jumper stays on the card while another card is chosen
         juce::String valueText (const juce::RangedAudioParameter* p) const;
         static juce::String engineIdOf (const juce::String& parameterId);
         void edited();
@@ -161,7 +167,8 @@ namespace ambika_plugin
         // section's last row (the black line under its bottom band), so call it after the bands.
         void sectionFrame (int x, int y, int w, int h);
         void knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p, const juce::String& label,
-                   const juce::String& shortName, const juce::String& section, bool enabled = true, int maxIndex = -1);
+                   const juce::String& shortName, const juce::String& section, bool enabled = true, int maxIndex = -1,
+                   const juce::String& fixedValue = {});
         void textField (int x, int y, int w, const juce::String& label, int field);
         void displayLines (juce::String& line0, juce::String& line1) const;
         bool focusVisible() const;

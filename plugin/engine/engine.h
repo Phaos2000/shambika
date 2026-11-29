@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // The complete synth: a multi of six parts sharing six voicecards, each
 // voicecard followed by an analog stage, mixed and resampled to the host rate.
 //

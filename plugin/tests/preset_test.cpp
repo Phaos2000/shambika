@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Preset management tests: runs the real processor and PresetManager against
 // a temporary preset folder.
 

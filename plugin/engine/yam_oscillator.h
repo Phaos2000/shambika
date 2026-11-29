@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Oscillators from YAM ("Yet Another Mutation"), an alternative Ambika
 // voicecard firmware based on Emilie Gillet's original (GPL-3.0).
 //

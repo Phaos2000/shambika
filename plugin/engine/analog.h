@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Analog back end of one voicecard: DAC, VCF and VCA.
 //
 // This is not Ambika firmware. On the hardware these stages are analog

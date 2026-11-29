@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 #include "AmbikaImport.h"
 
 #include "PluginParameters.h"
@@ -145,7 +147,7 @@ namespace ambika_plugin::ambika_format
         else if (size > 0)
             result = juce::Result::fail ("not an Ambika file or SysEx dump");
         if (result.wasOk() && out.objects.empty())
-            result = juce::Result::fail ("the file contains no Ambika data eureka! can read");
+            result = juce::Result::fail ("the file contains no Ambika data Shambika can read");
         if (out.name.isEmpty())
             out.name = fallbackName;
         return result;

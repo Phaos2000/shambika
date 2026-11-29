@@ -514,7 +514,7 @@ namespace ambika_plugin
             }
             else
             {
-                self->chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the eureka! library",
+                self->chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library",
                                                                      juce::File(), ambika_format::kFilePatterns);
                 self->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                                 | juce::FileBrowserComponent::canSelectDirectories

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Models of the three Ambika voicecard filters: SVF, 4P and SMR4, behind one
 // shared control front end (PWM smoothing, cutoff scale, resonance law, VCA).
 //

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: changed for Shambika (see the git history for details).
+
 // Development tool: renders every page of the pixel faceplate to PNG at 1x
 // and 2x, with a chord playing so the voice LEDs are lit.
 //

@@ -1,3 +1,5 @@
+// Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
+
 // Checks that every pixel of every PNG in a folder is one of the 16 palette
 // colours of the pixel faceplate. Usage: node check-palette.js <folder>
 // Decodes PNGs itself (zlib from Node), 8-bit RGB / RGBA / greyscale /

@@ -198,6 +198,51 @@ void TestMonoAndUnison() {
   Check(active == 2, "unison 2x: one note uses two voices");
 }
 
+// Ragas (part setting, as the firmware): the shift of each pitch class in
+// 1/128 semitone, and pitch classes outside the raga play nothing.
+double RagaPitch(int raga, uint8_t note) {
+  const double rate = 44100.0;
+  Engine engine;
+  engine.Init(rate);
+  PartSettings settings = engine.part(0).settings();
+  settings.raga = static_cast<uint8_t>(raga);
+  engine.part(0).SetSettings(settings);
+  engine.NoteOn(0, note, 100);
+  std::vector<float> held = Render(engine, rate, 0.5);
+  std::vector<float> tail(held.end() - static_cast<long>(rate * 0.2), held.end());
+  return rate / EstimatePeriod(tail, static_cast<int>(rate / 400), static_cast<int>(rate / 90));
+}
+
+void TestRagas() {
+  // 1/4 ea: A a quarter tone (64/128 semitone) flat.
+  const double ratio = RagaPitch(5, 57) / RagaPitch(0, 57);
+  char label[128];
+  std::snprintf(label, sizeof(label), "raga: 1/4 ea plays A a quarter tone flat (ratio %.4f)", ratio);
+  Check(std::fabs(ratio - std::pow(2.0, -0.5 / 12.0)) < 0.006, label);
+  Check(std::fabs(RagaPitch(5, 60) / RagaPitch(0, 60) - 1.0) < 0.006, "raga: 1/4 ea leaves C in tune");
+
+  const double rate = 44100.0;
+  Engine engine;
+  engine.Init(rate);
+  PartSettings settings = engine.part(0).settings();
+  settings.raga = 6;  // bhairav: no D
+  engine.part(0).SetSettings(settings);
+  engine.NoteOn(0, 62, 100);
+  Render(engine, rate, 0.1);
+  int active = 0;
+  for (int i = 0; i < 6; ++i) {
+    active += engine.voice_level(i) > 0;
+  }
+  Check(active == 0, "raga: bhairav ignores D, a note outside the raga");
+  engine.NoteOn(0, 60, 100);
+  Render(engine, rate, 0.1);
+  active = 0;
+  for (int i = 0; i < 6; ++i) {
+    active += engine.voice_level(i) > 0;
+  }
+  Check(active > 0, "raga: bhairav plays C");
+}
+
 void TestIndependentInstances() {
   // Two engines must not share state (the firmware uses globals).
   const double rate = 48000.0;
@@ -643,12 +688,21 @@ void TestFilterCards() {
   }
 
   // Output op-amp's 100 pF feedback capacitor: the SVF's 47k gives 33.9 kHz,
-  // which is 1.3 dB down at 20 kHz. Without it the open high-pass is already 1.1 dB
-  // down there (0.2 dB decimator, 0.9 dB in the SVF core: open question).
+  // which is 1.3 dB down at 20 kHz. The rest of the open high-pass loss there
+  // is the converter hold and the decimator, not the SVF core: Process() holds
+  // its input over the core samples (in the engine that continues the DAC's
+  // 39.2 kHz hold, as on the card), and this test feeds it at 78.4 kHz, so it
+  // sees a 78.4 kHz hold, sinc(20 / 78.4) = -0.95 dB; the decimator is about -0.2 dB.
   {
     const double drop = FilterGainDb(af::CARD_SVF, 0, 20000.0, 2) - FilterGainDb(af::CARD_SVF, 0, 1000.0, 2);
-    std::snprintf(what, sizeof(what), "filter SVF: output op-amp pole, open high-pass at 20 kHz is %.2f dB", drop);
-    Check(drop < -2.0 && drop > -2.7, what);
+    const double x = af::kPi * 20000.0 / kFilterRate;
+    const double hold = 20.0 * std::log10(std::sin(x) / x);
+    const double pole = -10.0 * std::log10(1.0 + std::pow(20000.0 / 33863.0, 2.0));
+    const double decimator = -10.0 * std::log10(1.0 + std::pow(20000.0 / 24000.0, 16.0));
+    std::snprintf(what, sizeof(what),
+                  "filter SVF: open high-pass at 20 kHz is %.2f dB = hold %.2f + output pole %.2f + decimator %.2f",
+                  drop, hold, pole, decimator);
+    Check(Near(drop, hold + pole + decimator, 0.2), what);  // decimator: 8th-order Butterworth estimate
   }
 
   // Nothing blows up at the corners, with every 4-Pole Mission mode and
@@ -1862,6 +1916,7 @@ int main() {
   TestNoteBeforeFirstBlock();
   TestPolyphony();
   TestMonoAndUnison();
+  TestRagas();
   TestIndependentInstances();
   TestPatchEdits();
   TestMultiPart();

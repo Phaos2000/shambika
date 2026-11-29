@@ -135,6 +135,16 @@ static_assert(sizeof(kPolyphonyModes) / sizeof(kPolyphonyModes[0]) ==
               POLYPHONY_MODE_LAST, "polyphony mode names");
 
 const char* const kOffOn[] = { "off", "on" };
+// The firmware's raga names (STR_RES_EQUAL .. STR_RES_JOGESHWARI).
+const char* const kRagas[] = {
+  "equal", "just", "pythagorean", "1/4 eb", "1/4 e", "1/4 ea", "bhairav",
+  "gunakri", "marwa", "shree", "purvi", "bilawal", "yaman", "kafi",
+  "bhimpalasree", "darbari", "bageshree", "rageshree", "khamaj", "mi'mal",
+  "parameshwari", "rangeshwari", "gangeshwari", "kameshwari", "pa. kafi",
+  "natbhairav", "m.kauns", "bairagi", "b.todi", "chandradeep", "kaushik todi",
+  "jogeshwari",
+};
+static_assert(sizeof(kRagas) / sizeof(kRagas[0]) == kNumRagas, "raga names");
 
 const char* const kArpModes[] = { "keys", "arpeggio", "pattern" };
 static_assert(sizeof(kArpModes) / sizeof(kArpModes[0]) == ARP_SEQUENCER_MODE_LAST,
@@ -343,6 +353,8 @@ class ParameterTable {
       AddPart("pattern_legato" + n, "Pattern Tie " + n, PART_PATTERN_LEGATO + step,
               0, 1, kOffOn, "Pattern");
     }
+    // Last, so the earlier parameters keep their order.
+    AddPart("part_raga", "Raga", PART_RAGA, 0, kNumRagas - 1, kRagas);
   }
 
   const char* const* ArpPatternNames() {
@@ -429,6 +441,7 @@ int GetPartField(const PartSettings& settings, uint8_t field) {
     case PART_ARP_OCTAVE: return settings.arp_octave;
     case PART_ARP_PATTERN: return settings.arp_pattern;
     case PART_ARP_DIVIDER: return settings.arp_divider;
+    case PART_RAGA: return settings.raga;
     default: break;
   }
   if (field >= PART_SEQUENCE_LENGTH && field < PART_SEQUENCE_LENGTH + kNumSequences) {
@@ -469,6 +482,7 @@ void SetPartField(PartSettings* settings, uint8_t field, int value) {
     case PART_ARP_OCTAVE: settings->arp_octave = clamp(1, 4); return;
     case PART_ARP_PATTERN: settings->arp_pattern = clamp(0, kNumArpeggiatorPatterns - 1); return;
     case PART_ARP_DIVIDER: settings->arp_divider = clamp(0, kNumSyncedLfoRates - 1); return;
+    case PART_RAGA: settings->raga = clamp(0, kNumRagas - 1); return;
     default: break;
   }
   if (field >= PART_SEQUENCE_LENGTH && field < PART_SEQUENCE_LENGTH + kNumSequences) {

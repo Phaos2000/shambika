@@ -1327,7 +1327,8 @@ namespace ambika_plugin
         const int part = audioProcessor.editedPart();
 
         // Row 0, under the header boxes: lengths under PART, the arpeggiator
-        // under PAGE, the rhythm of the arpeggiator on the right half.
+        // under PAGE, the rhythm of the arpeggiator, then the internal clock
+        // (the hardware's multi page) and the part's raga.
         auto smallRow = [this] (int x, const juce::String& title, const juce::String& section,
                                 std::initializer_list<KnobSpec> specs)
         {
@@ -1346,7 +1347,7 @@ namespace ambika_plugin
                   { { "arp_mode", "MODE", "mode" }, { "arp_direction", "DIR", "dir" }, { "arp_octave", "OCT", "oct" },
                     { "arp_pattern", "RHYTHM", "rhy" }, { "arp_divider", "STEP", "step" } });
         {
-            const int x = 326, y = kRowY[0], w = kRight - x;
+            const int x = 326, y = kRowY[0], w = kRight - 2 * (kPitch + kGap) - x;
             const int pattern = engineValue ("arp_pattern");
             const int playing = audioProcessor.currentStep (part, 3);
             const juce::String bits (ambika::plugin::ArpeggiatorPatternName (pattern));
@@ -1369,6 +1370,17 @@ namespace ambika_plugin
             }
             sectionFrame (x, y, w, kRowH);
         }
+        const auto oneKnob = [this] (int x, const juce::String& title, juce::RangedAudioParameter* p,
+                                     const juce::String& label, const juce::String& shortName, const juce::String& section)
+        {
+            const int y = kRowY[0];
+            sectionBand (x, y, kPitch, title);
+            canvas.band (x, y + kLabelDy, kPitch);
+            sectionFrame (x, y, kPitch, kRowH);
+            knob (x + kPitch / 2, y + kKnobDy, kKnobR, y + kLabelDy, p, label, shortName, section);
+        };
+        oneKnob (kRight - 2 * kPitch - kGap, "CLOCK", parameter (kTempoId), "BPM", "bpm", "clock");
+        oneKnob (kRight - kPitch, "SCALE", partParameter ("part_raga"), "RAGA", "raga", "scale");
 
         // Rows 1-3: 16 steps across the whole panel; the display shows them
         // eight at a time.

@@ -54,6 +54,9 @@ namespace ambika_plugin
     juce::String partKeyHighId (int part);
     inline constexpr const char* kVoiceModeId = "multi_voice_mode";
     inline constexpr const char* kUnisonId = "multi_unison";
+    // Internal clock (BPM), as on the hardware's multi page. Host tempo, or
+    // incoming MIDI clock in the standalone app, wins when present.
+    inline constexpr const char* kTempoId = "multi_bpm";
 
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

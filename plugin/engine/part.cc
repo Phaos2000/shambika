@@ -202,6 +202,9 @@ void Part::TouchLfos() {
 }
 
 void Part::NoteOn(uint8_t note, uint8_t velocity) {
+  if (!AcceptNote(note)) {
+    return;
+  }
   if (velocity == 0) {
     NoteOff(note);
     return;
@@ -214,6 +217,9 @@ void Part::NoteOn(uint8_t note, uint8_t velocity) {
 }
 
 void Part::NoteOff(uint8_t note) {
+  if (!AcceptNote(note)) {
+    return;
+  }
   if (ignore_note_off_messages_) {
     for (uint8_t i = 1; i <= pressed_keys_.max_size(); ++i) {
       // Flag the note so that it is removed once the sustain pedal is released.
@@ -421,6 +427,9 @@ void Part::Stop() {
 }
 
 void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {
+  if (!AcceptNote(note)) {
+    return;  // As InternalNoteOn on the hardware, also when shared voices play it.
+  }
   if (note_sink_ != nullptr) {
     note_sink_->PartNoteOn(index_, note, velocity);
   } else {
@@ -622,16 +631,72 @@ void Part::Clock() {
   midi_clock_tick_duration_ = 0;
 }
 
+namespace {
+
+// The firmware's raga tables (controller/resources.cc lut_res_scale_*, in
+// lookup_table_table order): the shift of each pitch class in 1/128
+// semitone; X (32767) = the note is not in the scale and is ignored.
+const int16_t X = 32767;
+const int16_t kRagaShifts[kNumRagas - 1][12] = {
+  { 0, 15, 5, 20, -17, -2, -12, 2, 17, -20, -5, -15 },  // 1 just
+  { 0, 15, 5, -7, 10, -2, -12, 2, 17, -20, -5, 12 },  // 2 pythagorean
+  { 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, -64 },  // 3 1_4_eb
+  { 0, 0, 0, 0, -64, 0, 0, 0, 0, 0, 0, 0 },  // 4 1_4_e
+  { 0, 0, 0, 0, -64, 0, 0, 0, 0, -64, 0, 0 },  // 5 1_4_ea
+  { 0, -12, X, X, -17, -2, X, 2, -10, X, X, -15 },  // 6 bhairav
+  { 0, 15, X, X, X, -2, X, 2, 17, X, X, X },  // 7 gunakri
+  { 0, 15, X, X, -17, X, -12, X, X, -20, X, -15 },  // 8 marwa
+  { 0, -12, X, X, -17, X, -12, 2, -10, X, X, -15 },  // 9 shree
+  { 0, 15, X, X, -17, X, -12, 2, 17, X, X, -15 },  // 10 purvi
+  { 0, X, 5, X, -17, -2, X, 2, X, 7, X, -15 },  // 11 bilawal
+  { 0, X, 5, X, 10, X, 15, 2, X, 7, X, 12 },  // 12 yaman
+  { 0, X, -22, -7, X, -2, X, 2, X, -20, -5, X },  // 13 kafi
+  { 0, X, 5, 20, X, -2, X, 2, X, 7, 22, X },  // 14 bhimpalasree
+  { 0, X, 5, -7, X, -2, X, 2, -10, X, -5, X },  // 15 darbari
+  { 0, X, -22, -7, X, -2, X, 2, X, -20, -5, X },  // 16 kafi (as the firmware: bageshree plays kafi)
+  { 0, X, 5, X, -17, -2, X, 2, X, -20, -5, X },  // 17 rageshree
+  { 0, X, 5, X, -17, -2, X, 2, X, 7, -5, 12 },  // 18 khamaj
+  { 0, X, 5, -7, X, -2, X, 2, X, -20, -5, -15 },  // 19 mimal
+  { 0, -12, X, -7, X, -2, X, X, X, -20, -5, X },  // 20 parameshwari
+  { 0, X, 5, -7, X, -2, X, 2, X, X, X, -15 },  // 21 rangeshwari
+  { 0, X, X, X, -17, -2, X, 2, -10, X, -5, X },  // 22 gangeshwari
+  { 0, X, 5, X, X, X, -12, 2, X, -20, -5, X },  // 23 kameshwari
+  { 0, X, 5, -7, X, -2, X, 2, X, 7, -5, X },  // 24 pa_kafi
+  { 0, X, 5, X, -17, -2, X, 2, -10, X, X, -15 },  // 25 natbhairav
+  { 0, X, 5, X, 10, -2, X, X, -10, X, -5, X },  // 26 m_kauns
+  { 0, -12, X, X, X, -2, X, 2, X, X, -5, X },  // 27 bairagi
+  { 0, -12, X, -7, X, X, X, 2, X, X, -5, X },  // 28 b_todi
+  { 0, X, X, -7, X, -2, X, 2, X, X, -5, X },  // 29 chandradeep
+  { 0, X, X, -7, X, -2, -12, X, -10, X, X, X },  // 30 kaushik_todi
+  { 0, X, X, -7, -17, -2, X, X, X, -20, -5, X },  // 31 jogeshwari
+};
+
+}  // namespace
+
 uint16_t Part::TuneNote(uint8_t midi_note) const {
   int16_t n = Clip(
       static_cast<int16_t>(midi_note) + S8U8Mul(settings_.octave, 12), 0, 127);
   int16_t note = U8U8Mul(n, 128);
+  // Apply microtuning.
+  if (settings_.raga && settings_.raga < kNumRagas) {
+    note += kRagaShifts[settings_.raga - 1][midi_note % 12];
+  }
   // Apply part tuning.
   note += settings_.tuning;
   return note;
 }
 
+uint8_t Part::AcceptNote(uint8_t midi_note) const {
+  if (settings_.raga && settings_.raga < kNumRagas) {
+    return kRagaShifts[settings_.raga - 1][midi_note % 12] != X;
+  }
+  return 1;
+}
+
 void Part::InternalNoteOn(uint8_t note, uint8_t velocity) {
+  if (!AcceptNote(note)) {
+    return;
+  }
   // The voicecard protocol sends velocity << 1 (voicecard_tx.cc).
   const uint8_t voice_velocity = velocity << 1;
   uint8_t retrigger_lfos = 0;

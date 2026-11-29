@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Extras.h"
+#include "MidiClock.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
 #include "engine.h"
@@ -93,9 +94,10 @@ namespace ambika_plugin
         void setAllVoicesOnPart1 (bool on);
         // Internal rate of the filter cards as a multiple of the hardware's
         // 39.2 kHz: 2 (default) or 4 (quality: the cutoff and the whistle stay
-        // true up to the top of the range, at about twice the filter cost). A
-        // per-user setting ("oversampling"), applied at once and kept by every
-        // new instance; the audio pauses for a moment while it changes.
+        // true up to the top of the range, at about twice the filter cost).
+        // Saved with the project; a change from the editor is also the per-user
+        // default ("oversampling") for new instances. Applied at once; the
+        // audio pauses for a moment while it changes.
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
         // EXTRAS: the features eureka adds to the hardware (see Extras.h),
@@ -149,6 +151,7 @@ namespace ambika_plugin
         std::atomic<float>* rawAllVoicesOnPart1 = nullptr;
         int64_t appliedExtrasMask = -1;
         void setBoolParameter (const juce::String& id, bool on);
+        void applyOversampling (int factor);  // this instance only
         std::atomic<int> oversamplingSetting { 2 };
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         juce::String themeSetting { "pixel" };
@@ -162,6 +165,9 @@ namespace ambika_plugin
         std::array<std::array<int, 3>, kNumParts> appliedKeyRange {};
         std::atomic<float>* voiceMode = nullptr;
         std::atomic<float>* unison = nullptr;
+        std::atomic<float>* tempo = nullptr;
+        MidiClockFollower midiClock;
+        int64_t sampleClock = 0;  // samples since prepareToPlay, for MIDI clock timing
         int appliedVoiceMode = -1, appliedUnison = -1;
         juce::SmoothedValue<float> gainSmoothed;
 

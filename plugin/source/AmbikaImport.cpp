@@ -184,6 +184,7 @@ namespace ambika_plugin::ambika_format
                     case PART_OCTAVE: value = (int8_t) part[1]; break;
                     case PART_TUNING: value = (int8_t) part[2]; break;
                     case PART_SPREAD: value = part[3]; break;
+                    case PART_RAGA: value = part[4]; break;
                     case PART_LEGATO: value = part[5]; break;
                     case PART_PORTAMENTO: value = part[6]; break;
                     case PART_POLYPHONY_MODE:

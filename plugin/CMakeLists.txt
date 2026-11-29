@@ -333,7 +333,8 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PresetManager.cpp)
 		target_include_directories(ambika_preset_test PRIVATE source)
 		target_compile_definitions(ambika_preset_test PRIVATE
-			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs")
+			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
+			AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches")
 		target_compile_definitions(ambika_preset_test PRIVATE
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
 			JUCE_WEB_BROWSER=0

@@ -137,7 +137,7 @@ namespace ambika_plugin
 
     juce::StringArray PresetManager::multiParameterIds()
     {
-        juce::StringArray ids { kVoiceModeId, kUnisonId };
+        juce::StringArray ids { kVoiceModeId, kUnisonId, kTempoId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             ids.add (voicePartId (voice));
@@ -309,13 +309,16 @@ namespace ambika_plugin
             currentMulti = CurrentMulti();
         }
         // Everything a multi or the voice routing sets, plus the output
-        // gain and each voice's output. The filter card and its 4-Pole
-        // Mission mode and flavour are the installed hardware and stay.
-        juce::StringArray routing { kVoiceModeId, kUnisonId, kOutputGainId };
+        // gain, each voice's output, and the 4-Pole Mission mode and flavour
+        // (back to the hardware sound, LP4 liquid). The filter card is the
+        // installed hardware and stays.
+        juce::StringArray routing { kVoiceModeId, kUnisonId, kTempoId, kOutputGainId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             routing.add (voicePartId (voice));
             routing.add (voiceOutputId (voice));
+            routing.add (voicePoleMixId (voice));
+            routing.add (voiceFlavourId (voice));
         }
         for (int part = 0; part < kNumParts; ++part)
         {
@@ -664,6 +667,10 @@ namespace ambika_plugin
                     setParameter (voicePartId (v), (float) owner[(size_t) v]);
                 setParameter (kVoiceModeId, 0.0f);  // Per part, like the hardware.
                 setParameter (kUnisonId, 1.0f);
+                // Byte 24: the internal clock in BPM; below 40 the hardware
+                // follows external clock, which leaves the knob as it is.
+                if (multi->data.size() > 24 && multi->data[24] >= 40)
+                    setParameter (kTempoId, (float) juce::jmin (240, (int) multi->data[24]));
             }
             const juce::ScopedLock infoGuard (infoLock);
             currentMulti = { bundle.name, factory ? source : juce::File(),

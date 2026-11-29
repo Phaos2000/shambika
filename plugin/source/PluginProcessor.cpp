@@ -126,7 +126,7 @@ namespace ambika_plugin
         writeExtrasDefaults (*openUserSettings(), d);
     }
 
-    void AmbikaAudioProcessor::setOversampling (int factor)
+    void AmbikaAudioProcessor::applyOversampling (int factor)
     {
         factor = factor >= 4 ? 4 : 2;
         if (oversamplingSetting.exchange (factor) == factor)
@@ -137,6 +137,13 @@ namespace ambika_plugin
             engine->SetOversampling (factor);
         }
         setLatencySamples (engine->latency_samples());
+    }
+
+    void AmbikaAudioProcessor::setOversampling (int factor)
+    {
+        factor = factor >= 4 ? 4 : 2;
+        applyOversampling (factor);
+        // Also the default for new instances.
         userSettingsFile().getParentDirectory().createDirectory();
         openUserSettings()->setValue ("oversampling", factor);
     }
@@ -223,6 +230,7 @@ namespace ambika_plugin
         outputGain = state.getRawParameterValue (kOutputGainId);
         voiceMode = state.getRawParameterValue (kVoiceModeId);
         unison = state.getRawParameterValue (kUnisonId);
+        tempo = state.getRawParameterValue (kTempoId);
 
         // Engine needs a rate before the host calls prepareToPlay (some hosts
         // query state or open the editor first).
@@ -252,6 +260,8 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         engine->Init (sampleRate);
+        midiClock.reset (sampleRate);
+        sampleClock = 0;
         // Engine::Init restores the defaults; push every parameter again.
         for (auto& values : appliedValues)
             std::fill (values.begin(), values.end(), INT_MIN);
@@ -428,16 +438,22 @@ namespace ambika_plugin
         voiceDirectMask.store (directMask, std::memory_order_relaxed);
 
         // Tempo and transport for synced LFOs, the arpeggiator and the
-        // sequencers. Without a song position (or a playhead, as in the
-        // standalone app) the clock runs free.
-        bool playing = false;
+        // sequencers. The host's tempo and song position win; without them
+        // (as in the standalone app) incoming MIDI clock, else the BPM knob,
+        // with the clock running free from the first note.
+        for (const auto metadata : midi)
+            midiClock.handle (metadata.getMessage(), sampleClock + metadata.samplePosition);
+        bool playing = false, hostTempo = false;
         double ppq = 0.0;
-        if (auto* playHead = getPlayHead())
+        if (auto* host = getPlayHead())
         {
-            if (auto position = playHead->getPosition())
+            if (auto position = host->getPosition())
             {
                 if (auto bpm = position->getBpm())
+                {
                     engine->SetTempo (*bpm);
+                    hostTempo = true;
+                }
                 if (auto songPosition = position->getPpqPosition(); songPosition && position->getIsPlaying())
                 {
                     playing = true;
@@ -445,7 +461,16 @@ namespace ambika_plugin
                 }
             }
         }
+        const bool clockIn = ! playing && midiClock.present (sampleClock + numSamples);
+        if (! hostTempo)
+            engine->SetTempo (clockIn ? midiClock.bpm() : (double) tempo->load (std::memory_order_relaxed));
+        if (clockIn && midiClock.running() && midiClock.ppq (sampleClock) >= 0.0)
+        {
+            playing = true;
+            ppq = midiClock.ppq (sampleClock);
+        }
         engine->SetTransport (playing, ppq);
+        sampleClock += numSamples;
 
         const size_t stride = left.size();
         auto renderTo = [&] (int from, int to)
@@ -545,6 +570,7 @@ namespace ambika_plugin
         auto tree = state.copyState();
         tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("editedPart", editedPart(), nullptr);
+        tree.setProperty ("oversampling", oversampling(), nullptr);
         presetManager.writeState (tree);
         if (auto xml = tree.createXml())
             copyXmlToBinary (*xml, destData);
@@ -558,6 +584,11 @@ namespace ambika_plugin
             {
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
+                // The project's oversampling, so that it renders the same on
+                // every machine. Older projects keep this instance's setting.
+                if (tree.hasProperty ("oversampling"))
+                    applyOversampling ((int) tree.getProperty ("oversampling"));
+                tree.removeProperty ("oversampling", nullptr);
                 // EXTRAS (state version 4). Songs saved before version 4 played
                 // every addition that existed then, so they load with the
                 // factory switches (all on; the in-tune whistle, which came

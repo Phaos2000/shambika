@@ -12,8 +12,8 @@
 // voice allocation for MONO/POLY/UNISON_2X/CYCLIC, tuning, spread, the three
 // part LFOs (free-running or clock-synced), and the arpeggiator and step
 // sequencer (two modulation sequences and a note pattern). The hardware Part
-// also handles MIDI forwarding, ragas and the CC/NRPN-to-parameter map;
-// those are not part of this port.
+// also handles MIDI forwarding and the CC/NRPN-to-parameter map; those are
+// not part of this port. Ragas are (TuneNote, AcceptNote).
 
 #ifndef AMBIKA_PLUGIN_PART_H_
 #define AMBIKA_PLUGIN_PART_H_
@@ -61,6 +61,7 @@ enum ArpeggiatorDirection {
   ARPEGGIO_DIRECTION_LAST
 };
 
+static const uint8_t kNumRagas = 32;  // equal + 31 scales, as PRM_PART_RAGA
 static const uint8_t kNumSequences = 3;  // Seq 1, Seq 2, note pattern.
 static const uint8_t kNumSteps = 16;           // Steps stored per sequence.
 static const uint8_t kMaxSequenceLength = 32;  // As the hardware.
@@ -84,6 +85,9 @@ struct PartSettings {
   uint8_t portamento_time = 0;
   uint8_t polyphony_mode = POLYPHONY_POLY;
   uint8_t pan = 64;  // 0 = left, 64 = centre, 127 = right
+  // Raga (PartData.raga): 0 = equal temperament, 1..31 = the hardware's
+  // just, pythagorean, quarter-tone and raga scales (kNumRagas).
+  uint8_t raga = 0;
 
   uint8_t arp_mode = ARP_SEQUENCER_MODE_STEP;
   uint8_t arp_direction = ARPEGGIO_DIRECTION_UP;
@@ -240,6 +244,8 @@ class Part {
   void RetriggerLfos();
   void InitializeAllocators();
   uint16_t TuneNote(uint8_t midi_note) const;
+  // As the firmware: a raga can leave out notes, which are then ignored.
+  uint8_t AcceptNote(uint8_t midi_note) const;
   void InternalNoteOn(uint8_t note, uint8_t velocity);
   void InternalNoteOff(uint8_t note);
   uint8_t GetNextVoice(uint8_t voice_index) const;

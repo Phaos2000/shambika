@@ -54,6 +54,8 @@ enum PartField {
   PART_PATTERN_GATE = PART_PATTERN_VELOCITY + kNumSteps,
   PART_PATTERN_LEGATO = PART_PATTERN_GATE + kNumSteps,
   PART_FIELD_LAST = PART_PATTERN_LEGATO + kNumSteps,
+  // After the sequence fields: not in the hardware's sequence object.
+  PART_RAGA = PART_FIELD_LAST,
 };
 
 // Value names of the arpeggiator rhythms: "x" where a step plays, e.g.

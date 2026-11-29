@@ -1140,6 +1140,11 @@ namespace ambika_plugin
         knob (gr, 6, 0, partParameter ("arp_octave"), "OCTAVE", "arp");
         knob (gr, 7, 0, partParameter ("arp_pattern"), "PATTERN", "arp");
         knob (gr, 8, 0, partParameter ("arp_divider"), "DIVIDER", "arp");
+        // The internal clock (the hardware's multi page) and the part's raga.
+        section (gr, "CLOCK", 10, 1, 0);
+        knob (gr, 10, 0, parameter (kTempoId), "BPM", "clock");
+        section (gr, "SCALE", 12, 1, 0);
+        knob (gr, 12, 0, partParameter ("part_raga"), "RAGA", "scale");
         steps (1, "SEQUENCE 1", "seq1_step", "seq 1", 0);
         steps (2, "SEQUENCE 2", "seq2_step", "seq 2", 1);
     }

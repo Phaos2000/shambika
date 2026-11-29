@@ -185,6 +185,8 @@ namespace ambika_plugin
             juce::StringArray { "per part", "cyclic", "poly" }, 0));  // per part, as the hardware
         multi->addChild (std::make_unique<juce::AudioParameterInt> (
             juce::ParameterID { kUnisonId, 1 }, "Unison", 1, kNumVoices, 1));
+        multi->addChild (std::make_unique<juce::AudioParameterInt> (
+            juce::ParameterID { kTempoId, 1 }, "BPM", 40, 240, 120));
         layout.add (std::move (multi));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (

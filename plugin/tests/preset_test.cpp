@@ -338,6 +338,7 @@ int main()
     std::vector<uint8_t> multi (kMultiSize, 0);
     const uint8_t mapping[] = { 1, 0, 59, 0x15, 1, 60, 127, 0x2a };
     std::copy (std::begin (mapping), std::end (mapping), multi.begin());
+    multi[24] = 133;  // clock BPM
     riffObject (body, kMulti, 0, multi);
     riffObject (body, kPatch, 1, junon.find (kPatch, 0)->data);
     riffObject (body, kPart, 1, junon.find (kPart, 0)->data);
@@ -356,6 +357,7 @@ int main()
            "a .MUL multi sets the voice cards (1,3,5 -> part 1; 2,4,6 -> part 2)");
     check (get (processor, partKeyHighId (0)) == 59.0f && get (processor, partKeyLowId (1)) == 60.0f,
            "a .MUL multi sets the keyboard splits");
+    check (get (processor, "multi_bpm") == 133.0f, "a .MUL multi sets the internal BPM");
     check (get (processor, "p2_osc1_waveform") == get (processor, "p4_osc1_waveform") && presets.presetName (0) == "split test 1",
            "a .MUL multi loads each part's patch");
     presets.load (4, programsDir.getChildFile ("005.PRO"));
@@ -365,6 +367,59 @@ int main()
            "a .MUL multi initialises the parts it leaves out");
     check (presets.multiName().startsWith ("split test") && presets.multiFile() == juce::File(),
            "a .MUL multi names the multi and is not saved over: " + presets.multiName());
+
+    // The patches for the hardware test protocol (tests/data/hardware-test-patches,
+    // written by make.js): INIT with the protocol's edits, as SysEx dumps that
+    // load into the plug-in and encode back to the same bytes.
+    {
+        const juce::File patchDir (AMBIKA_TEST_PATCHES_DIR);
+        const auto* init = reinterpret_cast<const uint8_t*> (&ambika::plugin::DefaultPatch());
+        static_assert (sizeof (ambika::plugin::DefaultPatch()) == kPatchSize, "patch size");
+        using Edits = std::vector<std::pair<int, int>>;
+        // osc 2 none, mix balance 0, ENV 2 to cutoff 0, ENV 3 A0 D0 S127 R0, vibrato 0.
+        const Edits common { { 4, 0 }, { 8, 0 }, { 22, 0 }, { 40, 0 }, { 41, 0 }, { 42, 127 }, { 43, 0 }, { 91, 0 } };
+        const std::vector<std::pair<const char*, Edits>> tests {
+            { "T1", { { 0, 19 }, { 1, 63 }, { 18, 0 }, { 16, 0 }, { 17, 0 } } },
+            { "T2", { { 0, 0 }, { 18, 0 }, { 16, 60 }, { 17, 40 } } },
+            { "T3", { { 0, 4 }, { 18, 0 }, { 16, 127 }, { 17, 0 }, { 8, 55 } } },
+            { "T4", { { 0, 0 }, { 18, 2 }, { 16, 115 }, { 17, 63 } } },
+            { "T4b", { { 0, 1 }, { 18, 2 }, { 16, 127 }, { 17, 63 } } },
+            { "T5", { { 0, 4 }, { 18, 0 }, { 16, 127 }, { 17, 0 } } },
+            { "T5b", { { 0, 19 }, { 1, 63 }, { 18, 2 }, { 16, 0 }, { 17, 0 } } },
+            { "T6", { { 0, 1 }, { 18, 0 }, { 16, 127 }, { 17, 0 } } },
+            { "T7", { { 0, 19 }, { 1, 63 }, { 18, 0 }, { 16, 60 }, { 17, 0 } } },
+        };
+        for (const auto& [name, edits] : tests)
+        {
+            std::vector<uint8_t> expected (init, init + kPatchSize);
+            for (const auto& [address, value] : common) expected[(size_t) address] = (uint8_t) value;
+            for (const auto& [address, value] : edits) expected[(size_t) address] = (uint8_t) value;
+            const auto file = patchDir.getChildFile (juce::String (name) + ".syx");
+            juce::MemoryBlock bytes;
+            Bundle parsed;
+            const bool read = file.loadFileAsData (bytes) && parseFile (file, parsed).wasOk();
+            const auto* patch = read ? parsed.find (kPatch, 0) : nullptr;
+            check (patch != nullptr && patch->data == expected, juce::String (name) + ".syx is INIT with the protocol's edits");
+            if (patch == nullptr)
+                continue;
+            const auto encoded = sysex (1, 0, patch->data);
+            check (encoded == bytes, juce::String (name) + ".syx encodes back to the same bytes");
+            check (presets.load (5, file).wasOk(), "load " + juce::String (name) + ".syx");
+            bool same = true;
+            for (int i = 0; same && i < ambika::plugin::NumParameters(); ++i)
+            {
+                const auto& info = ambika::plugin::GetParameter (i);
+                if (info.target != ambika::plugin::TARGET_PATCH || info.address >= 104)
+                    continue;
+                int value = info.min_value < 0 ? (int) (int8_t) expected[info.address] : expected[info.address];
+                value = juce::jlimit<int> (info.min_value, info.max_value, value);
+                same = juce::roundToInt (get (processor, partParameterId (5, info))) == (info.choices ? value - info.min_value : value);
+                if (! same)
+                    std::printf ("      %s mismatch %s: %.1f\n", name, info.id, get (processor, partParameterId (5, info)));
+            }
+            check (same, juce::String (name) + ".syx sets every patch parameter");
+        }
+    }
 
     // Sequencer settings in Ambika part data and .SEQ objects.
     {
@@ -379,12 +434,14 @@ int main()
         part[7] = 2; part[8] = 1; part[9] = 3; part[10] = 5; part[11] = 4;
         part[12] = 8; part[13] = 32; part[14] = 0;      // 32 is kept (hardware range 1..32), 0 becomes 1
         part[16 + 3] = 200; part[32 + 0] = 77;
+        part[4] = 6;                                    // raga: bhairav
         part[48 + 0] = 64; part[49 + 0] = 10;           // step 1: no gate, no tie
         part[48 + 4] = 60 | 0x80; part[49 + 4] = 100 | 0x80;  // step 3: gate and tie
         const auto v = toEngineValues (nullptr, part.data());
         check (valueOf (v, "arp_mode") == 2 && valueOf (v, "arp_direction") == 1 && valueOf (v, "arp_octave") == 3
                    && valueOf (v, "arp_pattern") == 5 && valueOf (v, "arp_divider") == 4,
                "part data sets the arpeggiator");
+        check (valueOf (v, "part_raga") == 6, "part data sets the raga");
         check (valueOf (v, "seq1_length") == 8 && valueOf (v, "seq2_length") == 32 && valueOf (v, "pattern_length") == 1,
                "part data sets the sequence lengths, clamped to 1..32");
         check (valueOf (v, "seq1_step4") == 200 && valueOf (v, "seq2_step1") == 77, "part data sets the Seq 1/2 steps");
@@ -564,8 +621,10 @@ int main()
         check (get (processor, voicePartId (0)) == 1.0f, "(everything initialised)");
         // Initialising the sounds leaves the hardware as built: the cards stay.
         check (get (processor, voiceCardId (1)) == 2.0f && get (processor, voiceCardId (4)) == 3.0f
-                   && get (processor, voicePoleMixId (2)) == 7.0f,
+                   && get (processor, voiceCardId (2)) == 1.0f,
                "initialising all parts keeps the voices' filter cards");
+        check (get (processor, voicePoleMixId (2)) == 0.0f && get (processor, voiceFlavourId (2)) == 0.0f,
+               "initialising all parts resets the 4P mode and flavour to the hardware sound (lp4, liquid)");
         for (int voice = 0; voice < kNumVoices; ++voice)
             for (const auto& id : { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) })
                 set (processor, id, 0.0f);
@@ -909,6 +968,29 @@ int main()
         AmbikaAudioProcessor third;
         check (third.oversampling() == 2, "and 2x again once it is set back");
         first.setOversampling (2);
+
+        // Saved with the project (S4): a project made at 4x loads at 4x on a
+        // machine whose default is 2x, without changing that default.
+        first.setOversampling (4);
+        juce::MemoryBlock project4x;
+        first.getStateInformation (project4x);
+        first.setOversampling (2);
+        {
+            AmbikaAudioProcessor loaded;
+            loaded.setStateInformation (project4x.getData(), (int) project4x.getSize());
+            check (loaded.oversampling() == 4, "a project restores its own oversampling setting");
+            AmbikaAudioProcessor next;
+            check (next.oversampling() == 2, "loading a project does not change the per-user default");
+            // A project from before the setting was saved keeps the instance's value.
+            auto xml = AmbikaAudioProcessor::getXmlFromBinary (project4x.getData(), (int) project4x.getSize());
+            xml->removeAttribute ("oversampling");
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*xml, old);
+            next.setStateInformation (old.getData(), (int) old.getSize());
+            check (next.oversampling() == 2, "an older project without the setting keeps the current one");
+            loaded.setStateInformation (old.getData(), (int) old.getSize());
+            check (loaded.oversampling() == 4, "(and on an instance at 4x it stays 4x)");
+        }
     }
 
     // Bug 7: the waveform and sequence-length ranges grew, so their host

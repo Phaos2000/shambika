@@ -80,7 +80,7 @@ namespace ambika_plugin::page_model
     inline constexpr const char* kAllOnButton = "ALL ON";
     inline constexpr const char* kSaveDefaultButton = "SAVE AS DEFAULT";
 
-    // The OPTIONS "extras" row: HARDWARE (the master off, or every switch
+    // The EXTRAS summary: HARDWARE (the master off, or every switch
     // off), ALL ON (the master and every switch on), else "n OF m" (how many
     // EXTRAS are on). switches: bit n = the switch of AdditionId n.
     juce::String extrasSummary (bool master, uint32_t switches);

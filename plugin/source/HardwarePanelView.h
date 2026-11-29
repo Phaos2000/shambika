@@ -157,6 +157,16 @@ namespace ambika_plugin
         juce::String focusLabel, focusSection, focusNote;
         juce::String focusFixed;
         int focusCard = -1, cardDrag = -1, cardDragStart = 0;  // a filter-card knob touched or dragged
+        // A voice LED lights above level 8 and goes out below 4, so a voice ringing
+        // around one level does not flicker the LED and redraw the panel each tick.
+        mutable std::array<bool, kNumVoices> ledLit {};
+        bool voiceLit (int v) const
+        {
+            const int level = audioProcessor.voiceLevel (v);
+            if (level > 8) ledLit[(size_t) v] = true;
+            else if (level < 4) ledLit[(size_t) v] = false;
+            return ledLit[(size_t) v];
+        }
         std::array<bool, kNumVoices> jumperMemory {};  // the jumper stays on the card while another card is chosen
         bool dataDrag = false;
         float dragStart = 0.0f;

@@ -3,13 +3,19 @@
 // Loads the built VST3 the way a DAW does and exercises it: instantiate,
 // play notes, change parameters, save/restore state, open the editor.
 //
-// Usage: ambika_plugin_host_test <path to .vst3>
+// Usage: ambika_plugin_host_test <path to .vst3> [--soak <seconds>]
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <chrono>
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <psapi.h>
+ #pragma comment(lib, "psapi.lib")
+#endif
 #include <cmath>
 #include <cstdio>
 
@@ -72,6 +78,107 @@ namespace
     }
 }
 
+namespace
+{
+    double workingSetMB()
+    {
+       #if JUCE_WINDOWS
+        PROCESS_MEMORY_COUNTERS counters {};
+        if (GetProcessMemoryInfo (GetCurrentProcess(), &counters, sizeof (counters)))
+            return (double) counters.WorkingSetSize / (1024.0 * 1024.0);
+       #endif
+        return 0.0;
+    }
+
+    // Soak (user report M49, "more sluggish the longer it is played"): play notes in
+    // real time with the editor open, paint it 30 times a second, and compare the
+    // audio time per block, the paint time per frame and the memory per window.
+    int soak (juce::AudioPluginInstance& plugin, int seconds, double rate, int blockSize)
+    {
+        using clock = std::chrono::steady_clock;
+        std::unique_ptr<juce::AudioProcessorEditor> editor (plugin.createEditorIfNeeded());
+        juce::AudioBuffer<float> buffer (juce::jmax (2, plugin.getTotalNumOutputChannels()), blockSize);
+        const auto start = clock::now();
+        const double windowSeconds = juce::jmin (30.0, seconds / 4.0);
+        long blocksDone = 0, blocksInWindow = 0, framesInWindow = 0;
+        double audioMicros = 0.0, paintMillis = 0.0, nextWindow = windowSeconds, nextFrame = 0.0;
+        int note = 0, window = 0;
+        std::array<int, 4> held {};
+        double firstAudio = 0.0, firstPaint = 0.0, firstMemory = 0.0, lastAudio = 0.0, lastPaint = 0.0, lastMemory = 0.0;
+        std::printf ("      soak %d s: window, audio us/block, paint ms/frame, memory MB\n", seconds);
+        for (;;)
+        {
+            const double now = std::chrono::duration<double> (clock::now() - start).count();
+            if (now >= seconds)
+                break;
+            // Audio: keep up with real time; a new four-note chord every half second.
+            while ((double) blocksDone * blockSize / rate < now)
+            {
+                juce::MidiBuffer midi;
+                if (blocksDone % (long) (rate / 2 / blockSize) == 0)
+                {
+                    for (auto n : held)
+                        if (n > 0)
+                            midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                    for (size_t i = 0; i < held.size(); ++i)
+                    {
+                        held[i] = 36 + (note * 7 + (int) i * 5) % 48;
+                        midi.addEvent (juce::MidiMessage::noteOn (1, held[i], (juce::uint8) 100), 0);
+                    }
+                    ++note;
+                }
+                buffer.clear();
+                const auto t0 = clock::now();
+                plugin.processBlock (buffer, midi);
+                audioMicros += std::chrono::duration<double, std::micro> (clock::now() - t0).count();
+                ++blocksDone;
+                ++blocksInWindow;
+            }
+            // GUI: timers run in the dispatch loop; paint like a host at 30 frames a second.
+            if (editor != nullptr && now >= nextFrame)
+            {
+                const auto t0 = clock::now();
+                auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+                juce::ignoreUnused (image);
+                paintMillis += std::chrono::duration<double, std::milli> (clock::now() - t0).count();
+                ++framesInWindow;
+                nextFrame = now + 1.0 / 30.0;
+            }
+           #if JUCE_WINDOWS
+            // Run the editor's timer and any queued repaints, as a host's message loop does.
+            for (MSG msg; PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE);)
+            {
+                TranslateMessage (&msg);
+                DispatchMessage (&msg);
+            }
+           #endif
+            juce::Thread::sleep (1);
+            if (now >= nextWindow)
+            {
+                const double a = audioMicros / juce::jmax (1L, blocksInWindow);
+                const double p = paintMillis / juce::jmax (1L, framesInWindow);
+                const double m = workingSetMB();
+                std::printf ("      %d, %.1f, %.2f, %.1f\n", ++window, a, p, m);
+                if (window == 1) { firstAudio = a; firstPaint = p; firstMemory = m; }
+                lastAudio = a; lastPaint = p; lastMemory = m;
+                audioMicros = paintMillis = 0.0;
+                blocksInWindow = framesInWindow = 0;
+                nextWindow += windowSeconds;
+            }
+        }
+        if (editor != nullptr)
+        {
+            plugin.editorBeingDeleted (editor.get());
+            editor.reset();
+        }
+        // Growth: allow 50 % (and 0.3 ms of paint, 20 MB) of noise between the first and last window.
+        check (lastAudio <= firstAudio * 1.5 + 5.0, juce::String::formatted ("audio time per block does not grow (%.1f -> %.1f us)", firstAudio, lastAudio));
+        check (lastPaint <= firstPaint * 1.5 + 0.3, juce::String::formatted ("paint time per frame does not grow (%.2f -> %.2f ms)", firstPaint, lastPaint));
+        check (lastMemory <= firstMemory + 20.0, juce::String::formatted ("memory does not grow (%.1f -> %.1f MB)", firstMemory, lastMemory));
+        return failures ? 1 : 0;
+    }
+}
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);  // keep the output when a check crashes
@@ -108,6 +215,15 @@ int main (int argc, char** argv)
 
     plugin->setPlayConfigDetails (0, 2, rate, blockSize);
     plugin->prepareToPlay (rate, blockSize);
+
+    if (argc >= 4 && juce::String (argv[2]) == "--soak")
+    {
+        const int result = soak (*plugin, juce::jmax (8, juce::String (argv[3]).getIntValue()), rate, blockSize);
+        plugin->releaseResources();
+        plugin.reset();
+        std::printf ("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
+        return result;
+    }
 
     std::printf ("      parameters: %d, latency: %d samples\n",
                  plugin->getParameters().size(), plugin->getLatencySamples());

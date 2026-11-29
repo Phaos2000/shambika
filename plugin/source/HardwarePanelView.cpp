@@ -38,10 +38,12 @@ namespace ambika_plugin
             return juce::SoftwareImageType().convert (image.convertedToFormat (juce::Image::ARGB));
         }
 
-        juce::Image doubled (const juce::Image& source)
+        // Doubles every pixel of source into out, reusing out when it is already the right size.
+        void doubleInto (const juce::Image& source, juce::Image& out)
         {
-            juce::Image out (juce::Image::ARGB, source.getWidth() * 2, source.getHeight() * 2, false,
-                             juce::SoftwareImageType());
+            if (out.isNull() || out.getWidth() != source.getWidth() * 2 || out.getHeight() != source.getHeight() * 2)
+                out = juce::Image (juce::Image::ARGB, source.getWidth() * 2, source.getHeight() * 2, false,
+                                   juce::SoftwareImageType());
             const juce::Image::BitmapData src (source, juce::Image::BitmapData::readOnly);
             juce::Image::BitmapData dst (out, juce::Image::BitmapData::writeOnly);
             for (int y = 0; y < source.getHeight(); ++y)
@@ -52,7 +54,6 @@ namespace ambika_plugin
                 for (int x = 0; x < source.getWidth(); ++x)
                     a[2 * x] = a[2 * x + 1] = b[2 * x] = b[2 * x + 1] = in[x];
             }
-            return out;
         }
 
         juce::String upper (const juce::String& s) { return s.toUpperCase(); }
@@ -351,7 +352,7 @@ namespace ambika_plugin
         }
         mix ((juce::uint32) audioProcessor.editedPart());
         for (int v = 0; v < kNumVoices; ++v)
-            mix ((juce::uint32) (audioProcessor.voiceLevel (v) > 8 ? 1 + audioProcessor.voiceOwner (v) : 0));
+            mix ((juce::uint32) (voiceLit (v) ? 1 + audioProcessor.voiceOwner (v) : 0));
         if (page == page_model::kSeq)
             for (int s = 0; s < 3; ++s)
                 mix ((juce::uint32) (audioProcessor.currentStep (audioProcessor.editedPart(), s) + 1));
@@ -703,7 +704,7 @@ namespace ambika_plugin
             const int x = px + (n % 2) * 6 * g.U, y = g.lcdCY() + ((n / 2) - 1) * 2 * g.U;
             bool sounding = false;
             for (int v = 0; v < kNumVoices; ++v)
-                sounding = sounding || (audioProcessor.voiceOwner (v) == n && audioProcessor.voiceLevel (v) > 8);
+                sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
             gr.drawImageAt (sprite (n == edited ? Led::Green : sounding ? Led::Orange : Led::Off), x, y - g.LD / 2);
             gr.drawImageAt (n == edited ? sprites.keyDown : sprites.key, x + g.U, y - g.KH / 2);
             plateLabel (gr, juce::String (n + 1), x + g.q (60), y - (g.FH >> 1));
@@ -1121,7 +1122,10 @@ namespace ambika_plugin
         if (dirty || canvas.isNull())
         {
             render();
-            scaledCanvas = halves == 4 ? doubled (canvas) : juce::Image();
+            if (halves == 4)
+                doubleInto (canvas, scaledCanvas);
+            else
+                scaledCanvas = {};
         }
         gr.drawImageAt (halves == 4 ? scaledCanvas : canvas, 0, 0);
     }
@@ -1138,7 +1142,11 @@ namespace ambika_plugin
     juce::Image HardwarePanelView::renderImage()
     {
         render();
-        return halves == 4 ? doubled (canvas) : canvas.createCopy();
+        if (halves != 4)
+            return canvas.createCopy();
+        juce::Image out;
+        doubleInto (canvas, out);
+        return out;
     }
 
     //==========================================================================

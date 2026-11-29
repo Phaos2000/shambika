@@ -168,8 +168,7 @@ namespace ambika_plugin
         const auto hash = shownStateHash();
         if (hash == timerStateHash && now - timerRefreshTime < 1000)
             return;
-        timerStateHash = hash;
-        timerRefreshTime = now;
+        juce::ignoreUnused (hash);
         refresh();
     }
 
@@ -186,7 +185,7 @@ namespace ambika_plugin
         }
         mix ((juce::uint32) audioProcessor.editedPart());
         for (int v = 0; v < kNumVoices; ++v)
-            mix ((audioProcessor.voiceLevel (v) > 8 ? 1u : 0u) | (audioProcessor.voiceDirect (v) ? 2u : 0u));
+            mix ((voiceLit (v) ? 1u : 0u) | (audioProcessor.voiceDirect (v) ? 2u : 0u));
         if (page == 4)
             for (int sequence = 0; sequence < 4; ++sequence)
                 mix ((juce::uint32) (audioProcessor.currentStep (audioProcessor.editedPart(), sequence) + 1));
@@ -205,6 +204,9 @@ namespace ambika_plugin
 
     void PixelFaceplateView::refresh()
     {
+        // Record what is drawn, so the next tick does not draw the same state again.
+        timerStateHash = shownStateHash();
+        timerRefreshTime = juce::Time::getMillisecondCounter();
         render();
         const auto overlayArea = buildOverlay();
         if (overlayArea != overlayShownArea)
@@ -1164,7 +1166,7 @@ namespace ambika_plugin
             const int ex = row[0].getStart(), ew = row[0].getLength();
             const int ox = row[1].getStart(), ow = row[1].getLength();
             canvas.button (ex, by, ew, "EDIT", owner >= 0 && owner == edited, true);
-            canvas.led (ex + (ew >> 1) - 2, by - 8, audioProcessor.voiceLevel (v) > 8);
+            canvas.led (ex + (ew >> 1) - 2, by - 8, voiceLit (v));
             const bool ownOutput = rawInt (voiceOutputId (v)) == 1;
             canvas.button (ox, by, ow, "OUT", ownOutput, ownOutputs);
             canvas.led (ox + (ow >> 1) - 2, by - 8, audioProcessor.voiceDirect (v));
@@ -1881,7 +1883,7 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void PixelFaceplateView::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 6, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 5, h = 12 + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
@@ -1952,16 +1954,10 @@ namespace ambika_plugin
                 setJumper (v, i == 1);
             notify (page_model::kJumperNote);
         });
-        // The EXTRAS in one word; the button opens their page.
-        const auto summary = page_model::extrasSummary (audioProcessor.extrasMasterOn(), audioProcessor.extrasMask());
-        row (4, "extras", { summary }, -1, [this] (int)
-        {
-            dialog = Dialog::None;
-            showPage (page_model::kExtras);
-        });
+        // EXTRAS has one home, its key in the header (a second press returns).
         // The colours are the plug-in's look, not an EXTRA.
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (5, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        row (4, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
         {
             if (i == 0)
             {

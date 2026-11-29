@@ -130,6 +130,16 @@ namespace ambika_plugin
         static int indexOf (const Knob& k);
         void setIndex (const Knob& k, int index);
         void setJumper (int voice, bool on);
+        // A voice LED lights above level 8 and goes out below 4, so a voice ringing
+        // around one level does not flicker the LED and redraw the panel each tick.
+        mutable std::array<bool, kNumVoices> ledLit {};
+        bool voiceLit (int v) const
+        {
+            const int level = audioProcessor.voiceLevel (v);
+            if (level > 8) ledLit[(size_t) v] = true;
+            else if (level < 4) ledLit[(size_t) v] = false;
+            return ledLit[(size_t) v];
+        }
         std::array<bool, kNumVoices> jumperMemory {};  // the SMR4 jumper stays on the card while another card is chosen
         juce::String valueText (const juce::RangedAudioParameter* p) const;
         static juce::String engineIdOf (const juce::String& parameterId);

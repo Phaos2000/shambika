@@ -536,9 +536,6 @@ int main (int argc, char** argv)
     processor.setExtra (ambika_plugin::AdditionId::Yam, false);
     editor->focusParameter (ambika_plugin::additionHostId (ambika_plugin::AdditionId::PanMod));
     snapshot (*editor, dir, "extras-mixed");
-    editor->showOptions();
-    snapshot (*editor, dir, "options-extras-mixed");
-    editor->hideOptions();
     processor.setExtrasMaster (false);
     editor->showPage (5);
     snapshot (*editor, dir, "extras-hardware");

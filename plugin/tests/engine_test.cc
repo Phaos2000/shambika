@@ -360,11 +360,15 @@ struct FilterRun {
 };
 
 // Pitch and level of a card left alone with silence at its input: one second
-// to settle, one second measured (rising zero crossings, interpolated).
-void SelfOscillation(af::Card card, int cutoff, int resonance, double* hz, double* rms) {
+// to settle (or settle_seconds), one second measured (rising zero crossings,
+// interpolated). tuned: with the in-tune whistle addition on.
+void SelfOscillation(af::Card card, int cutoff, int resonance, double* hz, double* rms,
+                     bool tuned = false, double settle_seconds = 1.0) {
   FilterRun run(card, cutoff, resonance);
+  run.filter.SetTunedWhistle(tuned);
   const int n = static_cast<int>(kFilterRate);
-  for (int i = 0; i < n; ++i) {
+  const int settle = static_cast<int>(kFilterRate * settle_seconds);
+  for (int i = 0; i < settle; ++i) {
     run.Step(0.0f);
   }
   double sum = 0.0, first = -1.0, last = -1.0;
@@ -483,6 +487,44 @@ void TestFilterCards() {
     std::snprintf(what, sizeof(what), "filter %s: self-oscillation pitch within %.0f cents of the cutoff value",
                   names[c], pitch_tolerance[c]);
     Check(on_law, what);
+  }
+
+  // In-tune whistle (an addition, off by default): with it on, the 4P and the
+  // SMR4 whistle on the cutoff law; the SVF, and any card below the onset of
+  // oscillation, is left exactly as it is.
+  for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+    const af::Card card = static_cast<af::Card>(c);
+    double worst_cents = 0.0;
+    bool sounds = true;
+    for (int cutoff = 96; cutoff <= 192; cutoff += 48) {
+      for (int resonance : { 236, 255 }) {
+        double hz, rms;
+        SelfOscillation(card, cutoff, resonance, &hz, &rms, true, 4.0);
+        const double cents = hz > 0.0 ? 1200.0 * std::log2(hz / af::CutoffToHz(card, cutoff)) : 1e9;
+        std::printf("  %s in tune, cutoff %d resonance %d: %+.2f cents, %.2f V rms\n",
+                    names[c], cutoff, resonance, cents, rms);
+        worst_cents = std::max(worst_cents, std::fabs(cents));
+        sounds = sounds && rms > 0.1;
+      }
+    }
+    std::snprintf(what, sizeof(what), "filter %s: with the in-tune whistle on, it whistles within 2 cents of the cutoff", names[c]);
+    Check(sounds && worst_cents < 2.0, what);
+  }
+  {
+    double off_hz, on_hz, off_rms, on_rms;
+    SelfOscillation(af::CARD_SVF, 120, 252, &off_hz, &off_rms);
+    SelfOscillation(af::CARD_SVF, 120, 252, &on_hz, &on_rms, true);
+    bool untouched = off_hz == on_hz && off_rms == on_rms;
+    for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+      // Resonance 120 is under both onsets and under the fade-in of the switch.
+      FilterRun off(static_cast<af::Card>(c), 120, 120), on(static_cast<af::Card>(c), 120, 120);
+      on.filter.SetTunedWhistle(true);
+      for (int i = 0; i < 20000; ++i) {
+        const float in = 1.0f * static_cast<float>(std::sin(2.0 * af::kPi * 300.0 * i / kFilterRate));
+        untouched = untouched && off.Step(in) == on.Step(in);
+      }
+    }
+    Check(untouched, "filter: the in-tune whistle leaves the SVF and resonance below the onset alone");
   }
 
   // Resonance value where each card starts to oscillate (from the schematics:
@@ -810,6 +852,114 @@ void TestVoiceCards() {
   });
   Check(RelativeDifference(hp3, back_on) < 1e-6,
         "cards: the 4P mode comes back when the additions are switched on again");
+
+  // In-tune whistle: an addition too, off by default, kept by Init().
+  const auto whistling = [voices](int card, bool tuned, bool additions) {
+    return [=](Engine& engine) {
+      for (int v = 0; v < voices; ++v) {
+        engine.SetVoiceCard(static_cast<uint8_t>(v), static_cast<uint8_t>(card), false);
+      }
+      ambika::Patch patch = engine.part(0).patch();
+      patch.filter[0].resonance = 63;
+      engine.part(0).SetPatch(patch);
+      engine.SetTunedWhistle(tuned);
+      engine.SetAdditions(additions);
+    };
+  };
+  for (int card = af::CARD_4P; card <= af::CARD_SMR4; ++card) {
+    const std::vector<float> circuit = RenderCards(whistling(card, false, true));
+    const std::vector<float> tuned = RenderCards(whistling(card, true, true));
+    const std::vector<float> circuit_off = RenderCards(whistling(card, false, false));
+    const std::vector<float> tuned_off = RenderCards(whistling(card, true, false));
+    char what[120];
+    std::snprintf(what, sizeof(what), "cards: the in-tune whistle changes a %s card at full resonance",
+                  card == af::CARD_4P ? "4P" : "SMR4");
+    Check(Measure(tuned).finite && RelativeDifference(circuit, tuned) > 0.05, what);
+    std::snprintf(what, sizeof(what), "cards: with the additions off the %s card whistles as the circuit does",
+                  card == af::CARD_4P ? "4P" : "SMR4");
+    Check(RelativeDifference(circuit_off, tuned_off) < 1e-6, what);
+  }
+  {
+    Engine engine;
+    engine.Init(48000.0);
+    const bool starts_off = !engine.tuned_whistle();
+    engine.SetTunedWhistle(true);
+    engine.Init(44100.0);
+    Check(starts_off && engine.tuned_whistle(), "cards: the in-tune whistle starts off and survives a change of sample rate");
+  }
+}
+
+// ---- Internal rate: 2x by default, 4x as the quality setting -----------------
+
+void TestOversampling() {
+  const int voices = ambika::plugin::kNumVoices;
+  {
+    Engine engine;
+    engine.Init(48000.0);
+    const int latency_2x = engine.latency_samples();
+    const bool starts_2x = engine.oversampling() == 2;
+    engine.SetOversampling(1);
+    const bool low = engine.oversampling() == 2;
+    engine.SetOversampling(7);
+    const bool high = engine.oversampling() == 4;
+    Check(starts_2x && low && high, "oversampling: 2x by default, any other request lands on 2x or 4x");
+    std::printf("  latency at 48 kHz: %d samples at 2x, %d at 4x\n", latency_2x, engine.latency_samples());
+    Check(std::abs(engine.latency_samples() - latency_2x) <= 1, "oversampling: the latency is the same at 2x and 4x");
+    engine.Init(44100.0);
+    Check(engine.oversampling() == 4, "oversampling: a change of sample rate keeps the setting");
+  }
+
+  // The same note at 2x and 4x: the same sound, in step, on every card.
+  const char* names[] = { "SVF", "4P", "SMR4" };
+  for (int card = 0; card < af::CARD_COUNT; ++card) {
+    const auto setup = [voices, card](int factor) {
+      return [=](Engine& engine) {
+        for (int v = 0; v < voices; ++v) {
+          engine.SetVoiceCard(static_cast<uint8_t>(v), static_cast<uint8_t>(card), false);
+        }
+        engine.SetOversampling(factor);
+      };
+    };
+    const std::vector<float> at_2x = RenderCards(setup(2));
+    const std::vector<float> at_4x = RenderCards(setup(4));
+    const Stats a = Measure(at_2x), b = Measure(at_4x);
+    const double difference = RelativeDifference(at_2x, at_4x);
+    std::printf("  %s: rms %.4f at 2x, %.4f at 4x, difference %.4f\n", names[card], a.rms, b.rms, difference);
+    char what[120];
+    std::snprintf(what, sizeof(what), "oversampling: a %s card sounds the same at 4x (level within 5 %%, in step)", names[card]);
+    Check(b.finite && a.rms > 0.01 && std::fabs(b.rms / a.rms - 1.0) < 0.05 && difference > 1e-6 && difference < 0.3, what);
+  }
+
+  // Switching while a note is held: the note, the patch and the cards stay.
+  {
+    const double rate = 48000.0;
+    Engine engine;
+    engine.Init(rate);
+    ambika::Patch patch = engine.part(0).patch();
+    patch.filter[0].cutoff = 70;
+    patch.filter[0].resonance = 40;
+    engine.part(0).SetPatch(patch);
+    engine.SetVoiceCard(0, af::CARD_4P, false);
+    engine.SetVoiceCard(1, af::CARD_SMR4, true);
+    engine.NoteOn(0, 48, 110);
+    const Stats before = Measure(Render(engine, rate, 0.2));
+    engine.SetOversampling(4);
+    const Stats after = Measure(Render(engine, rate, 0.2));
+    engine.SetOversampling(2);
+    const Stats back = Measure(Render(engine, rate, 0.2));
+    std::printf("  held note: rms %.4f before, %.4f at 4x, %.4f back at 2x\n", before.rms, after.rms, back.rms);
+    Check(before.rms > 0.01 && after.finite && after.rms > 0.5 * before.rms,
+          "oversampling: a held note keeps sounding through the switch");
+    Check(back.finite && back.rms > 0.5 * before.rms, "oversampling: and back to 2x");
+    // The voice outputs are a setting too (the sounding voice leaves the main
+    // mix with them, so they are set after the note was measured).
+    engine.SetDirectOutputs(0x15);
+    engine.SetOversampling(4);
+    Check(engine.part(0).patch().filter[0].cutoff == 70 && engine.voice_card(0) == af::CARD_4P
+              && engine.voice_card(1) == af::CARD_SMR4 && engine.voice_two_pole(1)
+              && engine.direct_outputs() == 0x15,
+          "oversampling: the switch keeps the patch, the cards and the outputs");
+  }
 }
 
 void TestPan() {
@@ -1639,6 +1789,7 @@ int main() {
   TestRetiredFilterModels();
   TestFilterCards();
   TestVoiceCards();
+  TestOversampling();
   TestPan();
   TestVoiceModes();
   TestStuckNotes();

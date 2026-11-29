@@ -61,7 +61,10 @@ struct PartMapping {
 class Engine : private PartNoteSink {
  public:
   static constexpr double kNativeSampleRate = 20000000.0 / 510.0;
+  // Internal rate as a multiple of the native rate: the default, and the
+  // highest SetOversampling() accepts.
   static constexpr int kOversampling = 2;
+  static constexpr int kMaxOversampling = 4;
 
   Engine() { }
 
@@ -125,6 +128,18 @@ class Engine : private PartNoteSink {
   // Shruthi 4-Pole Mission mode (0..14) and flavour (0..3) of a 4P card.
   // A plug-in addition: heard only while the additions are on.
   void SetVoiceFourPoleExtras(uint8_t voice, uint8_t pole_mix, uint8_t flavour);
+  // Self-oscillation of the 4P and SMR4 cards in tune with the cutoff (off
+  // by default: the circuits whistle sharp or flat of it). A plug-in
+  // addition: heard only while the additions are on. Survives Init().
+  void SetTunedWhistle(bool on);
+  bool tuned_whistle() const { return tuned_whistle_; }
+  // Internal rate of the analog stages as a multiple of the native 39.2 kHz:
+  // 2 (default) or 4 (quality). Changing it re-tunes the analog stages and
+  // the rate converters and clears their state; notes, patches, cards and
+  // the multi stay. Survives Init(). It allocates: never call it while
+  // Render() may run.
+  void SetOversampling(int factor);
+  int oversampling() const { return oversampling_; }
   uint8_t direct_outputs() const { return direct_mask_; }
 
   // Renders stereo output at the host rate. voice_outputs, if not null,
@@ -177,16 +192,21 @@ class Engine : private PartNoteSink {
   Resampler resampler_left_;
   Resampler resampler_right_;
   Resampler voice_resamplers_[kNumVoices][2];
-  float voice_left_[kNumVoices][kAudioBlockSize * kOversampling];
-  float voice_right_[kNumVoices][kAudioBlockSize * kOversampling];
+  float voice_left_[kNumVoices][kAudioBlockSize * kMaxOversampling];
+  float voice_right_[kNumVoices][kAudioBlockSize * kMaxOversampling];
   uint8_t direct_mask_ = 0;
 
-  float voice_block_[kAudioBlockSize * kOversampling];
-  float block_left_[kAudioBlockSize * kOversampling];
-  float block_right_[kAudioBlockSize * kOversampling];
+  float voice_block_[kAudioBlockSize * kMaxOversampling];
+  float block_left_[kAudioBlockSize * kMaxOversampling];
+  float block_right_[kAudioBlockSize * kMaxOversampling];
   float pan_[kNumVoices];  // Smoothed pan per voice, 0..1.
   float pan_coefficient_ = 0.0f;
   bool additions_ = true;
+  bool tuned_whistle_ = false;
+  int oversampling_ = kOversampling;
+  double host_sample_rate_ = 48000.0;
+  // Analog stages and rate converters for oversampling_ and the host rate.
+  void InitAnalogPath();
   // Filter card per voice, kept here so it survives Init().
   uint8_t voice_card_[kNumVoices] = {};
   bool voice_two_pole_[kNumVoices] = {};

@@ -79,6 +79,13 @@ namespace ambika_plugin
         // Choosing the other layout also applies it now.
         bool allVoicesOnPart1() const { return allOnPart1Setting; }
         void setAllVoicesOnPart1 (bool on);
+        // Internal rate of the filter cards as a multiple of the hardware's
+        // 39.2 kHz: 2 (default) or 4 (quality: the cutoff and the whistle stay
+        // true up to the top of the range, at about twice the filter cost). A
+        // per-user setting ("oversampling"), applied at once and kept by every
+        // new instance; the audio pauses for a moment while it changes.
+        int oversampling() const { return oversamplingSetting.load(); }
+        void setOversampling (int factor);
         // Plug-in additions (features the hardware lacks: pan, pan modulation,
         // cross-card voice modes and unison, YAM shapes, separate outputs, the
         // voice layout switch, colours, the output gain). Off = hardware
@@ -117,6 +124,7 @@ namespace ambika_plugin
         std::atomic<int> voiceBusMask { 0 }, voiceDirectMask { 0 };
         std::atomic<bool> additions { true };
         bool allOnPart1Setting = false;
+        std::atomic<int> oversamplingSetting { 2 };
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};
         // Filter card per voice: card, 4P mode, 4P flavour.

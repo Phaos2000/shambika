@@ -673,6 +673,38 @@ int main()
         song.setAllVoicesOnPart1 (false);
     }
 
+    // The internal rate of the filter cards: 2x, or 4x as the quality
+    // setting. Per user, applied at once, kept by new instances.
+    {
+        AmbikaAudioProcessor first;
+        check (first.oversampling() == 2, "a new instance runs the filter cards at 2x");
+        first.prepareToPlay (48000.0, 256);
+        const int latency = first.getLatencySamples();
+        first.setOversampling (4);
+        check (first.oversampling() == 4 && std::abs (first.getLatencySamples() - latency) <= 1,
+               "the 4x setting applies while prepared and keeps the latency");
+        juce::AudioBuffer<float> buffer (2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        float peak = 0.0f;
+        for (int block = 0; block < 40; ++block)
+        {
+            buffer.clear();
+            first.processBlock (buffer, midi);
+            midi.clear();
+            peak = juce::jmax (peak, buffer.getMagnitude (0, 256));
+        }
+        check (std::isfinite (peak) && peak > 0.01f, "a note sounds at 4x");
+        {
+            AmbikaAudioProcessor second;
+            check (second.oversampling() == 4, "a new instance takes the per-user oversampling setting");
+            second.setOversampling (2);
+        }
+        AmbikaAudioProcessor third;
+        check (third.oversampling() == 2, "and 2x again once it is set back");
+        first.setOversampling (2);
+    }
+
     // Bug 7: the waveform and sequence-length ranges grew, so their host
     // parameters have new IDs (old automation lanes are not replayed on other
     // values); a project saved with the old IDs keeps its values.

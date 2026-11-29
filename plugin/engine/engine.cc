@@ -22,12 +22,11 @@ const uint8_t kAllNotesOff = 123;
 }  // namespace
 
 void Engine::Init(double host_sample_rate) {
-  const double internal_rate = kNativeSampleRate * kOversampling;
+  host_sample_rate_ = host_sample_rate;
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     voices_[i].Init();
-    analog_[i].Init(internal_rate, kOversampling);
-    ApplyVoiceCard(i);
   }
+  InitAnalogPath();
   for (uint8_t i = 0; i < kNumParts; ++i) {
     parts_[i].Init(voices_, i);
     mappings_[i] = PartMapping();
@@ -39,16 +38,8 @@ void Engine::Init(double host_sample_rate) {
   ResetAllocation();
   SetVoiceAssignment(all_to_part_1);
 
-  resampler_left_.Init(internal_rate, host_sample_rate);
-  resampler_right_.Init(internal_rate, host_sample_rate);
-  for (auto& pair : voice_resamplers_) {
-    for (auto& r : pair) r.Init(internal_rate, host_sample_rate);
-  }
   direct_mask_ = 0;
-  latency_samples_ = static_cast<int>(std::lround(
-      resampler_left_.latency_in_input_samples() * host_sample_rate / internal_rate));
   for (float& p : pan_) p = 0.5f;
-  pan_coefficient_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * internal_rate)));
   voice_mode_ = VOICE_MODE_PER_PART;
   unison_ = 1;
   age_counter_ = 0;
@@ -57,6 +48,31 @@ void Engine::Init(double host_sample_rate) {
   song_ticks_ = 0.0;
   next_tick_ = 0;
   transport_playing_ = false;
+}
+
+void Engine::InitAnalogPath() {
+  const double internal_rate = kNativeSampleRate * oversampling_;
+  for (uint8_t i = 0; i < kNumVoices; ++i) {
+    analog_[i].Init(internal_rate, oversampling_);
+    ApplyVoiceCard(i);
+  }
+  // Every converter starts again together, so the voice outputs stay in
+  // step with the main mix.
+  resampler_left_.Init(internal_rate, host_sample_rate_);
+  resampler_right_.Init(internal_rate, host_sample_rate_);
+  for (auto& pair : voice_resamplers_) {
+    for (auto& r : pair) r.Init(internal_rate, host_sample_rate_);
+  }
+  latency_samples_ = static_cast<int>(std::lround(
+      resampler_left_.latency_in_input_samples() * host_sample_rate_ / internal_rate));
+  pan_coefficient_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * internal_rate)));
+}
+
+void Engine::SetOversampling(int factor) {
+  factor = factor >= kMaxOversampling ? kMaxOversampling : kOversampling;
+  if (factor == oversampling_) return;
+  oversampling_ = factor;
+  InitAnalogPath();
 }
 
 void Engine::SetTransport(bool playing, double ppq_position) {
@@ -157,6 +173,11 @@ void Engine::SetAdditions(bool on) {
   for (uint8_t v = 0; v < kNumVoices; ++v) ApplyVoiceCard(v);
 }
 
+void Engine::SetTunedWhistle(bool on) {
+  tuned_whistle_ = on;
+  for (uint8_t v = 0; v < kNumVoices; ++v) ApplyVoiceCard(v);
+}
+
 void Engine::SetVoiceCard(uint8_t voice, uint8_t card, bool two_pole) {
   if (voice >= kNumVoices) return;
   voice_card_[voice] = card < ambika_filters::CARD_COUNT ? card : 0;
@@ -177,9 +198,11 @@ void Engine::ApplyVoiceCard(uint8_t voice) {
   AnalogVoice& analog = analog_[voice];
   analog.SetCard(voice_card_[voice]);
   analog.SetTwoPole(voice_two_pole_[voice]);
-  // The 4-Pole Mission modes follow the additions switch.
+  // The 4-Pole Mission modes and the in-tune whistle follow the additions
+  // switch.
   analog.SetFourPoleExtras(additions_, voice_pole_mix_[voice],
                            voice_flavour_[voice]);
+  analog.SetTunedWhistle(additions_ && tuned_whistle_);
 }
 
 void Engine::SetDirectOutputs(uint8_t mask) {
@@ -557,7 +580,7 @@ void Engine::RenderControlBlock() {
   }
 
   // Voicecards, each panned into the stereo mix.
-  const int n = kAudioBlockSize * kOversampling;
+  const int n = kAudioBlockSize * oversampling_;
   memset(block_left_, 0, sizeof(block_left_));
   memset(block_right_, 0, sizeof(block_right_));
   for (uint8_t i = 0; i < kNumVoices; ++i) {

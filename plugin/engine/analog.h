@@ -47,6 +47,9 @@ class AnalogVoice {
   // Shruthi 4-Pole Mission modes and flavours on the 4P card (an addition).
   void SetFourPoleExtras(bool on, int pole_mix, int flavour);
 
+  // Self-oscillation of the 4P and SMR4 in tune with the cutoff (an addition).
+  void SetTunedWhistle(bool on) { filter_.SetTunedWhistle(on); }
+
   // Cutoff frequency for an 8-bit cutoff CV. 2 steps per semitone, so the
   // firmware's note tracking (pitch added to cutoff) tracks the keyboard.
   // This is the SVF card's law (CV 120 is 406 Hz); see ambika_filters.h for

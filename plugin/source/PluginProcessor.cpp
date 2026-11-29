@@ -52,6 +52,21 @@ namespace ambika_plugin
         openUserSettings()->setValue ("allVoicesOnPart1", on);
     }
 
+    void AmbikaAudioProcessor::setOversampling (int factor)
+    {
+        factor = factor >= 4 ? 4 : 2;
+        if (oversamplingSetting.exchange (factor) == factor)
+            return;
+        {
+            // Rebuilds the rate converters (it allocates): the audio callback waits.
+            const juce::ScopedLock lock (getCallbackLock());
+            engine->SetOversampling (factor);
+        }
+        setLatencySamples (engine->latency_samples());
+        userSettingsFile().getParentDirectory().createDirectory();
+        openUserSettings()->setValue ("oversampling", factor);
+    }
+
     void AmbikaAudioProcessor::setAdditions (bool on, bool saveAsDefault)
     {
         // The song's voice routing stays as it is either way: the layout
@@ -97,6 +112,7 @@ namespace ambika_plugin
         editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
         additions = openUserSettings()->getBoolValue ("additions", true);
         allOnPart1Setting = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
+        oversamplingSetting = openUserSettings()->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
         displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
         presetManager.allVoicesOnPart1 = allOnPart1Setting && additions.load();
@@ -129,6 +145,7 @@ namespace ambika_plugin
 
         // Engine needs a rate before the host calls prepareToPlay (some hosts
         // query state or open the editor first).
+        engine->SetOversampling (oversamplingSetting.load());
         engine->Init (48000.0);
         for (auto& owner : voiceOwners)
             owner = 0;

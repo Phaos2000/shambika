@@ -21,6 +21,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "ambika_whistle_table.h"
+
 namespace ambika_filters {
 
 enum Card { CARD_SVF = 0, CARD_4P = 1, CARD_SMR4 = 2, CARD_COUNT };
@@ -127,6 +129,56 @@ inline float HardClip(float x, float limit) {
   return x > limit ? limit : (x < -limit ? -limit : x);
 }
 
+// ---- In-tune whistle (addition) -------------------------------------------
+// Past the onset of self-oscillation the two ladders whistle off the cutoff
+// law, as the circuits do: the 4P sharp (the Zener pair across its first
+// stage shortens that stage while it clips), the SMR4 flat (every OTA stage
+// slows down at large swings). On top of that the solver runs sharp at high
+// cutoffs. ambika_whistle_table.h holds that offset as this model produces
+// it, measured by "ambika_filter_bench whistle-table"; with the switch on,
+// the cutoff is moved by the opposite amount so the whistle follows the
+// cutoff law. The correction fades out over kWhistleFadeBytes resonance
+// values below the table's first column (the onset), so lower resonance
+// settings are untouched.
+//
+// r: resonance 0..1. x: cutoff in radians per solver step (w * step). The
+// offset depends on the internal rate only through x, so one table serves
+// 2x and 4x.
+const float kWhistleFadeBytes = 16.0f;
+
+inline float WhistleCents(Card card, float r, float x) {
+  const bool four = card == CARD_4P;
+  const float* table = four ? &kWhistle4P[0][0] : &kWhistleSmr4[0][0];
+  const int columns = four ? kWhistle4PColumns : kWhistleSmr4Columns;
+  const float first = four ? kWhistle4PFirstByte : kWhistleSmr4FirstByte;
+  const float byte_step = four ? kWhistle4PByteStep : kWhistleSmr4ByteStep;
+  const float log2_x0 = four ? kWhistle4PLog2X0 : kWhistleSmr4Log2X0;
+
+  float column = (r * 255.0f - first) / byte_step;
+  float fade = 1.0f;
+  if (column < 0.0f) {
+    fade = 1.0f + column * byte_step / kWhistleFadeBytes;
+    if (fade <= 0.0f) return 0.0f;
+    column = 0.0f;
+  }
+  if (column > columns - 1.0f) column = columns - 1.0f;
+  float row = (std::log2(x) - log2_x0) * kWhistleRowsPerOctave;
+  if (!(row > 0.0f)) row = 0.0f;
+  if (row > kWhistleRows - 1.0f) row = kWhistleRows - 1.0f;
+
+  int c0 = static_cast<int>(column);
+  if (c0 > columns - 2) c0 = columns - 2;
+  int r0 = static_cast<int>(row);
+  if (r0 > kWhistleRows - 2) r0 = kWhistleRows - 2;
+  const float cf = column - c0;
+  const float rf = row - r0;
+  const float* a = table + r0 * columns + c0;
+  const float* b = a + columns;
+  const float low = a[0] + cf * (a[1] - a[0]);
+  const float high = b[0] + cf * (b[1] - b[0]);
+  return fade * (low + rf * (high - low));
+}
+
 // ---- One voice ------------------------------------------------------------
 
 class VoiceFilter {
@@ -144,6 +196,7 @@ class VoiceFilter {
     card_ = CARD_SVF;
     two_pole_ = false;
     extras_ = false;
+    tuned_whistle_ = false;
     pole_mix_ = PM_LP4;
     flavour_ = FLAVOUR_LIQUID;
     UpdateSmoothing();
@@ -184,10 +237,24 @@ class VoiceFilter {
   // The 4-Pole Mission additions. FourPoleExtrasEnabled() below is the one
   // place that decides whether they are heard.
   void SetExtras(bool on, PoleMixMode mix, Flavour flavour) {
+    if (mix < 0 || mix >= PM_COUNT) mix = PM_LP4;
+    if (flavour < 0 || flavour >= FLAVOUR_COUNT) flavour = FLAVOUR_LIQUID;
+    if (on == extras_ && mix == pole_mix_ && flavour == flavour_) return;
     extras_ = on;
-    pole_mix_ = (mix >= 0 && mix < PM_COUNT) ? mix : PM_LP4;
-    flavour_ = (flavour >= 0 && flavour < FLAVOUR_COUNT) ? flavour
-                                                         : FLAVOUR_LIQUID;
+    pole_mix_ = mix;
+    flavour_ = flavour;
+    UpdateCoefficients();   // the in-tune whistle depends on the loop
+  }
+
+  // Addition: self-oscillation in tune with the cutoff law on the 4P and
+  // SMR4 (see WhistleCents). TunedWhistleEnabled() below is the one place
+  // that decides whether it is heard. It acts on the plain loop only: the
+  // 4-Pole Mission flavours other than "liquid" and the pole mixes that
+  // switch cell 1 out whistle elsewhere and stay as they are.
+  void SetTunedWhistle(bool on) {
+    if (on == tuned_whistle_) return;
+    tuned_whistle_ = on;
+    UpdateCoefficients();
   }
 
   // Firmware values, once per control block. vca is the firmware's level
@@ -244,6 +311,21 @@ class VoiceFilter {
 
  private:
   bool FourPoleExtrasEnabled() const { return extras_; }
+  bool TunedWhistleEnabled() const { return tuned_whistle_; }
+
+  // 4-Pole Mission: whether cell 1 is in the loop for a pole mix.
+  static bool FirstCellInLoop(PoleMixMode pm) {
+    static const bool first_on[PM_COUNT] = {
+      true, false, true, false, false, false, false, true, true,
+      false, false, true, true, true, true };
+    return first_on[pm];
+  }
+  // The loop the whistle table was measured on: every stage in it, and on
+  // the 4P the Zener limiter with no cutoff modulation.
+  bool PlainLoop() const {
+    if (card_ != CARD_4P || !FourPoleExtrasEnabled()) return true;
+    return flavour_ == FLAVOUR_LIQUID && FirstCellInLoop(pole_mix_);
+  }
 
   void ClearState() {
     for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
@@ -307,6 +389,17 @@ class VoiceFilter {
       case CARD_SMR4:
       default: {
         w_ = 2.0f * static_cast<float>(kPi) * hz_;
+        if (TunedWhistleEnabled() && PlainLoop()) {
+          // Find the cutoff whose whistle lands on the law: the offset
+          // depends on the corrected cutoff, two rounds settle it.
+          const float x = w_ * step_;
+          float corrected = x;
+          for (int i = 0; i < 2; ++i) {
+            corrected = x * std::exp2(WhistleCents(card_, reso_, corrected) *
+                                      (-1.0f / 1200.0f));
+          }
+          w_ = corrected / step_;
+        }
         if (w_ * step_ > 0.7f) w_ = 0.7f / step_;   // solver stability ceiling
         k_ = card_ == CARD_4P ? FourPoleLoopGain(reso_) : Smr4LoopGain(reso_);
         break;
@@ -364,10 +457,6 @@ class VoiceFilter {
       {1, 2, 2, 0}, {1, 3, 6, 4},                               // notch phaser
       {1, 2, 1, 0}, {1, 3, 3, 1}, {1, 2, 2, 0}, {1, 3, 6, 4},   // ...+lp1
     };
-    static const bool first_on[PM_COUNT] = {
-      true, false, true, false, false, false, false, true, true,
-      false, false, true, true, true, true };
-
     const bool extras = FourPoleExtrasEnabled();
     const PoleMixMode pm = extras ? pole_mix_ : PM_LP4;
     const Flavour fl = extras ? flavour_ : FLAVOUR_LIQUID;
@@ -377,7 +466,7 @@ class VoiceFilter {
     p.w = w_;
     p.k = k_;
     p.wobble = (fl == FLAVOUR_WOBBLY || fl == FLAVOUR_WHACKY) ? 1.0f : 0.0f;
-    p.first_off = !first_on[pm];
+    p.first_off = !FirstCellInLoop(pm);
 
     const float h = step_;
     float x = 0.0f;
@@ -440,6 +529,7 @@ class VoiceFilter {
   Card card_;
   bool two_pole_;
   bool extras_;
+  bool tuned_whistle_;
   PoleMixMode pole_mix_;
   Flavour flavour_;
   uint8_t mode_;

@@ -39,6 +39,8 @@ namespace ambika_plugin
         current = std::move (v);
         addAndMakeVisible (*current);
         current->onPreferredSizeChanged = [this] { fitToView(); };
+        current->sizeFits = [this] (juce::Point<int> size) { return sizeFitsScreen (size); };
+        current->fitToScreen();
         juce::Component::SafePointer<AmbikaAudioProcessorEditor> safe (this);
         current->onThemeRequest = [safe] (const juce::String& id)
         {
@@ -61,6 +63,21 @@ namespace ambika_plugin
         stopTimer();
         install (makeView (audioProcessor.theme()));
         startTimerHz (30);
+    }
+
+    bool AmbikaAudioProcessorEditor::sizeFitsScreen (juce::Point<int> size) const
+    {
+        if (! checkScreen)
+            return true;
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* display = isShowing() ? displays.getDisplayForRect (getScreenBounds())
+                                          : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+        if (display == nullptr)
+            display = displays.getPrimaryDisplay();
+        if (display == nullptr)
+            return true;
+        const auto area = display->userArea;
+        return size.x + kFrameWidth <= area.getWidth() && size.y + kFrameHeight <= area.getHeight();
     }
 
     void AmbikaAudioProcessorEditor::fitToView()
@@ -91,6 +108,13 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::timerCallback()
     {
+        if (current != nullptr && ! fittedWhenShown && isShowing())
+        {
+            // The host may open the window on another display than the one
+            // under the mouse: check once more where it really is.
+            fittedWhenShown = true;
+            current->fitToScreen();
+        }
         if (current != nullptr)
             current->tick();
     }

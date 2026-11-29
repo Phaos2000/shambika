@@ -1942,7 +1942,14 @@ namespace ambika_plugin
             if (i == 1 && onThemeRequest)
                 onThemeRequest (themes::hardware);
         });
-        row (1, "size", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i) { setZoom (halves[i]); });
+        row (1, "size", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i)
+        {
+            // A size too large for this screen gives the largest that fits.
+            const int fitted = largestFittingZoom (halves[i]);
+            setZoom (fitted);
+            if (fitted != halves[i])
+                notify ("Too large for this screen: " + juce::String (fitted == 3 ? "1.5" : juce::String (fitted / 2)) + "x");
+        });
         row (2, "oversamp", { "2X", "4X" }, audioProcessor.oversampling() == 4 ? 1 : 0, [this] (int i)
         {
             const int factor = i == 0 ? 2 : 4;
@@ -2227,10 +2234,27 @@ namespace ambika_plugin
         refresh();
     }
 
-    void PixelFaceplateView::setZoom (int halves)
+    int PixelFaceplateView::largestFittingZoom (int halves) const
+    {
+        static const int steps[] = { 6, 4, 3, 2 };
+        for (int s : steps)
+            if (s <= halves && fits ({ canvasWidth * s / 2, canvasHeight * s / 2 }))
+                return s;
+        return 2;
+    }
+
+    void PixelFaceplateView::fitToScreen()
+    {
+        const int fitted = largestFittingZoom (zoomHalves);
+        if (fitted != zoomHalves)
+            setZoom (fitted, false);
+    }
+
+    void PixelFaceplateView::setZoom (int halves, bool remember)
     {
         zoomHalves = juce::jlimit (2, 6, halves);
-        audioProcessor.setEditorZoomHalves (zoomHalves);
+        if (remember)
+            audioProcessor.setEditorZoomHalves (zoomHalves);
         setSize (scaled (canvasWidth), scaled (canvasHeight));
         render();
         shownPixels = canvas.pixels();

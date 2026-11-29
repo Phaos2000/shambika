@@ -23,8 +23,19 @@ namespace ambika_plugin
         // Called by the shell's timer, 30 times a second.
         virtual void tick() = 0;
 
+        // Steps down from the saved size, without saving, when that size does
+        // not fit the screen (see sizeFits). The shell calls it on opening.
+        virtual void fitToScreen() {}
+
         std::function<void()> onPreferredSizeChanged;
         std::function<void (const juce::String&)> onThemeRequest;
+        // Set by the shell: whether a window of this size fits the usable area
+        // of the display the editor is on, with room left for the host's frame.
+        // Unset (tools, tests): everything fits.
+        std::function<bool (juce::Point<int>)> sizeFits;
+
+    protected:
+        bool fits (juce::Point<int> size) const { return ! sizeFits || sizeFits (size); }
     };
 
     namespace themes

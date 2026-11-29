@@ -51,14 +51,19 @@ namespace ambika_plugin
         openUserSettings()->setValue ("theme", t);
     }
 
-    void AmbikaAudioProcessor::setHardwareZoomHalves (int halves)
+    namespace
     {
-        halves = halves >= 4 ? 4 : halves == 3 ? 3 : 2;
-        if (hardwareZoomSetting == halves)
+        int hardwareQuarters (int q) { return q >= 8 ? 8 : q >= 6 ? 6 : q >= 4 ? 4 : 3; }
+    }
+
+    void AmbikaAudioProcessor::setHardwareZoomQuarters (int quarters)
+    {
+        quarters = hardwareQuarters (quarters);
+        if (hardwareZoomSetting == quarters)
             return;
-        hardwareZoomSetting = halves;
+        hardwareZoomSetting = quarters;
         userSettingsFile().getParentDirectory().createDirectory();
-        openUserSettings()->setValue ("hardwareZoomHalves", halves);
+        openUserSettings()->setValue ("hardwareZoomQuarters", quarters);
     }
 
     void AmbikaAudioProcessor::setBoolParameter (const juce::String& id, bool on)
@@ -172,8 +177,11 @@ namespace ambika_plugin
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
         themeSetting = openUserSettings()->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
         {
-            const int h = openUserSettings()->getIntValue ("hardwareZoomHalves", 2);
-            hardwareZoomSetting = h >= 4 ? 4 : h == 3 ? 3 : 2;
+            // Older settings saved half steps (2, 3, 4) as "hardwareZoomHalves".
+            const auto settings = openUserSettings();
+            hardwareZoomSetting = settings->containsKey ("hardwareZoomQuarters")
+                                      ? hardwareQuarters (settings->getIntValue ("hardwareZoomQuarters", 4))
+                                      : hardwareQuarters (2 * settings->getIntValue ("hardwareZoomHalves", 2));
         }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
         for (int i = 0; i < kNumAdditions; ++i)

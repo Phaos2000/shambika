@@ -77,12 +77,12 @@ namespace ambika_plugin
         int editorZoomHalves() const { return editorZoomFactor.load(); }
         void setEditorZoomHalves (int halves);
         // Editor theme ("pixel" or "hardware", see ThemeView.h) and the
-        // hardware panel's size in half steps (2, 3 or 4): per-user settings
+        // hardware panel's size in quarter steps (3 = 0.75x, 4, 6 or 8 = 2x): per-user settings
         // like the zoom. Message thread only.
         juce::String theme() const { return themeSetting; }
         void setTheme (const juce::String& id);
-        int hardwareZoomHalves() const { return hardwareZoomSetting; }
-        void setHardwareZoomHalves (int halves);
+        int hardwareZoomQuarters() const { return hardwareZoomSetting; }
+        void setHardwareZoomQuarters (int quarters);
         // Voice layout INIT ALL gives (host parameter multi_all_voices_on_part1,
         // saved with the song): off = the hardware's (voices 1, 3, 5 on part 1
         // / channel 1, voices 2, 4, 6 on part 2 / channel 2), on = all six
@@ -152,7 +152,7 @@ namespace ambika_plugin
         std::atomic<int> oversamplingSetting { 2 };
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         juce::String themeSetting { "pixel" };
-        int hardwareZoomSetting = 2;
+        int hardwareZoomSetting = 4;
         std::array<int, kNumVoices> appliedVoiceParts {};
         // Filter card per voice: card, 4P mode, 4P flavour.
         std::array<std::array<std::atomic<float>*, 3>, kNumVoices> rawVoiceCards {};

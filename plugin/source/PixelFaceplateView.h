@@ -66,7 +66,9 @@ namespace ambika_plugin
         juce::Image paintedImage (int zoomHalves);
         void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // 0 = default
         // Zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
-        void setZoom (int halves);
+        void setZoom (int halves, bool remember = true);  // remember = false: not saved (fitted to the screen)
+        void fitToScreen() override;
+        int largestFittingZoom (int halves) const;  // halves, or the largest smaller zoom that fits the screen
         int zoom() const { return zoomHalves; }
         int scaled (int canvasPixels) const { return canvasPixels * zoomHalves / 2; }
         // Section header look: see Canvas::headerBand for the styles.

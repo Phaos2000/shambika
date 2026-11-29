@@ -49,7 +49,16 @@ namespace ambika_plugin
         void selectPage (int newPage);  // a page key: second press turns the page, or leaves EXTRAS/OPTIONS
         int currentPage() const { return page; }
         int currentSubPage() const { return subPage; }
-        void setSizeHalves (int halves);  // 2 = 1x, 3 = 1.5x, 4 = 2x
+        // Sizes in quarters: 3 = 0.75x, 4 = 1x, 6 = 1.5x, 8 = 2x. 0.75x is the
+        // 1.5x drawing averaged down 2:1. remember = false: not saved (a size
+        // chosen to fit the screen).
+        static constexpr int kNumSizes = 4;
+        static constexpr int kSizes[kNumSizes] = { 3, 4, 6, 8 };
+        static int nearestSize (int quarters);
+        static juce::Point<int> sizeAt (int quarters) { return { kWidth * quarters / 4, kHeight * quarters / 4 }; }
+        void setSizeQuarters (int quarters, bool remember = true);
+        int sizeQuarters() const { return quarters; }
+        void fitToScreen() override;
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
         // The panel as painted at the current size.
@@ -142,7 +151,8 @@ namespace ambika_plugin
         void rescan();
 
         AmbikaAudioProcessor& audioProcessor;
-        int halves = 2;
+        int quarters = 4;
+        int nextFittingSize() const;  // the SIZE key: the next larger size that fits, else the smallest
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;

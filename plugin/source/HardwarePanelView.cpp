@@ -58,6 +58,36 @@ namespace ambika_plugin
             }
         }
 
+        // Averages every 2 x 2 block of source into one pixel of out (the
+        // 0.75x panel from the 1.5x drawing), reusing out when it fits.
+        void halveInto (const juce::Image& source, juce::Image& out)
+        {
+            const int w = source.getWidth() / 2, h = source.getHeight() / 2;
+            if (out.isNull() || out.getWidth() != w || out.getHeight() != h)
+                out = juce::Image (juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+            const juce::Image::BitmapData src (source, juce::Image::BitmapData::readOnly);
+            juce::Image::BitmapData dst (out, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < h; ++y)
+            {
+                const auto* a = reinterpret_cast<const juce::uint32*> (src.getLinePointer (2 * y));
+                const auto* b = reinterpret_cast<const juce::uint32*> (src.getLinePointer (2 * y + 1));
+                auto* o = reinterpret_cast<juce::uint32*> (dst.getLinePointer (y));
+                for (int x = 0; x < w; ++x)
+                {
+                    const juce::uint32 p[4] = { a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1] };
+                    juce::uint32 result = 0;
+                    for (int shift = 0; shift < 32; shift += 8)
+                    {
+                        juce::uint32 sum = 2;  // rounds to nearest
+                        for (auto v : p)
+                            sum += (v >> shift) & 0xffu;
+                        result |= (sum / 4) << shift;
+                    }
+                    o[x] = result;
+                }
+            }
+        }
+
         juce::String upper (const juce::String& s) { return s.toUpperCase(); }
 
         // The EXTRAS greying, as the pixel theme does it
@@ -174,7 +204,7 @@ namespace ambika_plugin
         setOpaque (true);
         setWantsKeyboardFocus (true);
         setTitle ("Shambika hardware panel");
-        halves = juce::jlimit (2, 4, p.hardwareZoomHalves());
+        quarters = nearestSize (p.hardwareZoomQuarters());
         loadGeometry();
         rescan();
     }
@@ -193,12 +223,14 @@ namespace ambika_plugin
             proxies.push_back (std::make_unique<HardwareControlProxy>());
             addAndMakeVisible (*proxies.back());
         }
-        const int scale = halves == 4 ? 2 : 1;
         for (size_t i = 0; i < controls.size(); ++i)
         {
             const auto& c = controls[i];
             auto& proxy = static_cast<HardwareControlProxy&> (*proxies[i]);
-            const auto bounds = c.area * scale;
+            const auto bounds = quarters == 8 ? c.area * 2
+                              : quarters == 3 ? juce::Rectangle<int> (c.area.getX() / 2, c.area.getY() / 2,
+                                                                      (c.area.getWidth() + 1) / 2, (c.area.getHeight() + 1) / 2)
+                                              : c.area;
             if (proxy.getBounds() != bounds)
                 proxy.setBounds (bounds);
 
@@ -253,12 +285,12 @@ namespace ambika_plugin
 
     juce::Point<int> HardwarePanelView::preferredSize() const
     {
-        return { kWidth * halves / 2, kHeight * halves / 2 };
+        return sizeAt (quarters);
     }
 
     void HardwarePanelView::loadGeometry()
     {
-        g.big = halves == 3;
+        g.big = quarters == 6 || quarters == 3;
         const bool big = g.big;
         g.U = g.q (16);
         g.T = big ? 2 : 1;
@@ -296,13 +328,39 @@ namespace ambika_plugin
         dirty = true;
     }
 
-    void HardwarePanelView::setSizeHalves (int newHalves)
+    int HardwarePanelView::nearestSize (int q)
     {
-        newHalves = juce::jlimit (2, 4, newHalves);
-        audioProcessor.setHardwareZoomHalves (newHalves);
-        if (newHalves == halves)
+        int best = kSizes[0];
+        for (int s : kSizes)
+            if (s <= q)
+                best = s;
+        return best;
+    }
+
+    int HardwarePanelView::nextFittingSize() const
+    {
+        for (int s : kSizes)
+            if (s > quarters && fits (sizeAt (s)))
+                return s;
+        return kSizes[0];
+    }
+
+    void HardwarePanelView::fitToScreen()
+    {
+        int q = quarters;
+        while (q > kSizes[0] && ! fits (sizeAt (q)))
+            q = nearestSize (q - 1);
+        setSizeQuarters (q, false);
+    }
+
+    void HardwarePanelView::setSizeQuarters (int newQuarters, bool remember)
+    {
+        newQuarters = nearestSize (newQuarters);
+        if (remember)
+            audioProcessor.setHardwareZoomQuarters (newQuarters);
+        if (newQuarters == quarters)
             return;
-        halves = newHalves;
+        quarters = newQuarters;
         loadGeometry();
         repaint();
         if (onPreferredSizeChanged)
@@ -866,7 +924,7 @@ namespace ambika_plugin
         }
         const int keyY = g.lcdCY() - g.KH / 2;
         key (gr, g.colX (13), keyY, "SIZE", false, Led::None,
-             [this] { setSizeHalves (halves == 4 ? 2 : halves + 1); }, {}, "size: 1x, 1.5x, 2x (not on the hardware)");
+             [this] { setSizeQuarters (nextFittingSize()); }, {}, "size: 0.75x, 1x, 1.5x, 2x, as far as the screen allows (not on the hardware)");
         key (gr, g.colX (15), keyY, "VIEW", viewOn, viewOn ? Led::Green : Led::Off,
              [this] { setView (! viewOn); viewPressTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); }, {},
              "view: scope. tap keeps, hold peeks");
@@ -1182,23 +1240,30 @@ namespace ambika_plugin
         key (gr, g.colX (0), g.rowY (0), "PIXEL", false, Led::Off,
              [this] { if (onThemeRequest) onThemeRequest (themes::pixel); }, "theme", "pixel faceplate");
         key (gr, g.colX (1), g.rowY (0), "PANEL", true, Led::Green, [] {}, "theme", "hardware panel");
-        section (gr, "SIZE", 3, 3, 0);
-        const char* sizes[3] = { "1X", "1.5X", "2X" };
-        for (int i = 0; i < 3; ++i)
-            key (gr, g.colX (3 + i), g.rowY (0), sizes[i], halves == i + 2, halves == i + 2 ? Led::Green : Led::Off,
-                 [this, i] { setSizeHalves (i + 2); }, "size");
-        section (gr, "OVERSAMPLING", 7, 2, 0);
+        // A size too large for this screen is greyed and does nothing, so the
+        // OPTIONS and SIZE keys always stay on the screen.
+        section (gr, "SIZE", 3, kNumSizes, 0);
+        const char* sizes[kNumSizes] = { "0.75X", "1X", "1.5X", "2X" };
+        for (int i = 0; i < kNumSizes; ++i)
+        {
+            const int s = kSizes[i];
+            const bool fitsHere = fits (sizeAt (s));
+            key (gr, g.colX (3 + i), g.rowY (0), sizes[i], quarters == s, quarters == s ? Led::Green : Led::Off,
+                 [this, s, fitsHere] { if (fitsHere) setSizeQuarters (s); }, "size",
+                 fitsHere ? juce::String() : juce::String ("too large for this screen"), fitsHere);
+        }
+        section (gr, "OVERSAMPLING", 8, 2, 0);
         for (int i = 0; i < 2; ++i)
         {
             const int factor = i == 0 ? 2 : 4;
             const bool on = audioProcessor.oversampling() == factor;
-            key (gr, g.colX (7 + i), g.rowY (0), juce::String (factor) + "X", on, on ? Led::Green : Led::Off,
+            key (gr, g.colX (8 + i), g.rowY (0), juce::String (factor) + "X", on, on ? Led::Green : Led::Off,
                  [this, factor] { audioProcessor.setOversampling (factor); dirty = true; repaint(); },
                  "oversampling", "filter oversampling " + juce::String (factor) + "x");
         }
         // The SMR4 jumper of every voice at once (per voice: the Multi page,
         // second half). Lit when every SMR4 card agrees.
-        section (gr, "SMR4 JUMPER", 10, 2, 0);
+        section (gr, "SMR4 JUMPER", 11, 2, 0);
         int smr4Cards = 0, twoPole = 0;
         for (int v = 0; v < kNumVoices; ++v)
             if (const int stored = storedCardOf (v); page_model::cardOf (stored) == page_model::kSmr4Card)
@@ -1209,7 +1274,7 @@ namespace ambika_plugin
         for (int i = 0; i < 2; ++i)
         {
             const bool on = smr4Cards > 0 && (i == 1 ? twoPole == smr4Cards : twoPole == 0);
-            key (gr, g.colX (10 + i), g.rowY (0), i == 0 ? "4-POLE" : "2-POLE", on, on ? Led::Green : Led::Off,
+            key (gr, g.colX (11 + i), g.rowY (0), i == 0 ? "4-POLE" : "2-POLE", on, on ? Led::Green : Led::Off,
                  [this, i] { for (int v = 0; v < kNumVoices; ++v) setJumper (v, i == 1); }, "smr4 jumper",
                  i == 0 ? "every smr4 card: 24 db/oct (4th stage)" : "every smr4 card: 12 db/oct (2nd stage)");
             controls.back().description = page_model::kJumperNote;
@@ -1301,12 +1366,14 @@ namespace ambika_plugin
         if (dirty || canvas.isNull())
         {
             render();
-            if (halves == 4)
+            if (quarters == 8)
                 doubleInto (canvas, scaledCanvas);
+            else if (quarters == 3)
+                halveInto (canvas, scaledCanvas);
             else
                 scaledCanvas = {};
         }
-        gr.drawImageAt (halves == 4 ? scaledCanvas : canvas, 0, 0);
+        gr.drawImageAt (scaledCanvas.isValid() ? scaledCanvas : canvas, 0, 0);
     }
 
     int HardwarePanelView::countAccessible (juce::AccessibilityRole role) const
@@ -1336,10 +1403,13 @@ namespace ambika_plugin
     juce::Image HardwarePanelView::renderImage()
     {
         render();
-        if (halves != 4)
+        if (quarters != 8 && quarters != 3)
             return canvas.createCopy();
         juce::Image out;
-        doubleInto (canvas, out);
+        if (quarters == 8)
+            doubleInto (canvas, out);
+        else
+            halveInto (canvas, out);
         return out;
     }
 
@@ -1348,7 +1418,7 @@ namespace ambika_plugin
 
     juce::Point<int> HardwarePanelView::toBase (juce::Point<int> p) const
     {
-        return halves == 4 ? juce::Point<int> (p.x / 2, p.y / 2) : p;
+        return quarters == 8 ? juce::Point<int> (p.x / 2, p.y / 2) : quarters == 3 ? p * 2 : p;
     }
 
     const HardwarePanelView::Control* HardwarePanelView::controlAt (juce::Point<int> base) const
@@ -1461,11 +1531,11 @@ namespace ambika_plugin
 
     void HardwarePanelView::mouseDrag (const juce::MouseEvent& e)
     {
-        const float pixels = 200.0f * (float) halves / 2.0f;
+        const float pixels = 200.0f * (float) quarters / 4.0f;
         if (dataDrag)
         {
             // The encoder: one step per kStepDragPixels at 1x, applied to the control touched last.
-            const int steps = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) halves / 2.0f));
+            const int steps = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) quarters / 4.0f));
             if (focusCard >= 0 && steps != dataSteps)
             {
                 setCard (focusCard, page_model::cardOf (storedCardOf (focusCard)) + steps - dataSteps);
@@ -1487,7 +1557,7 @@ namespace ambika_plugin
         if (cardDrag >= 0)
         {
             // A stepped knob: one card per kStepDragPixels at 1x.
-            const int moved = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) halves / 2.0f));
+            const int moved = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) quarters / 4.0f));
             setCard (cardDrag, cardDragStart + moved);
             touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
             return;
@@ -1498,7 +1568,7 @@ namespace ambika_plugin
         {
             // A stepped knob: one value per kStepDragPixels at 1x; shift changes nothing.
             const auto& range = dragging->getNormalisableRange();
-            const float stepPixels = (float) page_model::kStepDragPixels * (float) halves / 2.0f;
+            const float stepPixels = (float) page_model::kStepDragPixels * (float) quarters / 4.0f;
             const int moved = (int) std::floor ((float) (dragStartY - e.y) / stepPixels + 0.5f);
             const float step = range.interval > 0.0f ? range.interval : 1.0f;
             const float start = dragging->convertFrom0to1 (dragStart);

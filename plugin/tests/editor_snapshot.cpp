@@ -84,29 +84,33 @@ namespace
         const Shot shots[] = { { "synth", 0, 0 }, { "mod", 1, 0 }, { "mod-modifiers", 1, 1 }, { "multi", 2, 0 },
                                { "multi-cards", 2, 1 }, { "library", 3, 0 }, { "seq", 4, 0 }, { "seq-arp", 4, 1 },
                                { "extras", 5, 0 }, { "options", Panel::kOptionsPage, 0 } };
-        const char* sizes[] = { "1x", "1h5x", "2x" };
-        for (int halves = 2; halves <= 4; ++halves)
+        const char* sizes[] = { "0h75x", "1x", "1h5x", "2x" };
+        for (int si = 0; si < Panel::kNumSizes; ++si)
         {
-            panel->setSizeHalves (halves);
-            if (shell.getWidth() != Panel::kWidth * halves / 2 || shell.getHeight() != Panel::kHeight * halves / 2)
+            const int quarters = Panel::kSizes[si];
+            panel->setSizeQuarters (quarters);
+            const auto image = panel->renderImage();
+            if (shell.getWidth() != Panel::kWidth * quarters / 4 || shell.getHeight() != Panel::kHeight * quarters / 4
+                || image.getWidth() != shell.getWidth() || image.getHeight() != shell.getHeight())
             {
-                std::printf ("hardware size %d did not resize the editor (%d x %d)\n", halves, shell.getWidth(), shell.getHeight());
+                std::printf ("hardware size %d/4 did not resize the editor (%d x %d, image %d x %d)\n", quarters,
+                             shell.getWidth(), shell.getHeight(), image.getWidth(), image.getHeight());
                 ++failures;
             }
             for (const auto& shot : shots)
             {
                 panel->showPage (shot.page, shot.subPage);
-                writePng (panel->renderImage(), dir.getChildFile (juce::String (shot.name) + "-" + sizes[halves - 2] + ".png"));
+                writePng (panel->renderImage(), dir.getChildFile (juce::String (shot.name) + "-" + sizes[si] + ".png"));
             }
             for (const char* list : { "source", "destination" })
             {
                 panel->showPage (1, 0);
                 panel->openListFor (juce::String ("mod1_") + list);
-                writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[halves - 2] + ".png"));
+                writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[si] + ".png"));
             }
             panel->showPage (0, 0);
             panel->setView (true);
-            writePng (panel->renderImage(), dir.getChildFile (juce::String ("view-") + sizes[halves - 2] + ".png"));
+            writePng (panel->renderImage(), dir.getChildFile (juce::String ("view-") + sizes[si] + ".png"));
             panel->setView (false);
             panel->showPage (0, 0);
         }
@@ -166,18 +170,38 @@ namespace
                 shape->setValueNotifyingHost (shape->getDefaultValue());
         }
         panel->showPage (0, 0);
-        if (processor.hardwareZoomHalves() != 4)
+        if (processor.hardwareZoomQuarters() != 8)
         {
             std::printf ("the hardware size is not kept\n");
             ++failures;
         }
-        panel->setSizeHalves (2);
+        // Fit to a 1024 x 728 screen: 2x steps down to 0.75x (816 x 504), the
+        // saved size stays 2x, and OPTIONS greys the sizes that do not fit.
+        const auto shellFits = panel->sizeFits;
+        panel->sizeFits = [] (juce::Point<int> s)
+        {
+            return s.x + Shell::kFrameWidth <= 1024 && s.y + Shell::kFrameHeight <= 728;
+        };
+        panel->fitToScreen();
+        if (panel->sizeQuarters() != 3 || processor.hardwareZoomQuarters() != 8 || shell.getWidth() != 816
+            || shell.getHeight() != 504)
+        {
+            std::printf ("hardware fit to 1024 x 728: size %d/4, saved %d/4, window %d x %d (want 3, 8, 816 x 504)\n",
+                         panel->sizeQuarters(), processor.hardwareZoomQuarters(), shell.getWidth(), shell.getHeight());
+            ++failures;
+        }
+        panel->showPage (Panel::kOptionsPage, 0);
+        writePng (panel->renderImage(), dir.getChildFile ("options-fitted-0h75x.png"));
+        panel->sizeFits = shellFits;
+        panel->showPage (0, 0);
+        panel->setSizeQuarters (4);
         shell.switchTheme (ambika_plugin::themes::pixel);
     }
 }
 
 int main (int argc, char** argv)
 {
+    Shell::checkScreen = false;  // sizes in this test do not depend on the screen it runs on
     if (argc < 2)
     {
         std::printf ("usage: %s <output directory>\n", argv[0]);

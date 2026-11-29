@@ -32,6 +32,14 @@ namespace ambika_plugin
         // Switches at once (tools and tests); the views ask through
         // onThemeRequest, which switches asynchronously.
         void switchTheme (const juce::String& id);
+        // Off: every size counts as fitting (tests, so results do not depend
+        // on the screen of the machine they run on).
+        static inline bool checkScreen = true;
+        // Whether a window of this size fits the usable area of the display
+        // the editor is on (or, before it is shown, the one under the mouse),
+        // leaving kFrameWidth x kFrameHeight for the host window around it.
+        bool sizeFitsScreen (juce::Point<int> size) const;
+        static constexpr int kFrameWidth = 16, kFrameHeight = 80;
 
     private:
         void timerCallback() override;
@@ -41,6 +49,7 @@ namespace ambika_plugin
 
         AmbikaAudioProcessor& audioProcessor;
         std::unique_ptr<ThemeView> current;
+        bool fittedWhenShown = false;  // fitted again once on the real display
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmbikaAudioProcessorEditor)
     };

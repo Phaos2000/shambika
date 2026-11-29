@@ -58,6 +58,29 @@ namespace ambika_plugin::page_model
         return any;
     }
 
+    const std::vector<ListGroup>& modSourceGroups()
+    {
+        // kModulationSources (engine/parameters.cc). The source range ends at
+        // "= 256" (index 24), as on the hardware: the lower constants are not offered.
+        static const std::vector<ListGroup> groups {
+            { "ENVELOPES", 0, 3 }, { "LFOS", 3, 4 }, { "MODIFIERS", 7, 4 }, { "SEQUENCER", 11, 3 },
+            { "PERFORMANCE", 14, 6 }, { "VOICE", 20, 4 }, { "CONSTANT", 24, 1 },
+        };
+        return groups;
+    }
+
+    std::vector<ListGroup> modDestinationGroups (bool pan)
+    {
+        // kModulationDestinations (engine/parameters.cc), 19 values, then pan.
+        std::vector<ListGroup> groups {
+            { "OSCILLATORS", 0, 6 }, { "MIXER", 6, 6 }, { "FILTER", 12, 2 }, { "ENVELOPES", 14, 3 },
+            { "LFO & VCA", 17, 2 },
+        };
+        if (pan)
+            groups.push_back ({ "EXTRA", kPanDestination, 1 });
+        return groups;
+    }
+
     juce::String extrasSummary (bool master, uint32_t switches)
     {
         switches &= kAllAdditionsMask;

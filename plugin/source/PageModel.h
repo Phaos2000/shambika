@@ -31,7 +31,20 @@ namespace ambika_plugin::page_model
     const char* pageName (int page);  // "SYNTH" ... "EXTRAS"
 
     // The popups and dialogs over a page.
-    enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours };
+    enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours, List };
+
+    // The MOD page's source and destination lists (a plug-in convenience:
+    // the hardware only turns a knob). Every value in the firmware's order,
+    // cut into headed groups.
+    struct ListGroup
+    {
+        const char* title;
+        int first, count;
+    };
+    const std::vector<ListGroup>& modSourceGroups();
+    std::vector<ListGroup> modDestinationGroups (bool pan);  // pan: the PAN MOD extra's target at the end
+    inline constexpr int kPanDestination = 19;  // ambika::kModDstPan
+    inline constexpr const char* kListNote = "not on the hardware: a list of every value";
 
     // One row of the EXTRAS page: the master (id == Count) first, then one
     // per EXTRA in AdditionId order.

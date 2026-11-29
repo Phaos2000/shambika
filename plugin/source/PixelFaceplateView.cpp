@@ -294,6 +294,8 @@ namespace ambika_plugin
             drawOptionsPopup();
         else if (dialog == Dialog::Colours)
             drawColoursPopup();
+        else if (dialog == Dialog::List)
+            drawModList();
         else if (dialog != Dialog::None)
             drawDialog();
     }
@@ -977,6 +979,9 @@ namespace ambika_plugin
                 focus.longName = "mod " + juce::String (slot + 1) + " amount";
             };
             hits.push_back (std::move (h));
+            // A click on the source or destination opens the list of every value.
+            addHit ({ 40, y - 3, 90, 14 }, [this, slot, n] { selectedSlot = slot; openList ("mod" + n + "_source"); });
+            addHit ({ 132, y - 3, 90, 14 }, [this, slot, n] { selectedSlot = slot; openList ("mod" + n + "_destination"); });
         }
 
         sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
@@ -1000,6 +1005,9 @@ namespace ambika_plugin
         canvas.band (slotX, slotBand, 3 * kPitch);
         knob (slotX + kPitch / 2, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_source"), "SOURCE", "src", slotSection);
         knob (slotX + kPitch / 2 + kPitch, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_destination"), "DEST", "dst", slotSection);
+        // The knob's label opens the list too.
+        addHit ({ slotX, slotBand, kPitch, Canvas::bandHeight }, [this, n] { openList ("mod" + n + "_source"); });
+        addHit ({ slotX + kPitch, slotBand, kPitch, Canvas::bandHeight }, [this, n] { openList ("mod" + n + "_destination"); });
         knob (slotX + kPitch / 2 + 2 * kPitch, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_amount"), "AMOUNT", "amt", slotSection);
         sectionFrame (slotX, slotY, 3 * kPitch, kRowH);
 
@@ -1023,7 +1031,7 @@ namespace ambika_plugin
                     + " " + valueText (partParameter ("mod" + n + "_destination")) + ", "
                     + valueText (partParameter ("mod" + n + "_amount"));
             note1 = selectedSlot == 13 ? "slot 14 is scaled by the mod wheel, as on the hardware."
-                                       : "click a row to pick its slot; drag a row to set its amount.";
+                                       : "click a name for its list; drag a row to set its amount.";
         }
         canvas.vfd (notesX + (notesW - 383) / 2, kRowY[2] + 29, note0, note1, 64);
         sectionFrame (notesX, kRowY[2], notesW, kRowH);
@@ -1766,6 +1774,72 @@ namespace ambika_plugin
             canvas.text7c (confirm, cx + 36, by + (Canvas::buttonHeight - 7) / 2, D3);
     }
 
+    static_assert (page_model::kPanDestination == ambika::MOD_DST_LAST, "the pan target follows the firmware's");
+
+    // The MOD page's source or destination list, over the matrix: one group
+    // per column, the head on the matrix's first row and the values on its
+    // row pitch below. A plug-in convenience: the hardware only turns a knob.
+    void PixelFaceplateView::drawModList()
+    {
+        auto* p = partParameter (listId);
+        if (p == nullptr)
+        {
+            dialog = Dialog::None;
+            return;
+        }
+        const bool destination = listId.endsWith ("_destination");
+        const int current = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+        const auto groups = destination
+            ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
+            : page_model::modSourceGroups();
+        constexpr int pitchX = 86, pitchY = 14, x0 = 22;
+        const int matrixY = kRowY[0], matrixH = kRowY[2] - kRowY[0] - 8 + 1, rowsY = matrixY + 21;
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addHit ({ kLeft, matrixY, kRight - kLeft, matrixH }, [] {});
+        const juce::String slot (listId.substring (3).getIntValue());
+        sectionBand (kLeft, matrixY, kRight - kLeft, "SLOT " + slot.paddedLeft ('0', 2) + (destination ? " DESTINATION" : " SOURCE"),
+                     "NOT ON THE HARDWARE");
+        canvas.well (kLeft, matrixY + 12, kRight - kLeft, matrixH - 13);
+        canvas.fill (kLeft + 4, matrixY + 16, kRight - kLeft - 8, matrixH - 21, BLK);
+        for (size_t gi = 0; gi < groups.size(); ++gi)
+        {
+            const auto& grp = groups[gi];
+            const int x = x0 + (int) gi * pitchX;
+            canvas.text5 (grp.title, x, rowsY, VHALO);
+            canvas.fill (x, rowsY + 9, pitchX - 8, 1, VHALO);
+            for (int i = 0; i < grp.count; ++i)
+            {
+                const int index = grp.first + i, y = rowsY + (i + 1) * pitchY;
+                const bool on = index == current;
+                const int ink = on ? BLK : VON;
+                if (on)
+                {
+                    canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
+                    static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
+                    for (const auto& d : dots)
+                        canvas.fill (x + d[0], y + d[1], 1, 2, ink);
+                }
+                canvas.text5 (p->getText (p->convertTo0to1 ((float) index), 32).toUpperCase(), x + 10, y, ink);
+                addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, index] { pickListValue (index); });
+            }
+        }
+        sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
+    }
+
+    void PixelFaceplateView::pickListValue (int index)
+    {
+        dialog = Dialog::None;
+        auto* p = partParameter (listId);
+        if (p == nullptr)
+            return;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) index));
+        p->endChangeGesture();
+        const juce::String slot (listId.substring (3).getIntValue());
+        notify ("Slot " + slot + (listId.endsWith ("_destination") ? " destination: " : " source: ") + valueText (p)
+                + " (the list is a plug-in convenience)");
+    }
+
     void PixelFaceplateView::drawInitPopup()
     {
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
@@ -2295,7 +2369,7 @@ namespace ambika_plugin
     bool PixelFaceplateView::keyPressed (const juce::KeyPress& key)
     {
         bool handled = false;
-        if (dialog == Dialog::Init || dialog == Dialog::Options || dialog == Dialog::Colours)
+        if (dialog == Dialog::Init || dialog == Dialog::Options || dialog == Dialog::Colours || dialog == Dialog::List)
         {
             if (key == juce::KeyPress::escapeKey)
             {

@@ -96,6 +96,8 @@ namespace ambika_plugin
         void section (juce::Graphics&, const juce::String& title, int col, int span, int row) const;
         void drawLcd (juce::Graphics&);
         void drawList (juce::Graphics&);
+        void drawModList (juce::Graphics&);  // the MOD page's source or destination list
+        void tick (juce::Graphics&, int x, int y, juce::Colour) const;
         void drawPage (juce::Graphics&);
         void synthPage (juce::Graphics&);
         void modPage (juce::Graphics&);
@@ -159,8 +161,8 @@ namespace ambika_plugin
         int libraryTop = 0;
         int librarySelected = -1;
 
-        // The source or destination list.
-        juce::RangedAudioParameter* listParam = nullptr;
+        // The source or destination list: the engine id of the slot's parameter, or empty.
+        juce::String listId;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HardwarePanelView)
     };

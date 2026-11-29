@@ -151,6 +151,7 @@ namespace ambika_plugin
     void HardwarePanelView::selectPage (int newPage)
     {
         // Pressing the shown page's key again turns to its second page, as on the hardware.
+        listId = {};
         const bool twoPages = newPage == page_model::kMod || newPage == page_model::kSeq || newPage == page_model::kMulti;
         if (newPage == page && twoPages)
             showPage (page, 1 - subPage);
@@ -593,6 +594,8 @@ namespace ambika_plugin
              "view: waveform preview, tap to keep, hold to peek (not on the hardware)");
 
         drawPage (gr);
+        if (page == page_model::kMod && listId.isNotEmpty())
+            drawModList (gr);
 
         // Row 3: PART SETUP, then the PAGE and PROGRAM keys.
         section (gr, "PART SETUP", 0, 8, 3);
@@ -698,8 +701,21 @@ namespace ambika_plugin
             {
                 section (gr, titles[r], 0, 14, r);
                 for (int s = 0; s < 14; ++s)
-                    knob (gr, s, r, partParameter ("mod" + juce::String (s + 1) + roles[r]), juce::String (s + 1),
-                          "slot " + juce::String (s + 1));
+                {
+                    const auto id = "mod" + juce::String (s + 1) + roles[r];
+                    knob (gr, s, r, partParameter (id), juce::String (s + 1), "slot " + juce::String (s + 1));
+                    if (r == 2)
+                        continue;
+                    // A click on the number opens the list of every value.
+                    Control c;
+                    c.area = { g.colX (s) - g.HK, g.rowY (r) + 2 * g.U - g.PAD, g.KN, g.FH + 2 * g.PAD };
+                    c.param = partParameter (id);
+                    c.label = juce::String (s + 1);
+                    c.section = "slot " + juce::String (s + 1);
+                    c.note = r == 0 ? "number: list of every source (plug-in)" : "number: list of every target (plug-in)";
+                    c.onClick = [this, id] { openListFor (id); };
+                    controls.push_back (c);
+                }
             }
             return;
         }
@@ -1174,6 +1190,13 @@ namespace ambika_plugin
 
     bool HardwarePanelView::keyPressed (const juce::KeyPress& k)
     {
+        if (listId.isNotEmpty() && k == juce::KeyPress::escapeKey)
+        {
+            listId = {};
+            dirty = true;
+            repaint();
+            return true;
+        }
         if (focusCard >= 0 && (k == juce::KeyPress::upKey || k == juce::KeyPress::rightKey
                                || k == juce::KeyPress::downKey || k == juce::KeyPress::leftKey))
         {
@@ -1201,8 +1224,118 @@ namespace ambika_plugin
         return false;
     }
 
-    void HardwarePanelView::openListFor (const juce::String&)
+    void HardwarePanelView::openListFor (const juce::String& engineId)
     {
+        listId = engineId;
+        dirty = true;
+        repaint();
+    }
+
+    void HardwarePanelView::tick (juce::Graphics& gr, int x, int y, juce::Colour colour) const
+    {
+        // A check mark in one character cell, drawn in the font's own dots.
+        static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
+        const int s = g.T;
+        gr.setColour (colour);
+        for (const auto& p : dots)
+            gr.fillRect (x + p[0] * s, y + p[1] * s, s, 2 * s);
+    }
+
+    void HardwarePanelView::drawModList (juce::Graphics& gr)
+    {
+        // Over the slots: a window recessed like the library's, one group per
+        // two columns, the group heads on row 0's line and the values on the
+        // unit grid below. Not on the hardware, which only turns a knob.
+        auto* p = partParameter (listId);
+        if (p == nullptr)
+        {
+            listId = {};
+            return;
+        }
+        const bool destination = listId.endsWith ("_destination");
+        const int current = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+        const auto groups = destination
+            ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
+            : page_model::modSourceGroups();
+        const juce::String slot (listId.substring (3).getIntValue());
+        const auto slotLabel = slot, slotSection = "slot " + slot;
+
+        const int x0 = g.colX (0) - g.HK - g.U, x1 = g.colX (13) + g.HK + g.U;
+        const int y0 = g.rowY (0) - 2 * g.U - g.q (3) - g.FH - g.U, y1 = g.rowY (2) + 2 * g.U + g.FH + g.U;
+        const auto close = [this, slotLabel, slotSection]
+        {
+            listId = {};
+            focusLabel = slotLabel;
+            focusSection = slotSection;
+        };
+        {
+            Control c;  // a click outside the window closes it
+            c.area = { 0, 0, g.W, g.H };
+            c.label = slotLabel;
+            c.section = slotSection;
+            c.onClick = close;
+            controls.push_back (c);
+        }
+        {
+            Control c;  // the window itself swallows clicks
+            c.area = { x0, y0, x1 - x0, y1 - y0 };
+            c.label = slotLabel;
+            c.section = slotSection;
+            c.note = page_model::kListNote;
+            c.onClick = [] {};
+            controls.push_back (c);
+        }
+        const int W = x1 - x0, H = y1 - y0, T = g.T;
+        gr.setColour (ink[kHeld]);
+        gr.fillRect (x0, y0, W, H);
+        gr.setColour (ink[kOutline]);
+        gr.fillRect (x0, y0, W, T);
+        gr.fillRect (x0, y0, T, H);
+        gr.setColour (ink[kLit]);
+        gr.fillRect (x0, y0 + H - T, W, T);
+        gr.fillRect (x0 + W - T, y0, T, H);
+
+        head (gr, "SLOT " + slot + (destination ? " DESTINATION" : " SOURCE"), g.colX (0) - g.HK, g.colX (13) + g.HK,
+              g.rowY (0) - 2 * g.U);
+        const juce::String mark = "NOT ON THE HARDWARE";
+        drawText (gr, mark, g.colX (13) + g.HK - textWidth (mark), g.rowY (0) - 2 * g.U - g.q (3) - g.FH, ink[kGrey], false);
+
+        const int tickW = 2 * g.FA;
+        for (size_t gi = 0; gi < groups.size(); ++gi)
+        {
+            const auto& grp = groups[gi];
+            const int gx0 = g.colX (2 * (int) gi) - g.HK, gx1 = g.colX (2 * (int) gi + 1) + g.HK;
+            head (gr, grp.title, gx0, gx1, g.rowY (0));
+            for (int i = 0; i < grp.count; ++i)
+            {
+                const int index = grp.first + i, y = g.rowY (0) + g.U + 2 * g.U * i;
+                const bool on = index == current;
+                const auto name = upper (p->getText (p->convertTo0to1 ((float) index), 32));
+                if (on)
+                {
+                    gr.setColour (ink[kLegend]);
+                    gr.fillRect (gx0, y - g.PAD, gx1 - gx0, g.FH + 2 * g.PAD);
+                    tick (gr, gx0 + g.PAD, y, ink[kPlate]);
+                }
+                drawText (gr, name, gx0 + tickW, y, ink[on ? kPlate : kLegend], false);
+                Control c;
+                c.area = { gx0, y - g.U / 2, gx1 - gx0, 2 * g.U };
+                c.label = name.toLowerCase();
+                c.section = slotSection;
+                c.onClick = [this, index, close]
+                {
+                    if (auto* param = partParameter (listId))
+                    {
+                        param->beginChangeGesture();
+                        param->setValueNotifyingHost (param->convertTo0to1 ((float) index));
+                        param->endChangeGesture();
+                        focused = param;
+                    }
+                    close();
+                };
+                controls.push_back (c);
+            }
+        }
     }
 
     void HardwarePanelView::savePreset()

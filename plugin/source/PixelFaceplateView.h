@@ -55,6 +55,7 @@ namespace ambika_plugin
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() { dialog = Dialog::Options; refresh(); }
+        void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // the MOD source or destination list
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
@@ -136,6 +137,10 @@ namespace ambika_plugin
         void drawDisplay();
         void drawSynthPage();
         void drawModPage();
+        void drawModList();  // the source or destination list over the matrix
+        void openList (const juce::String& engineId) { listId = engineId; dialog = Dialog::List; }
+        void pickListValue (int index);
+        juce::String listId;  // the slot parameter the list sets
         void drawMultiPage();
         void drawSeqPage();
         void drawExtrasPage();

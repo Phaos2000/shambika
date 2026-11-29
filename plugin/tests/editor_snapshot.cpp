@@ -97,6 +97,13 @@ namespace
                 panel->showPage (shot.page, shot.subPage);
                 writePng (panel->renderImage(), dir.getChildFile (juce::String (shot.name) + "-" + sizes[halves - 2] + ".png"));
             }
+            for (const char* list : { "source", "destination" })
+            {
+                panel->showPage (1, 0);
+                panel->openListFor (juce::String ("mod1_") + list);
+                writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[halves - 2] + ".png"));
+            }
+            panel->showPage (0, 0);
         }
         if (processor.hardwareZoomHalves() != 4)
         {
@@ -172,6 +179,11 @@ int main (int argc, char** argv)
     snapshot (*editor, dir, "mod-1-8");
     editor->selectSlot (13);
     snapshot (*editor, dir, "mod-9-16");
+    editor->showList ("mod1_source");
+    snapshot (*editor, dir, "mod-list-source");
+    editor->showList ("mod1_destination");
+    snapshot (*editor, dir, "mod-list-destination");
+    editor->showPage (1);
     editor->focusParameter ("modifier2_operator");
     snapshot (*editor, dir, "mod-modifier");
 

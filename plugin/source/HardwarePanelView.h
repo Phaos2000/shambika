@@ -145,6 +145,7 @@ namespace ambika_plugin
         std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;
         int pageBeforeExtras = 0;  // where a second press of EXTRAS or OPTIONS returns to
+        int subPageBeforeExtras = 0;  // and which half of it
         bool viewOn = false;
         juce::uint32 viewPressTime = 0;  // when VIEW went down (0: not held)
         static constexpr int kPeekMs = 400;

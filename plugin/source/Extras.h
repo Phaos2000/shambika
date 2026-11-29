@@ -43,6 +43,7 @@ namespace ambika_plugin
         const char* label;        // "PAN MOD": the EXTRAS page row
         const char* description;  // one line: what it does, and what off means
         bool defaultOn;           // before the user saves a default of their own
+        const char* lcdNote;      // the same in 40 characters or fewer, for the hardware display
     };
 
     const AdditionInfo& additionInfo (AdditionId id);

@@ -279,7 +279,10 @@ namespace ambika_plugin
         page = juce::jlimit (0, kOptionsPage, newPage);
         const auto aside = [] (int p) { return p == page_model::kExtras || p == kOptionsPage; };
         if (aside (page) && ! aside (previous))
+        {
             pageBeforeExtras = previous;
+            subPageBeforeExtras = subPage;
+        }
         subPage = newSubPage;
         if (page != page_model::kMod)
             listId = {};  // the source or destination list belongs to the MOD page
@@ -297,7 +300,7 @@ namespace ambika_plugin
         if (newPage == page && twoPages)
             showPage (page, 1 - subPage);
         else if (newPage == page && (page == page_model::kExtras || page == kOptionsPage))
-            showPage (pageBeforeExtras, 0);  // pressed again: back
+            showPage (pageBeforeExtras, subPageBeforeExtras);  // pressed again: back
         else
             showPage (newPage, 0);
     }
@@ -305,9 +308,7 @@ namespace ambika_plugin
     void HardwarePanelView::rescan()
     {
         library.clear();
-        for (const auto& info : PresetManager::factoryPresets())
-            library.push_back (info);
-        for (const auto& info : audioProcessor.presets().scan())
+        for (const auto& info : audioProcessor.presets().scan())  // factory presets included
             library.push_back (info);
         if (libraryTag.isNotEmpty())
             library.erase (std::remove_if (library.begin(), library.end(),
@@ -548,6 +549,7 @@ namespace ambika_plugin
         gr.drawImageAt (down ? sprites.keyDown : sprites.key, cx - g.KW / 2, y);
         if (label.isNotEmpty())
             plateLabel (gr, label, cx, y + 2 * g.U);
+        jassert (textWidth (label) + 2 * g.PAD <= 4 * g.U - g.PAD);  // plates keep to the 4-unit column
         Control c;
         const int w = juce::jmax (g.KW, textWidth (label) + 2 * g.PAD);
         c.area = { cx - w / 2, y - g.U, w, 3 * g.U + g.FH + g.PAD };
@@ -618,11 +620,12 @@ namespace ambika_plugin
         }
         else
         {
-            lines[0] = "part " + juce::String (part + 1) + "  " + audioProcessor.presets().presetName (part)
+            lines[0] = "part " + juce::String (part + 1) + "  " + audioProcessor.presets().presetName (part).toLowerCase()
                        + (audioProcessor.presets().isModified (part) ? "*" : "");
             const juce::String name = page == kOptionsPage ? juce::String ("options")
                                                            : juce::String (page_model::pageName (page)).toLowerCase();
-            lines[1] = name + (subPage == 1 ? " 2/2" : "");
+            const bool twoHalves = page == page_model::kMod || page == page_model::kSeq || page == page_model::kMulti;
+            lines[1] = name + (twoHalves ? (subPage == 1 ? " 2/2" : " 1/2") : "");
         }
         const int tx = x0 + (W - (39 * g.CHX + 5 * g.DOT)) / 2, ty = y0 + (H - (g.CHY + 8 * g.DOT)) / 2;
         if (viewOn)
@@ -734,7 +737,7 @@ namespace ambika_plugin
              [this] { setSizeHalves (halves == 4 ? 2 : halves + 1); }, {}, "size: 1x, 1.5x, 2x (not on the hardware)");
         key (gr, g.colX (15), keyY, "VIEW", viewOn, viewOn ? Led::Green : Led::Off,
              [this] { setView (! viewOn); viewPressTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); }, {},
-             "view: waveform preview, tap to keep, hold to peek (not on the hardware)");
+             "view: scope. tap keeps, hold peeks");
 
         drawPage (gr);
         if (page == page_model::kMod && listId.isNotEmpty())
@@ -749,11 +752,12 @@ namespace ambika_plugin
             knob (gr, i, 3, partParameter (setupIds[i]), setupLabels[i], "part");
 
         const int y3 = g.rowY (3);
-        section (gr, "PAGE", 8, 6, 3);
+        section (gr, "PAGE", 8, 4, 3);
+        section (gr, "SETUP", 12, 2, 3);
         struct PageKeyDef { const char* label; int page; };
         const PageKeyDef keys[6] = { { "SYNTH", page_model::kSynth }, { "MOD", page_model::kMod },
                                      { "SEQ", page_model::kSeq }, { "MULTI", page_model::kMulti },
-                                     { "EXTRAS", page_model::kExtras }, { "OPTIONS", kOptionsPage } };
+                                     { "OPTIONS", kOptionsPage }, { "EXTRAS", page_model::kExtras } };
         for (int i = 0; i < 6; ++i)
         {
             const bool on = page == keys[i].page;
@@ -764,7 +768,7 @@ namespace ambika_plugin
         section (gr, "PROGRAM", 14, 2, 3);
         key (gr, g.colX (14), y3, "LIBRARY", page == page_model::kPresets,
              page == page_model::kPresets ? Led::Green : Led::Off, [this] { selectPage (page_model::kPresets); });
-        key (gr, g.colX (15), y3, "SAVE", false, Led::Off, [this] { savePreset(); });
+        key (gr, g.colX (15), y3, "SAVE", false, Led::None, [this] { savePreset(); });
 
         syncAccessibility();
         dirty = false;
@@ -976,7 +980,7 @@ namespace ambika_plugin
                 r = 1;
                 section (gr, "ADDITIONS", 0, (int) rows.size() - 1, 1);
             }
-            key (gr, g.colX (col), g.rowY (r), row.label, on,
+            key (gr, g.colX (col), g.rowY (r), isMaster ? juce::String ("MASTER") : row.label, on,
                  on ? (isMaster || master ? Led::Green : Led::Orange) : Led::Off,
                  [this, p]
                  {
@@ -986,7 +990,8 @@ namespace ambika_plugin
                      p->setValueNotifyingHost (p->getValue() >= 0.5f ? 0.0f : 1.0f);
                      p->endChangeGesture();
                  },
-                 "extras", row.description);
+                 "extras", row.lcdNote);
+            controls.back().description = row.description;
             col = isMaster ? 0 : col + 1;
         }
         key (gr, g.colX (2), g.rowY (0), page_model::kHardwareButton, false, Led::None,
@@ -1167,8 +1172,9 @@ namespace ambika_plugin
 
     void HardwarePanelView::touch (const Control& c)
     {
-        if (c.param != nullptr)
-            focused = c.param;
+        // A key has no value: never show the last knob's value beside its name.
+        focused = c.param;
+        jassert (c.note.length() <= 40);  // the hardware display has 40 columns
         focusLabel = c.label;
         focusSection = c.section;
         focusNote = c.note;
@@ -1284,8 +1290,8 @@ namespace ambika_plugin
         }
         if (cardDrag >= 0)
         {
-            // Three positions over the knob's travel.
-            const int moved = juce::roundToInt ((float) (dragStartY - e.y) / (pixels / (float) page_model::kSmr4Card));
+            // A stepped knob: one card per kStepDragPixels at 1x.
+            const int moved = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) halves / 2.0f));
             setCard (cardDrag, cardDragStart + moved);
             touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
             return;
@@ -1361,15 +1367,9 @@ namespace ambika_plugin
     void HardwarePanelView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
         const auto* c = controlAt (toBase (e.getPosition()));
-        int wheelStep = wheel.deltaY > 0 ? 1 : wheel.deltaY < 0 ? -1 : 0;
-        if (wheel.isSmooth && wheelStep != 0)
-        {
-            wheelRest += wheel.deltaY;
-            if (std::abs (wheelRest) < page_model::kWheelNotch)
-                return;
-            wheelStep = wheelRest > 0.0f ? 1 : -1;
-            wheelRest = 0.0f;
-        }
+        const int wheelStep = page_model::wheelSteps (wheelRest, wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
+        if (wheelStep == 0)
+            return;
         if (c != nullptr && c->cardVoice >= 0)
         {
             touch (*c);

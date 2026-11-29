@@ -29,8 +29,22 @@ namespace ambika_plugin::page_model
         if (named) return values <= kMaxSteppedChoices;
         return values <= kMaxSteppedNumbers || parameterId.endsWith ("_range");
     }
-    // A smooth (trackpad or high-resolution) wheel sends parts of a notch: this much is one step.
-    inline constexpr float kWheelNotch = 0.2f;
+    // One wheel notch (JUCE on Windows: 120 / 512). Trackpads send parts of it; they add up.
+    inline constexpr float kWheelNotch = 0.234375f;
+    // Whole steps in rest + delta (at most 8 at once); the remainder stays in rest.
+    inline int wheelSteps (float& rest, float delta)
+    {
+        if (delta == 0.0f)
+            return 0;
+        if ((rest > 0.0f) != (delta > 0.0f))
+            rest = 0.0f;  // turned back: start a new notch
+        rest += delta;
+        const int n = (int) (rest / (kWheelNotch * 0.999f));
+        rest -= (float) n * kWheelNotch;
+        if (std::abs (rest) >= kWheelNotch)
+            rest = 0.0f;
+        return juce::jlimit (-8, 8, n);
+    }
 
     // Page indices, as the views' showPage takes them.
     enum Page : int { kSynth = 0, kMod = 1, kMulti = 2, kPresets = 3, kSeq = 4, kExtras = 5, kNumPages = 6 };
@@ -61,7 +75,7 @@ namespace ambika_plugin::page_model
     const std::vector<ListGroup>& modSourceGroups();
     std::vector<ListGroup> modDestinationGroups (bool pan);  // pan: the PAN MOD extra's target at the end
     inline constexpr int kPanDestination = 19;  // ambika::kModDstPan
-    inline constexpr const char* kListNote = "not on the hardware: a list of every value";
+    inline constexpr const char* kListNote = "plug-in only: a list of every value";
 
     // One row of the EXTRAS page: the master (id == Count) first, then one
     // per EXTRA in AdditionId order.
@@ -71,6 +85,7 @@ namespace ambika_plugin::page_model
         juce::String hostId;      // the AudioParameterBool behind the row
         juce::String label;       // "PAN MOD"
         juce::String description; // what it does, and what off means
+        juce::String lcdNote;     // the same in 40 characters or fewer (hardware display)
     };
     const std::vector<ExtrasRow>& extrasRows();
     const ExtrasRow* extrasRowOf (const juce::String& hostId);

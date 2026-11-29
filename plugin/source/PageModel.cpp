@@ -26,11 +26,12 @@ namespace ambika_plugin::page_model
         {
             std::vector<ExtrasRow> r;
             r.push_back ({ AdditionId::Count, kExtrasMasterId, "EXTRAS",
-                           "Master switch over every EXTRA. Off: the plug-in behaves as the hardware" });
+                           "Master switch over every EXTRA. Off: the plug-in behaves as the hardware",
+                           "Every EXTRA. Off: as the hardware" });
             for (int i = 0; i < kNumAdditions; ++i)
             {
                 const auto& info = additionInfo (additionAt (i));
-                r.push_back ({ info.id, additionHostId (info.id), info.label, info.description });
+                r.push_back ({ info.id, additionHostId (info.id), info.label, info.description, info.lcdNote });
             }
             return r;
         }();

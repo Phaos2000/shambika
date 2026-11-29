@@ -1182,7 +1182,7 @@ namespace ambika_plugin
             addHit ({ ox - 1, by - 1, ow + 2, Canvas::buttonHeight + 2 }, [this, v, ownOutput]
             {
                 if (! audioProcessor.extraOn (AdditionId::OwnOutputs) && ! ownOutput)
-                    notify ("Turn on EXTRAS > OWN OUTPUTS to give a voice its own output", true);
+                    notify ("Turn on EXTRAS > OWN OUTS to give a voice its own output", true);
                 else if (auto* p = parameter (voiceOutputId (v)))
                 {
                     p->beginChangeGesture();
@@ -1211,7 +1211,7 @@ namespace ambika_plugin
 
         juce::String description;
         if (modesOff)
-            description = "EXTRAS > VOICE MODES is off: every part plays with its own Voicing from the Synth page, "
+            description = "EXTRAS > VOICING is off: every part plays with its own Voicing from the Synth page, "
                           "as on the hardware. The stored mode returns when it is turned on.";
         else if (mode == 0)
             description = "Every part plays every note on its own cards, using its Voicing (poly, mono, 2x unison, cyclic) "
@@ -1883,7 +1883,7 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void PixelFaceplateView::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 5, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 7, h = 12 + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
@@ -1904,13 +1904,25 @@ namespace ambika_plugin
         for (int i = 0; i < 4; ++i)
             if (zoomHalves == halves[i])
                 zoomIndex = i;
-        row (0, "zoom", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i) { setZoom (halves[i]); });
+        // The same rows, in the same order, as the hardware OPTIONS page.
+        row (0, "theme", { "PIXEL", "PANEL" }, 0, [this] (int i)
+        {
+            if (i == 1 && onThemeRequest)
+                onThemeRequest (themes::hardware);
+        });
+        row (1, "size", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i) { setZoom (halves[i]); });
+        row (2, "oversamp", { "2X", "4X" }, audioProcessor.oversampling() == 4 ? 1 : 0, [this] (int i)
+        {
+            const int factor = i == 0 ? 2 : 4;
+            audioProcessor.setOversampling (factor);
+            notify ("Filter oversampling " + juce::String (factor) + "x");
+        });
         // What INIT ALL gives; a click here also applies it now.
-        row (1, "voices", { "SPLIT 1/2", "ALL ON 1" }, audioProcessor.allVoicesOnPart1() ? 1 : 0, [this] (int i)
+        row (3, "voices", { "SPLIT 1/2", "ALL ON 1" }, audioProcessor.allVoicesOnPart1() ? 1 : 0, [this] (int i)
         {
             if (! audioProcessor.extraOn (AdditionId::VoiceRouting) && i == 1)
             {
-                notify ("Turn on EXTRAS > VOICE ROUTING to put every voice on part 1", true);
+                notify ("Turn on EXTRAS > ROUTING to put every voice on part 1", true);
                 return;
             }
             audioProcessor.setAllVoicesOnPart1 (i == 1);
@@ -1932,7 +1944,7 @@ namespace ambika_plugin
                 twoPole += page_model::jumperOf (stored) ? 1 : 0;
             }
         }
-        row (2, "cards", { "SVF", "4P", "SMR4" }, allCards, [this] (int i)
+        row (4, "cards", { "SVF", "4P", "SMR4" }, allCards, [this] (int i)
         {
             for (int v = 0; v < kNumVoices; ++v)
                 if (auto* p = parameter (voiceCardId (v)))
@@ -1947,7 +1959,7 @@ namespace ambika_plugin
             notify ("All six voices: " + voiceCardNames()[i] + " filter card");
         });
         // The SMR4 jumper of every SMR4 card. Lit when they all agree.
-        row (3, "jumper", { "4-POLE", "2-POLE" }, smr4Cards == 0 ? -1 : twoPole == smr4Cards ? 1 : twoPole == 0 ? 0 : -1,
+        row (5, "jumper", { "4-POLE", "2-POLE" }, smr4Cards == 0 ? -1 : twoPole == smr4Cards ? 1 : twoPole == 0 ? 0 : -1,
              [this] (int i)
         {
             for (int v = 0; v < kNumVoices; ++v)
@@ -1957,7 +1969,7 @@ namespace ambika_plugin
         // EXTRAS has one home, its key in the header (a second press returns).
         // The colours are the plug-in's look, not an EXTRA.
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (4, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        row (6, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
         {
             if (i == 0)
             {
@@ -2287,7 +2299,7 @@ namespace ambika_plugin
         // Knobs: up raises. Matrix rows: right raises, and the bar follows the mouse
         // (one bar segment, 6 canvas pixels, is about 4 steps).
         double pixelsPerStep = dragKnob.horizontal ? 1.5 * zoomHalves / 2.0
-                                                   : juce::jlimit (1.5, 12.0, 200.0 / stepCount (dragKnob));
+                                                   : juce::jlimit (1.5, 12.0, 200.0 / stepCount (dragKnob)) * zoomHalves / 2.0;
         if (! dragKnob.horizontal && isStepped (dragKnob))
             pixelsPerStep = page_model::kStepDragPixels * zoomHalves / 2.0;  // shift changes nothing: already one step
         else if (e.mods.isShiftDown())
@@ -2346,15 +2358,9 @@ namespace ambika_plugin
         const float delta = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
         if (delta == 0.0f)
             return;
-        int direction = (delta > 0.0f) != wheel.isReversed ? 1 : -1;
-        if (wheel.isSmooth)
-        {
-            wheelRest += (float) direction * std::abs (delta);
-            if (std::abs (wheelRest) < page_model::kWheelNotch)
-                return;
-            direction = wheelRest > 0.0f ? 1 : -1;
-            wheelRest = 0.0f;
-        }
+        const int direction = page_model::wheelSteps (wheelRest, wheel.isReversed ? -delta : delta);
+        if (direction == 0)
+            return;
         const auto* hit = hitAt (toCanvas (e.getPosition()));
         if (hit == nullptr)
             return;
@@ -2373,7 +2379,8 @@ namespace ambika_plugin
             }
         }
         else if (h.onWheel)
-            h.onWheel (direction);
+            for (int i = 0; i < std::abs (direction); ++i)
+                h.onWheel (direction > 0 ? 1 : -1);
         refresh();
     }
 

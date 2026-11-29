@@ -57,6 +57,11 @@ namespace ambika_plugin
     // Internal clock (BPM), as on the hardware's multi page. Host tempo, or
     // incoming MIDI clock in the standalone app, wins when present.
     inline constexpr const char* kTempoId = "multi_bpm";
+    // Multi bytes 25-27: the internal clock's groove template and amount, and
+    // the clock release (beats without a key before the internal clock stops).
+    inline constexpr const char* kGrooveTemplateId = "multi_groove_template";
+    inline constexpr const char* kGrooveAmountId = "multi_groove_amount";
+    inline constexpr const char* kClockReleaseId = "multi_clock_release";
 
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

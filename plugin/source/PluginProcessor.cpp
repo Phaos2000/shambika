@@ -231,6 +231,9 @@ namespace ambika_plugin
         voiceMode = state.getRawParameterValue (kVoiceModeId);
         unison = state.getRawParameterValue (kUnisonId);
         tempo = state.getRawParameterValue (kTempoId);
+        grooveTemplate = state.getRawParameterValue (kGrooveTemplateId);
+        grooveAmount = state.getRawParameterValue (kGrooveAmountId);
+        clockRelease = state.getRawParameterValue (kClockReleaseId);
 
         // Engine needs a rate before the host calls prepareToPlay (some hosts
         // query state or open the editor first).
@@ -469,6 +472,9 @@ namespace ambika_plugin
             playing = true;
             ppq = midiClock.ppq (sampleClock);
         }
+        engine->SetClockGroove ((uint8_t) juce::roundToInt (grooveTemplate->load (std::memory_order_relaxed)),
+                                (uint8_t) juce::roundToInt (grooveAmount->load (std::memory_order_relaxed)),
+                                (uint8_t) juce::roundToInt (clockRelease->load (std::memory_order_relaxed)));
         engine->SetTransport (playing, ppq);
         sampleClock += numSamples;
 

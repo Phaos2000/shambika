@@ -1705,6 +1705,39 @@ void TestArpeggiatorAndSequencer() {
       std::printf("  free-running: key after 5 idle beats plays after %.3f s\n", t);
       Check(t >= 0.0 && t < 0.01, "free-running: a key after more than 4 idle beats restarts at once");
     }
+    {
+      // Clock latch (multi byte 27) at 1 beat: 2 idle beats stop the clock.
+      Engine engine;
+      arp_engine(engine);
+      engine.SetClockGroove(0, 0, 1);
+      engine.NoteOn(0, 60, 100);
+      RenderNotes(engine, rate, 0.2);
+      engine.NoteOff(0, 60);
+      RenderNotes(engine, rate, 1.0);
+      engine.NoteOn(0, 64, 100);
+      const double t = first_time(RenderNotes(engine, rate, 0.3), 0);
+      std::printf("  free-running, latch 1: key after 2 idle beats plays after %.3f s\n", t);
+      Check(t >= 0.0 && t < 0.01, "clock latch 1: the clock stops after 1 idle beat");
+    }
+  }
+
+  // Groove (multi bytes 25-26): the internal clock's step durations match the
+  // firmware's Multi::ComputeInternalClockOverflowsTable.
+  {
+    uint16_t d[Engine::kNumStepsInGroovePattern];
+    uint16_t base = 0;
+    Engine::ComputeTickDurations(120, 0, 127, d, &base);  // swing, full
+    std::printf("  groove swing 127 at 120 bpm: base %u, steps %u %u %u %u\n", base, d[0], d[1], d[2], d[3]);
+    Check(base == 817 && d[0] == 1018 && d[1] == 1018 && d[2] == 615 && d[3] == 615,
+          "groove: swing at 127 matches the firmware table");
+    Engine::ComputeTickDurations(100, 2, 64, d, &base);  // push, half
+    std::printf("  groove push 64 at 100 bpm: base %u, steps %u %u %u %u\n", base, d[0], d[1], d[2], d[3]);
+    Check(base == 980 && d[0] == 919 && d[2] == 1101 && d[3] == 980,
+          "groove: push at 64 matches the firmware table");
+    Engine::ComputeTickDurations(120, 5, 0, d, &base);
+    bool straight = true;
+    for (uint16_t x : d) straight = straight && x == base;
+    Check(straight, "groove: amount 0 plays straight");
   }
 
   // Host transport restart with keys held: as the hardware, the arpeggio

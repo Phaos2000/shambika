@@ -187,6 +187,13 @@ namespace ambika_plugin
             juce::ParameterID { kUnisonId, 1 }, "Unison", 1, kNumVoices, 1));
         multi->addChild (std::make_unique<juce::AudioParameterInt> (
             juce::ParameterID { kTempoId, 1 }, "BPM", 40, 240, 120));
+        multi->addChild (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { kGrooveTemplateId, 1 }, "Groove",
+            juce::StringArray { "swing", "shuffle", "push", "lag", "human", "monkey" }, 0));
+        multi->addChild (std::make_unique<juce::AudioParameterInt> (
+            juce::ParameterID { kGrooveAmountId, 1 }, "Groove Amount", 0, 127, 0));
+        multi->addChild (std::make_unique<juce::AudioParameterInt> (
+            juce::ParameterID { kClockReleaseId, 1 }, "Clock Latch", 0, 8, 4));
         layout.add (std::move (multi));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (

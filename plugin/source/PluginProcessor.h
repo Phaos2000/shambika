@@ -166,6 +166,9 @@ namespace ambika_plugin
         std::atomic<float>* voiceMode = nullptr;
         std::atomic<float>* unison = nullptr;
         std::atomic<float>* tempo = nullptr;
+        std::atomic<float>* grooveTemplate = nullptr;
+        std::atomic<float>* grooveAmount = nullptr;
+        std::atomic<float>* clockRelease = nullptr;
         MidiClockFollower midiClock;
         int64_t sampleClock = 0;  // samples since prepareToPlay, for MIDI clock timing
         int appliedVoiceMode = -1, appliedUnison = -1;

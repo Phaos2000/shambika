@@ -1325,18 +1325,18 @@ namespace ambika_plugin
             if (smr4)
                 controls.back().description = page_model::kJumperNote;
         }
-        text (gr, "VOICE CARD SETTINGS, ONE COLUMN PER VOICE", v.x + 6, v.top + 7 * kLine + 9, kGrey);
+        text (gr, "VOICE CARD SETTINGS, ONE COLUMN PER VOICE", v.x + 6, v.top + 8 * kLine + 9, kGrey);
 
         // PARTS: one column per part.
         const auto p = box (gr, { { "PARTS", 8 } }, 8, 8, 1, 2);
         std::vector<Col> pc { { e1 (8) + 2, 118, false } };
         for (int i = 0; i < kNumParts; ++i)
             pc.push_back ({ e1 (10 + i), i == kNumParts - 1 ? 58 : 60, true });
-        field (gr, p, pc, p.top, 7, 1, true);
+        field (gr, p, pc, p.top, 8, 1, true);
         for (int i = 0; i < kNumParts; ++i)
             cellText (gr, pc[(size_t) i + 1], p.top, juce::String (i + 1), false, kLegend);
-        const char* prows[6] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOCATION", "UNISON" };
-        for (int r = 0; r < 6; ++r)
+        const char* prows[7] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOCATION", "UNISON", "GROOVE / AMNT" };
+        for (int r = 0; r < 7; ++r)
             cellText (gr, pc[0], p.top + (r + 1) * kLine, prows[r], false, kLegend);
         for (int i = 0; i < kNumParts; ++i)
         {
@@ -1352,7 +1352,15 @@ namespace ambika_plugin
         }
         paramCell (gr, pc[1], p.top + 5 * kLine, parameter (kVoiceModeId), "ALLOCATION", "voices");
         paramCell (gr, pc[1], p.top + 6 * kLine, parameter (kUnisonId), "unison", "voices");
-        text (gr, "VOICES COUNTS THE VOICE TABLE; NOT EDITED", p.x + 6, p.top + 7 * kLine + 9, kGrey);
+        // Multi bytes 25-27: the internal clock's groove and its latch (beats
+        // without a key before the internal clock stops).
+        paramCell (gr, pc[1], p.top + 7 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
+                   "internal clock only; host or midi clock play straight");
+        paramCell (gr, pc[2], p.top + 7 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
+        cellText (gr, pc[4], p.top + 7 * kLine, "LATCH", false, kLegend);
+        paramCell (gr, pc[5], p.top + 7 * kLine, parameter (kClockReleaseId), "LATCH", "clock",
+                   "beats without a key before the internal clock stops");
+        text (gr, "VOICES COUNTS THE VOICE TABLE; NOT EDITED", p.x + 6, p.top + 8 * kLine + 9, kGrey);
 
         // KEY RANGES: a keyboard of 128 notes, one bar per part with voices.
         const auto k = box (gr, { { "KEY RANGES", 0 } }, 0, 16, 3);

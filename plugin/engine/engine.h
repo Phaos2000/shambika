@@ -121,6 +121,18 @@ class Engine : private PartNoteSink {
   // (24 clock ticks per quarter note).
   void SetTempo(double bpm) { tempo_bpm_ = bpm > 1.0 ? bpm : 1.0; }
 
+  // Multi bytes 25-27 (firmware MultiData): the internal clock's groove
+  // template (0 swing .. 5 monkey), its amount (0..127) and the clock release
+  // (0..8 beats without a key before the internal clock stops). The groove
+  // bends only the internal clock, as on the hardware.
+  static const uint8_t kNumGrooveTemplates = 6;
+  static const uint8_t kNumStepsInGroovePattern = 16;
+  void SetClockGroove(uint8_t groove_template, uint8_t amount, uint8_t release);
+  // Firmware Multi::ComputeInternalClockOverflowsTable: the duration of each
+  // of the 16 steps in timer overflows for a whole BPM.
+  static void ComputeTickDurations(int bpm, uint8_t groove_template, uint8_t amount,
+                                   uint16_t* durations, uint16_t* base);
+
   // Host transport, once per audio block: whether it plays, and the song
   // position in quarter notes at the start of the block. While it plays the
   // sequencers follow the song position (they restart in place after a jump
@@ -252,8 +264,13 @@ class Engine : private PartNoteSink {
   int64_t next_tick_ = 0;     // Next tick to send to the parts.
   bool transport_playing_ = false;
   // Host stopped: the clock runs from the first key until no key has been
-  // held for more than kClockReleaseTicks (firmware clock_release, 4 beats).
-  static const uint16_t kClockReleaseTicks = 4 * 24;
+  // held for more than clock_release_ beats (firmware clock_release, 4 by default).
+  uint8_t clock_release_ = 4;
+  uint8_t groove_template_ = 0;
+  uint8_t groove_amount_ = 0;
+  // How fast the clock runs during the interval after tick t, relative to the
+  // tempo: base / duration of that tick's groove step.
+  double GrooveRate(int64_t tick) const;
   bool free_running_ = false;
   uint16_t idle_ticks_ = 0;
   int latency_samples_ = 0;

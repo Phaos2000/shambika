@@ -77,6 +77,56 @@ void Engine::SetOversampling(int factor) {
   InitAnalogPath();
 }
 
+namespace {
+// Firmware resources.cc lut_res_groove_* (stored unsigned, read as int16).
+const int16_t kGrooveTables[Engine::kNumGrooveTemplates][Engine::kNumStepsInGroovePattern] = {
+  { 127, 127, -127, -127, 127, 127, -127, -127, 127, 127, -127, -127, 127, 127, -127, -127 },
+  { 127, -127, 127, -127, 127, -127, 127, -127, 127, -127, 127, -127, 127, -127, 127, -127 },
+  { -63, -63, 127, 0, -127, 0, 0, 88, 0, 0, 88, -50, -88, 0, 88, 0 },
+  { 19, 44, 93, -4, 32, -53, -90, -127, 117, 32, -102, -53, 105, -53, 93, -53 },
+  { 88, -101, 107, -95, 88, -88, 50, -38, 65, -88, 101, -95, 101, -127, 63, -31 },
+  { 70, -84, 84, -112, 84, -98, 112, -98, 54, -70, 127, -84, 127, -112, 84, -84 },
+};
+// Firmware kTempoFactor: 4 * sample rate * 60 / 24 in timer overflows.
+const int32_t kTempoFactor = 392156L;
+const uint8_t kNumTicksPerStep = 6;
+}  // namespace
+
+void Engine::ComputeTickDurations(int bpm, uint8_t groove_template, uint8_t amount,
+                                  uint16_t* durations, uint16_t* base) {
+  if (bpm < 1) bpm = 1;
+  if (groove_template >= kNumGrooveTemplates) groove_template = kNumGrooveTemplates - 1;
+  const int32_t rounding = 2 * bpm;
+  const int32_t denominator = 4 * bpm;
+  const int16_t base_tick_duration = static_cast<int16_t>((kTempoFactor + rounding) / denominator);
+  for (uint8_t i = 0; i < kNumStepsInGroovePattern; ++i) {
+    int32_t swing_direction = kGrooveTables[groove_template][i];
+    swing_direction *= base_tick_duration;
+    swing_direction *= amount;
+    const int16_t swing = static_cast<int16_t>(swing_direction >> 16);
+    durations[i] = static_cast<uint16_t>(base_tick_duration + swing);
+  }
+  if (base) *base = static_cast<uint16_t>(base_tick_duration);
+}
+
+void Engine::SetClockGroove(uint8_t groove_template, uint8_t amount, uint8_t release) {
+  groove_template_ = groove_template < kNumGrooveTemplates ? groove_template : kNumGrooveTemplates - 1;
+  groove_amount_ = amount > 127 ? 127 : amount;
+  clock_release_ = release > 8 ? 8 : release;
+}
+
+double Engine::GrooveRate(int64_t tick) const {
+  // Firmware Multi::Clock: after tick t the next tick waits the duration of
+  // step (t / 6) mod 16.
+  uint16_t durations[kNumStepsInGroovePattern];
+  uint16_t base = 0;
+  ComputeTickDurations(static_cast<int>(std::lround(tempo_bpm_)), groove_template_, groove_amount_,
+                       durations, &base);
+  const int64_t t = tick < 0 ? 0 : tick;
+  const uint16_t duration = durations[(t / kNumTicksPerStep) % kNumStepsInGroovePattern];
+  return duration ? static_cast<double>(base) / duration : 1.0;
+}
+
 void Engine::SetTransport(bool playing, double ppq_position) {
   const double ticks = ppq_position * 24.0;
   if (playing && !transport_playing_) {
@@ -571,14 +621,32 @@ void Engine::RenderControlBlock() {
       // clock release): the clock stops and the next key restarts it.
       if (KeysHeld()) {
         idle_ticks_ = 0;
-      } else if (++idle_ticks_ > kClockReleaseTicks) {
+      } else if (++idle_ticks_ > static_cast<uint16_t>(clock_release_) * 24) {
         for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Stop();
         free_running_ = false;
         break;
       }
     }
   }
-  song_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;
+  double advance = tempo_bpm_ * 24.0 / 60.0 / control_rate;
+  if (free_running_ && groove_amount_ != 0) {
+    // The internal clock swings: each tick lasts as long as its groove step
+    // (firmware tick_duration_table_), crossing tick boundaries exactly.
+    while (advance > 0.0) {
+      const double t = std::floor(song_ticks_);
+      const double rate = GrooveRate(static_cast<int64_t>(t));
+      const double to_next = (t + 1.0 - song_ticks_) / rate;
+      if (advance >= to_next) {
+        song_ticks_ = t + 1.0;
+        advance -= to_next;
+      } else {
+        song_ticks_ += advance * rate;
+        advance = 0.0;
+      }
+    }
+  } else {
+    song_ticks_ += advance;
+  }
   ++lfo_refresh_cycle_;
   for (uint8_t i = 0; i < kNumParts; ++i) {
     parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1);

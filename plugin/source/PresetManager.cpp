@@ -137,7 +137,7 @@ namespace ambika_plugin
 
     juce::StringArray PresetManager::multiParameterIds()
     {
-        juce::StringArray ids { kVoiceModeId, kUnisonId, kTempoId };
+        juce::StringArray ids { kVoiceModeId, kUnisonId, kTempoId, kGrooveTemplateId, kGrooveAmountId, kClockReleaseId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             ids.add (voicePartId (voice));
@@ -312,7 +312,7 @@ namespace ambika_plugin
         // gain, each voice's output, and the 4-Pole Mission mode and flavour
         // (back to the hardware sound, LP4 liquid). The filter card is the
         // installed hardware and stays.
-        juce::StringArray routing { kVoiceModeId, kUnisonId, kTempoId, kOutputGainId };
+        juce::StringArray routing { kVoiceModeId, kUnisonId, kTempoId, kGrooveTemplateId, kGrooveAmountId, kClockReleaseId, kOutputGainId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             routing.add (voicePartId (voice));
@@ -671,6 +671,13 @@ namespace ambika_plugin
                 // follows external clock, which leaves the knob as it is.
                 if (multi->data.size() > 24 && multi->data[24] >= 40)
                     setParameter (kTempoId, (float) juce::jmin (240, (int) multi->data[24]));
+                // Bytes 25-27: groove template, groove amount, clock release.
+                if (multi->data.size() > 27)
+                {
+                    setParameter (kGrooveTemplateId, (float) juce::jmin (5, (int) multi->data[25]));
+                    setParameter (kGrooveAmountId, (float) juce::jmin (127, (int) multi->data[26]));
+                    setParameter (kClockReleaseId, (float) juce::jmin (8, (int) multi->data[27]));
+                }
             }
             const juce::ScopedLock infoGuard (infoLock);
             currentMulti = { bundle.name, factory ? source : juce::File(),

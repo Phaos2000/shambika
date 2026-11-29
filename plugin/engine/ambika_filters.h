@@ -54,18 +54,33 @@ struct CardConstants {
   float cutoff_corner_hz;   // RC smoothing of the cutoff PWM
   float reso_corner_hz;     // RC smoothing of the resonance PWM
   float vca_corner_hz;      // RC smoothing of the VCA control
-  float f0_hz;              // cutoff at PWM 0 with the trimmer set as the
-                            // manual says (cutoff value 120 = 440 Hz)
+  float f0_hz;              // cutoff at PWM 0 with nominal parts and the
+                            // trimmer set to one octave per 24 steps
+  float feedforward_hz;     // high-pass corner of the loudness feedforward
+  float vca_scale;          // input scale of the VCA's tanh, volts (0: none)
+  float vca_gain;           // gain at full level, relative to the SVF card
 };
 
+// Cutoff at PWM 0. SVF and 4P: 4.7 V reference times 15k / 33k (10k / 22k)
+// into the 2164 cells (33 mV per dB, the datasheet figure; 21.9 kHz at 0 V):
+// 12.7 Hz, so cutoff value 120 is 406 Hz. SMR4: 4.7 V / 330k through a
+// transistor pair, shared by four LM13700 stages (220R / 10k / 1 nF):
+// 16.2 Hz, so value 120 is 518 Hz. No card has a trimmer for this figure,
+// only for the scale; real cards sit wherever their Zener puts them.
+//
+// VCA of the 4P and SMR4: an LM13700 behind a divider (33k / 470R and
+// 10k / 220R), so its input follows S tanh(v / S) with S = 2VT / divider.
+// Gain at the DAC's 4.08 V maximum: SVF 1.42, 4P 1.65, SMR4 1.69.
 inline const CardConstants& ConstantsFor(Card card) {
   static const CardConstants table[CARD_COUNT] = {
-    // SVF: R9 15k / C19 68 nF; 15k||5k / 100 nF; 470R / 1 uF
-    { 156.0f, 424.0f, 339.0f, 13.75f },
-    // 4P: R17 10k / C17 100 nF; R12 2.2k / C15 100 nF; R1 2.2k / C2 100 nF
-    { 159.0f, 723.0f, 723.0f, 13.75f },
-    // SMR4: R19 2.2k / C14 220 nF; R15 2.2k / C12 100 nF; same for the VCA
-    { 329.0f, 723.0f, 723.0f, 13.75f },
+    // SVF: R9 15k / C19 68 nF; 15k||5k / 100 nF; 470R||5k / 1 uF
+    { 156.0f, 424.0f, 370.0f, 12.7f, 0.0f, 0.0f, 1.0f },
+    // 4P: R17 10k / C17 100 nF; R12 2.2k / C15 100 nF; R1 2.2k / C2 100 nF;
+    // feedforward C26 220 nF into R18 22k + R19 220R
+    { 159.0f, 723.0f, 723.0f, 12.7f, 32.6f, 3.70f, 1.16f },
+    // SMR4: R19 2.2k / C14 220 nF; R15 2.2k / C12 100 nF; same for the VCA;
+    // feedforward C22 220 nF into R29 10k + R30 220R
+    { 329.0f, 723.0f, 723.0f, 16.2f, 70.8f, 2.415f, 1.185f },
   };
   return table[card];
 }
@@ -76,15 +91,28 @@ inline double CutoffToHz(Card card, double cutoff_pwm) {
 }
 
 // Resonance laws; r = smoothed resonance PWM / 255.
-// SVF: damping 1/Q = 2.2 * 10^(-1.5 * vq) - 0.1, vq = 1.25 V * r. Negative
-// above PWM 183: the filter oscillates and the Zener pair sets the level.
+// SVF: damping 1/Q = 2.2 * 10^(-1.515 * vq) - 0.1, vq = 1.25 V * r (33 mV
+// per dB). Negative above PWM 181: the filter oscillates and the Zener pair
+// sets the level.
 inline float SvfDamping(float r) {
-  return 2.2f * std::pow(10.0f, -1.875f * r) - 0.1f;
+  return 2.2f * std::pow(10.0f, -1.894f * r) - 0.1f;
 }
 // 4P: loop gain = 0.0449 * 19.2/A * (5 V * r / 22k) * 33k.
 inline float FourPoleLoopGain(float r) { return 6.47f * r; }
 // SMR4: loop gain = 0.0909 * 19.2/A * (5 V * r / 18k) * 10k.
 inline float Smr4LoopGain(float r) { return 4.84f * r; }
+
+// SVF VCA. The firmware sends the level through a table made for the V2164
+// gain cell (lut_res_vca_linearization): V_dac = -0.8333 V * log10(g) with
+// g = 9e-5 + 0.99 * level. The DAC reaches the control pin through 470R into
+// the pin's 5k (x 0.914) and the cell gives 10^(-1.515 * V) (33 mV per dB),
+// so the gain is g^1.154: a little under linear. Returned in decades of
+// attenuation, because the 1 uF on the pin smooths the level in decibels.
+inline float SvfVcaAttenuation(float level) {
+  return -1.154f * std::log10(9e-5f + (0.99f - 9e-5f) * level);
+}
+const float kSvfVcaShut = 4.5f;       // decades; beyond this the cell is shut
+const float kSvfOutputRail = 4.56f;   // output op-amp rail, 6.5 V / 1.42
 
 // Back-to-back Zener pair across an integrator capacitor: transparent below
 // the knee, then a soft ceiling.
@@ -123,12 +151,15 @@ class VoiceFilter {
   }
 
   void Reset() {
-    cutoff_ = 0.0f; reso_ = 0.0f; vca_ = 0.0f;
-    cutoff_target_ = 0.0f; reso_target_ = 0.0f; vca_target_ = 0.0f;
+    cutoff_ = 0.0f; reso_ = 0.0f;
+    cutoff_target_ = 0.0f; reso_target_ = 0.0f;
+    vca_level_ = 0.0f;
+    vca_ = vca_target_ = VcaTarget(0.0f);
     mode_ = 0;
     first_controls_ = true;
     ClearState();
     noise_ = 0x12345678u;
+    UpdateVcaGain();
     UpdateCoefficients();
   }
 
@@ -137,6 +168,11 @@ class VoiceFilter {
     card_ = card;
     UpdateSmoothing();
     ClearState();
+    // The VCA state is in the card's own unit: start shut, open through the
+    // new card's RC.
+    vca_ = VcaTarget(0.0f);
+    vca_target_ = VcaTarget(vca_level_);
+    UpdateVcaGain();
     UpdateCoefficients();
   }
   Card card() const { return card_; }
@@ -154,11 +190,13 @@ class VoiceFilter {
                                                          : FLAVOUR_LIQUID;
   }
 
-  // Firmware values, once per control block. vca is 0..1.
+  // Firmware values, once per control block. vca is the firmware's level
+  // byte / 255; each card applies its own VCA law to it.
   void SetControls(uint8_t cutoff, uint8_t resonance, uint8_t mode, float vca) {
     cutoff_target_ = cutoff;
     reso_target_ = resonance * (1.0f / 255.0f);
-    vca_target_ = vca;
+    vca_level_ = vca < 0.0f ? 0.0f : (vca > 1.0f ? 1.0f : vca);
+    vca_target_ = VcaTarget(vca_level_);
     mode_ = mode & 3;
     if (first_controls_) {
       // No sweep from the reset state on the first note; the VCA still opens
@@ -174,7 +212,10 @@ class VoiceFilter {
   void Tick() {
     const bool moved = Slew(&cutoff_, cutoff_target_, cutoff_coeff_, 1e-3f) |
                        Slew(&reso_, reso_target_, reso_coeff_, 1e-5f);
-    Slew(&vca_, vca_target_, vca_coeff_, 1e-6f);
+    if (Slew(&vca_, vca_target_, vca_coeff_,
+             card_ == CARD_SVF ? 1e-4f : 1e-6f)) {
+      UpdateVcaGain();
+    }
     if (moved) UpdateCoefficients();
   }
 
@@ -184,13 +225,18 @@ class VoiceFilter {
     noise_ = noise_ * 1664525u + 1013904223u;
     in += static_cast<float>(static_cast<int32_t>(noise_)) *
           (1e-5f / 2147483648.0f);
-    float out;
-    switch (card_) {
-      case CARD_4P:   out = Process4P(in); break;
-      case CARD_SMR4: out = ProcessSmr4(in); break;
-      default:        out = ProcessSvf(in); break;
+    if (card_ == CARD_SVF) {
+      // V2164 cell (linear in the signal), then the output op-amp's rail.
+      return HardClip(ProcessSvf(in) * vca_gain_, kSvfOutputRail);
     }
-    return out * vca_;
+    // The loudness feedforward is AC coupled (220 nF), so it fades out below
+    // its corner; the filter input itself is not.
+    ff_low_ += ff_coeff_ * (in - ff_low_);
+    const float ff = in - ff_low_;
+    const float out = card_ == CARD_4P ? Process4P(in, ff)
+                                       : ProcessSmr4(in, ff);
+    // LM13700 VCA: tanh at its input divider, linear in its bias current.
+    return vca_scale_ * FastTanh(out * vca_inv_scale_) * vca_gain_;
   }
 
   // Cutoff after smoothing, hertz (before the solver ceiling).
@@ -202,6 +248,22 @@ class VoiceFilter {
   void ClearState() {
     for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
     s1_ = s2_ = 0.0f;
+    ff_low_ = 0.0f;
+  }
+
+  // The smoothed VCA quantity: decades of attenuation on the SVF card (its
+  // RC sits on a decibel-linear control pin), plain level on the others.
+  float VcaTarget(float level) const {
+    return card_ == CARD_SVF ? SvfVcaAttenuation(level) : level;
+  }
+  void UpdateVcaGain() {
+    if (card_ == CARD_SVF) {
+      // Level 0 leaves a real cell at about -93 dB, under its own noise;
+      // here it is shut, so a silent voice is exactly silent.
+      vca_gain_ = vca_ >= kSvfVcaShut ? 0.0f : std::exp(-2.3025851f * vca_);
+    } else {
+      vca_gain_ = ConstantsFor(card_).vca_gain * vca_;
+    }
   }
 
   // One-pole step towards the target; lands exactly on it when close, so a
@@ -218,6 +280,10 @@ class VoiceFilter {
     cutoff_coeff_ = OnePole(c.cutoff_corner_hz);
     reso_coeff_ = OnePole(c.reso_corner_hz);
     vca_coeff_ = OnePole(c.vca_corner_hz);
+    ff_coeff_ = static_cast<float>(
+        1.0 - std::exp(-2.0 * kPi * c.feedforward_hz / sample_rate_));
+    vca_scale_ = c.vca_scale;
+    vca_inv_scale_ = c.vca_scale > 0.0f ? 1.0f / c.vca_scale : 0.0f;
   }
   float OnePole(float hz) const {
     return static_cast<float>(1.0 - std::exp(-2.0 * kPi * hz / control_rate_));
@@ -265,20 +331,21 @@ class VoiceFilter {
 
   // -- 4P: four inverting 2164 cells, OTA feedback --------------------------
   // dv1/dt = -w (x + v1), dvi/dt = -w (v[i-1] + vi);
-  // x = in - k S tanh((v4 - ff in) / S), S = 2VT / 0.0449.
+  // x = in - k S tanh((v4 - 0.22 ff) / S), S = 2VT / 0.0449; ff is the
+  // input after the feedforward's coupling capacitor.
   struct FourPoleParams { float w; float k; float wobble; bool first_off; };
 
-  static void Derivative4P(const float* v, float in, const FourPoleParams& p,
-                           float* d, float* x_out) {
+  static void Derivative4P(const float* v, float in, float ff,
+                           const FourPoleParams& p, float* d, float* x_out) {
     const float kS = kThermal2 / 0.0449f;    // 1.158 V
     const float kFeedforward = 0.22f;        // 0.0099 / 0.0449
-    const float x = in - p.k * kS * FastTanh((v[3] - kFeedforward * in) / kS);
+    const float x = in - p.k * kS * FastTanh((v[3] - kFeedforward * ff) / kS);
     *x_out = x;
     float w = p.w;
     if (p.wobble != 0.0f) {
       // LP1 into the cutoff summer through 47k (10k feedback): INFERENCE
-      // for the sign; 10^(1.5 * 0.213 * v1).
-      w *= std::exp2(HardClip(1.06f * p.wobble * v[0], 3.0f));
+      // for the sign; 10^(1.515 * 0.213 * v1).
+      w *= std::exp2(HardClip(1.07f * p.wobble * v[0], 3.0f));
     }
     d[0] = p.first_off ? -w * v[0] : -w * (x + v[0]);
     const float first = p.first_off ? -x : v[0];
@@ -287,7 +354,7 @@ class VoiceFilter {
     d[3] = -w * (v[2] + v[3]);
   }
 
-  float Process4P(float in) {
+  float Process4P(float in, float ff) {
     // Output = -(a * first + b * v2 + c * v3 + d * v4); "first" is cell 1,
     // or the inverted input when the mode switches cell 1 out.
     static const float mix[PM_COUNT][4] = {
@@ -316,9 +383,9 @@ class VoiceFilter {
     float x = 0.0f;
     for (int s = 0; s < substeps_; ++s) {
       float d1[4], d2[4], mid[4];
-      Derivative4P(v_, in, p, d1, &x);
+      Derivative4P(v_, in, ff, p, d1, &x);
       for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
-      Derivative4P(mid, in, p, d2, &x);
+      Derivative4P(mid, in, ff, p, d2, &x);
       for (int i = 0; i < 4; ++i) v_[i] += h * d2[i];
       // Limiter across the first cell's capacitor: 3.6 V Zener pair on the
       // Ambika; the "ms" flavour swaps in an ordinary diode pair (INFERENCE).
@@ -336,15 +403,15 @@ class VoiceFilter {
 
   // -- SMR4: four LM13700 stages, each with its own tanh --------------------
   // dvi/dt = w S tanh((v[i-1] - vi) / S), S = 2VT / 0.0211 = 2.46 V.
-  static void DerivativeSmr4(const float* v, float in, float w, float k,
-                             float* d) {
+  static void DerivativeSmr4(const float* v, float in, float ff, float w,
+                             float k, float* d) {
     const float kS = kThermal2 / 0.0211f;
     const float kInvS = 0.0211f / kThermal2;
     const float kSfb = kThermal2 / 0.0909f;  // 0.572 V
     const float kFeedforward = 0.237f;       // 0.0215 / 0.0909
     const float kEven = 0.02f;               // buffer asymmetry (INFERENCE)
     const float x =
-        in - k * kSfb * FastTanh((v[3] - kFeedforward * in) / kSfb);
+        in - k * kSfb * FastTanh((v[3] - kFeedforward * ff) / kSfb);
     float prev = x;
     for (int i = 0; i < 4; ++i) {
       const float e = (prev - v[i]) * kInvS;
@@ -354,13 +421,13 @@ class VoiceFilter {
     }
   }
 
-  float ProcessSmr4(float in) {
+  float ProcessSmr4(float in, float ff) {
     const float h = step_;
     for (int s = 0; s < substeps_; ++s) {
       float d1[4], d2[4], mid[4];
-      DerivativeSmr4(v_, in, w_, k_, d1);
+      DerivativeSmr4(v_, in, ff, w_, k_, d1);
       for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
-      DerivativeSmr4(mid, in, w_, k_, d2);
+      DerivativeSmr4(mid, in, ff, w_, k_, d2);
       for (int i = 0; i < 4; ++i) v_[i] = HardClip(v_[i] + h * d2[i], 6.5f);
     }
     return two_pole_ ? v_[1] : v_[3];
@@ -380,6 +447,10 @@ class VoiceFilter {
   float cutoff_, reso_, vca_;
   float cutoff_target_, reso_target_, vca_target_;
   float cutoff_coeff_, reso_coeff_, vca_coeff_;
+  float vca_level_;                  // firmware level, 0..1
+  float vca_gain_;                   // gain applied to the signal
+  float vca_scale_, vca_inv_scale_;  // LM13700 input scale (4P, SMR4)
+  float ff_coeff_, ff_low_;          // feedforward coupling capacitor
   // Coefficients for the current smoothed controls.
   float hz_, g_, damping_, inv_denom_, w_, k_;
   float v_[4];

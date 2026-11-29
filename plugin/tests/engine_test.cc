@@ -387,7 +387,32 @@ void SelfOscillation(af::Card card, int cutoff, int resonance, double* hz, doubl
   *rms = std::sqrt(sum / n);
 }
 
-// Gain in dB for a small sine, resonance 0.
+// Gain of the output stage with the VCA fully open: the SVF's table tops out
+// at 0.99 (to the power 1.154), the 4P and SMR4 are louder by their VCA gain.
+double FullLevelGain(af::Card card) {
+  return card == af::CARD_SVF ? std::pow(0.99, 1.154) : af::ConstantsFor(card).vca_gain;
+}
+
+// A sine through one card: output rms over input rms, and the output peak,
+// measured over the second half of a second.
+struct SineResult { double gain; double peak; };
+SineResult SineThrough(af::Card card, int cutoff, int resonance, double hz, float volts, float level = 1.0f) {
+  FilterRun run(card, cutoff, resonance);
+  run.filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance), 0, level);
+  const int n = static_cast<int>(kFilterRate / 2);
+  double sum = 0.0, peak = 0.0;
+  for (int i = 0; i < 2 * n; ++i) {
+    const float y = run.Step(volts * static_cast<float>(std::sin(2.0 * af::kPi * hz * i / kFilterRate)));
+    if (i >= n) {
+      sum += static_cast<double>(y) * y;
+      peak = std::max(peak, std::fabs(static_cast<double>(y)));
+    }
+  }
+  return { std::sqrt(sum / n) / (volts / std::sqrt(2.0)), peak };
+}
+
+// Gain in dB for a small sine, resonance 0, relative to the card's own gain
+// with the VCA fully open (so this is the filter's response alone).
 double FilterGainDb(af::Card card, int cutoff, double hz, int mode = 0, bool two_pole = false) {
   FilterRun run(card, cutoff, 0, mode);
   run.filter.SetTwoPole(two_pole);
@@ -399,7 +424,7 @@ double FilterGainDb(af::Card card, int cutoff, double hz, int mode = 0, bool two
       sum += static_cast<double>(y) * y;
     }
   }
-  return 20.0 * std::log10(std::sqrt(sum / n) / (0.1 / std::sqrt(2.0)) + 1e-12);
+  return 20.0 * std::log10(std::sqrt(sum / n) / (0.1 / std::sqrt(2.0)) / FullLevelGain(card) + 1e-12);
 }
 
 bool Near(double value, double target, double tolerance) {
@@ -411,15 +436,18 @@ void TestFilterCards() {
   const char* names[] = { "SVF", "4P", "SMR4" };
   char what[160];
 
-  // Firmware cutoff value to hertz: 2 steps per semitone, value 120 = 440 Hz.
-  bool law = Near(AnalogVoice::CutoffToHz(120.0), 440.0, 0.01)
-             && Near(AnalogVoice::CutoffToHz(144.0), 880.0, 0.02)
+  // Firmware cutoff value to hertz: 2 steps per semitone. With nominal parts
+  // value 0 is 12.7 Hz on the SVF and 4P cards and 16.2 Hz on the SMR4, so
+  // value 120 is 406 Hz or 518 Hz. No card has a trimmer for this figure.
+  const double at_120[] = { 406.4, 406.4, 518.4 };
+  bool law = Near(AnalogVoice::CutoffToHz(120.0), 406.4, 0.01)
+             && Near(AnalogVoice::CutoffToHz(144.0), 812.8, 0.02)
              && Near(AnalogVoice::CutoffToHz(122.0) / AnalogVoice::CutoffToHz(120.0),
                      std::pow(2.0, 1.0 / 12.0), 1e-9);
   for (int c = 0; c < af::CARD_COUNT; ++c) {
-    law = law && Near(af::CutoffToHz(static_cast<af::Card>(c), 120.0), 440.0, 0.01);
+    law = law && Near(af::CutoffToHz(static_cast<af::Card>(c), 120.0), at_120[c], 0.01);
   }
-  Check(law, "filter: cutoff value 120 is 440 Hz on every card, 2 steps per semitone");
+  Check(law, "filter: cutoff value 120 is 406 Hz (SVF, 4P) or 518 Hz (SMR4), 2 steps per semitone");
 
   double worst = 0.0;
   for (int i = -8000; i <= 8000; ++i) {
@@ -458,8 +486,8 @@ void TestFilterCards() {
   }
 
   // Resonance value where each card starts to oscillate (from the schematics:
-  // SVF PWM 183, 4P 157, SMR4 210).
-  const int onset[] = { 188, 160, 216 };
+  // SVF PWM 181, 4P 158, SMR4 211).
+  const int onset[] = { 181, 158, 211 };
   for (int c = 0; c < af::CARD_COUNT; ++c) {
     double hz, below, above;
     SelfOscillation(static_cast<af::Card>(c), 120, onset[c] - 16, &hz, &below);
@@ -469,8 +497,8 @@ void TestFilterCards() {
     Check(below < 0.01 && above > 0.05, what);
   }
 
-  // Slopes at resonance 0, cutoff value 120 (440 Hz).
-  const double fc = 440.0;
+  // Slopes at resonance 0, cutoff value 120 (406 Hz on the SVF).
+  const double fc = 406.4;
   Check(Near(FilterGainDb(af::CARD_SVF, 120, fc / 8), 0.0, 0.5)
         && Near(FilterGainDb(af::CARD_SVF, 120, 2 * fc), -14.3, 1.0)
         && Near(FilterGainDb(af::CARD_SVF, 120, 4 * fc), -24.7, 1.5),
@@ -493,14 +521,62 @@ void TestFilterCards() {
   }
   for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
     const af::Card card = static_cast<af::Card>(c);
+    const double card_fc = at_120[c];
     std::snprintf(what, sizeof(what), "filter %s: low-pass falls 24 dB per octave", names[c]);
-    Check(Near(FilterGainDb(card, 120, fc / 8), 0.0, 0.5)
-          && Near(FilterGainDb(card, 120, fc), -12.0, 1.0)
-          && Near(FilterGainDb(card, 120, 2 * fc), -28.0, 1.5)
-          && Near(FilterGainDb(card, 120, 4 * fc), -49.2, 2.0), what);
+    Check(Near(FilterGainDb(card, 120, card_fc / 8), 0.0, 0.5)
+          && Near(FilterGainDb(card, 120, card_fc), -12.0, 1.0)
+          && Near(FilterGainDb(card, 120, 2 * card_fc), -28.0, 1.5)
+          && Near(FilterGainDb(card, 120, 4 * card_fc), -49.2, 2.0), what);
   }
-  Check(Near(FilterGainDb(af::CARD_SMR4, 120, 4 * fc, 0, true), -24.6, 1.5),
+  Check(Near(FilterGainDb(af::CARD_SMR4, 120, 4 * at_120[af::CARD_SMR4], 0, true), -24.6, 1.5),
         "filter SMR4: the 2-pole jumper gives 12 dB per octave");
+
+  // VCA law. SVF: the firmware table through the V2164 cell gives
+  // (9e-5 + 0.99 level)^1.154, a little under linear. 4P and SMR4: linear.
+  {
+    const float half = 128.0f / 255.0f;
+    const double svf = SineThrough(af::CARD_SVF, 255, 0, 200.0, 0.1f, half).gain
+                       / SineThrough(af::CARD_SVF, 255, 0, 200.0, 0.1f).gain;
+    std::snprintf(what, sizeof(what), "filter SVF: VCA at half level gives 0.45 of full (%.3f)", svf);
+    Check(Near(svf, 0.4515, 0.01), what);
+    Check(SineThrough(af::CARD_SVF, 255, 0, 200.0, 1.0f, 0.0f).peak == 0.0,
+          "filter SVF: VCA at level 0 is shut completely");
+    for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+      const af::Card card = static_cast<af::Card>(c);
+      const double ratio = SineThrough(card, 255, 0, 200.0, 0.1f, half).gain
+                           / SineThrough(card, 255, 0, 200.0, 0.1f).gain;
+      std::snprintf(what, sizeof(what), "filter %s: VCA is linear in the level (%.3f at half)", names[c], ratio);
+      Check(Near(ratio, 0.502, 0.005), what);
+    }
+  }
+
+  // Output stage of the 4P and SMR4: the LM13700 VCA rounds a full-level
+  // signal, gain * S * tanh(2.04 V / S) with S = 3.70 V and 2.415 V.
+  {
+    const double expected[] = { 0.0, 1.16 * 3.70 * std::tanh(2.04 / 3.70), 1.185 * 2.415 * std::tanh(2.04 / 2.415) };
+    for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+      const double peak = SineThrough(static_cast<af::Card>(c), 255, 0, 100.0, af::kDacVolts).peak;
+      std::snprintf(what, sizeof(what), "filter %s: full-level sine peaks at %.2f V after the VCA (%.3f)",
+                    names[c], expected[c], peak);
+      Check(Near(peak, expected[c], 0.03), what);
+    }
+  }
+
+  // Loudness feedforward of the 4P and SMR4 is AC coupled (33 Hz and 71 Hz):
+  // with the loop gain at 3 the passband is (1 + ff * 3) / 4 of the input
+  // well above the corner and 1 / 4 well below it.
+  {
+    const int resonance[] = { 0, 118, 158 };          // loop gain 3
+    const double expected[] = { 0.0, 1.58, 1.68 };    // gain at 500 Hz over 8 Hz
+    for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
+      const af::Card card = static_cast<af::Card>(c);
+      const double ratio = SineThrough(card, 200, resonance[c], 500.0, 0.02f).gain
+                           / SineThrough(card, 200, resonance[c], 8.0, 0.02f).gain;
+      std::snprintf(what, sizeof(what), "filter %s: loudness compensation fades out in the low bass (%.2f)",
+                    names[c], ratio);
+      Check(Near(ratio, expected[c], 0.15), what);
+    }
+  }
 
   // Nothing blows up at the corners, with every 4-Pole Mission mode and
   // flavour, driven by a full-level square.
@@ -545,9 +621,12 @@ void TestFilterCards() {
       }
     }
     const Stats open_stats = Measure(open), closed_stats = Measure(closed);
-    std::snprintf(what, sizeof(what), "analog %s: half-scale square comes out near half scale (%.3f rms)",
-                  names[c], open_stats.rms);
-    Check(analog.card() == c && open_stats.finite && Near(open_stats.rms, 0.5, 0.06), what);
+    // Half scale, times the card's gain with the VCA open (SVF 0.99; the 4P
+    // and SMR4 are 13 and 12 percent louder than the SVF at this level).
+    const double level[] = { 0.494, 0.566, 0.560 };
+    std::snprintf(what, sizeof(what), "analog %s: half-scale square comes out at %.3f of full scale (%.3f rms)",
+                  names[c], level[c], open_stats.rms);
+    Check(analog.card() == c && open_stats.finite && Near(open_stats.rms, level[c], 0.04), what);
     std::snprintf(what, sizeof(what), "analog %s: silent with the VCA closed", names[c]);
     Check(closed_stats.finite && closed_stats.peak < 1e-4, what);
   }

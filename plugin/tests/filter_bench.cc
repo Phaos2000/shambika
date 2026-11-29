@@ -2,12 +2,19 @@
 // Not a test: it prints the numbers behind the oversampling decision.
 //
 //   ambika_filter_bench
+//   ambika_filter_bench audit
 //
 // Part 1 times AnalogVoice, the real per-voice path (DAC, filter, VCA, DC
 // blocker), at 1x, 2x and 4x the firmware's 39.2 kHz. Part 2 runs the filter
 // alone at each rate and solver step count and reports cost, the highest
 // cutoff the solver allows, the pitch of the self-oscillation against a
 // finely stepped reference, and the aliasing of a loud sine.
+//
+// "audit" prints what the built model does at the shipped rate (2x), one
+// "name arguments value" line per measurement: where the cutoff really sits,
+// where each card starts to oscillate, the VCA law, the smoothing corners.
+// docs/filters/tools/audit.js compares these lines with the figures it
+// derives from the schematics.
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +22,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "ambika_filters.h"
@@ -171,9 +179,237 @@ double AliasingDb(int card, int oversampling, int steps, int resonance) {
   return 10.0 * std::log10(rest / (harmonics + rest) + 1e-30);
 }
 
+// ---- Audit mode ------------------------------------------------------------
+
+const int kAuditOversampling = 2;   // as shipped
+const double kAuditRate = kNative * kAuditOversampling;
+
+struct Tone { double gain; double peak; };
+
+// Response to a steady sine after settling: gain at that frequency (by
+// correlation over whole cycles, so harmonics and noise drop out) and peak.
+Tone MeasureTone(Filter* f, double hz, double volts) {
+  const double cycles = std::max(4.0, std::ceil(0.3 * hz));
+  const long settle = static_cast<long>(cycles * kAuditRate / hz);
+  const long n = std::lround(cycles * kAuditRate / hz);
+  double re = 0.0, im = 0.0, peak = 0.0;
+  for (long i = 0; i < settle + n; ++i) {
+    const double phase = 2.0 * af::kPi * hz * static_cast<double>(i) / kAuditRate;
+    const double s = std::sin(phase);
+    const double y = f->Step(static_cast<float>(volts * s));
+    if (i >= settle) {
+      re += y * s;
+      im += y * std::cos(phase);
+      peak = std::max(peak, std::fabs(y));
+    }
+  }
+  return { 2.0 * std::sqrt(re * re + im * im) / (static_cast<double>(n) * volts), peak };
+}
+
+Tone ToneThrough(int card, int cutoff, int resonance, double hz, double volts, int mode = 0,
+                 bool two_pole = false, int level = 255) {
+  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, cutoff, resonance);
+  f.filter.SetTwoPole(two_pole);
+  f.filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance),
+                       static_cast<uint8_t>(mode), static_cast<float>(level) / 255.0f);
+  return MeasureTone(&f, hz, volts);
+}
+
+// Gain of the output stage alone with the VCA fully open.
+double FullLevelGain(int card) {
+  return card == af::CARD_SVF ? std::pow(10.0, -static_cast<double>(af::SvfVcaAttenuation(1.0f)))
+                              : af::ConstantsFor(static_cast<af::Card>(card)).vca_gain;
+}
+
+// Where the cutoff really sits at resonance 0: the frequency at which the
+// low-pass gain equals what theory gives at the cutoff (four equal poles:
+// 1/4; the SVF: 1 over its damping).
+double MeasuredCutoffHz(int card, int cutoff) {
+  const double target = FullLevelGain(card)
+                        * (card == af::CARD_SVF ? 1.0 / af::SvfDamping(0.0f) : 0.25);
+  const double law = af::CutoffToHz(static_cast<af::Card>(card), cutoff);
+  double lo = law / 2.0, hi = law * 2.0;
+  for (int i = 0; i < 30; ++i) {
+    const double mid = std::sqrt(lo * hi);
+    if (ToneThrough(card, cutoff, 0, mid, 0.05).gain > target) lo = mid; else hi = mid;
+  }
+  return std::sqrt(lo * hi);
+}
+
+// After a small kick, does the ringing grow? Compares the energy of two
+// half-second windows, so it finds the point where the damping changes sign
+// rather than the point where the oscillation has become loud.
+bool Grows(int card, int cutoff, int resonance) {
+  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, cutoff, resonance);
+  const long rate = static_cast<long>(kAuditRate);
+  double a = 0.0, b = 0.0;
+  for (long i = 0; i < rate * 3 / 2; ++i) {
+    const double y = f.Step(i < 16 ? 0.1f : 0.0f);
+    if (i >= rate) b += y * y; else if (i >= rate / 2) a += y * y;
+  }
+  // The floor keeps a ring that has already died away (two windows of the
+  // noise trace inside the model, which differ by chance) from counting as
+  // growth.
+  const double rms = std::sqrt(b / (rate / 2.0));
+  return (b > 1.05 * a && rms > 1e-4) || rms > 0.05;
+}
+
+int OnsetByte(int card, int cutoff) {
+  int lo = 1, hi = 255;
+  if (!Grows(card, cutoff, hi)) return 0;
+  while (hi - lo > 1) {
+    const int mid = (lo + hi) / 2;
+    if (Grows(card, cutoff, mid)) hi = mid; else lo = mid;
+  }
+  return hi;
+}
+
+// Self-oscillation with no input: pitch, rms and peak of the last half second.
+void SelfOscillation(int card, int cutoff, int resonance, double* hz, double* rms, double* peak) {
+  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, cutoff, resonance);
+  const long rate = static_cast<long>(kAuditRate);
+  double sum = 0.0, top = 0.0, first = -1.0, last = -1.0, previous = 0.0;
+  long crossings = 0;
+  for (long i = 0; i < 3 * rate; ++i) {
+    const double y = f.Step(0.0f);
+    if (i >= 5 * rate / 2) {
+      sum += y * y;
+      top = std::max(top, std::fabs(y));
+      if (previous < 0.0 && y >= 0.0) {
+        const double at = static_cast<double>(i) - y / (y - previous);
+        if (first < 0.0) first = at; else ++crossings;
+        last = at;
+      }
+    }
+    previous = y;
+  }
+  *hz = crossings > 0 ? crossings * kAuditRate / (last - first) : 0.0;
+  *rms = std::sqrt(sum / (rate / 2.0));
+  *peak = top;
+}
+
+// Corner of a one-pole smoothing from how much of the remaining distance is
+// left after "ticks" more control ticks (one tick per two samples).
+double CornerFromRemainders(double first, double later, int ticks) {
+  return -std::log(later / first) * kNative / (2.0 * af::kPi * ticks);
+}
+
+// Corner of the cutoff smoothing, from the control voltage (the logarithm of
+// the cutoff) after a two-octave step.
+double CutoffSmoothingHz(int card) {
+  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, 96, 0);
+  for (int i = 0; i < 8000; ++i) f.Step(0.0f);
+  const double start = std::log2(f.filter.cutoff_hz());
+  f.filter.SetControls(144, 0, 0, 1.0f);
+  const int ticks = 8;
+  double first = 0.0, later = 0.0;
+  for (int i = 1; i <= 1 + 2 * ticks; ++i) {
+    f.Step(0.0f);
+    const double left = 1.0 - (std::log2(f.filter.cutoff_hz()) - start) / 2.0;
+    if (i == 1) first = left;
+    later = left;
+  }
+  return CornerFromRemainders(first, later, ticks);
+}
+
+// Corner of the VCA smoothing, from a level step 64 -> 255 on a DC input.
+// SVF: the RC sits on a decibel-linear pin, so the logarithm of the output
+// is what moves exponentially; on the other cards the output itself.
+double VcaSmoothingHz(int card) {
+  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, 255, 0);
+  f.filter.SetControls(255, 0, 0, 64.0f / 255.0f);
+  double y = 0.0;
+  for (int i = 0; i < 8000; ++i) y = f.Step(0.5f);
+  const bool log_domain = card == af::CARD_SVF;
+  const double from = log_domain ? std::log(y) : y;
+  // The end value, from a second filter left to settle at full level.
+  Filter settled(card, kAuditOversampling, AnalogVoice::kSolverSteps, 255, 0);
+  double end = 0.0;
+  for (int i = 0; i < 16000; ++i) end = settled.Step(0.5f);
+  const double to = log_domain ? std::log(end) : end;
+  f.filter.SetControls(255, 0, 0, 1.0f);
+  const int ticks = 4;
+  double first = 0.0, later = 0.0;
+  for (int i = 1; i <= 1 + 2 * ticks; ++i) {
+    y = f.Step(0.5f);
+    const double left = 1.0 - ((log_domain ? std::log(y) : y) - from) / (to - from);
+    if (i == 1) first = left;
+    later = left;
+  }
+  return CornerFromRemainders(first, later, ticks);
+}
+
+int Audit() {
+  std::printf("# ambika_filter_bench audit: %dx oversampling, %d solver steps\n", kAuditOversampling,
+              AnalogVoice::kSolverSteps);
+  for (int card = 0; card < af::CARD_COUNT; ++card) {
+    const char* name = kCardNames[card];
+    const af::Card id = static_cast<af::Card>(card);
+    const double fc = af::CutoffToHz(id, 120);
+    std::printf("law_hz %s 0 %.4f\n", name, af::CutoffToHz(id, 0));
+    for (int cutoff : { 72, 120, 168, 216, 240 }) {
+      std::printf("cutoff_hz %s %d %.3f\n", name, cutoff, MeasuredCutoffHz(card, cutoff));
+    }
+    for (int cutoff : { 72, 120, 216 }) {
+      std::printf("onset_byte %s %d %d\n", name, cutoff, OnsetByte(card, cutoff));
+    }
+    for (int cutoff : { 72, 120, 168 }) {
+      double hz, rms, peak;
+      SelfOscillation(card, cutoff, 252, &hz, &rms, &peak);
+      std::printf("selfosc_hz %s %d %.3f\n", name, cutoff, hz);
+      if (cutoff == 120) {
+        std::printf("selfosc_rms %s %d %.4f\n", name, cutoff, rms);
+        std::printf("selfosc_peak %s %d %.4f\n", name, cutoff, peak);
+      }
+    }
+    // Slope: low-pass gain around the cutoff, resonance 0.
+    for (double ratio : { 0.125, 1.0, 2.0, 4.0 }) {
+      std::printf("lowpass_gain %s %.3f %.6f\n", name, ratio,
+                  ToneThrough(card, 120, 0, fc * ratio, 0.05).gain / FullLevelGain(card));
+    }
+    // Gain at the cutoff with some resonance (small signal).
+    for (int resonance : { 64, 128 }) {
+      std::printf("resonant_gain %s %d %.6f\n", name, resonance,
+                  ToneThrough(card, 120, resonance, fc, 0.002).gain / FullLevelGain(card));
+    }
+    // VCA law: gain of a small 200 Hz sine against the level byte.
+    for (int level : { 0, 16, 64, 128, 192, 255 }) {
+      std::printf("vca_gain %s %d %.6f\n", name, level, ToneThrough(card, 255, 0, 200.0, 0.05, 0, false, level).gain);
+    }
+    // Output stage: peak of a full-level 100 Hz sine with the VCA open.
+    std::printf("full_level_peak %s 0 %.4f\n", name, ToneThrough(card, 255, 0, 100.0, af::kDacVolts).peak);
+    std::printf("cutoff_smoothing_hz %s 0 %.2f\n", name, CutoffSmoothingHz(card));
+    std::printf("vca_smoothing_hz %s 0 %.2f\n", name, VcaSmoothingHz(card));
+    if (card == af::CARD_SVF) {
+      for (int mode = 0; mode < 4; ++mode) {
+        for (double ratio : { 0.125, 1.0, 8.0 }) {
+          std::printf("svf_mode_gain %d %.3f %.6f\n", mode, ratio,
+                      ToneThrough(card, 120, 0, fc * ratio, 0.05, mode).gain / FullLevelGain(card));
+        }
+      }
+    } else {
+      // Loudness feedforward: passband gain with the loop gain near 3, from
+      // below its coupling corner to well above it.
+      const int resonance = card == af::CARD_4P ? 118 : 158;
+      for (double hz : { 8.0, 33.0, 71.0, 500.0 }) {
+        std::printf("feedforward_gain %s %.0f %.6f\n", name, hz,
+                    ToneThrough(card, 240, resonance, hz, 0.02).gain / FullLevelGain(card));
+      }
+    }
+    if (card == af::CARD_SMR4) {
+      for (double ratio : { 1.0, 4.0 }) {
+        std::printf("two_pole_gain SMR4 %.3f %.6f\n", ratio,
+                    ToneThrough(card, 120, 0, fc * ratio, 0.05, 0, true).gain / FullLevelGain(card));
+      }
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return Audit();
   std::printf("Per voice, whole analog path (AnalogVoice, %d solver steps for 4P and SMR4)\n",
               AnalogVoice::kSolverSteps);
   std::printf("%-5s %-5s %14s %12s\n", "card", "rate", "us per second", "% of a core");

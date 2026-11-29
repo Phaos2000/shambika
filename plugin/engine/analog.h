@@ -48,8 +48,9 @@ class AnalogVoice {
   void SetFourPoleExtras(bool on, int pole_mix, int flavour);
 
   // Cutoff frequency for an 8-bit cutoff CV. 2 steps per semitone, so the
-  // firmware's note tracking (pitch added to cutoff) tracks the keyboard;
-  // CV 120 is 440 Hz.
+  // firmware's note tracking (pitch added to cutoff) tracks the keyboard.
+  // This is the SVF card's law (CV 120 is 406 Hz); see ambika_filters.h for
+  // the other cards.
   static double CutoffToHz(double cutoff_cv);
 
  private:

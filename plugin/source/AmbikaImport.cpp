@@ -244,8 +244,11 @@ namespace ambika_plugin::ambika_format
     bool isSequenceField (int target, int address, bool withMode)
     {
         using namespace ambika::plugin;
+        // The hardware's sequence object is part bytes 8 to 80, so it also
+        // carries the polyphony mode at byte 15.
         return target == TARGET_PART
                && ((withMode && address == PART_ARP_MODE)
+                   || address == PART_POLYPHONY_MODE
                    || (address >= PART_ARP_DIRECTION && address < PART_FIELD_LAST));
     }
 }

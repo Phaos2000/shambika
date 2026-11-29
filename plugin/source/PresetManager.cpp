@@ -250,6 +250,7 @@ namespace ambika_plugin
         }
         applyValues (part, values);
 
+        const juce::ScopedLock infoGuard (infoLock);
         auto& c = current[(size_t) part];
         PresetInfo info;
         readInfo (file, info);
@@ -278,6 +279,7 @@ namespace ambika_plugin
         if (const auto written = writePresetFile (file, name, tags, author, comment, values); written.failed())
             return written;
 
+        const juce::ScopedLock infoGuard (infoLock);
         auto& c = current[(size_t) part];
         c.name = name.trim();
         c.file = file;
@@ -292,6 +294,7 @@ namespace ambika_plugin
     {
         const auto values = defaultValues();
         applyValues (part, values);
+        const juce::ScopedLock infoGuard (infoLock);
         current[(size_t) part] = Current();
         current[(size_t) part].snapshot = captureValues (part);
     }
@@ -301,10 +304,19 @@ namespace ambika_plugin
         for (int part = 0; part < kNumParts; ++part)
             initialise (part);
 
-        currentMulti = CurrentMulti();
-        juce::StringArray routing { kVoiceModeId, kUnisonId };
+        {
+            const juce::ScopedLock infoGuard (infoLock);
+            currentMulti = CurrentMulti();
+        }
+        // Everything a multi or the voice routing sets, plus the output
+        // gain and each voice's output. The filter card and its 4-Pole
+        // Mission mode and flavour are the installed hardware and stay.
+        juce::StringArray routing { kVoiceModeId, kUnisonId, kOutputGainId };
         for (int voice = 0; voice < kNumVoices; ++voice)
+        {
             routing.add (voicePartId (voice));
+            routing.add (voiceOutputId (voice));
+        }
         for (int part = 0; part < kNumParts; ++part)
         {
             routing.add (partKeyLowId (part));
@@ -491,6 +503,7 @@ namespace ambika_plugin
         if (! file.replaceWithText (juce::JSON::toString (juce::var (root), false)))
             return juce::Result::fail ("Could not write " + file.getFullPathName());
 
+        const juce::ScopedLock infoGuard (infoLock);
         currentMulti = { name.trim(), file, savedTags, author.trim(), comment.trim() };
         for (int part = 0; part < kNumParts; ++part)
         {
@@ -514,6 +527,7 @@ namespace ambika_plugin
         if (parts == nullptr)
             return juce::Result::fail ("\"" + file.getFileName() + "\" has no parts.");
 
+        const juce::ScopedLock infoGuard (infoLock);
         for (int part = 0; part < kNumParts; ++part)
         {
             auto& c = current[(size_t) part];
@@ -602,6 +616,7 @@ namespace ambika_plugin
         const bool factory = isFactory (source);
         auto remember = [&] (int p, const juce::String& name)
         {
+            const juce::ScopedLock infoGuard (infoLock);
             auto& c = current[(size_t) p];
             c.name = name;
             c.file = factory ? source : juce::File();  // Imported files are not saved over.
@@ -613,13 +628,18 @@ namespace ambika_plugin
 
         if (bundle.isMulti())
         {
-            // A multi: each part's patch and settings, then the routing.
+            // A multi replaces everything: each part's patch and settings
+            // (a part the file leaves out is initialised, as the hardware
+            // multi always holds all six), then the routing.
             for (int p = 0; p < kNumParts; ++p)
             {
                 const auto* patch = bundle.find (kPatch, p + 1);
                 const auto* settings = bundle.find (kPart, p + 1);
                 if (patch == nullptr)
+                {
+                    initialise (p);
                     continue;
+                }
                 applyValues (p, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr), settings == nullptr);
                 remember (p, bundle.name + " " + juce::String (p + 1));
             }
@@ -645,6 +665,10 @@ namespace ambika_plugin
                 setParameter (kVoiceModeId, 0.0f);  // Per part, like the hardware.
                 setParameter (kUnisonId, 1.0f);
             }
+            const juce::ScopedLock infoGuard (infoLock);
+            currentMulti = { bundle.name, factory ? source : juce::File(),
+                             factory ? juce::StringArray { "Factory" } : juce::StringArray { "Ambika" },
+                             factory ? juce::String ("Mutable Instruments") : juce::String(), {} };
             return juce::Result::ok();
         }
 
@@ -774,6 +798,7 @@ namespace ambika_plugin
             return juce::Result::fail ("Could not write " + target.getFullPathName());
         if (target != file)
             file.deleteFile();
+        const juce::ScopedLock infoGuard (infoLock);
         if (currentMulti.file == file)
         {
             currentMulti.file = target;
@@ -797,6 +822,7 @@ namespace ambika_plugin
             return juce::Result::fail ("The preset file no longer exists.");
         if (! (useTrash && file.moveToTrash()) && ! file.deleteFile())
             return juce::Result::fail ("Could not delete " + file.getFullPathName());
+        const juce::ScopedLock infoGuard (infoLock);
         for (auto& c : current)
             if (c.file == file)
                 c.file = juce::File();
@@ -834,6 +860,7 @@ namespace ambika_plugin
 
     void PresetManager::writeState (juce::ValueTree& tree) const
     {
+        const juce::ScopedLock infoGuard (infoLock);
         tree.removeChild (tree.getChildWithName (kStateNode), nullptr);
         juce::ValueTree presets (kStateNode);
         for (int part = 0; part < kNumParts; ++part)
@@ -863,6 +890,7 @@ namespace ambika_plugin
 
     void PresetManager::readState (const juce::ValueTree& tree)
     {
+        const juce::ScopedLock infoGuard (infoLock);
         for (int part = 0; part < kNumParts; ++part)
             current[(size_t) part] = Current();
         currentMulti = CurrentMulti();

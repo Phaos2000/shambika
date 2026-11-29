@@ -155,7 +155,33 @@ int main()
     set (processor, ambika_plugin::kUnisonId, 3.0f);
     set (processor, ambika_plugin::partKeyLowId (1), 60.0f);
     set (processor, "p5_filter_cutoff", 5.0f);
+    auto defaultOf = [&] (const juce::String& id)
+    {
+        auto* p = processor.getParameters()[0];
+        for (auto* q : processor.getParameters())
+            if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (q); withId != nullptr && withId->paramID == id)
+                p = q;
+        return p->getDefaultValue();
+    };
+    auto normalised = [&] (const juce::String& id)
+    {
+        for (auto* q : processor.getParameters())
+            if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (q); withId != nullptr && withId->paramID == id)
+                return q->getValue();
+        return -1.0f;
+    };
+    const juce::StringArray resetIds { ambika_plugin::kOutputGainId, ambika_plugin::voiceOutputId (2) };
+    for (const auto& id : resetIds)
+        for (auto* q : processor.getParameters())
+            if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (q); withId != nullptr && withId->paramID == id)
+                q->setValueNotifyingHost (q->getDefaultValue() < 0.5f ? 0.9f : 0.1f);
+    set (processor, ambika_plugin::voiceCardId (1), 2.0f);
     presets.initialiseAll();
+    bool allReset = true;
+    for (const auto& id : resetIds)
+        allReset = allReset && std::abs (normalised (id) - defaultOf (id)) < 1e-6f;
+    check (allReset, "init everything resets the output gain and each voice's output");
+    check (get (processor, ambika_plugin::voiceCardId (1)) == 2.0f, "init everything keeps the installed filter cards");
     check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f && get (processor, ambika_plugin::kVoiceModeId) == 0.0f
                && get (processor, ambika_plugin::kUnisonId) == 1.0f && get (processor, ambika_plugin::partKeyLowId (1)) == 0.0f,
            "init everything resets voice cards (hardware split), voice mode (per part), unison and splits");
@@ -332,6 +358,13 @@ int main()
            "a .MUL multi sets the keyboard splits");
     check (get (processor, "p2_osc1_waveform") == get (processor, "p4_osc1_waveform") && presets.presetName (0) == "split test 1",
            "a .MUL multi loads each part's patch");
+    presets.load (4, programsDir.getChildFile ("005.PRO"));
+    set (processor, "p5_filter_cutoff", 5.0f);
+    result = presets.load (0, mulFile);
+    check (get (processor, "p5_filter_cutoff") == 96.0f && presets.presetName (4) == "Init",
+           "a .MUL multi initialises the parts it leaves out");
+    check (presets.multiName().startsWith ("split test") && presets.multiFile() == juce::File(),
+           "a .MUL multi names the multi and is not saved over: " + presets.multiName());
 
     // Sequencer settings in Ambika part data and .SEQ objects.
     {
@@ -400,7 +433,10 @@ int main()
         const auto seqFile = seqFileWith (seqObject, "TEST.SEQ");
         const auto cutoffBefore = get (processor, "p3_filter_cutoff");
         const auto nameBefore = presets.presetName (2);
+        set (processor, "p3_part_polyphony", 1.0f);  // poly; byte 7 of the object is 0 (mono)
         result = presets.load (2, seqFile);
+        check (get (processor, "p3_part_polyphony") == 0.0f,
+               "a .SEQ sets the part's polyphony mode, which shares the sequence bytes");
         check (result.wasOk() && get (processor, "p3_arp_octave") == 2.0f
                    && get (processor, "p3_seq1_steps") == 8.0f && get (processor, "p3_seq2_steps") == 32.0f
                    && get (processor, "p3_pattern_steps") == 3.0f
@@ -727,7 +763,22 @@ int main()
             AmbikaAudioProcessor b;
             b.setExtra (AdditionId::Pan, true);
             b.setStateInformation (old.getData(), (int) old.getSize());
-            check (flags (b) == saved, "a project saved before the EXTRAS takes the per-user default");
+            check (flags (b) == saved, "a version 4 project without a switch takes the per-user default for it");
+        }
+        {
+            // Versions 1-3 played every addition: the factory switches, not
+            // the user's default (which here has the in-tune whistle on).
+            auto v3 = tree.createCopy();
+            v3.setProperty ("stateVersion", 3, nullptr);
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*v3.createXml(), old);
+            AmbikaAudioProcessor b;
+            b.setStateInformation (old.getData(), (int) old.getSize());
+            juce::String expected ("M");
+            for (int i = 0; i < kNumAdditions; ++i)
+                expected << (factory.flags[(size_t) i] ? "1" : "0");
+            check (saved != expected && flags (b) == expected,
+                   "a project saved before the EXTRAS (version 3) loads with the factory switches");
         }
         // The old single switch ("additions") becomes the master.
         tree.setProperty ("additions", false, nullptr);
@@ -797,7 +848,7 @@ int main()
         processor.setExtra (AdditionId::TunedWhistle, false);
     }
 
-    // Changing the voice modes, unison or voice routing EXTRA releases the
+    // Changing the voice modes or unison EXTRA releases the
     // notes (the allocation they were played with no longer holds).
     {
         const auto tail = [] (bool toggle, AdditionId id)
@@ -821,10 +872,11 @@ int main()
         };
         const float held = tail (false, AdditionId::Unison);
         check (held > 0.01f, "a held note still sounds after three seconds");
-        for (const auto id : { AdditionId::VoiceModes, AdditionId::Unison, AdditionId::VoiceRouting })
+        for (const auto id : { AdditionId::VoiceModes, AdditionId::Unison })
             check (tail (true, id) < held * 0.01f,
                    "turning " + juce::String (additionInfo (id).label).toLowerCase() + " off releases the notes");
         check (tail (true, AdditionId::Pan) > 0.01f, "turning pan off keeps the notes");
+        check (tail (true, AdditionId::VoiceRouting) > 0.01f, "turning voice routing off keeps the notes (it only sets the INIT ALL layout)");
     }
 
     // The internal rate of the filter cards: 2x, or 4x as the quality

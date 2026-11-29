@@ -298,13 +298,13 @@ namespace ambika_plugin
         }
 
         // EXTRAS. A change to how notes reach the voices (voice modes,
-        // unison, voice routing) first releases every note, so none hangs on
-        // a card the new allocation no longer knows about.
+        // unison) first releases every note, so none hangs on a card the new
+        // allocation no longer knows about. VOICE ROUTING only picks the INIT ALL
+        // layout, so it releases nothing.
         const uint32_t mask = extrasMask();
         if (appliedExtrasMask != (int64_t) mask)
         {
-            const uint32_t allocation = additionBit (AdditionId::VoiceModes) | additionBit (AdditionId::Unison)
-                                        | additionBit (AdditionId::VoiceRouting);
+            const uint32_t allocation = additionBit (AdditionId::VoiceModes) | additionBit (AdditionId::Unison);
             if (appliedExtrasMask >= 0 && (((uint32_t) appliedExtrasMask ^ mask) & allocation) != 0)
                 engine->AllNotesOff();
             appliedExtrasMask = mask;
@@ -550,17 +550,23 @@ namespace ambika_plugin
             {
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
-                // EXTRAS (state version 4). Older songs lack the switches and
-                // take the user's default, except that the single "additions"
-                // switch of version 3 becomes the master.
+                // EXTRAS (state version 4). Songs saved before version 4 played
+                // every addition that existed then, so they load with the
+                // factory switches (all on; the in-tune whistle, which came
+                // with version 4, off), and the single "additions" switch of
+                // version 3 becomes the master. A later song that lacks a
+                // newer switch takes the user's default for it. The INIT ALL
+                // layout is a per-user choice either way.
                 {
-                    const auto defaults = extrasDefaults();
+                    const bool beforeSwitches = (int) tree.getProperty ("stateVersion", 1) < 4;
+                    const auto user = extrasDefaults();
+                    const ExtrasDefaults factory;
                     for (const auto& id : extrasHostIds())
                     {
                         if (tree.getChildWithProperty ("id", id).isValid())
                             continue;
                         bool on = false;
-                        defaults.valueOf (id, on);
+                        (beforeSwitches && id != kAllVoicesOnPart1Id ? factory : user).valueOf (id, on);
                         if (id == kExtrasMasterId && tree.hasProperty ("additions"))
                             on = (bool) tree.getProperty ("additions");
                         juce::ValueTree child ("PARAM");

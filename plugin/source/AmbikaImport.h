@@ -71,7 +71,8 @@ namespace ambika_plugin
         std::array<uint8_t, kPartSize> sequenceAsPart (const uint8_t* sequence, const uint8_t* part);
 
         // Whether an engine parameter (target, address) is one of the
-        // sequencer settings a sequence object carries; withMode adds the
+        // sequencer settings a sequence object carries (with the polyphony
+        // mode, which shares its bytes); withMode adds the
         // arp/seq mode, which lives in the part settings.
         bool isSequenceField (int target, int address, bool withMode);
     }

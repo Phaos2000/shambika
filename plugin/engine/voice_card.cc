@@ -380,7 +380,7 @@ void VoiceCard::RenderOscillators() {
     // -36 / +36 semitones by the range controller.
     // (YAM: the FM feedback oscillator uses the range as its ratio too.)
     if (patch_.osc[i].shape != WAVEFORM_FM &&
-        patch_.osc[i].shape != kWaveformYamFmFb) {
+        !(yam_on_ && patch_.osc[i].shape == kWaveformYamFmFb)) {
       pitch += S8U8Mul(patch_.osc[i].range, 128);
     }
     // -1 / +1 semitones by the detune controller.

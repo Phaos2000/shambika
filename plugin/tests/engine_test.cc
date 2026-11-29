@@ -1711,6 +1711,27 @@ void TestYamOscillators() {
     Check(yam_off.finite && std::fabs(yam_off.rms - none.rms) < 1e-6 && yam_on.rms > none.rms + 1e-3,
           "yam: renders as shape none with the plug-in additions off");
   }
+  {
+    // With YAM off, yam_fmfb on osc 1 is shape "none" in every way: its range
+    // still transposes osc 1, so the sub-oscillator follows it.
+    auto render_sub = [&](uint8_t shape) {
+      Engine engine;
+      engine.Init(rate);
+      engine.SetAdditions(0u);
+      auto& part = engine.part(0);
+      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, shape);
+      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE + 2, 12);
+      part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE, 0);
+      part.SetPatchValue(ambika::PRM_PATCH_MIX_SUB_LEVEL, 63);
+      part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
+      engine.NoteOn(0, 57, 110);
+      return Render(engine, rate, 0.1);
+    };
+    const std::vector<float> fmfb = render_sub(kWaveformYamFmFb);
+    const std::vector<float> none = render_sub(ambika::WAVEFORM_NONE);
+    Check(Measure(none).rms > 1e-3 && RelativeDifference(fmfb, none) < 1e-6,
+          "yam: with YAM off, yam_fmfb keeps the osc 1 range, so the sub-oscillator follows it");
+  }
 
   // Pitch: yam_saw on A3 (220 Hz).
   {

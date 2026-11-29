@@ -170,5 +170,8 @@ namespace ambika_plugin
         bool useTrash = true;
         std::array<Current, kNumParts> current;
         CurrentMulti currentMulti;
+        // Guards current and currentMulti: the host may save the project
+        // (writeState) on another thread while the editor loads or renames.
+        mutable juce::CriticalSection infoLock;
     };
 }

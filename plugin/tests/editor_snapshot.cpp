@@ -9,13 +9,16 @@
 
 #include <cstdio>
 
+#include "HardwarePanelView.h"
+#include "PixelFaceplateView.h"
 #include "PluginEditor.h"
 #include "PluginParameters.h"
 #include "PluginProcessor.h"
 
 namespace
 {
-    using Editor = ambika_plugin::AmbikaAudioProcessorEditor;
+    using Shell = ambika_plugin::AmbikaAudioProcessorEditor;
+    using Editor = ambika_plugin::PixelFaceplateView;
 
     void render (ambika_plugin::AmbikaAudioProcessor& processor, juce::MidiBuffer midi)
     {
@@ -60,6 +63,47 @@ namespace
         writePng (canvas.toImage (3), dir.getChildFile (name + "-1h5x.png"));
         writePng (canvas.toImage (4), dir.getChildFile (name + "-2x.png"));
     }
+    // The hardware theme: every page and second page at every size; the
+    // window follows the panel size.
+    void hardwareSnapshots (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell, const juce::File& dir)
+    {
+        using Panel = ambika_plugin::HardwarePanelView;
+        dir.createDirectory();
+        shell.switchTheme (ambika_plugin::themes::hardware);
+        auto* panel = dynamic_cast<Panel*> (shell.view());
+        if (panel == nullptr)
+        {
+            std::printf ("the hardware theme did not install the hardware panel\n");
+            ++failures;
+            return;
+        }
+        struct Shot { const char* name; int page, subPage; };
+        const Shot shots[] = { { "synth", 0, 0 }, { "mod", 1, 0 }, { "mod-modifiers", 1, 1 }, { "multi", 2, 0 },
+                               { "multi-cards", 2, 1 }, { "library", 3, 0 }, { "seq", 4, 0 }, { "seq-arp", 4, 1 },
+                               { "extras", 5, 0 }, { "options", Panel::kOptionsPage, 0 } };
+        const char* sizes[] = { "1x", "1h5x", "2x" };
+        for (int halves = 2; halves <= 4; ++halves)
+        {
+            panel->setSizeHalves (halves);
+            if (shell.getWidth() != Panel::kWidth * halves / 2 || shell.getHeight() != Panel::kHeight * halves / 2)
+            {
+                std::printf ("hardware size %d did not resize the editor (%d x %d)\n", halves, shell.getWidth(), shell.getHeight());
+                ++failures;
+            }
+            for (const auto& shot : shots)
+            {
+                panel->showPage (shot.page, shot.subPage);
+                writePng (panel->renderImage(), dir.getChildFile (juce::String (shot.name) + "-" + sizes[halves - 2] + ".png"));
+            }
+        }
+        if (processor.hardwareZoomHalves() != 4)
+        {
+            std::printf ("the hardware size is not kept\n");
+            ++failures;
+        }
+        panel->setSizeHalves (2);
+        shell.switchTheme (ambika_plugin::themes::pixel);
+    }
 }
 
 int main (int argc, char** argv)
@@ -90,15 +134,18 @@ int main (int argc, char** argv)
         chord.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
     render (processor, chord);
 
-    std::unique_ptr<Editor> editor (dynamic_cast<Editor*> (processor.createEditor()));
+    std::unique_ptr<Shell> shell (dynamic_cast<Shell*> (processor.createEditor()));
+    if (shell != nullptr)
+        shell->switchTheme (ambika_plugin::themes::pixel);
+    auto* editor = shell != nullptr ? dynamic_cast<Editor*> (shell->view()) : nullptr;
     if (editor == nullptr)
     {
         std::printf ("the editor is not the pixel faceplate\n");
         return 1;
     }
-    if (editor->getWidth() != editor->scaled (Editor::canvasWidth))
+    if (shell->getWidth() != editor->preferredSize().x || shell->getHeight() != editor->preferredSize().y)
     {
-        std::printf ("editor size %d x %d does not match the zoom\n", editor->getWidth(), editor->getHeight());
+        std::printf ("editor size %d x %d does not match the zoom\n", shell->getWidth(), shell->getHeight());
         ++failures;
     }
 
@@ -457,15 +504,15 @@ int main (int argc, char** argv)
         both ("colours-default");
         editor->setColours (0x40c8f0, 0xf05030);
         both ("colours-custom");
-        if ((ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u || (ambika_plugin::pixel::argb (ambika_plugin::pixel::LED_ON) & 0xffffffu) != 0xf05030u
-            || ambika_plugin::pixel::argb (ambika_plugin::pixel::GOLD) != ambika_plugin::pixel::defaultArgb (ambika_plugin::pixel::GOLD))
+        if ((editor->currentPalette().argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u || (editor->currentPalette().argb (ambika_plugin::pixel::LED_ON) & 0xffffffu) != 0xf05030u
+            || editor->currentPalette().argb (ambika_plugin::pixel::GOLD) != ambika_plugin::pixel::defaultArgb (ambika_plugin::pixel::GOLD))
         {
             std::printf ("the chosen colours did not tint the display and LED inks only\n");
             ++failures;
         }
         processor.setAllExtras (false);
         editor->paintedImage (2);
-        if ((ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u)
+        if ((editor->currentPalette().argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u)
         {
             std::printf ("EXTRAS off changed the chosen colours (the colours are not an EXTRA)\n");
             ++failures;
@@ -478,13 +525,13 @@ int main (int argc, char** argv)
 
     // Zoom: the window follows, and the setting is kept in the plug-in state.
     editor->setZoom (6);
-    if (editor->getWidth() != Editor::canvasWidth * 3 || processor.editorZoomHalves() != 6)
+    if (shell->getWidth() != Editor::canvasWidth * 3 || processor.editorZoomHalves() != 6)
     {
         std::printf ("zoom 3x did not resize the editor\n");
         ++failures;
     }
     editor->setZoom (3);
-    if (editor->getWidth() != 960 || editor->getHeight() != 600 || processor.editorZoomHalves() != 3)
+    if (shell->getWidth() != 960 || shell->getHeight() != 600 || processor.editorZoomHalves() != 3)
     {
         std::printf ("zoom 1.5x did not resize the editor\n");
         ++failures;
@@ -514,9 +561,11 @@ int main (int argc, char** argv)
     }
     editor->setZoom (4);
 
+    hardwareSnapshots (processor, *shell, dir.getSiblingFile ("hardware"));
+
     presetDir.deleteRecursively();
     settingsFile.deleteFile();
-    processor.editorBeingDeleted (editor.get());
-    editor.reset();
+    processor.editorBeingDeleted (shell.get());
+    shell.reset();
     return failures == 0 ? 0 : 1;
 }

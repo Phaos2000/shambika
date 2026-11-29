@@ -12,7 +12,7 @@
 // reads it; a themed editor reuses it so both offer the same controls.
 namespace ambika_plugin::page_model
 {
-    // Page indices, as AmbikaAudioProcessorEditor::showPage takes them.
+    // Page indices, as the views' showPage takes them.
     enum Page : int { kSynth = 0, kMod = 1, kMulti = 2, kPresets = 3, kSeq = 4, kExtras = 5, kNumPages = 6 };
 
     struct PageKey

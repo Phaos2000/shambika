@@ -39,6 +39,26 @@ namespace ambika_plugin
         openUserSettings()->setValue ("editorZoomHalves", halves);
     }
 
+    void AmbikaAudioProcessor::setTheme (const juce::String& id)
+    {
+        const juce::String t = id == "hardware" ? "hardware" : "pixel";
+        if (themeSetting == t)
+            return;
+        themeSetting = t;
+        userSettingsFile().getParentDirectory().createDirectory();
+        openUserSettings()->setValue ("theme", t);
+    }
+
+    void AmbikaAudioProcessor::setHardwareZoomHalves (int halves)
+    {
+        halves = halves >= 4 ? 4 : halves == 3 ? 3 : 2;
+        if (hardwareZoomSetting == halves)
+            return;
+        hardwareZoomSetting = halves;
+        userSettingsFile().getParentDirectory().createDirectory();
+        openUserSettings()->setValue ("hardwareZoomHalves", halves);
+    }
+
     void AmbikaAudioProcessor::setBoolParameter (const juce::String& id, bool on)
     {
         if (auto* parameter = state.getParameter (id))
@@ -148,6 +168,11 @@ namespace ambika_plugin
         oversamplingSetting = openUserSettings()->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
         displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
+        themeSetting = openUserSettings()->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        {
+            const int h = openUserSettings()->getIntValue ("hardwareZoomHalves", 2);
+            hardwareZoomSetting = h >= 4 ? 4 : h == 3 ? 3 : 2;
+        }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
         for (int i = 0; i < kNumAdditions; ++i)
             rawExtras[(size_t) i] = state.getRawParameterValue (additionHostId (additionAt (i)));
@@ -496,12 +521,12 @@ namespace ambika_plugin
 
     juce::AudioProcessorEditor* AmbikaAudioProcessor::createEditor()
     {
-        // The palette is shared by every instance in the process and the
-        // colours are a per-user setting: pick up a change another instance
-        // saved since this one started.
+        // The colours and the theme are per-user settings: pick up a change
+        // another instance saved since this one started.
         auto settings = openUserSettings();
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
+        themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
         return new AmbikaAudioProcessorEditor (*this);
     }
 

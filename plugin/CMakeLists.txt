@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 # Working name. The original product name belongs to Mutable Instruments; see
 # plugin/README.md before publishing a build.
-set(AMBIKA_PLUGIN_NAME "eureka!" CACHE STRING "Plug-in product name")
+set(AMBIKA_PLUGIN_NAME "Shambika" CACHE STRING "Plug-in product name")
 
 project(AmbikaPlugin VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -206,8 +206,8 @@ if(AMBIKA_BUILD_PLUGIN)
 
 	juce_add_plugin(AmbikaPlugin
 		PRODUCT_NAME "${AMBIKA_PLUGIN_NAME}"
-		COMPANY_NAME "Tootable Instruments"
-		BUNDLE_ID "com.tootableinstruments.eureka"
+		COMPANY_NAME "Phaos"
+		BUNDLE_ID "com.phaos.shambika"
 		PLUGIN_MANUFACTURER_CODE Akvs
 		PLUGIN_CODE Akv1
 		FORMATS VST3 AU Standalone
@@ -246,6 +246,12 @@ if(AMBIKA_BUILD_PLUGIN)
 		SOURCES ${AMBIKA_FACTORY_PROGRAMS})
 	target_link_libraries(AmbikaPlugin PRIVATE EurekaFactory)
 
+	# The hardware theme sprites (1x and 1.5x).
+	file(GLOB SHAMBIKA_HARDWARE_SPRITES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/hardware/*.png")
+	juce_add_binary_data(ShambikaHardware HEADER_NAME ShambikaHardware.h NAMESPACE ShambikaHardware
+		SOURCES ${SHAMBIKA_HARDWARE_SPRITES})
+	target_link_libraries(AmbikaPlugin PRIVATE ShambikaHardware)
+
 	target_sources(AmbikaPlugin PRIVATE
 		source/AmbikaImport.cpp
 		source/AmbikaImport.h
@@ -261,6 +267,13 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PresetManager.h
 		source/PluginEditor.cpp
 		source/PluginEditor.h
+		source/PixelFaceplateView.cpp
+		source/PixelFaceplateView.h
+		source/HardwarePanelView.cpp
+		source/HardwarePanelView.h
+		source/CharLcd.cpp
+		source/CharLcd.h
+		source/ThemeView.h
 		source/PluginProcessor.cpp
 		source/PluginProcessor.h)
 
@@ -303,6 +316,9 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/PixelFaceplateView.cpp
+			source/HardwarePanelView.cpp
+			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
 			source/Extras.cpp
@@ -317,6 +333,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			JUCE_USE_CURL=0)
 		target_link_libraries(ambika_preset_test PRIVATE
 			EurekaFactory
+			ShambikaHardware
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -330,6 +347,9 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/PixelFaceplateView.cpp
+			source/HardwarePanelView.cpp
+			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
 			source/Extras.cpp
@@ -342,6 +362,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			JUCE_USE_CURL=0)
 		target_link_libraries(ambika_render_baseline PRIVATE
 			EurekaFactory
+			ShambikaHardware
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -357,6 +378,9 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PageModel.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/PixelFaceplateView.cpp
+			source/HardwarePanelView.cpp
+			source/CharLcd.cpp
 			source/PluginProcessor.cpp)
 		target_include_directories(ambika_editor_snapshot PRIVATE source)
 		target_compile_definitions(ambika_editor_snapshot PRIVATE
@@ -366,6 +390,7 @@ if(AMBIKA_BUILD_PLUGIN)
 			JUCE_USE_CURL=0)
 		target_link_libraries(ambika_editor_snapshot PRIVATE
 			EurekaFactory
+			ShambikaHardware
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)

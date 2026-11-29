@@ -1,259 +1,47 @@
 #pragma once
 
+// Modified 2026 by Phaos: the editor is now a shell that holds one theme view
+// (the pixel faceplate, which used to be this class, or the hardware panel).
+
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_gui_basics/juce_gui_basics.h>
 
-#include <array>
-#include <functional>
 #include <memory>
-#include <optional>
-#include <vector>
 
-#include "Extras.h"
-#include "PageModel.h"
-#include "PixelGfx.h"
-#include "PluginProcessor.h"
-#include "PresetManager.h"
+#include "ThemeView.h"
 
 namespace ambika_plugin
 {
-    // The hardware faceplate: everything is drawn pixel by pixel into a
-    // 640x400 canvas of 16 colours (PixelGfx) and shown at 1x, 2x or 3x with
-    // nearest-neighbour scaling. Knobs drag vertically and modulation matrix rows
-    // sideways (along their amount bar); the character display
-    // shows the section being edited, as the firmware's editor does.
+    class AmbikaAudioProcessor;
+
+    // The editor window: owns one ThemeView, gives it the whole area, drives
+    // it from one 30 Hz timer and takes the window size from it. A theme
+    // change is done later on the message thread (never inside the view's own
+    // handler): stop the timer, swap the view, resize, restart the timer.
     class AmbikaAudioProcessorEditor final : public juce::AudioProcessorEditor,
-                                             private juce::Timer,
-                                             private juce::AsyncUpdater
+                                             private juce::Timer
     {
     public:
         explicit AmbikaAudioProcessorEditor (AmbikaAudioProcessor&);
         ~AmbikaAudioProcessorEditor() override;
 
-        static constexpr int canvasWidth = 640;
-        static constexpr int canvasHeight = 400;
-
         void paint (juce::Graphics&) override;
-        void mouseDown (const juce::MouseEvent&) override;
-        void mouseDrag (const juce::MouseEvent&) override;
-        void mouseUp (const juce::MouseEvent&) override;
-        void mouseDoubleClick (const juce::MouseEvent&) override;
-        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        void resized() override;
         bool keyPressed (const juce::KeyPress&) override;
 
-        // For tools and tests.
-        void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq, 5 extras (page_model::Page)
-        void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
-        void editPart (int part);
-        void showSaveDialog();
-        void showSaveMultiDialog();  // all six parts and the voice setup
-        void showOptions() { dialog = Dialog::Options; refresh(); }
-        void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
-        // The colours popup; a non-zero seed deals the random palettes from it.
-        void showColours (juce::int64 seed = 0);
-        // The editor as it paints at this zoom: the canvas plus the few things
-        // drawn outside the palette (the colours popup's wheel and swatches).
-        juce::Image paintedImage (int zoomHalves);
-        void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // 0 = default
-        // Zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
-        void setZoom (int halves);
-        int zoom() const { return zoomHalves; }
-        int scaled (int canvasPixels) const { return canvasPixels * zoomHalves / 2; }
-        // Section header look: see Canvas::headerBand for the styles.
-        void setHeaderStyle (int style);
-        // Logo treatment: 0 letters on a panel in the header colour (red and silver
-        // styles), 1 letters in the header colour on black, 2 white letters on
-        // black, 3 silver letters on black (the default).
-        void setLogoVariant (int variant);
-        // Touches a control as if it had been clicked (the display follows it);
-        // engine id for part parameters, host id otherwise.
-        void focusParameter (const juce::String& id, bool asEdit = false);  // asEdit: show the detailed line
-        void selectSlot (int slot);  // modulation slot 0..15
-        // Draws the current state at 1x and returns it.
-        const pixel::Canvas& renderCanvas();
+        ThemeView* view() const { return current.get(); }
+        // Switches at once (tools and tests); the views ask through
+        // onThemeRequest, which switches asynchronously.
+        void switchTheme (const juce::String& id);
 
     private:
-        // A knob drawn this frame.
-        struct Knob
-        {
-            juce::RangedAudioParameter* param = nullptr;
-            juce::String label, shortName, longName, section;
-            int maxIndex = -1;  // limits the range (filter variants)
-            bool enabled = true;
-            bool horizontal = false;  // drags sideways (modulation matrix rows)
-        };
-
-        // A clickable area: a knob, or anything with a click handler.
-        struct Hit
-        {
-            juce::Rectangle<int> area;
-            int knob = -1;  // index into knobs
-            std::function<void()> onClick;
-            std::function<void()> onDoubleClick;
-            std::function<void (int)> onWheel;
-        };
-
-        using Dialog = page_model::Dialog;
-
         void timerCallback() override;
-        void handleAsyncUpdate() override;
-        // Hash of everything outside the editor that the panel shows, plus the
-        // timed messages; the timer redraws only when it changes.
-        juce::uint64 shownStateHash() const;
-        void refresh();
-        void render();
-        void renderOnce();
-        void buildPlate();
-        const Hit* hitAt (juce::Point<int> p) const;
-        juce::Point<int> toCanvas (juce::Point<int> p) const { return { p.x * 2 / zoomHalves, p.y * 2 / zoomHalves }; }
-        void addHit (juce::Rectangle<int> area, std::function<void()> onClick);
-        void button (int x, int y, int w, const juce::String& label, bool on, std::function<void()> onClick, bool withLed = true);
-
-        // Parameters.
-        juce::RangedAudioParameter* parameter (const juce::String& id) const;
-        juce::RangedAudioParameter* partParameter (const juce::String& engineId) const;
-        int engineValue (const juce::String& engineId) const;
-        int rawInt (const juce::String& id) const;
-        static int stepCount (const Knob& k);
-        static int indexOf (const Knob& k);
-        static void setIndex (const Knob& k, int index);
-        juce::String valueText (const juce::RangedAudioParameter* p) const;
-        static juce::String engineIdOf (const juce::String& parameterId);
-        void edited();
-
-        // Drawing.
-        void drawHeader();
-        void drawDisplay();
-        void drawSynthPage();
-        void drawModPage();
-        void drawMultiPage();
-        void drawSeqPage();
-        void drawExtrasPage();
-        void setEngineValue (const juce::String& engineId, int value);  // one host gesture
-        void drawPresetsPage();
-        void drawDialog();
-        void drawInitPopup();
-        void drawOptionsPopup();
-        void drawColoursPopup();
-        void shufflePalettes();
-        void pickWheel (juce::Point<int> canvasPoint);
-        // Applies the chosen display and LED colours to the shared palette.
-        void applyTint();
-        // Rebuilds the zoomed overlay from overlay1x; returns the output area it covers.
-        juce::Rectangle<int> buildOverlay();
-        // The EXTRA a control or its current value belongs to: the whole
-        // control (voice mode, unison, pan, output gain, own output, 4P mode
-        // and flavour) or only the value shown (a YAM shape, the pan target).
-        std::optional<AdditionId> isAddition (const juce::RangedAudioParameter* p) const;
-        bool isAdditionControl (const juce::RangedAudioParameter* p) const;
-        // True when the value shown is one the hardware lacks and its EXTRA is
-        // off: it is kept, and shown with " (off)".
-        bool valueIsOff (const juce::RangedAudioParameter* p) const;
-        juce::String plainValueText (const juce::RangedAudioParameter* p) const;
-        void drawScope (int x, int y, int w, int h, juce::String& caption);
-        void sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right = {});
-        // Faint outline in the header colour around a section occupying rows y to y + h - 1.
-        // It runs one pixel outside the section at the top and sides and replaces the
-        // section's last row (the black line under its bottom band), so call it after the bands.
-        void sectionFrame (int x, int y, int w, int h);
-        void knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p, const juce::String& label,
-                   const juce::String& shortName, const juce::String& section, bool enabled = true, int maxIndex = -1);
-        void textField (int x, int y, int w, const juce::String& label, int field);
-        void displayLines (juce::String& line0, juce::String& line1) const;
-        bool focusVisible() const;
-        void notify (const juce::String& message, bool isError = false);
-        static juce::StringArray wrap (const juce::String& text, int columns);
-
-        // Presets.
-        void refreshLibrary();
-        void applyFilter();
-        juce::StringArray libraryTags() const;
-        const PresetInfo* selectedPreset() const;
-        void selectRow (int row);
-        void loadSelected();
-        void stepPreset (int direction);
-        void quickSave();
-        void openRename();
-        void deleteSelected();
-        void loadAmbikaFile();
-        void importToLibrary();
-        void confirmDialog();
-        void closeDialog();
-        bool dialogClash() const;
-        static bool editText (juce::String& text, const juce::KeyPress& key, int maxLength);
+        std::unique_ptr<ThemeView> makeView (const juce::String& id);
+        void install (std::unique_ptr<ThemeView>);
+        void fitToView();
 
         AmbikaAudioProcessor& audioProcessor;
-        juce::AudioProcessorValueTreeState& state;
-        PresetManager& presets;
+        std::unique_ptr<ThemeView> current;
 
-        pixel::Canvas canvas { canvasWidth, canvasHeight };
-        pixel::Canvas plateCache { canvasWidth, canvasHeight };
-        std::vector<uint8_t> shownPixels;
-        juce::Image image;
-        int zoomHalves = 4;
-        int headerStyle = 5;
-        int logoVariant = 3;
-        int page = 0;
-        int matrixPage = 0;
-        int selectedSlot = 0;
-        std::vector<Hit> hits;
-        std::vector<Knob> knobs;
-        size_t firstPageKnob = 0;
-
-        // Control last touched: its label prints in reverse, the display shows it.
-        Knob focus;
-        juce::uint32 lastEditTime = 0;
-
-        // Dragging.
-        juce::RangedAudioParameter* dragParam = nullptr;
-        Knob dragKnob;
-        int dragStartIndex = 0;
-        int dragStartY = 0;
-        int dragStartX = 0;
-
-        // Message in the program window for a moment.
-        juce::String toast;
-        bool toastIsError = false;
-        juce::uint32 toastTime = 0;
-
-        // What the timer last drew from (see shownStateHash).
-        juce::uint64 timerStateHash = 0;
-        juce::uint32 timerRefreshTime = 0;
-
-        // Preset library.
-        std::vector<PresetInfo> library, filtered;
-        juce::String search;
-        juce::StringArray activeTags;
-        int selectedRow = -1;
-        int scrollRow = 0;
-        bool deleteArmed = false, armedAtClick = false;
-        std::unique_ptr<juce::FileChooser> chooser;
-
-        // Save / rename dialog, INIT popup.
-        Dialog dialog = Dialog::None;
-        juce::File renaming;
-        juce::String fieldText[4];  // name, extra tags, author, comment
-        juce::StringArray dialogTags;
-        int focusedField = 0;
-        juce::String dialogError;
-
-        // Colours popup. The wheel and the palette swatches are the only
-        // colours outside the 16 inks: drawn at 1x into overlay1x (transparent
-        // elsewhere, top left at overlayOrigin on the canvas) and painted,
-        // zoomed, over the canvas image.
-        int colourTarget = 0;  // 0 display, 1 LED
-        std::array<std::pair<juce::uint32, juce::uint32>, 4> palettes {};  // display, LED per scheme
-        juce::Random random;
-        bool wheelDragging = false;
-        juce::Point<int> clickPoint;  // canvas point of the last mouse down
-        juce::Image overlay1x, overlayZoomed;
-        juce::Point<int> overlayOrigin, overlayZoomedOrigin;
-        juce::Rectangle<int> overlayShownArea;  // output pixels the overlay covered when last painted
-        juce::uint32 appliedDisplay = 0, appliedLed = 0;
-        bool tintApplied = false;
-        int shownPaletteVersion = -1;
-
-        JUCE_DECLARE_WEAK_REFERENCEABLE (AmbikaAudioProcessorEditor)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmbikaAudioProcessorEditor)
     };
 }

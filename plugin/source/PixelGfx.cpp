@@ -192,10 +192,6 @@ namespace ambika_plugin::pixel
             return p;
         }
 
-        std::array<juce::uint32, kNumInks> palette = makeDefaultPalette();
-        juce::uint32 tintedDisplay = 0, tintedLed = 0;
-        int version = 0;
-
         // A darker shade of c: brightness times v, saturation times s.
         juce::uint32 shade (juce::uint32 c, float s, float v)
         {
@@ -205,10 +201,17 @@ namespace ambika_plugin::pixel
         }
     }
 
-    juce::uint32 argb (int ink) { return palette[(size_t) (ink & 15)]; }
     juce::uint32 defaultArgb (int ink) { return kDefaultPalette[ink & 15]; }
 
-    void setTint (juce::uint32 displayOn, juce::uint32 ledOn)
+    Palette::Palette() : inks (makeDefaultPalette()) {}
+
+    const Palette& Palette::standard()
+    {
+        static const Palette p;
+        return p;
+    }
+
+    void Palette::setTint (juce::uint32 displayOn, juce::uint32 ledOn)
     {
         displayOn = displayOn == 0 ? 0 : (displayOn | 0xff000000);
         ledOn = ledOn == 0 ? 0 : (ledOn | 0xff000000);
@@ -216,26 +219,22 @@ namespace ambika_plugin::pixel
             return;
         tintedDisplay = displayOn;
         tintedLed = ledOn;
-        palette = makeDefaultPalette();
+        inks = makeDefaultPalette();
         // The default ramps: halo about 0.6 and unlit about 0.19 of the lit
         // brightness, a little more saturated; the unlit LED about 0.35.
         if (displayOn != 0)
         {
-            palette[VON] = displayOn;
-            palette[VHALO] = shade (displayOn, 1.12f, 0.6f);
-            palette[VOFF] = shade (displayOn, 1.12f, 0.19f);
+            inks[VON] = displayOn;
+            inks[VHALO] = shade (displayOn, 1.12f, 0.6f);
+            inks[VOFF] = shade (displayOn, 1.12f, 0.19f);
         }
         if (ledOn != 0)
         {
-            palette[LED_ON] = ledOn;
-            palette[LED_OFF] = shade (ledOn, 1.09f, 0.35f);
+            inks[LED_ON] = ledOn;
+            inks[LED_OFF] = shade (ledOn, 1.09f, 0.35f);
         }
-        ++version;
+        ++changes;
     }
-
-    juce::uint32 displayTint() { return tintedDisplay; }
-    juce::uint32 ledTint() { return tintedLed; }
-    int paletteVersion() { return version; }
 
     void drawOverlay (juce::Image& dest, juce::Point<int> destOrigin, const juce::Image& source,
                       juce::Point<int> canvasOrigin, int zoomHalves)
@@ -545,14 +544,14 @@ namespace ambika_plugin::pixel
         }
     }
 
-    juce::Image Canvas::toImage (int zoomHalves) const
+    juce::Image Canvas::toImage (int zoomHalves, const Palette& palette) const
     {
         juce::Image image;
-        toImage (image, zoomHalves);
+        toImage (image, zoomHalves, palette);
         return image;
     }
 
-    void Canvas::toImage (juce::Image& image, int zoomHalves) const
+    void Canvas::toImage (juce::Image& image, int zoomHalves, const Palette& palette) const
     {
         zoomHalves = std::max (2, zoomHalves);
         const int outW = w * zoomHalves / 2;
@@ -560,7 +559,7 @@ namespace ambika_plugin::pixel
         if (! image.isValid() || image.getWidth() != outW || image.getHeight() != outH
             || image.getFormat() != juce::Image::ARGB)
             image = juce::Image (juce::Image::ARGB, outW, outH, false, juce::SoftwareImageType());
-        toImage (image, zoomHalves, { 0, 0, w, h });
+        toImage (image, zoomHalves, { 0, 0, w, h }, palette);
     }
 
     juce::Rectangle<int> Canvas::outputArea (juce::Rectangle<int> area, int zoomHalves)
@@ -572,7 +571,7 @@ namespace ambika_plugin::pixel
         return { x0, y0, x1 - x0, y1 - y0 };
     }
 
-    void Canvas::toImage (juce::Image& image, int zoomHalves, juce::Rectangle<int> area) const
+    void Canvas::toImage (juce::Image& image, int zoomHalves, juce::Rectangle<int> area, const Palette& palette) const
     {
         zoomHalves = std::max (2, zoomHalves);
         const auto out = outputArea (area, zoomHalves).getIntersection ({ 0, 0, image.getWidth(), image.getHeight() });
@@ -582,7 +581,7 @@ namespace ambika_plugin::pixel
         std::array<juce::PixelARGB, kNumInks> colours;
         for (int i = 0; i < kNumInks; ++i)
         {
-            const auto c = palette[(size_t) i];
+            const auto c = palette.argb (i);
             colours[(size_t) i].setARGB (0xff, (juce::uint8) (c >> 16), (juce::uint8) (c >> 8), (juce::uint8) c);
         }
         // Nearest neighbour; at 1.5x every other source pixel is two output pixels wide.

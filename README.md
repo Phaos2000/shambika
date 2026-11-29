@@ -1,25 +1,32 @@
 <p align="center">
-  <img src="docs/images/eureka-logo.jpg" alt="eureka! logo" width="160">
+  <img src="plugin/resources/hardware/logo_1x.png" alt="Shambika logo" width="168">
 </p>
 
-<h1 align="center">eureka!</h1>
+<h1 align="center">Shambika</h1>
 
-<p align="center"><b>A six-part hybrid polysynth plug-in by Tootable Instruments, built on the
+<p align="center"><b>A six-part hybrid polysynth plug-in by Phaos, built on the
 Mutable Instruments Ambika.</b></p>
 
 <p align="center">
-  <img src="docs/images/screenshot-pixel-synth.png" alt="eureka! Synth page on the pixel faceplate" width="960">
+  <img src="docs/images/screenshot-pixel-synth.png" alt="Shambika Synth page on the pixel faceplate" width="960">
 </p>
 
-eureka! runs the original Ambika voicecard firmware natively on your
-computer. It adds a model of the analog filter and VCA, and stereo panning.
+Shambika runs the original Ambika voicecard firmware natively on your
+computer. It adds models of the analog filter cards and the VCA, and stereo
+panning.
 
-This is the Windows edition, a fork of
-[Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst). It adds
-Windows builds and a new interface: a hand-pixelled, mid-90s hardware
-faceplate. The panel is a 640x400 bitmap in a strict 16-colour palette, with
-bitmap fonts, a 40x2 VFD-style display and a live oscilloscope. You can zoom
-it to 1x, 1.5x, 2x or 3x. It comes as VST3 and as a standalone app.
+It is a modified fork of eureka! by Tootable Instruments
+([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)). It
+adds Windows builds and two interfaces you can switch between in
+**OPTIONS > theme**:
+
+- **Pixel faceplate**: a hand-pixelled, mid-90s hardware faceplate, a
+  640x400 bitmap in a strict 16-colour palette, with bitmap fonts, a 40x2
+  VFD-style display and a live oscilloscope, at 1x, 1.5x, 2x or 3x.
+- **Hardware panel**: the front panel drawn as sprites on one 16-pixel grid,
+  with the 40x2 character display in the HD44780 font, at 1x, 1.5x or 2x.
+
+It comes as VST3 and as a standalone app.
 
 - 6 parts, each with its own patch, and 6 voices you can share between them
 - The Ambika's oscillators and wavetables, plus 3 envelopes, 4 LFOs and a
@@ -53,17 +60,16 @@ it to 1x, 1.5x, 2x or 3x. It comes as VST3 and as a standalone app.
 
 ## Installing (Windows)
 
-1. Download `eureka-pixel-windows-x64.zip` from
+1. Download the Windows zip from
    [Releases](https://github.com/Phaos2000/eureka-vst/releases/latest) and
    unzip it.
-2. Copy the `eureka!.vst3` folder to `C:\Program Files\Common Files\VST3\`.
-3. Rescan plug-ins in your DAW. eureka! appears under
-   **Tootable Instruments**. Or run `eureka!.exe` for the standalone app.
+2. Copy the `Shambika.vst3` folder to `C:\Program Files\Common Files\VST3\`.
+3. Rescan plug-ins in your DAW. Shambika appears under
+   **Phaos**. Or run `Shambika.exe` for the standalone app.
 
 The builds are not code-signed, so Windows SmartScreen may warn the first
-time. The same release also has `eureka-classic-windows-x64.zip` with the
-original eureka! interface. Both are the same plug-in with the same sounds
-and saved songs, so installing one replaces the other.
+time. Shambika keeps eureka!'s plug-in ID, presets and saved songs, so it
+opens projects made with eureka! and replaces it.
 
 For macOS, the original release is at
 [Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst/releases).
@@ -74,7 +80,7 @@ only been tested on Windows.
 
 ## Quick start
 
-1. Load eureka! on a MIDI track and play: you hear part 1's **Init** sound,
+1. Load Shambika on a MIDI track and play: you hear part 1's **Init** sound,
    with all six voices playing it polyphonically.
 2. Click **PRESET**, then double-click a factory program to load it.
 3. Shape the sound on the **SYNTH** page, then save it with **SAVE...**.
@@ -240,7 +246,6 @@ with earlier builds are no longer played: record them again.
 ## Not included (yet)
 
 - Ragas and microtuning, NRPN receive and the groove setting
-- The two 4-pole Ambika filter cards (only the SVF card is modelled)
 
 ---
 
@@ -259,7 +264,7 @@ cmake --build plugin/build/win --config Release --target AmbikaPlugin_VST3 Ambik
 
 (Use `-G "Visual Studio 17 2022"` with VS 2022.) Clone to a short path such
 as `C:\src` to stay under the Windows path-length limit. The VST3 ends up in
-`plugin/build/win/AmbikaPlugin_artefacts/Release/VST3/`; copy `eureka!.vst3`
+`plugin/build/win/AmbikaPlugin_artefacts/Release/VST3/`; copy `Shambika.vst3`
 to `C:\Program Files\Common Files\VST3\`.
 
 ### macOS
@@ -280,12 +285,17 @@ tests and preset format) are in [plugin/README.md](plugin/README.md).
 
 ## Credits and licence
 
-eureka! is by **Tootable Instruments**
-([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)); the
-Windows port and the pixel faceplate are by Phaos2000. It is built on the
-**Ambika** by **Mutable Instruments**: the firmware and design are by Emilie
-Gillet. The original Ambika README is in [AMBIKA-README.md](AMBIKA-README.md),
-and the hardware and firmware sources are kept in this repository unchanged.
-The plug-in is built with **JUCE**.
+Shambika is by **Phaos** (Phaos2000). It is a modified version of **eureka!**
+by **Tootable Instruments**
+([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)), whose
+name stays in the preset formats (`.eurekapreset`, `.eurekamulti`) and the
+`Documents/eureka` folder. Both are built on the **Ambika** by **Mutable
+Instruments**: the firmware and design are by Emilie Gillet. The original
+Ambika README is in [AMBIKA-README.md](AMBIKA-README.md), and the hardware and
+firmware sources are kept in this repository unchanged. The plug-in is built
+with **JUCE**.
 
-eureka! is released under the **GPL-3.0**, like the Ambika firmware.
+Shambika is released under the **GNU General Public License, version 3**
+(see [LICENSE](LICENSE)), like the Ambika firmware. The Ambika hardware
+designs are cc-by-sa 3.0. Modified 2026 by Phaos: the Windows port, the
+interfaces, the filter-card models and the EXTRAS.

@@ -9,6 +9,7 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <vector>
@@ -24,17 +25,30 @@ namespace ambika_plugin::pixel
         GOLD, NAVY,
         kNumInks
     };
-    juce::uint32 argb (int ink);  // 0xffrrggbb, as tinted
-    juce::uint32 defaultArgb (int ink);
+    juce::uint32 defaultArgb (int ink);  // 0xffrrggbb, untinted
 
-    // Re-tints the display ramp (VOFF, VHALO from VON) and the LED pair
-    // (LED_OFF from LED_ON); 0 keeps the default for that one. The canvas
-    // stays indices, so only toImage changes; every other ink, GOLD (the
-    // additions mark) included, never changes. One palette for the process.
-    void setTint (juce::uint32 displayOn, juce::uint32 ledOn);
-    juce::uint32 displayTint();  // 0 = default
-    juce::uint32 ledTint();
-    int paletteVersion();        // changes whenever the palette does
+    // The 16 inks as one view shows them. Each view owns its own, so two
+    // plug-in instances with different colours never repaint each other.
+    class Palette
+    {
+    public:
+        Palette();
+        juce::uint32 argb (int ink) const { return inks[(size_t) (ink & 15)]; }  // 0xffrrggbb, as tinted
+        // Re-tints the display ramp (VOFF, VHALO from VON) and the LED pair
+        // (LED_OFF from LED_ON); 0 keeps the default for that one. The canvas
+        // stays indices, so only toImage changes; every other ink, GOLD (the
+        // additions mark) included, never changes.
+        void setTint (juce::uint32 displayOn, juce::uint32 ledOn);
+        juce::uint32 displayTint() const { return tintedDisplay; }  // 0 = default
+        juce::uint32 ledTint() const { return tintedLed; }
+        int version() const { return changes; }  // changes whenever the inks do
+        static const Palette& standard();        // the untinted inks
+
+    private:
+        std::array<juce::uint32, kNumInks> inks {};
+        juce::uint32 tintedDisplay = 0, tintedLed = 0;
+        int changes = 0;
+    };
 
     // Copies the opaque pixels of `source`, a 1x image whose top left sits at
     // canvasOrigin on the canvas, into `dest` (zoomed, with its top left at
@@ -130,11 +144,11 @@ namespace ambika_plugin::pixel
         void bandLabel (const juce::String& s, int cx, int bandY, bool reversed, bool enabled = true);
 
         // zoomHalves is the zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
-        juce::Image toImage (int zoomHalves) const;
-        void toImage (juce::Image& image, int zoomHalves) const;
+        juce::Image toImage (int zoomHalves, const Palette& palette = Palette::standard()) const;
+        void toImage (juce::Image& image, int zoomHalves, const Palette& palette = Palette::standard()) const;
         // Converts only the output pixels showing canvas area `area`; the image must
         // already have the zoomed size.
-        void toImage (juce::Image& image, int zoomHalves, juce::Rectangle<int> area) const;
+        void toImage (juce::Image& image, int zoomHalves, juce::Rectangle<int> area, const Palette& palette = Palette::standard()) const;
         // The output pixels that show canvas area `area` at this zoom.
         static juce::Rectangle<int> outputArea (juce::Rectangle<int> area, int zoomHalves);
 

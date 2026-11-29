@@ -1,0 +1,153 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <array>
+#include <functional>
+#include <vector>
+
+#include "PluginProcessor.h"
+#include "PresetManager.h"
+#include "ThemeView.h"
+
+namespace ambika_plugin
+{
+    // The hardware theme: the Shambika front panel as indexed-colour sprites
+    // on a 16-pixel grid (68 x 42 units). It is drawn at 1x or 1.5x from the
+    // same rules; 2x is the 1x drawing with every pixel doubled. The PART
+    // keys, the character display, the DATA knob, the PART SETUP row and the
+    // PAGE and PROGRAM keys stay put; knob rows 0-2 show the page.
+    class HardwarePanelView final : public ThemeView
+    {
+    public:
+        explicit HardwarePanelView (AmbikaAudioProcessor&);
+        ~HardwarePanelView() override;
+
+        juce::String themeId() const override { return themes::hardware; }
+        juce::Point<int> preferredSize() const override;
+        void tick() override;
+
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        bool keyPressed (const juce::KeyPress&) override;
+
+        // Pages: page_model::Page, plus kOptionsPage.
+        static constexpr int kOptionsPage = 6;
+        static constexpr int kWidth = 1088, kHeight = 672;  // at 1x
+
+        // For tools and tests.
+        void showPage (int page, int subPage = 0);
+        int currentPage() const { return page; }
+        int currentSubPage() const { return subPage; }
+        void setSizeHalves (int halves);  // 2 = 1x, 3 = 1.5x, 4 = 2x
+        void setView (bool on);           // the VIEW key's latch
+        void openListFor (const juce::String& engineId);  // the source or destination pop-up list
+        // The panel as painted at the current size.
+        juce::Image renderImage();
+
+    private:
+        struct Geometry
+        {
+            bool big = false;  // 1.5x
+            int U, T, FW, FH, FA, KN, HK, KW, KH, KS, LD, PAD, DOT, CHX, CHY, LCDW, LCDH, W, H;
+            int q (double v) const { return juce::roundToInt (v * (big ? 1.5 : 1.0)); }
+            int colX (int c) const { return (4 + 4 * c) * U; }
+            int rowY (int r) const { return (14 + 8 * r) * U; }
+            int lcdCY() const { return 6 * U; }
+        };
+
+        struct Sprites
+        {
+            juce::Image knob, knobData, key, keyDown, ledOff, ledGreen, ledOrange, ledRed, screw, logo;
+        };
+
+        enum class Led { None, Off, Green, Orange, Red };
+
+        struct Control
+        {
+            juce::Rectangle<int> area;  // base pixels
+            juce::RangedAudioParameter* param = nullptr;  // a knob
+            juce::String label, section;
+            std::function<void()> onClick;  // a key
+            bool fixedText = false;  // shows `fixedValue` instead of the value (and does not edit)
+            juce::String fixedValue, note;
+        };
+
+        // Drawing.
+        void render();
+        void drawStatic (juce::Graphics&);
+        void drawText (juce::Graphics&, const juce::String&, int x, int y, juce::Colour, bool centred) const;
+        int textWidth (const juce::String& s) const { return s.length() * g.FA - 1; }
+        void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
+        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y) const;
+        void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
+                   const juce::String& section);
+        void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
+                  const juce::String& section = {}, const juce::String& note = {});
+        void section (juce::Graphics&, const juce::String& title, int col, int span, int row) const;
+        void drawLcd (juce::Graphics&);
+        void drawList (juce::Graphics&);
+        void drawPage (juce::Graphics&);
+        void synthPage (juce::Graphics&);
+        void modPage (juce::Graphics&);
+        void seqPage (juce::Graphics&);
+        void multiPage (juce::Graphics&);
+        void extrasPage (juce::Graphics&);
+        void optionsPage (juce::Graphics&);
+        void libraryPage (juce::Graphics&);
+        juce::Image& sprite (Led);
+
+        // State.
+        juce::RangedAudioParameter* parameter (const juce::String& hostId) const;
+        juce::RangedAudioParameter* partParameter (const juce::String& engineId) const;
+        juce::uint64 stateHash() const;
+        juce::String valueText (const juce::RangedAudioParameter*) const;
+        const Control* controlAt (juce::Point<int> base) const;
+        juce::Point<int> toBase (juce::Point<int> p) const;
+        void touch (const Control&);
+        void selectPage (int newPage);
+        void setNormalised (juce::RangedAudioParameter*, float);
+        void stepParameter (juce::RangedAudioParameter*, int delta);
+        void savePreset();
+        void loadGeometry();
+        void rescan();
+
+        AmbikaAudioProcessor& audioProcessor;
+        int halves = 2;
+        Geometry g;
+        Sprites sprites;
+        juce::Image canvas, scaledCanvas;
+        juce::Colour ink[16];
+        std::vector<Control> controls;
+        int page = 0, subPage = 0;
+        bool viewOn = false, viewPeek = false;
+        bool dirty = true;
+        juce::uint64 shownHash = 0;
+
+        // Editing.
+        juce::RangedAudioParameter* dragging = nullptr;
+        juce::RangedAudioParameter* focused = nullptr;  // the DATA knob edits it
+        juce::String focusLabel, focusSection, focusNote;
+        juce::String focusFixed;
+        bool dataDrag = false;
+        float dragStart = 0.0f;
+        int dragStartY = 0, dataSteps = 0;
+        juce::uint32 touchTime = 0;
+
+        // The library.
+        std::vector<PresetInfo> library;
+        juce::String libraryTag;
+        int libraryTop = 0;
+        int librarySelected = -1;
+
+        // The source or destination list.
+        juce::RangedAudioParameter* listParam = nullptr;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HardwarePanelView)
+    };
+}

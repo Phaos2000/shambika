@@ -66,6 +66,66 @@ namespace
         writePng (canvas.toImage (3), dir.getChildFile (name + "-1h5x.png"));
         writePng (canvas.toImage (4), dir.getChildFile (name + "-2x.png"));
     }
+    // A mouse event at a point of the component, for driving its handlers directly.
+    juce::MouseEvent mouseAt (juce::Component& c, juce::Point<int> at, juce::Point<int> down, bool dragged)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return { juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                 juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                 juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
+                 juce::MouseInputSource::defaultTiltY, &c, &c, now, down.toFloat(), now, 1, dragged };
+    }
+
+    // The hardware MOD page with the mouse: a drag on an AMOUNT cell moves it, a
+    // click on a SOURCE or DESTINATION cell opens its list.
+    void hardwareMouse (ambika_plugin::AmbikaAudioProcessor& processor, ambika_plugin::HardwarePanelView& panel,
+                        const juce::File& dir)
+    {
+        const int keptQuarters = panel.sizeQuarters();
+        panel.setSizeQuarters (4);
+        panel.showPage (1, 0);
+        panel.renderImage();
+        auto* amount = processor.parameters().getParameter (
+            ambika_plugin::partParameterId (processor.editedPart(), juce::String ("mod1_amount")));
+        const float before = amount != nullptr ? amount->getValue() : 0.0f;
+        const juce::Point<int> cell { 470, 175 };
+        panel.mouseDown (mouseAt (panel, cell, cell, false));
+        for (int dy = 4; dy <= 40; dy += 4)
+            panel.mouseDrag (mouseAt (panel, cell - juce::Point<int> (0, dy), cell, true));
+        panel.mouseUp (mouseAt (panel, cell - juce::Point<int> (0, 40), cell, true));
+        if (amount == nullptr || amount->getValue() <= before)
+        {
+            std::printf ("hardware: dragging the slot 1 AMOUNT cell up did not raise it\n");
+            ++failures;
+        }
+        for (const auto& [x, what] : { std::pair { 150, "source" }, { 330, "destination" } })
+        {
+            panel.showPage (1, 0);
+            panel.renderImage();
+            const juce::Point<int> at { x, 175 };
+            panel.mouseDown (mouseAt (panel, at, at, false));
+            panel.mouseUp (mouseAt (panel, at, at, false));
+            if (! panel.listOpen())
+            {
+                std::printf ("hardware: a click on the slot 1 %s cell did not open its list\n", what);
+                ++failures;
+            }
+            panel.openListFor ({});
+        }
+        // The cursor on the edited part's key: its frame clear of the LEDs.
+        const juce::Point<int> key { 34 + 66 * (processor.editedPart() >= 3 ? 1 : 0) + 24, 52 + 30 * (processor.editedPart() % 3) + 8 };
+        panel.mouseDown (mouseAt (panel, key, key, false));
+        panel.mouseUp (mouseAt (panel, key, key, false));
+        for (const int q : { 4, 8 })
+        {
+            panel.setSizeQuarters (q);
+            writePng (panel.renderImage(), dir.getChildFile (juce::String ("part-cursor-") + (q == 4 ? "1x" : "2x") + ".png"));
+        }
+        panel.setSizeQuarters (keptQuarters);
+        if (amount != nullptr)
+            amount->setValueNotifyingHost (before);
+    }
+
     // The hardware theme: every page and second page at every size; the
     // window follows the panel size.
     void hardwareSnapshots (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell, const juce::File& dir)
@@ -117,6 +177,8 @@ namespace
             panel->setView (false);
             panel->showPage (0, 0);
         }
+
+        hardwareMouse (processor, *panel, dir);
 
         // Screen readers: one titled child per control, sliders for the knobs.
         panel->showPage (0, 0);

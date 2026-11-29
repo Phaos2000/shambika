@@ -592,7 +592,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::knob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
                                   const juce::String& label, const juce::String& sectionName,
-                                  const juce::String& fixedValue, const juce::String& note)
+                                  const juce::String& fixedValue, const juce::String& note, int shift)
     {
         // A fixed value: the knob has no effect here, so it rests at its first
         // position with a grey legend and shows what applies instead.
@@ -601,7 +601,7 @@ namespace ambika_plugin
         const auto addition = controlAddition (p);
         const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
         const bool fixed = fixedValue.isNotEmpty() || extraOff;
-        const int cx = g.CX (col), cy = g.CY (row);
+        const int cx = g.CX (col) + g.q (shift), cy = g.CY (row);
         const float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
         const int frameIndex = juce::jlimit (0, kFrames - 1, juce::roundToInt (v * (kFrames - 1)));
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
@@ -715,10 +715,11 @@ namespace ambika_plugin
         return b;
     }
 
-    void HardwarePanelView::field (juce::Graphics& gr, const Box&, const std::vector<Col>& cols, int y, int lines,
+    void HardwarePanelView::field (juce::Graphics& gr, const Box& b, const std::vector<Col>& cols, int y, int lines,
                                    int selectedLine, bool headRow)
     {
-        const int x0 = cols.front().x, x1 = cols.back().x + cols.back().w;
+        // Inside the frame: the box's own border lines stay visible either side.
+        const int x0 = juce::jmax (cols.front().x, b.x + 1), x1 = juce::jmin (cols.back().x + cols.back().w, b.x + b.w - 1);
         fill (gr, kHeld, x0, y, x1 - x0, lines * kLine);
         if (headRow)
             fill (gr, kField, x0, y, x1 - x0, kLine);
@@ -1016,8 +1017,9 @@ namespace ambika_plugin
             c.area = sc (x, y, 72, 16);
             if (isCursor (c.area))
             {
+                // Round the key and its number only: clear of this LED and the next column's.
                 gr.setColour (ink[kLegend]);
-                gr.drawRect (c.area.expanded (g.PAD), g.T);
+                gr.drawRect (sc (x + 12, y, 50, 16).expanded (g.PAD), g.T);
             }
             c.label = "part " + juce::String (n + 1);
             c.nav = true;
@@ -1176,8 +1178,12 @@ namespace ambika_plugin
             const int slotNumber = s + 1;
             stepCell (gr, cols[0], ty, [n] { return n; }, rowInk,
                       [this, slotNumber] (int delta) { modSlot = juce::jlimit (1, 14, modSlot + delta); }, n, sec);
-            paramCell (gr, cols[1], ty, source, "SOURCE", sec, {}, rowInk);
-            paramCell (gr, cols[2], ty, dest, "DEST", sec, {}, rowInk);
+            // A click on a source or destination opens its list; the wheel and
+            // DATA still step it.
+            paramCell (gr, cols[1], ty, source, "SOURCE", sec, "click: the list", rowInk);
+            controls.back().onClick = [this, n] { openListFor ("mod" + n + "_source"); };
+            paramCell (gr, cols[2], ty, dest, "DEST", sec, "click: the list", rowInk);
+            controls.back().onClick = [this, n] { openListFor ("mod" + n + "_destination"); };
             paramCell (gr, cols[3], ty, amount, "AMOUNT", sec, {}, rowInk);
             // The amount as a bar about zero.
             const auto& col = cols[4];
@@ -1195,11 +1201,11 @@ namespace ambika_plugin
 
         const juce::String n (modSlot), sec = "slot " + n;
         box (gr, { { "SLOT " + n, 12 } }, 12, 4, 1);
-        knob (gr, 12, 1, partParameter ("mod" + n + "_source"), "SOURCE", sec);
-        knob (gr, 13, 1, partParameter ("mod" + n + "_destination"), "DEST", sec);
-        knob (gr, 14, 1, partParameter ("mod" + n + "_amount"), "AMOUNT", sec);
-        key (gr, g.CX (15), g.CY (1), "LIST", false, Led::None, [this, n] { openListFor ("mod" + n + "_source"); },
-             "list", "every source for slot " + n + " (plug-in)");
+        // Three knobs centred in the four columns (a click on a name in the
+        // table opens its list).
+        knob (gr, 12, 1, partParameter ("mod" + n + "_source"), "SOURCE", sec, {}, {}, 30);
+        knob (gr, 13, 1, partParameter ("mod" + n + "_destination"), "DEST", sec, {}, {}, 30);
+        knob (gr, 14, 1, partParameter ("mod" + n + "_amount"), "AMOUNT", sec, {}, {}, 30);
 
         const auto m = box (gr, { { "MODIFIERS", 12 } }, 12, 4, 2, 2);
         const std::vector<Col> mc { { e1 (12) + 2, 58, true }, { e1 (13), 60, false }, { e1 (14), 60, true }, { e1 (15), 58, false } };
@@ -1218,8 +1224,8 @@ namespace ambika_plugin
                 paramCell (gr, mc[(size_t) c + 1], ty, partParameter ("modifier" + mn + roles[c]), labels[c], "modifier " + mn);
         }
         const int ny = m.top + 5 * kLine + 10;
-        text (gr, "CLICK A CELL, THEN TURN DATA,", m.x + 6, ny, kGrey);
-        text (gr, "DRAG OR WHEEL. ARROWS MOVE.", m.x + 6, ny + 12, kGrey);
+        text (gr, "CLICK SOURCE OR DEST: ITS LIST.", m.x + 6, ny, kGrey);
+        text (gr, "DRAG, WHEEL OR DATA. ARROWS MOVE.", m.x + 6, ny + 12, kGrey);
         text (gr, "GREY = AMOUNT 0, NOT IN USE.", m.x + 6, ny + 30, kGrey);
         text (gr, "MODIFIER OUT = SOURCE MOD 1-4", m.x + 6, ny + 48, kGrey);
     }
@@ -1369,11 +1375,13 @@ namespace ambika_plugin
         std::vector<Col> pc { { e1 (8) + 2, 118, false } };
         for (int i = 0; i < kNumParts; ++i)
             pc.push_back ({ e1 (10 + i), i == kNumParts - 1 ? 58 : 60, true });
-        field (gr, p, pc, p.top, 8, 1, true);
+        // Seven lines, as the VOICES table beside it: the settings for all parts
+        // share their lines in pairs, a value per column.
+        field (gr, p, pc, p.top, 7, 1, true);
         for (int i = 0; i < kNumParts; ++i)
             cellText (gr, pc[(size_t) i + 1], p.top, juce::String (i + 1), false, kLegend);
-        const char* prows[7] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOCATION", "UNISON", "GROOVE / AMNT" };
-        for (int r = 0; r < 7; ++r)
+        const char* prows[6] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOC / UNISON", "GROOVE / AMNT" };
+        for (int r = 0; r < 6; ++r)
             cellText (gr, pc[0], p.top + (r + 1) * kLine, prows[r], false, kLegend);
         for (int i = 0; i < kNumParts; ++i)
         {
@@ -1388,14 +1396,14 @@ namespace ambika_plugin
             cellText (gr, col, p.top + 4 * kLine, juce::String (count), false, count > 0 ? kLegend : kGrey);
         }
         paramCell (gr, pc[1], p.top + 5 * kLine, parameter (kVoiceModeId), "ALLOCATION", "voices");
-        paramCell (gr, pc[1], p.top + 6 * kLine, parameter (kUnisonId), "unison", "voices");
+        paramCell (gr, pc[2], p.top + 5 * kLine, parameter (kUnisonId), "unison", "voices");
         // Multi bytes 25-27: the internal clock's groove and its latch (beats
         // without a key before the internal clock stops).
-        paramCell (gr, pc[1], p.top + 7 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
+        paramCell (gr, pc[1], p.top + 6 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
                    "internal clock only; host or midi clock play straight");
-        paramCell (gr, pc[2], p.top + 7 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
-        cellText (gr, pc[4], p.top + 7 * kLine, "LATCH", false, kLegend);
-        paramCell (gr, pc[5], p.top + 7 * kLine, parameter (kClockReleaseId), "LATCH", "clock",
+        paramCell (gr, pc[2], p.top + 6 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
+        cellText (gr, pc[4], p.top + 6 * kLine, "LATCH", false, kLegend);
+        paramCell (gr, pc[5], p.top + 6 * kLine, parameter (kClockReleaseId), "LATCH", "clock",
                    "beats without a key before the internal clock stops");
         text (gr, "VOICES COUNTS THE VOICE TABLE; NOT EDITED", p.x + 6, p.top + 8 * kLine + 9, kGrey);
 

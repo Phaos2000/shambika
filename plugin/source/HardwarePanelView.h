@@ -66,6 +66,7 @@ namespace ambika_plugin
         void showOptions() override { showPage (kOptionsPage, 0); }
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
+        bool listOpen() const { return listId.isNotEmpty(); }
         void openSave();                  // the SAVE key: the name, tags and file in the panel
         bool isSaving() const { return saving; }
         // The panel as painted at the current size.
@@ -135,7 +136,8 @@ namespace ambika_plugin
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true) const;
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
-                   const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {});
+                   const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {},
+                   int shift = 0);  // shift: base pixels right of the column centre
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
                   const juce::String& section = {}, const juce::String& note = {}, bool active = true);
         // A module frame over columns c0..c0+n-1 and rows r0..r0+m-1; titles: name and the column it starts on.

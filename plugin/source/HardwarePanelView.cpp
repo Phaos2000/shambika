@@ -487,11 +487,26 @@ namespace ambika_plugin
         mix (saving ? 1u : 0u);
         mix ((juce::uint32) saveCursor);
         mix (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs ? 1u : 0u);
+        for (int n = 0; n < kNumParts; ++n)
+            mix (partFlashing (n, now) ? 1u : 0u);
+        mix ((juce::uint32) dataTurns);
         return hash;
     }
 
     void HardwarePanelView::tick()
     {
+        // A note started on a card (keys, arpeggiator or sequencer) flashes its part's LED.
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            const auto count = audioProcessor.voiceTriggers (v);
+            if (count != seenTriggers[(size_t) v])
+            {
+                seenTriggers[(size_t) v] = count;
+                const int owner = audioProcessor.voiceOwner (v);
+                if (owner >= 0 && owner < kNumParts)
+                    partFlashTime[(size_t) owner] = juce::jmax (1u, juce::Time::getMillisecondCounter());
+            }
+        }
         const auto hash = stateHash();
         if (hash != shownHash)
         {
@@ -861,6 +876,17 @@ namespace ambika_plugin
                 lines[0] = lines[0].paddedRight (' ', 24) + focusFixed;
                 lines[1] = focusNote;
             }
+            // A note longer than one LCD line uses both lines, broken at a space,
+            // instead of being cut off at the 40th character.
+            if (lines[1].length() > char_lcd::kColumns)
+            {
+                const auto text = lines[1];
+                int cut = text.substring (0, char_lcd::kColumns + 1).lastIndexOfChar (' ');
+                if (cut <= 0)
+                    cut = char_lcd::kColumns;
+                lines[0] = text.substring (0, cut).trimEnd();
+                lines[1] = text.substring (cut).trimStart();
+            }
         }
         else
         {
@@ -980,7 +1006,10 @@ namespace ambika_plugin
             bool sounding = false;
             for (int v = 0; v < kNumVoices; ++v)
                 sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
-            gr.drawImageAt (sprite (n == edited ? Led::Green : sounding ? Led::Orange : Led::Off), g.q (x), g.q (y + 5));
+            // Each note flashes the LED orange; the edited part rests green, others orange while sounding.
+            const bool flash = partFlashing (n, juce::Time::getMillisecondCounter());
+            gr.drawImageAt (sprite (flash ? Led::Orange : n == edited ? Led::Green : sounding ? Led::Orange : Led::Off),
+                            g.q (x), g.q (y + 5));
             gr.drawImageAt (n == edited ? sprites.keyDown : sprites.key, g.q (x + 12), g.q (y));
             plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6));
             Control c;
@@ -1000,6 +1029,14 @@ namespace ambika_plugin
         frame (gr, kGrey, 806, 26, 176, 116);
         gr.drawImageAt (sprites.logo, g.q (813), g.q (34));
         gr.drawImageAt (sprites.knobData, g.CX (14) - g.HK, g.q (78));
+        {
+            // The DATA encoder is endless: a small mark on its cap turns 15 degrees per detent.
+            const float cx = (float) g.CX (14), cy = (float) (g.q (78) + g.HK);
+            const float angle = juce::MathConstants<float>::twoPi * (float) (dataTurns % 24) / 24.0f;
+            const float r = (float) g.HK * 0.62f, dot = (float) g.q (3);
+            gr.setColour (ink[kLegend]);
+            gr.fillEllipse (cx + r * std::sin (angle) - dot / 2, cy - r * std::cos (angle) - dot / 2, dot, dot);
+        }
         text (gr, "DATA", cx1 (14), 130, kLegend, true);
         {
             Control c;
@@ -1009,7 +1046,7 @@ namespace ambika_plugin
             controls.push_back (c);
         }
         key (gr, g.CX (13), g.q (92), "SIZE", false, Led::None,
-             [this] { setSizeQuarters (nextFittingSize()); }, {}, "size: 0.75x, 1x, 1.5x, 2x, as far as the screen allows (not on the hardware)");
+             [this] { setSizeQuarters (nextFittingSize()); }, {}, "size: 0.75x to 2x, as the screen allows");
         key (gr, g.CX (15), g.q (92), "VIEW", viewOn, viewOn ? Led::Green : Led::Off,
              [this] { setView (! viewOn); viewPressTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); }, {},
              "view: scope. tap keeps, hold peeks");
@@ -1867,6 +1904,7 @@ namespace ambika_plugin
                     setNormalised (focused, focused->convertTo0to1 (range.snapToLegalValue (
                                                 juce::jlimit (range.start, range.end, v + (float) (steps - dataSteps) * step))));
                 }
+                dataTurns += steps - dataSteps;
                 dataSteps = steps;
                 now();
             }
@@ -1974,6 +2012,7 @@ namespace ambika_plugin
                 focusStep (wheelStep);
             else
                 stepParameter (focused, wheelStep);
+            dataTurns += wheelStep;
             touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
             dirty = true;
             repaint();
@@ -2047,6 +2086,7 @@ namespace ambika_plugin
                 focusStep (delta);
             else if (! focusLocked)
                 stepParameter (focused, delta);
+            dataTurns += delta;
             touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
             dirty = true;
             repaint();

@@ -62,6 +62,7 @@ namespace ambika_plugin
             return;
         stopTimer();
         install (makeView (audioProcessor.theme()));
+        current->showOptions();  // the theme is chosen in the options: keep them open
         startTimerHz (30);
     }
 

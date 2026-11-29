@@ -152,6 +152,7 @@ void VoiceCard::Trigger(uint16_t note, uint8_t velocity, uint8_t legato) {
   pitch_target_ = note;
   if (!part_.legato || !legato) {
     gate_ = 255;
+    ++trigger_count_;
     TriggerEnvelope(ATTACK);
     transient_generator_.Trigger();
     modulation_sources_[MOD_SRC_VELOCITY] = velocity;

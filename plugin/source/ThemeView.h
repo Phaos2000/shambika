@@ -27,6 +27,10 @@ namespace ambika_plugin
         // not fit the screen (see sizeFits). The shell calls it on opening.
         virtual void fitToScreen() {}
 
+        // Opens the options (the theme choice lives there); the shell calls it
+        // after a theme change so the options stay open in the new view.
+        virtual void showOptions() {}
+
         std::function<void()> onPreferredSizeChanged;
         std::function<void (const juce::String&)> onThemeRequest;
         // Set by the shell: whether a window of this size fits the usable area

@@ -550,6 +550,7 @@ namespace ambika_plugin
         {
             voiceLevels[(size_t) v].store (engine->voice_level (v), std::memory_order_relaxed);
             voiceOwners[(size_t) v].store (engine->voice_part ((uint8_t) v), std::memory_order_relaxed);
+            voiceTriggerCounts[(size_t) v].store (engine->voice_triggers (v), std::memory_order_relaxed);
         }
         for (int p = 0; p < kNumParts; ++p)
         {

@@ -189,6 +189,7 @@ class Engine : private PartNoteSink {
 
   // Activity of each voice for the UI: the VCA CV of the last block (0..255).
   uint8_t voice_level(int voice) const { return voices_[voice].vca(); }
+  uint8_t voice_triggers(int voice) const { return voices_[voice].trigger_count(); }
   const VoiceCard& voice(int index) const { return voices_[index]; }
 
  private:

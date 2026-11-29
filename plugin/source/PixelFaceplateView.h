@@ -56,7 +56,7 @@ namespace ambika_plugin
         void editPart (int part);
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
-        void showOptions() { dialog = Dialog::Options; refresh(); }
+        void showOptions() override { dialog = Dialog::Options; refresh(); }
         void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // the MOD source or destination list
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.

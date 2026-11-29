@@ -63,6 +63,7 @@ namespace ambika_plugin
         void setSizeQuarters (int quarters, bool remember = true);
         int sizeQuarters() const { return quarters; }
         void fitToScreen() override;
+        void showOptions() override { showPage (kOptionsPage, 0); }
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
         void openSave();                  // the SAVE key: the name, tags and file in the panel
@@ -227,6 +228,14 @@ namespace ambika_plugin
         // A voice LED lights above level 8 and goes out below 4, so a voice ringing
         // around one level does not flicker the LED and redraw the panel each tick.
         mutable std::array<bool, kNumVoices> ledLit {};
+        std::array<juce::uint8, kNumVoices> seenTriggers {};    // last voice trigger counts read
+        std::array<juce::uint32, kNumParts> partFlashTime {};  // when each part last started a note
+        int dataTurns = 0;                                       // DATA knob detents turned, for its mark
+        bool partFlashing (int part, juce::uint32 now) const
+        {
+            const auto t = partFlashTime[(size_t) part];
+            return t != 0 && now - t < 90u;
+        }
         bool voiceLit (int v) const
         {
             const int level = audioProcessor.voiceLevel (v);

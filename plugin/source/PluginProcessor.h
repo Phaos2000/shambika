@@ -53,6 +53,7 @@ namespace ambika_plugin
         // For the editor: activity (VCA level 0..255) and owner part of each voice.
         uint8_t voiceLevel (int voice) const { return voiceLevels[(size_t) voice].load (std::memory_order_relaxed); }
         uint8_t voiceOwner (int voice) const { return voiceOwners[(size_t) voice].load (std::memory_order_relaxed); }
+        uint8_t voiceTriggers (int voice) const { return voiceTriggerCounts[(size_t) voice].load (std::memory_order_relaxed); }
         // Whether the host has enabled a voice's own output bus, and whether
         // the voice is playing on it (set to "own output" and enabled).
         bool voiceBusEnabled (int voice) const { return (voiceBusMask.load (std::memory_order_relaxed) >> voice) & 1; }
@@ -177,6 +178,7 @@ namespace ambika_plugin
         std::vector<float> left, right;
         std::array<std::atomic<uint8_t>, kNumVoices> voiceLevels {};
         std::array<std::atomic<uint8_t>, kNumVoices> voiceOwners {};
+        std::array<std::atomic<uint8_t>, kNumVoices> voiceTriggerCounts {};
         std::array<std::atomic<uint8_t>, kNumParts * 4> currentSteps {};
         std::atomic<int> editedPartIndex { 0 };
         std::atomic<int> editorZoomFactor { 4 };

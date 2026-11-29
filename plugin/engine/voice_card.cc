@@ -260,7 +260,7 @@ void VoiceCard::LoadSources() {
   dst_[MOD_DST_RELEASE] = 8192;
   dst_[MOD_DST_LFO_4] = U8U8Mul(patch_.voice_lfo_rate, 128);
   // Plug-in: pan, from the part's pan setting (64 = centre -> 8192).
-  uint8_t pan = part_.padding[kPartDataPan - 1];
+  uint8_t pan = pan_on_ ? part_.padding[kPartDataPan - 1] : 64;
   if (pan > 127) pan = 127;
   dst_[kModDstPan] = U8U8Mul(pan, 128) + (pan == 127 ? 127 : 0);
 }
@@ -282,6 +282,7 @@ void VoiceCard::ProcessModulationMatrix() {
         destination >= kNumPluginModDestinations) {
       continue;
     }
+    if (destination == kModDstPan && !pan_mod_on_) continue;
     uint8_t source_value = modulation_sources_[source];
     if (destination != MOD_DST_VCA) {
       int16_t modulation = dst_[destination];
@@ -413,7 +414,7 @@ void VoiceCard::RenderOscillators() {
     if (i == 0) {
       sub_osc_.set_increment(U24ShiftRight(increment));
       const uint8_t shape = patch_.osc[0].shape;
-      if (additions_ && IsYamWaveform(shape)) {
+      if (yam_on_ && IsYamWaveform(shape)) {
         yam_1_.Render(shape, midi_note, increment, no_sync_, sync_state_,
                       buffer_);
       } else {
@@ -423,7 +424,7 @@ void VoiceCard::RenderOscillators() {
     } else {
       const uint8_t shape = patch_.osc[1].shape;
       uint8_t* sync = patch_.mix_op == OP_SYNC ? sync_state_ : no_sync_;
-      if (additions_ && IsYamWaveform(shape)) {
+      if (yam_on_ && IsYamWaveform(shape)) {
         yam_2_.Render(shape, midi_note, increment, sync, dummy_sync_state_,
                       osc2_buffer_);
       } else {

@@ -422,6 +422,26 @@ int main (int argc, char** argv)
     editor->showOptions();
     snapshot (*editor, dir, "options");
 
+    // The EXTRAS page: all on, a mix with PAN MOD in focus, and the hardware.
+    editor->hideOptions();
+    editor->showPage (5);
+    snapshot (*editor, dir, "extras");
+    processor.setExtra (ambika_plugin::AdditionId::Unison, false);
+    processor.setExtra (ambika_plugin::AdditionId::Yam, false);
+    editor->focusParameter (ambika_plugin::additionHostId (ambika_plugin::AdditionId::PanMod));
+    snapshot (*editor, dir, "extras-mixed");
+    editor->showOptions();
+    snapshot (*editor, dir, "options-extras-mixed");
+    editor->hideOptions();
+    processor.setExtrasMaster (false);
+    editor->showPage (5);
+    snapshot (*editor, dir, "extras-hardware");
+    editor->showPage (2);
+    snapshot (*editor, dir, "multi-hardware");
+    processor.setAllExtras (true);
+    processor.setExtra (ambika_plugin::AdditionId::TunedWhistle, false);
+    editor->showPage (0);
+
     // Colours popup, in its own folder: the wheel and swatches are outside
     // the 16 inks. Default colours, then a chosen pair with seeded palettes.
     {
@@ -443,14 +463,14 @@ int main (int argc, char** argv)
             std::printf ("the chosen colours did not tint the display and LED inks only\n");
             ++failures;
         }
-        processor.setAdditions (false);
+        processor.setAllExtras (false);
         editor->paintedImage (2);
-        if (ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) != ambika_plugin::pixel::defaultArgb (ambika_plugin::pixel::VON))
+        if ((ambika_plugin::pixel::argb (ambika_plugin::pixel::VON) & 0xffffffu) != 0x40c8f0u)
         {
-            std::printf ("additions off did not show the default colours\n");
+            std::printf ("EXTRAS off changed the chosen colours (the colours are not an EXTRA)\n");
             ++failures;
         }
-        processor.setAdditions (true);
+        processor.setAllExtras (true);
         editor->setColours (0, 0);
         editor->showOptions();
         editor->renderCanvas();

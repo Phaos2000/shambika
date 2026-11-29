@@ -150,6 +150,7 @@ namespace ambika_plugin
             ids.add (partKeyHighId (part));
             ids.add (partChannelId (part));
         }
+        ids.addArray (extrasHostIds());
         return ids;
     }
 
@@ -316,7 +317,30 @@ namespace ambika_plugin
                 parameter->endChangeGesture();
             }
         }
-        applyLayout (allVoicesOnPart1);
+        const auto defaults = userExtrasDefaults();
+        for (const auto& id : extrasHostIds())
+        {
+            bool on = false;
+            if (id == kAllVoicesOnPart1Id || ! defaults.valueOf (id, on))
+                continue;
+            if (auto* parameter = state.getParameter (id))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (on ? 1.0f : 0.0f);
+                parameter->endChangeGesture();
+            }
+        }
+        applyLayout (initLayoutAllOnPart1());
+    }
+
+    bool PresetManager::initLayoutAllOnPart1() const
+    {
+        const auto on = [this] (const juce::String& id)
+        {
+            const auto* raw = state.getRawParameterValue (id);
+            return raw != nullptr && raw->load() >= 0.5f;
+        };
+        return on (kAllVoicesOnPart1Id) && on (kExtrasMasterId) && on (additionHostId (AdditionId::VoiceRouting));
     }
 
     void PresetManager::applyLayout (bool allOnPart1)
@@ -506,14 +530,19 @@ namespace ambika_plugin
             c.snapshot = captureValues (part);
         }
         const auto multi = json.getProperty ("multi", {});
+        const auto defaults = userExtrasDefaults();
         for (const auto& id : multiParameterIds())
         {
             if (auto* parameter = state.getParameter (id))
             {
-                // Multis saved before part channels existed: all channels, as then.
+                // Multis saved before part channels existed: all channels, as
+                // then. Multis saved before the EXTRAS switches: the per-user
+                // default.
+                bool extra = false;
                 const float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
-                                    : id.endsWith ("_channel") ? 0.0f
-                                                               : parameter->getDefaultValue();
+                                    : id.endsWith ("_channel")    ? 0.0f
+                                    : defaults.valueOf (id, extra) ? (extra ? 1.0f : 0.0f)
+                                                                   : parameter->getDefaultValue();
                 parameter->beginChangeGesture();
                 parameter->setValueNotifyingHost (value);
                 parameter->endChangeGesture();

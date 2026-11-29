@@ -83,7 +83,9 @@ only been tested on Windows.
 
 **Top row** (the same on every page)
 - **PART 1-6**: chooses which part the Synth and Mod pages edit.
-- **PAGE**: **SYNTH**, **MOD**, **MULTI** and **PRESET**.
+- **PAGE**: **SYNTH**, **MOD**, **SEQ**, **MULTI** and **PRESET**.
+- **SETUP**: **OPTIONS** (zoom, voices, cards, EXTRAS summary, colours) and
+  **EXTRAS** (the on/off switch of every feature the hardware lacks).
 - **PROGRAM**: **< / >** steps through presets. **SAVE** overwrites the
   current preset and **SAVE...** saves a new one. **INIT** resets the edited
   part, or all parts.
@@ -182,7 +184,7 @@ files. You can copy them to share them, and sub-folders are included.
 The 128 Ambika factory programs are built in. They are tagged **Factory**
 and are read only: load one and use **SAVE...** to keep your own version.
 
-## Original firmware and plug-in additions
+## Original firmware and EXTRAS
 
 The sound engine is the original Ambika voicecard and motherboard firmware:
 oscillators, mixer, envelopes, LFOs, modulation matrix and modifiers, the
@@ -190,24 +192,40 @@ arpeggiator and step sequencers, the per-part voicing modes, keyboard splits
 and MIDI channels, and the default voice layout. The SVF filter and VCA are
 modelled on the analog voice card; the VCA stays linear, as on the hardware.
 
-Anything the hardware does not have is a plug-in addition, marked on the
-faceplate with a small gold cross. **OPTIONS > additions** turns them all off
-at once (**OFF (HW)**): the panel and the sound then behave as the hardware
-does. It is a per-user setting, kept for every new instance. The additions:
+Anything the hardware does not have is an EXTRA, and every EXTRA has its own
+on/off switch on the **EXTRAS** page (the **EXTRAS** key beside **OPTIONS** in
+the SETUP box, or **OPTIONS > extras**, which shows **HARDWARE**, **ALL ON** or
+how many are on). The first row, **EXTRAS**, is a master switch: off, every
+EXTRA is off and the plug-in behaves as the hardware; the other switches keep
+their positions for when it is turned back on. **HARDWARE** turns everything
+off, **ALL ON** turns everything on.
 
-- **Pan**: a pan control for each part.
-- **Pan modulation**: pan as a modulation matrix destination.
-- **Cross-card voice modes**: **Poly** and **Cyclic** on the Multi page share
-  the six voices between parts. The hardware only has **Per part**.
-- **Unison 1-6**: voices per note in Poly and Cyclic.
-- **YAM shapes**: the extra oscillator shapes of the YAM firmware.
-- **Voice routing switch**: **OPTIONS > voices > ALL ON 1** puts all six
-  voices on part 1. The hardware layout is voices 1, 3 and 5 on part 1
-  (MIDI channel 1) and voices 2, 4 and 6 on part 2 (channel 2).
-- **Separate outputs**: each voice can play on its own stereo output.
-- **Colours**: **OPTIONS > colours > CHOOSE** opens a colour wheel and four
-  random palettes for the display and LED colours. **SHUFFLE** deals new
-  palettes and **RESET** restores the defaults.
+The switches are host parameters, saved with the project and in multi files.
+A click on the page changes this instance only. **SAVE AS DEFAULT** makes the
+current switches the default for new instances, for **INIT ALL** and for
+projects saved before the EXTRAS existed. Turning an EXTRA off never changes a
+stored value: a pan, a YAM shape or an output gain set before is kept, shown
+greyed with **(off)**, and comes back when the EXTRA is turned on again.
+Turning voice modes, unison or voice routing on or off releases the notes
+that are playing.
+
+| EXTRA | What it adds | When it is off |
+|---|---|---|
+| **Pan** | A pan control for each part | Every voice plays at the centre |
+| **Pan mod** | Pan as a modulation matrix destination | Slots aimed at pan do nothing |
+| **Voice modes** | **Poly** and **Cyclic** on the Multi page share the six voices between parts | Every part uses its own voicing (**Per part**), as on the hardware |
+| **Unison** | 1-6 voices per note in Poly and Cyclic | One voice per note |
+| **YAM shapes** | The extra oscillator shapes of the YAM firmware | Those shapes play as shape none |
+| **Voice routing** | **OPTIONS > voices > ALL ON 1**: all six voices on part 1 | **INIT ALL** gives the hardware layout: voices 1, 3 and 5 on part 1 (MIDI channel 1), 2, 4 and 6 on part 2 (channel 2) |
+| **Own outputs** | Each voice can play on its own stereo output | Every voice plays in the main mix |
+| **Output gain** | The **OUT** master output level | 0 dB |
+| **4P modes** | The 4-Pole Mission modes (pole mix, flavour) on 4P cards | The 4P card is a plain 4-pole low-pass |
+| **Tuned whistle** | The 4P and SMR4 self-oscillation follows the keyboard in tune (off by default) | It whistles at the pitch the circuit gives |
+
+The display and LED colours (**OPTIONS > colours > CHOOSE**: a colour wheel
+and four random palettes; **SHUFFLE** deals new ones and **RESET** restores
+the defaults) are the plug-in's look, not an EXTRA, so the EXTRAS switches do
+not change them.
 
 ### Projects saved with earlier builds
 

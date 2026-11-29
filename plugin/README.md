@@ -74,7 +74,7 @@ button.
 
 By default the cards are laid out as on the hardware: cards 1, 3 and 5 on
 part 1 (MIDI channel 1), cards 2, 4 and 6 on part 2 (channel 2).
-**OPTIONS > voices > ALL ON 1** (an addition) puts all six on part 1 instead.
+**OPTIONS > voices > ALL ON 1** (an EXTRA) puts all six on part 1 instead.
 Part 1 keeps its original parameter IDs, so projects saved with earlier
 builds load unchanged; parts 2-6 use IDs prefixed `p2_` ... `p6_`.
 
@@ -196,31 +196,46 @@ settings, volume, octave, tuning, spread, legato, portamento and voicing are
 used (chain mode becomes poly), with the arpeggiator settings and the step
 sequences (longer than 16 steps are clamped). Ragas are ignored.
 
-## Original firmware and plug-in additions
+## Original firmware and EXTRAS
 
 The engine runs the original Ambika firmware: voice card synthesis, the
 modulation matrix and modifiers, the arpeggiator and step sequencers, per-part
 voicing, keyboard splits, part MIDI channels and the default voice layout. The
 SVF filter and the VCA are modelled on the analog card (the VCA is linear).
 
-Plug-in additions are features the hardware lacks. Each is marked on the
-faceplate with a gold cross (`additionMark` in `PluginEditor.cpp`), and the
-**additions** switch in the OPTIONS popup (`AmbikaAudioProcessor::setAdditions`,
-saved per user in `eureka.settings`) turns them all off for hardware
-behaviour:
+EXTRAS are features the hardware lacks. Each has its own switch, an
+`AudioParameterBool` host parameter `extras_<name>` (`source/Extras.cpp`
+lists them), plus the master `extras`. `AmbikaAudioProcessor::extraOn(id)` is
+master && switch; `extrasMask()` passes the result to the engine
+(`Engine::SetAdditions`; the whistle bit reaches the filters through `TunedWhistleEnabled()`). The
+switches are saved in the plug-in state and in multi files; a state or multi
+without them takes the per-user default from `eureka.settings` (`extras`,
+`extras_<name>`, `allVoicesOnPart1`), which only **SAVE AS DEFAULT** on the
+EXTRAS page writes. The old single `additions` property loads as the master.
+Stored parameter values are never clamped while their EXTRA is off; the panel
+shows them greyed with " (off)". Parameter IDs, ranges and the bus layout do
+not depend on the switches. The EXTRAS page layout lives in
+`source/PageModel.cpp`. With every switch off:
 
-- Pan (a per-part control) and pan as a modulation destination.
-- Cross-card voice modes (Poly, Cyclic); with the additions off every part
-  uses its own voicing, as on the hardware.
-- Unison 1-6 in Poly and Cyclic.
-- YAM oscillator shapes.
-- The voice routing switch (all six voices on part 1).
-- Separate outputs, one stereo bus per voice card.
-- Colours: a colour wheel and random palettes (spread, neighbours, three
-  groups, two opposites) for the display and LED inks. The 640x400 canvas
-  stays 16 ink indices; only the conversion to pixels is re-tinted
-  (`pixel::setTint`). The wheel and swatches are the only pixels outside
-  the palette, drawn as an overlay over the canvas image.
+- Pan: every voice at the centre. Pan mod: pan slots in the matrix do nothing.
+- Voice modes: every part uses its own voicing, as on the hardware.
+- Unison: one card per note.
+- YAM shapes: they play as shape none.
+- Voice routing: INIT ALL gives the hardware layout (1/3/5 on part 1,
+  2/4/6 on part 2); **OPTIONS > voices > ALL ON 1** is refused.
+- Own outputs: every voice in the main mix (the buses stay, silent).
+- Output gain: 0 dB.
+- 4P modes: the 4P card is a plain 4-pole low-pass.
+- Tuned whistle (off by default): the 4P and SMR4 whistle at the circuit's
+  pitch.
+
+Changing voice modes, unison or voice routing releases held notes.
+
+The colours are not an EXTRA: a colour wheel and random palettes (spread,
+neighbours, three groups, two opposites) for the display and LED inks. The
+640x400 canvas stays 16 ink indices; only the conversion to pixels is
+re-tinted (`pixel::setTint`). The wheel and swatches are the only pixels
+outside the palette, drawn as an overlay over the canvas image.
 
 ## Not in this version
 

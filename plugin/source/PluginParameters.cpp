@@ -1,4 +1,5 @@
 #include "PluginParameters.h"
+#include "Extras.h"
 
 namespace ambika_plugin
 {
@@ -188,6 +189,23 @@ namespace ambika_plugin
             juce::ParameterID { kOutputGainId, 1 }, "Output",
             juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+        // EXTRAS: the master switch, one switch per addition, and the voice
+        // layout option for INIT ALL. The processor sets them from the
+        // per-user default after construction.
+        auto extras = std::make_unique<juce::AudioProcessorParameterGroup> ("extras", "Extras", "|");
+        extras->addChild (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { kExtrasMasterId, 1 }, "Extras", true));
+        for (int i = 0; i < kNumAdditions; ++i)
+        {
+            const auto& info = additionInfo (additionAt (i));
+            extras->addChild (std::make_unique<juce::AudioParameterBool> (
+                juce::ParameterID { additionHostId (info.id), 1 },
+                "Extra " + juce::String (info.label).toLowerCase(), info.defaultOn));
+        }
+        extras->addChild (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { kAllVoicesOnPart1Id, 1 }, "All Voices On Part 1", false));
+        layout.add (std::move (extras));
 
         return layout;
     }

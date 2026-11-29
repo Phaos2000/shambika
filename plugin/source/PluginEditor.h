@@ -6,8 +6,11 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "Extras.h"
+#include "PageModel.h"
 #include "PixelGfx.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
@@ -39,12 +42,13 @@ namespace ambika_plugin
         bool keyPressed (const juce::KeyPress&) override;
 
         // For tools and tests.
-        void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq
+        void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq, 5 extras (page_model::Page)
         void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
         void editPart (int part);
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() { dialog = Dialog::Options; refresh(); }
+        void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
         // The editor as it paints at this zoom: the canvas plus the few things
@@ -89,7 +93,7 @@ namespace ambika_plugin
             std::function<void (int)> onWheel;
         };
 
-        enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours };
+        using Dialog = page_model::Dialog;
 
         void timerCallback() override;
         void handleAsyncUpdate() override;
@@ -124,6 +128,7 @@ namespace ambika_plugin
         void drawModPage();
         void drawMultiPage();
         void drawSeqPage();
+        void drawExtrasPage();
         void setEngineValue (const juce::String& engineId, int value);  // one host gesture
         void drawPresetsPage();
         void drawDialog();
@@ -132,15 +137,19 @@ namespace ambika_plugin
         void drawColoursPopup();
         void shufflePalettes();
         void pickWheel (juce::Point<int> canvasPoint);
-        // Applies the colours the panel should show (the defaults while the
-        // additions are off) to the shared palette.
+        // Applies the chosen display and LED colours to the shared palette.
         void applyTint();
         // Rebuilds the zoomed overlay from overlay1x; returns the output area it covers.
         juce::Rectangle<int> buildOverlay();
-        // The marker on every control the hardware lacks (a plug-in addition).
-        void additionMark (int x, int y);
-        bool isAddition (const juce::RangedAudioParameter* p) const;
+        // The EXTRA a control or its current value belongs to: the whole
+        // control (voice mode, unison, pan, output gain, own output, 4P mode
+        // and flavour) or only the value shown (a YAM shape, the pan target).
+        std::optional<AdditionId> isAddition (const juce::RangedAudioParameter* p) const;
         bool isAdditionControl (const juce::RangedAudioParameter* p) const;
+        // True when the value shown is one the hardware lacks and its EXTRA is
+        // off: it is kept, and shown with " (off)".
+        bool valueIsOff (const juce::RangedAudioParameter* p) const;
+        juce::String plainValueText (const juce::RangedAudioParameter* p) const;
         void drawScope (int x, int y, int w, int h, juce::String& caption);
         void sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right = {});
         // Faint outline in the header colour around a section occupying rows y to y + h - 1.

@@ -628,8 +628,8 @@ int main()
                "a renamed multi still loads");
     }
 
-    // The additions switch and the voices option never rewrite a song's
-    // routing (bug 3); the switch is saved with the project (bug 4).
+    // The EXTRAS switches and the voices option never rewrite a song's
+    // routing (bug 3); the switches are saved with the project (bug 4).
     {
         AmbikaAudioProcessor song;
         const auto routing = [&song]
@@ -641,36 +641,188 @@ int main()
                 s << "/" << (int) get (song, partChannelId (p));
             return s;
         };
-        song.setAdditions (true);
+        song.setAllExtras (true);
         song.setAllVoicesOnPart1 (true);
         set (song, voicePartId (2), 4.0f);
         set (song, partChannelId (3), 5.0f);
         const auto custom = routing();
-        song.setAdditions (false);
-        check (routing() == custom, "additions off keeps the song's voice routing");
-        song.setAdditions (true);
-        check (routing() == custom, "additions on keeps the song's voice routing");
+        song.setAllExtras (false);
+        check (routing() == custom, "EXTRAS off keeps the song's voice routing");
+        song.setAllExtras (true);
+        check (routing() == custom, "EXTRAS on keeps the song's voice routing");
+        song.setExtra (AdditionId::VoiceRouting, false);
+        song.setExtra (AdditionId::VoiceRouting, true);
+        check (routing() == custom, "the voice routing switch keeps the song's voice routing");
         song.setAllVoicesOnPart1 (true);
         check (routing() == custom, "clicking the lit voices option keeps the routing");
-
-        song.setAdditions (false);
-        juce::MemoryBlock project;
-        song.getStateInformation (project);
-        song.setAdditions (true);  // the per-user default is now on
-        AmbikaAudioProcessor other;
-        check (other.additionsOn(), "a new instance takes the per-user additions setting");
-        other.setStateInformation (project.getData(), (int) project.getSize());
-        check (! other.additionsOn(), "a project restores its additions switch");
-
-        // A project saved before the switch was stored keeps the user's setting.
-        auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
-        tree.removeProperty ("additions", nullptr);
-        juce::MemoryBlock old;
-        AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
-        other.setAdditions (true);
-        other.setStateInformation (old.getData(), (int) old.getSize());
-        check (other.additionsOn(), "an older project without the switch keeps the user's setting");
         song.setAllVoicesOnPart1 (false);
+    }
+
+    // The EXTRAS: host parameters, kept in the project, the per-user default
+    // for new instances, older projects.
+    {
+        const auto flags = [] (const AmbikaAudioProcessor& p)
+        {
+            juce::String s (p.extrasMasterOn() ? "M" : "m");
+            for (int i = 0; i < kNumAdditions; ++i)
+                s << (p.extraSwitch (additionAt (i)) ? "1" : "0");
+            return s;
+        };
+        const ExtrasDefaults factory;
+        AmbikaAudioProcessor a;
+        uint32_t factoryMask = 0;
+        for (int i = 0; i < kNumAdditions; ++i)
+            factoryMask |= factory.flags[(size_t) i] ? additionBit (additionAt (i)) : 0u;
+        check (a.extrasMasterOn() && a.extrasMask() == factoryMask && ! a.extraOn (AdditionId::TunedWhistle),
+               "a new instance has the factory EXTRAS: all on but the tuned whistle");
+
+        // Host sync, both ways.
+        a.setExtra (AdditionId::Pan, false);
+        check (get (a, additionHostId (AdditionId::Pan)) == 0.0f && ! a.extraOn (AdditionId::Pan),
+               "setExtra moves the host parameter");
+        set (a, additionHostId (AdditionId::Yam), 0.0f);
+        check (! a.extraSwitch (AdditionId::Yam) && ! a.extraOn (AdditionId::Yam), "the host parameter switches the EXTRA");
+        set (a, kExtrasMasterId, 0.0f);
+        check (! a.extrasMasterOn() && a.extrasMask() == 0 && a.extraSwitch (AdditionId::Unison),
+               "the master off turns every EXTRA off and keeps the switches");
+        check (a.parameters().getParameter (kExtrasMasterId)->getCurrentValueAsText() == "Off",
+               "the master is an on/off host parameter");
+        set (a, kExtrasMasterId, 1.0f);
+        check (a.extraOn (AdditionId::Unison) && ! a.extraOn (AdditionId::Pan), "the master on restores the switches");
+
+        // An editor click changes this instance only.
+        {
+            AmbikaAudioProcessor b;
+            check (flags (b) == flags (AmbikaAudioProcessor()) && b.extraSwitch (AdditionId::Pan),
+                   "an editor click does not change the per-user default");
+        }
+
+        // The project round trip.
+        a.setExtra (AdditionId::TunedWhistle, true);
+        const auto saved = flags (a);
+        juce::MemoryBlock project;
+        a.getStateInformation (project);
+        {
+            AmbikaAudioProcessor b;
+            b.setStateInformation (project.getData(), (int) project.getSize());
+            check (flags (b) == saved, "a project restores every EXTRA switch and the master");
+        }
+
+        // SAVE AS DEFAULT: new instances, and a project without the switches.
+        a.saveExtrasAsDefault();
+        {
+            AmbikaAudioProcessor b;
+            check (flags (b) == saved, "a new instance takes the saved default EXTRAS");
+        }
+        auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
+        for (int i = tree.getNumChildren(); --i >= 0;)
+            if (extrasHostIds().contains (tree.getChild (i).getProperty ("id").toString())
+                && tree.getChild (i).getProperty ("id").toString() != kAllVoicesOnPart1Id)
+                tree.removeChild (i, nullptr);
+        {
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+            AmbikaAudioProcessor b;
+            b.setExtra (AdditionId::Pan, true);
+            b.setStateInformation (old.getData(), (int) old.getSize());
+            check (flags (b) == saved, "a project saved before the EXTRAS takes the per-user default");
+        }
+        // The old single switch ("additions") becomes the master.
+        tree.setProperty ("additions", false, nullptr);
+        {
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+            AmbikaAudioProcessor b;
+            b.setStateInformation (old.getData(), (int) old.getSize());
+            check (! b.extrasMasterOn() && flags (b).substring (1) == saved.substring (1),
+                   "the old additions switch off loads as the EXTRAS master off");
+        }
+        tree.setProperty ("additions", true, nullptr);
+        {
+            juce::MemoryBlock old;
+            AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+            AmbikaAudioProcessor b;
+            b.setExtrasMaster (false);
+            b.setStateInformation (old.getData(), (int) old.getSize());
+            check (b.extrasMasterOn(), "the old additions switch on loads as the EXTRAS master on");
+        }
+        // Back to the factory default for the rest of the test.
+        AmbikaAudioProcessor reset;
+        reset.setExtrasMaster (factory.master);
+        for (int i = 0; i < kNumAdditions; ++i)
+            reset.setExtra (additionAt (i), factory.flags[(size_t) i]);
+        reset.saveExtrasAsDefault();
+    }
+
+    // The EXTRAS in multi files.
+    {
+        const auto multiFlags = [&processor]
+        {
+            juce::String s (processor.extrasMasterOn() ? "M" : "m");
+            for (int i = 0; i < kNumAdditions; ++i)
+                s << (processor.extraSwitch (additionAt (i)) ? "1" : "0");
+            return s << (processor.allVoicesOnPart1() ? "A" : "a");
+        };
+        processor.setAllExtras (true);
+        processor.setExtra (AdditionId::Unison, false);
+        processor.setExtra (AdditionId::OutputGain, false);
+        const auto saved = multiFlags();
+        check (presets.saveMulti ("Extras Setup", {}, {}, {}, true).wasOk(), "save a multi with EXTRAS off");
+        const auto file = dir.getChildFile ("Multis").getChildFile ("Extras Setup.eurekamulti");
+        processor.setAllExtras (true);
+        check (presets.loadMulti (file).wasOk() && multiFlags() == saved, "a multi restores its EXTRAS");
+
+        // A multi saved before the EXTRAS takes the per-user default.
+        auto root = juce::JSON::parse (file);
+        int removed = 0;
+        if (auto* multi = root["multi"].getDynamicObject())
+            for (const auto& id : extrasHostIds())
+                if (id != kAllVoicesOnPart1Id && multi->hasProperty (id))
+                {
+                    multi->removeProperty (id);
+                    ++removed;
+                }
+        const auto old = dir.getChildFile ("Multis").getChildFile ("Old Extras.eurekamulti");
+        old.replaceWithText (juce::JSON::toString (root));
+        const auto defaults = presets.userExtrasDefaults();
+        check (presets.loadMulti (old).wasOk() && removed == 1 + kNumAdditions
+                   && processor.extrasMasterOn() == defaults.master
+                   && processor.extraSwitch (AdditionId::Unison) == defaults.flags[(size_t) AdditionId::Unison],
+               "a multi saved before the EXTRAS takes the per-user default");
+        old.deleteFile();
+        file.deleteFile();
+        processor.setAllExtras (true);
+        processor.setExtra (AdditionId::TunedWhistle, false);
+    }
+
+    // Changing the voice modes, unison or voice routing EXTRA releases the
+    // notes (the allocation they were played with no longer holds).
+    {
+        const auto tail = [] (bool toggle, AdditionId id)
+        {
+            AmbikaAudioProcessor p;
+            p.prepareToPlay (48000.0, 256);
+            juce::AudioBuffer<float> buffer (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            float last = 0.0f;
+            for (int block = 0; block < 600; ++block)
+            {
+                if (block == 40 && toggle)
+                    p.setExtra (id, false);
+                buffer.clear();
+                p.processBlock (buffer, midi);
+                midi.clear();
+                last = buffer.getMagnitude (0, 256);
+            }
+            return last;
+        };
+        const float held = tail (false, AdditionId::Unison);
+        check (held > 0.01f, "a held note still sounds after three seconds");
+        for (const auto id : { AdditionId::VoiceModes, AdditionId::Unison, AdditionId::VoiceRouting })
+            check (tail (true, id) < held * 0.01f,
+                   "turning " + juce::String (additionInfo (id).label).toLowerCase() + " off releases the notes");
+        check (tail (true, AdditionId::Pan) > 0.01f, "turning pan off keeps the notes");
     }
 
     // The internal rate of the filter cards: 2x, or 4x as the quality
@@ -756,15 +908,18 @@ int main()
         check (get (fresh, kVoiceModeId) == 0.0f, "a new instance defaults to the per-part voice mode");
     }
 
-    // The output gain is an addition: 0 dB while the additions are off (item 12).
+    // The output gain is an EXTRA: 0 dB while OUTPUT GAIN or the master is off (item 12).
     {
         AmbikaAudioProcessor gain;
         set (gain, kOutputGainId, -12.0f);
-        gain.setAdditions (true, false);
-        check (std::abs (gain.outputGainDb() + 12.0f) < 0.01f, "additions on: the output gain applies");
-        gain.setAdditions (false, false);
-        check (gain.outputGainDb() == 0.0f, "additions off: the output gain is 0 dB");
-        gain.setAdditions (true, false);
+        gain.setAllExtras (true);
+        check (std::abs (gain.outputGainDb() + 12.0f) < 0.01f, "OUTPUT GAIN on: the output gain applies");
+        gain.setExtra (AdditionId::OutputGain, false);
+        check (gain.outputGainDb() == 0.0f, "OUTPUT GAIN off: the output gain is 0 dB");
+        gain.setExtra (AdditionId::OutputGain, true);
+        gain.setExtrasMaster (false);
+        check (gain.outputGainDb() == 0.0f && get (gain, kOutputGainId) == -12.0f, "EXTRAS off: 0 dB, and the stored gain is kept");
+        gain.setAllExtras (true);
     }
 
     dir.deleteRecursively();

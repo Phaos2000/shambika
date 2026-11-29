@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "Extras.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
 #include "engine.h"
@@ -73,11 +74,13 @@ namespace ambika_plugin
         // to userSettingsFile() and every new instance opens at it.
         int editorZoomHalves() const { return editorZoomFactor.load(); }
         void setEditorZoomHalves (int halves);
-        // Voice layout for new instances and INIT ALL, a per-user setting: off =
-        // the hardware's (voices 1, 3, 5 on part 1 / channel 1, voices 2, 4, 6
-        // on part 2 / channel 2), on = all six voices on part 1, all channels.
-        // Choosing the other layout also applies it now.
-        bool allVoicesOnPart1() const { return allOnPart1Setting; }
+        // Voice layout INIT ALL gives (host parameter multi_all_voices_on_part1,
+        // saved with the song): off = the hardware's (voices 1, 3, 5 on part 1
+        // / channel 1, voices 2, 4, 6 on part 2 / channel 2), on = all six
+        // voices on part 1, all channels; on needs EXTRAS and VOICE ROUTING.
+        // From the editor, choosing the other layout also applies it now;
+        // automation and state loads only change what INIT ALL gives.
+        bool allVoicesOnPart1() const { return rawAllVoicesOnPart1->load (std::memory_order_relaxed) >= 0.5f; }
         void setAllVoicesOnPart1 (bool on);
         // Internal rate of the filter cards as a multiple of the hardware's
         // 39.2 kHz: 2 (default) or 4 (quality: the cutoff and the whistle stay
@@ -86,18 +89,28 @@ namespace ambika_plugin
         // new instance; the audio pauses for a moment while it changes.
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
-        // Plug-in additions (features the hardware lacks: pan, pan modulation,
-        // cross-card voice modes and unison, YAM shapes, separate outputs, the
-        // voice layout switch, colours, the output gain). Off = hardware
-        // behaviour. Saved with the project; the per-user setting is the
-        // default for new instances.
-        bool additionsOn() const { return additions.load (std::memory_order_relaxed); }
-        // The output gain knob in dB; 0 dB while the additions are off.
-        float outputGainDb() const { return additionsOn() ? outputGain->load() : 0.0f; }
-        void setAdditions (bool on, bool saveAsDefault = true);  // saveAsDefault: also the per-user default
-        // Faceplate colours (an addition): the lit display colour and the lit
-        // LED colour, 0xrrggbb, 0 = the default. Per user; the editor shows the
-        // defaults while the additions are off.
+        // EXTRAS: the features eureka adds to the hardware (see Extras.h),
+        // each a host parameter saved with the song, under a master switch.
+        // An EXTRA is on when the master and its own switch are on; with all
+        // off the plug-in behaves as the hardware. Settings an EXTRA uses are
+        // kept while it is off. New instances and INIT ALL take the per-user
+        // default, which only saveExtrasAsDefault() writes.
+        bool extrasMasterOn() const { return rawExtrasMaster->load (std::memory_order_relaxed) >= 0.5f; }
+        bool extraSwitch (AdditionId id) const { return rawExtras[(size_t) id]->load (std::memory_order_relaxed) >= 0.5f; }
+        bool extraOn (AdditionId id) const { return extrasMasterOn() && extraSwitch (id); }
+        uint32_t extrasMask() const;  // bit n = extraOn (AdditionId n)
+        // Editor clicks: this instance only, as one host gesture each.
+        void setExtrasMaster (bool on);
+        void setExtra (AdditionId id, bool on);
+        void setAllExtras (bool on);  // HARDWARE (false) or ALL ON (true): the master and every switch
+        // The master, the switches and the voice layout option of this instance
+        // become the default for new instances and INIT ALL.
+        void saveExtrasAsDefault();
+        ExtrasDefaults extrasDefaults() const;
+        // The output gain knob in dB; 0 dB while OUTPUT GAIN is off.
+        float outputGainDb() const { return extraOn (AdditionId::OutputGain) ? outputGain->load() : 0.0f; }
+        // Faceplate colours: the lit display colour and the lit LED colour,
+        // 0xrrggbb, 0 = the default. Per user, not an EXTRA.
         juce::uint32 displayColour() const { return displayColourSetting; }
         juce::uint32 ledColour() const { return ledColourSetting; }
         void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // save: write the settings file
@@ -122,8 +135,11 @@ namespace ambika_plugin
         std::array<std::atomic<float>*, kNumVoices> rawVoiceOutputs {};
         std::vector<float> voiceScratch;  // Direct outputs the host gave no room for.
         std::atomic<int> voiceBusMask { 0 }, voiceDirectMask { 0 };
-        std::atomic<bool> additions { true };
-        bool allOnPart1Setting = false;
+        std::atomic<float>* rawExtrasMaster = nullptr;
+        std::array<std::atomic<float>*, kNumAdditions> rawExtras {};
+        std::atomic<float>* rawAllVoicesOnPart1 = nullptr;
+        int64_t appliedExtrasMask = -1;
+        void setBoolParameter (const juce::String& id, bool on);
         std::atomic<int> oversamplingSetting { 2 };
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};

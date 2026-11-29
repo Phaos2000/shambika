@@ -1,0 +1,73 @@
+#include "PageModel.h"
+
+#include "PluginParameters.h"
+
+namespace ambika_plugin::page_model
+{
+    const std::vector<PageKey>& pageKeys()
+    {
+        static const std::vector<PageKey> keys {
+            { "SYNTH", kSynth }, { "MOD", kMod }, { "SEQ", kSeq }, { "MULTI", kMulti }, { "PRESET", kPresets },
+        };
+        return keys;
+    }
+
+    const char* pageName (int page)
+    {
+        static const char* const names[] = { "SYNTH", "MOD", "MULTI", "PRESET", "SEQ", "EXTRAS" };
+        return page >= 0 && page < kNumPages ? names[page] : "";
+    }
+
+    const std::vector<ExtrasRow>& extrasRows()
+    {
+        static const std::vector<ExtrasRow> rows = []
+        {
+            std::vector<ExtrasRow> r;
+            r.push_back ({ AdditionId::Count, kExtrasMasterId, "EXTRAS",
+                           "Master switch over every EXTRA. Off: the plug-in behaves as the hardware" });
+            for (int i = 0; i < kNumAdditions; ++i)
+            {
+                const auto& info = additionInfo (additionAt (i));
+                r.push_back ({ info.id, additionHostId (info.id), info.label, info.description });
+            }
+            return r;
+        }();
+        return rows;
+    }
+
+    const ExtrasRow* extrasRowOf (const juce::String& hostId)
+    {
+        for (const auto& row : extrasRows())
+            if (row.hostId == hostId)
+                return &row;
+        return nullptr;
+    }
+
+    juce::String extrasSummary (bool master, uint32_t switches)
+    {
+        switches &= kAllAdditionsMask;
+        if (! master || switches == 0)
+            return kHardwareButton;
+        if (switches == kAllAdditionsMask)
+            return kAllOnButton;
+        int on = 0;
+        for (int i = 0; i < kNumAdditions; ++i)
+            on += (int) ((switches >> i) & 1u);
+        return juce::String (on) + " OF " + juce::String (kNumAdditions);
+    }
+
+    juce::StringArray pageParameterIds (int page)
+    {
+        juce::StringArray ids;
+        if (page == kMulti)
+        {
+            for (int v = 0; v < kNumVoices; ++v)
+                ids.addArray ({ voicePartId (v), voiceOutputId (v), voiceCardId (v), voicePoleMixId (v), voiceFlavourId (v) });
+            ids.addArray ({ kVoiceModeId, kUnisonId });
+        }
+        else if (page == kExtras)
+            for (const auto& row : extrasRows())
+                ids.add (row.hostId);
+        return ids;
+    }
+}

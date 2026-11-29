@@ -202,9 +202,12 @@ class VoiceCard {
   }
   uint8_t vca() const { return modulation_destinations_[MOD_DST_VCA]; }
   uint8_t crush() const { return modulation_destinations_[MOD_DST_MIX_CRUSH]; }
-  // Plug-in additions (YAM shapes) on; off renders them as the hardware
-  // would an unknown shape: silence.
-  void set_additions(bool on) { additions_ = on; }
+  // Plug-in additions. YAM shapes: off renders them as the hardware would
+  // an unknown shape (silence). Pan: off holds the part pan at centre. Pan
+  // modulation: off ignores matrix slots aimed at the pan.
+  void set_yam(bool on) { yam_on_ = on; }
+  void set_pan(bool on) { pan_on_ = on; }
+  void set_pan_mod(bool on) { pan_mod_on_ = on; }
   // Stereo position, 0 = left, 128 = centre, 255 = right.
   uint8_t pan() const { return static_cast<uint8_t>(modulation_destinations_[kModDstPan]); }
   uint8_t filter_mode() const { return patch_.filter[0].mode; }
@@ -227,7 +230,9 @@ class VoiceCard {
 
   Oscillator osc_1_;
   Oscillator osc_2_;
-  bool additions_ = true;
+  bool yam_on_ = true;
+  bool pan_on_ = true;
+  bool pan_mod_on_ = true;
   YamOscillator yam_1_;  // Used instead of osc_1_ / osc_2_ for YAM shapes.
   YamOscillator yam_2_;
   SubOscillator sub_osc_;

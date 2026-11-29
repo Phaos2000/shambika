@@ -829,7 +829,7 @@ void TestVoiceCards() {
     }
   }
   Check(modes_finite, "cards: all 15 modes x 4 flavours render finite, bounded audio");
-  const auto hardware = [](Engine& engine) { engine.SetAdditions(false); };
+  const auto hardware = [](Engine& engine) { engine.SetAdditions(0u); };
   const std::vector<float> plain_off = RenderCards([&](Engine& engine) {
     all(af::CARD_4P, false)(engine);
     hardware(engine);
@@ -847,8 +847,8 @@ void TestVoiceCards() {
         "cards: with the additions off a 4P card is the hardware's 4-pole low-pass");
   const std::vector<float> back_on = RenderCards([&](Engine& engine) {
     extras(6, 0)(engine);
-    engine.SetAdditions(false);
-    engine.SetAdditions(true);
+    engine.SetAdditions(0u);
+    engine.SetAdditions(ambika::plugin::kDefaultExtras);
   });
   Check(RelativeDifference(hp3, back_on) < 1e-6,
         "cards: the 4P mode comes back when the additions are switched on again");
@@ -862,8 +862,8 @@ void TestVoiceCards() {
       ambika::Patch patch = engine.part(0).patch();
       patch.filter[0].resonance = 63;
       engine.part(0).SetPatch(patch);
-      engine.SetTunedWhistle(tuned);
-      engine.SetAdditions(additions);
+      engine.SetAdditions(additions ? ambika::plugin::kAllExtras : 0u);
+      if (additions) engine.SetTunedWhistle(tuned);
     };
   };
   for (int card = af::CARD_4P; card <= af::CARD_SMR4; ++card) {
@@ -999,6 +999,33 @@ void TestPan() {
   StereoBuffer loud = RenderStereo(engine, rate, 0.2);
   const double loud_balance = Measure(loud.right).rms / std::max(1e-9, Measure(loud.left).rms);
   Check(loud_balance > 2.0, "pan: the mod matrix can route velocity to pan");
+
+  // The pan and the pan modulation are separate EXTRAS.
+  using ambika::plugin::kDefaultExtras;
+  const auto balance = [rate](uint32_t mask, int part_pan, bool velocity_to_pan) {
+    Engine e;
+    e.Init(rate);
+    e.SetAdditions(mask);
+    auto s = e.part(0).settings();
+    ambika::plugin::SetPartField(&s, ambika::plugin::PART_PAN, part_pan);
+    e.part(0).SetSettings(s);
+    if (velocity_to_pan) {
+      e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_SOURCE, ambika::MOD_SRC_VELOCITY);
+      e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_DESTINATION, ambika::plugin::kModDstPan);
+      e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_AMOUNT, 63);
+    }
+    e.NoteOn(0, 60, 127);
+    RenderStereo(e, rate, 0.1);
+    StereoBuffer b = RenderStereo(e, rate, 0.2);
+    return Measure(b.right).rms / std::max(1e-9, Measure(b.left).rms);
+  };
+  const uint32_t no_pan = kDefaultExtras & ~(1u << ambika::plugin::kExtraPan);
+  const uint32_t no_pan_mod = kDefaultExtras & ~(1u << ambika::plugin::kExtraPanMod);
+  Check(std::fabs(balance(no_pan, -64, false) - 1.0) < 0.02, "pan: with the pan EXTRA off a hard-left part is centred");
+  Check(balance(no_pan_mod, -64, false) < 1e-2, "pan: the pan EXTRA works without the pan modulation EXTRA");
+  Check(std::fabs(balance(no_pan_mod, 0, true) - 1.0) < 0.02, "pan: with the pan modulation EXTRA off velocity does not pan");
+  Check(balance(no_pan, 0, true) > 2.0, "pan: the pan modulation EXTRA works without the pan EXTRA");
+  Check(std::fabs(balance(0u, -64, true) - 1.0) < 0.02, "pan: with every EXTRA off a voice sits at centre");
 }
 
 int ActiveMask(const Engine& engine) {
@@ -1668,7 +1695,7 @@ void TestYamOscillators() {
     auto render_with = [&](uint8_t shape, bool additions) {
       Engine engine;
       engine.Init(rate);
-      engine.SetAdditions(additions);
+      engine.SetAdditions(additions ? ambika::plugin::kDefaultExtras : 0u);
       auto& part = engine.part(0);
       part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, shape);
       part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE, 0);

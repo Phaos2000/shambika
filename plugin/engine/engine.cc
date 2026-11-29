@@ -167,15 +167,19 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
   }
 }
 
-void Engine::SetAdditions(bool on) {
-  additions_ = on;
-  for (auto& voice : voices_) voice.set_additions(on);
+void Engine::SetAdditions(uint32_t mask) {
+  additions_ = mask & kAllExtras;
+  for (auto& voice : voices_) {
+    voice.set_pan(extra(kExtraPan));
+    voice.set_pan_mod(extra(kExtraPanMod));
+    voice.set_yam(extra(kExtraYam));
+  }
   for (uint8_t v = 0; v < kNumVoices; ++v) ApplyVoiceCard(v);
 }
 
 void Engine::SetTunedWhistle(bool on) {
-  tuned_whistle_ = on;
-  for (uint8_t v = 0; v < kNumVoices; ++v) ApplyVoiceCard(v);
+  const uint32_t bit = 1u << kExtraTunedWhistle;
+  SetAdditions(on ? additions_ | bit : additions_ & ~bit);
 }
 
 void Engine::SetVoiceCard(uint8_t voice, uint8_t card, bool two_pole) {
@@ -198,11 +202,10 @@ void Engine::ApplyVoiceCard(uint8_t voice) {
   AnalogVoice& analog = analog_[voice];
   analog.SetCard(voice_card_[voice]);
   analog.SetTwoPole(voice_two_pole_[voice]);
-  // The 4-Pole Mission modes and the in-tune whistle follow the additions
-  // switch.
-  analog.SetFourPoleExtras(additions_, voice_pole_mix_[voice],
+  // The 4-Pole Mission modes and the in-tune whistle follow their EXTRAS.
+  analog.SetFourPoleExtras(extra(kExtraFourPoleModes), voice_pole_mix_[voice],
                            voice_flavour_[voice]);
-  analog.SetTunedWhistle(additions_ && tuned_whistle_);
+  analog.SetTunedWhistle(extra(kExtraTunedWhistle));
 }
 
 void Engine::SetDirectOutputs(uint8_t mask) {
@@ -600,9 +603,10 @@ void Engine::RenderControlBlock() {
                        voice.cutoff(), voice.resonance(), voice.filter_mode(),
                        voice.vca(), voice.crush(), voice_block_);
     // Constant-power pan, smoothed (the pan CV updates once per block).
-    // 128 is exactly centre; 0 and 255 are hard left and right.
+    // 128 is exactly centre; 0 and 255 are hard left and right. With both
+    // pan EXTRAS off the voice card holds it at 128: the hardware's centre.
     const uint8_t pan_cv = voice.pan();
-    const float target = !additions_ ? 0.5f : pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
+    const float target = pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
     float pan = pan_[i];
     for (int s = 0; s < n; s += 8) {
       pan += (pan_coefficient_ * 8.0f) * (target - pan);

@@ -41,6 +41,25 @@ enum VoiceMode {
   VOICE_MODE_LAST
 };
 
+// The plug-in additions (the EXTRAS page), one bit each in the mask given
+// to Engine::SetAdditions. The plug-in's AdditionId uses the same order.
+enum ExtraBit : uint8_t {
+  kExtraPan,             // part pan setting
+  kExtraPanMod,          // pan as a modulation destination
+  kExtraVoiceModes,      // cross-card voice modes (caller)
+  kExtraUnison,          // cross-card unison (caller)
+  kExtraYam,             // YAM oscillator shapes
+  kExtraVoiceRouting,    // voice layout switch (caller)
+  kExtraOwnOutputs,      // per-voice outputs (caller)
+  kExtraOutputGain,      // output gain knob (caller)
+  kExtraFourPoleModes,   // 4P card: Shruthi 4-Pole Mission modes and flavours
+  kExtraTunedWhistle,    // 4P / SMR4 self-oscillation in tune with the cutoff
+  kNumExtras
+};
+static constexpr uint32_t kAllExtras = (1u << kNumExtras) - 1;
+// What a new engine has: everything but the tuned whistle.
+static constexpr uint32_t kDefaultExtras = kAllExtras & ~(1u << kExtraTunedWhistle);
+
 // PartMapping in controller/multi.h (voice allocation is kept separately).
 struct PartMapping {
   uint8_t midi_channel = 0;  // 0 = all channels, 1..16
@@ -109,11 +128,14 @@ class Engine : private PartNoteSink {
   // Voices whose bit is set (bit 0 = voice 1) leave the main mix and go to
   // their own stereo output instead (plug-in extension).
   void SetDirectOutputs(uint8_t mask);
-  // Plug-in additions on (default) or off: off centres every voice (pan and
-  // the pan modulation target are ignored) and silences the YAM shapes, as
-  // on the hardware. Voice modes and outputs are the caller's to force.
-  void SetAdditions(bool on);
-  bool additions() const { return additions_; }
+  // Plug-in additions, one ExtraBit each; all clear = hardware behaviour.
+  // The engine reads the pan, pan modulation, YAM, 4-Pole Mission and tuned
+  // whistle bits; voice modes, unison, routing, outputs and gain are the
+  // caller's to force.
+  void SetAdditions(uint32_t mask);
+  void SetAdditions(bool) = delete;  // a mask, not a switch
+  uint32_t additions() const { return additions_; }
+  bool extra(ExtraBit bit) const { return (additions_ >> bit) & 1u; }
 
   // The voicecard each voice is built with: 0 = SVF, 1 = 4P, 2 = SMR4, and
   // for the SMR4 its 2-pole jumper. A property of the voice, as on the
@@ -126,13 +148,13 @@ class Engine : private PartNoteSink {
     return voice < kNumVoices && voice_two_pole_[voice];
   }
   // Shruthi 4-Pole Mission mode (0..14) and flavour (0..3) of a 4P card.
-  // A plug-in addition: heard only while the additions are on.
+  // A plug-in addition: heard only while kExtraFourPoleModes is on.
   void SetVoiceFourPoleExtras(uint8_t voice, uint8_t pole_mix, uint8_t flavour);
   // Self-oscillation of the 4P and SMR4 cards in tune with the cutoff (off
   // by default: the circuits whistle sharp or flat of it). A plug-in
-  // addition: heard only while the additions are on. Survives Init().
+  // addition: the kExtraTunedWhistle bit of the additions mask. Survives Init().
   void SetTunedWhistle(bool on);
-  bool tuned_whistle() const { return tuned_whistle_; }
+  bool tuned_whistle() const { return extra(kExtraTunedWhistle); }
   // Internal rate of the analog stages as a multiple of the native 39.2 kHz:
   // 2 (default) or 4 (quality). Changing it re-tunes the analog stages and
   // the rate converters and clears their state; notes, patches, cards and
@@ -201,8 +223,7 @@ class Engine : private PartNoteSink {
   float block_right_[kAudioBlockSize * kMaxOversampling];
   float pan_[kNumVoices];  // Smoothed pan per voice, 0..1.
   float pan_coefficient_ = 0.0f;
-  bool additions_ = true;
-  bool tuned_whistle_ = false;
+  uint32_t additions_ = kDefaultExtras;
   int oversampling_ = kOversampling;
   double host_sample_rate_ = 48000.0;
   // Analog stages and rate converters for oversampling_ and the host rate.

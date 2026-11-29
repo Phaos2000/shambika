@@ -8,7 +8,7 @@ namespace ambika_plugin
 {
     namespace
     {
-        constexpr int kStateVersion = 3;  // 2: multi-part, 3: preset names.
+        constexpr int kStateVersion = 4;  // 2: multi-part, 3: preset names, 4: EXTRAS switches.
     }
 
     namespace
@@ -39,17 +39,64 @@ namespace ambika_plugin
         openUserSettings()->setValue ("editorZoomHalves", halves);
     }
 
+    void AmbikaAudioProcessor::setBoolParameter (const juce::String& id, bool on)
+    {
+        if (auto* parameter = state.getParameter (id))
+        {
+            if ((parameter->getValue() >= 0.5f) == on)
+                return;
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            parameter->endChangeGesture();
+        }
+    }
+
     void AmbikaAudioProcessor::setAllVoicesOnPart1 (bool on)
     {
         // Choosing the other layout applies it now; clicking the lit option
         // leaves the song's routing alone.
-        const bool changed = on != allOnPart1Setting;
-        allOnPart1Setting = on;
-        presetManager.allVoicesOnPart1 = on && additionsOn();
-        if (changed)
-            presetManager.applyLayout (on && additionsOn());
+        if (on == allVoicesOnPart1())
+            return;
+        setBoolParameter (kAllVoicesOnPart1Id, on);
+        presetManager.applyLayout (presetManager.initLayoutAllOnPart1());
+    }
+
+    uint32_t AmbikaAudioProcessor::extrasMask() const
+    {
+        if (! extrasMasterOn())
+            return 0;
+        uint32_t mask = 0;
+        for (int i = 0; i < kNumAdditions; ++i)
+            if (extraSwitch (additionAt (i)))
+                mask |= additionBit (additionAt (i));
+        return mask;
+    }
+
+    void AmbikaAudioProcessor::setExtrasMaster (bool on) { setBoolParameter (kExtrasMasterId, on); }
+
+    void AmbikaAudioProcessor::setExtra (AdditionId id, bool on) { setBoolParameter (additionHostId (id), on); }
+
+    void AmbikaAudioProcessor::setAllExtras (bool on)
+    {
+        setExtrasMaster (on);
+        for (int i = 0; i < kNumAdditions; ++i)
+            setExtra (additionAt (i), on);
+    }
+
+    ExtrasDefaults AmbikaAudioProcessor::extrasDefaults() const
+    {
+        return readExtrasDefaults (*openUserSettings());
+    }
+
+    void AmbikaAudioProcessor::saveExtrasAsDefault()
+    {
+        ExtrasDefaults d;
+        d.master = extrasMasterOn();
+        for (int i = 0; i < kNumAdditions; ++i)
+            d.flags[(size_t) i] = extraSwitch (additionAt (i));
+        d.allVoicesOnPart1 = allVoicesOnPart1();
         userSettingsFile().getParentDirectory().createDirectory();
-        openUserSettings()->setValue ("allVoicesOnPart1", on);
+        writeExtrasDefaults (*openUserSettings(), d);
     }
 
     void AmbikaAudioProcessor::setOversampling (int factor)
@@ -65,18 +112,6 @@ namespace ambika_plugin
         setLatencySamples (engine->latency_samples());
         userSettingsFile().getParentDirectory().createDirectory();
         openUserSettings()->setValue ("oversampling", factor);
-    }
-
-    void AmbikaAudioProcessor::setAdditions (bool on, bool saveAsDefault)
-    {
-        // The song's voice routing stays as it is either way: the layout
-        // option only decides what INIT ALL and new instances get.
-        additions = on;
-        presetManager.allVoicesOnPart1 = allOnPart1Setting && on;
-        if (! saveAsDefault)
-            return;
-        userSettingsFile().getParentDirectory().createDirectory();
-        openUserSettings()->setValue ("additions", on);
     }
 
     void AmbikaAudioProcessor::setColours (juce::uint32 display, juce::uint32 led, bool save)
@@ -110,13 +145,24 @@ namespace ambika_plugin
           engine (std::make_unique<ambika::plugin::Engine>())
     {
         editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
-        additions = openUserSettings()->getBoolValue ("additions", true);
-        allOnPart1Setting = openUserSettings()->getBoolValue ("allVoicesOnPart1", false);
         oversamplingSetting = openUserSettings()->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
         displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
-        presetManager.allVoicesOnPart1 = allOnPart1Setting && additions.load();
-        if (presetManager.allVoicesOnPart1)
+        rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
+        for (int i = 0; i < kNumAdditions; ++i)
+            rawExtras[(size_t) i] = state.getRawParameterValue (additionHostId (additionAt (i)));
+        rawAllVoicesOnPart1 = state.getRawParameterValue (kAllVoicesOnPart1Id);
+        // New instances: the EXTRAS switches and the layout option as the
+        // user's default.
+        presetManager.extrasDefaults = [this] { return extrasDefaults(); };
+        {
+            const auto defaults = extrasDefaults();
+            for (const auto& id : extrasHostIds())
+                if (bool on = false; defaults.valueOf (id, on))
+                    if (auto* parameter = state.getParameter (id))
+                        parameter->setValueNotifyingHost (on ? 1.0f : 0.0f);
+        }
+        if (presetManager.initLayoutAllOnPart1())
             presetManager.applyLayout (true);
         const int count = ambika::plugin::NumParameters();
         for (int part = 0; part < kNumParts; ++part)
@@ -209,7 +255,7 @@ namespace ambika_plugin
 
         // Filter cards. Choice index: SVF, 4P, SMR4, SMR4 with the 2-pole
         // jumper. The engine mutes the 4P mode and flavour while the
-        // additions are off.
+        // 4P MODES extra is off.
         for (int v = 0; v < kNumVoices; ++v)
         {
             const auto& raw = rawVoiceCards[(size_t) v];
@@ -224,10 +270,27 @@ namespace ambika_plugin
             applied = { card, mix, flavour };
         }
 
-        // Additions off: voicing per part, as on the hardware.
-        const bool extras = additions.load (std::memory_order_relaxed);
-        const int mode = extras ? juce::roundToInt (voiceMode->load (std::memory_order_relaxed)) : 0;
-        const int voices = extras ? juce::roundToInt (unison->load (std::memory_order_relaxed)) : 1;
+        // EXTRAS. A change to how notes reach the voices (voice modes,
+        // unison, voice routing) first releases every note, so none hangs on
+        // a card the new allocation no longer knows about.
+        const uint32_t mask = extrasMask();
+        if (appliedExtrasMask != (int64_t) mask)
+        {
+            const uint32_t allocation = additionBit (AdditionId::VoiceModes) | additionBit (AdditionId::Unison)
+                                        | additionBit (AdditionId::VoiceRouting);
+            if (appliedExtrasMask >= 0 && (((uint32_t) appliedExtrasMask ^ mask) & allocation) != 0)
+                engine->AllNotesOff();
+            appliedExtrasMask = mask;
+        }
+        if (engine->additions() != mask)
+            engine->SetAdditions (mask);
+
+        // VOICE MODES off: voicing per part, as on the hardware. UNISON off:
+        // one card per note.
+        const int mode = (mask & additionBit (AdditionId::VoiceModes)) != 0
+                             ? juce::roundToInt (voiceMode->load (std::memory_order_relaxed)) : 0;
+        const int voices = (mask & additionBit (AdditionId::Unison)) != 0
+                               ? juce::roundToInt (unison->load (std::memory_order_relaxed)) : 1;
         if (mode != appliedVoiceMode || voices != appliedUnison)
         {
             appliedVoiceMode = mode;
@@ -322,12 +385,10 @@ namespace ambika_plugin
                                                                   && bus->getNumberOfChannels() > 0)
                 busMask |= 1 << v;
             if (juce::roundToInt (rawVoiceOutputs[(size_t) v]->load (std::memory_order_relaxed)) == 1
-                && (busMask & (1 << v)) && additionsOn())
+                && (busMask & (1 << v)) && extraOn (AdditionId::OwnOutputs))
                 directMask |= 1 << v;
         }
         engine->SetDirectOutputs ((uint8_t) directMask);
-        if (engine->additions() != additionsOn())
-            engine->SetAdditions (additionsOn());
         voiceBusMask.store (busMask, std::memory_order_relaxed);
         voiceDirectMask.store (directMask, std::memory_order_relaxed);
 
@@ -449,7 +510,6 @@ namespace ambika_plugin
         auto tree = state.copyState();
         tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("editedPart", editedPart(), nullptr);
-        tree.setProperty ("additions", additionsOn(), nullptr);
         presetManager.writeState (tree);
         if (auto xml = tree.createXml())
             copyXmlToBinary (*xml, destData);
@@ -463,10 +523,25 @@ namespace ambika_plugin
             {
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
-                // The additions switch travels with the song; older songs keep
-                // the user's current setting.
-                if (tree.hasProperty ("additions"))
-                    setAdditions ((bool) tree.getProperty ("additions"), false);
+                // EXTRAS (state version 4). Older songs lack the switches and
+                // take the user's default, except that the single "additions"
+                // switch of version 3 becomes the master.
+                {
+                    const auto defaults = extrasDefaults();
+                    for (const auto& id : extrasHostIds())
+                    {
+                        if (tree.getChildWithProperty ("id", id).isValid())
+                            continue;
+                        bool on = false;
+                        defaults.valueOf (id, on);
+                        if (id == kExtrasMasterId && tree.hasProperty ("additions"))
+                            on = (bool) tree.getProperty ("additions");
+                        juce::ValueTree child ("PARAM");
+                        child.setProperty ("id", id, nullptr);
+                        child.setProperty ("value", on ? 1.0f : 0.0f, nullptr);
+                        tree.appendChild (child, nullptr);
+                    }
+                }
                 tree.removeProperty ("additions", nullptr);
                 // Older states also carry "editorZoomHalves" / "editorZoom"; the zoom
                 // is a per-user setting now, so a song never changes it.

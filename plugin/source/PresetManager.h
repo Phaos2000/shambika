@@ -3,9 +3,11 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
+#include <functional>
 #include <vector>
 
 #include "AmbikaImport.h"
+#include "Extras.h"
 #include "PluginParameters.h"
 
 namespace ambika_plugin
@@ -84,13 +86,20 @@ namespace ambika_plugin
                                 const juce::String& comment, bool overwrite);
         void initialise (int part);
         // All six parts, plus the voice routing (card assignment, voice mode,
-        // unison, keyboard splits) back to the defaults.
+        // unison, keyboard splits) back to the defaults, and the EXTRAS
+        // switches to the per-user default. The voice layout is the one the
+        // "all voices on part 1" option gives (with EXTRAS and VOICE ROUTING
+        // on); the option itself stays as it is.
         void initialiseAll();
         // Voice cards and MIDI channels: the hardware layout (false) or every
         // voice on part 1 listening on all channels (true). Key ranges stay.
         void applyLayout (bool allOnPart1);
-        // The layout initialiseAll() uses (a per-user setting; see the processor).
-        bool allVoicesOnPart1 = false;
+        // The layout initialiseAll() gives, from the current parameters.
+        bool initLayoutAllOnPart1() const;
+        // The per-user EXTRAS default (the processor reads eureka.settings);
+        // without it, the built-in defaults.
+        std::function<ExtrasDefaults()> extrasDefaults;
+        ExtrasDefaults userExtrasDefaults() const { return extrasDefaults ? extrasDefaults() : ExtrasDefaults(); }
 
         juce::Result rename (const juce::File& file, const juce::String& newName);
         juce::Result remove (const juce::File& file);

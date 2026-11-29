@@ -151,9 +151,8 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::applyTint()
     {
-        const bool on = audioProcessor.additionsOn();
-        const auto display = on ? audioProcessor.displayColour() : 0u;
-        const auto led = on ? audioProcessor.ledColour() : 0u;
+        const auto display = audioProcessor.displayColour();
+        const auto led = audioProcessor.ledColour();
         // Only on a change here: another instance's editor may have set the
         // shared palette since, and the last change wins.
         if (tintApplied && display == appliedDisplay && led == appliedLed)
@@ -199,7 +198,7 @@ namespace ambika_plugin
         mix (toast.isNotEmpty() && now - toastTime < kToastMs ? 1u : 0u);
         mix (lastEditTime != 0 && now - lastEditTime < kDetailMs ? 1u : 0u);
         mix ((juce::uint32) pixel::paletteVersion());
-        mix (audioProcessor.additionsOn() ? 1u : 0u);
+        mix (audioProcessor.extrasMask() | (audioProcessor.extrasMasterOn() ? 1u << 31 : 0u));
         return hash;
     }
 
@@ -289,6 +288,7 @@ namespace ambika_plugin
             case 1: drawModPage(); break;
             case 2: drawMultiPage(); break;
             case 4: drawSeqPage(); break;
+            case 5: drawExtrasPage(); break;
             default: drawPresetsPage(); break;
         }
         drawDisplay();
@@ -402,9 +402,16 @@ namespace ambika_plugin
 
     juce::String AmbikaAudioProcessorEditor::valueText (const juce::RangedAudioParameter* p) const
     {
+        auto text = plainValueText (p);
+        if (valueIsOff (p))
+            text << " (off)";
+        return text;
+    }
+
+    juce::String AmbikaAudioProcessorEditor::plainValueText (const juce::RangedAudioParameter* p) const
+    {
         if (p == nullptr)
             return {};
-        const auto engineId = engineIdOf (p->paramID);
         const int raw = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
         if (dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr)
             return juce::String::formatted ("%+.1f db", p->convertFrom0to1 (p->getValue()));
@@ -468,16 +475,17 @@ namespace ambika_plugin
         k.section = section;
         k.enabled = enabled;
         k.maxIndex = maxIndex;
-        // Additions off: the hardware ranges. The YAM shapes and the pan
+        // An EXTRA off: the hardware ranges. The YAM shapes and the pan
         // target sit at the end of their lists, so the knob stops before
         // them (a value already there can still be turned back).
-        if (k.maxIndex < 0 && ! audioProcessor.additionsOn())
+        if (k.maxIndex < 0)
         {
             const auto engineId = engineIdOf (p->paramID);
             int hardwareMax = -1;
-            if (engineId == "osc1_shape" || engineId == "osc2_shape")
+            if ((engineId == "osc1_shape" || engineId == "osc2_shape") && ! audioProcessor.extraOn (AdditionId::Yam))
                 hardwareMax = ambika::WAVEFORM_LAST - 1;
-            else if (engineId.startsWith ("mod") && engineId.endsWith ("_destination"))
+            else if (engineId.startsWith ("mod") && engineId.endsWith ("_destination")
+                     && ! audioProcessor.extraOn (AdditionId::PanMod))
                 hardwareMax = ambika::MOD_DST_LAST - 1;
             if (hardwareMax >= 0)
                 k.maxIndex = juce::jmax (hardwareMax, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
@@ -488,15 +496,12 @@ namespace ambika_plugin
             k.longName = lower (p->getName (32));
         const int steps = stepCount (k);
         const float value = steps > 1 ? (float) indexOf (k) / (float) (steps - 1) : 0.0f;
-        // A whole control the hardware lacks is greyed out while the
-        // additions are off; a knob merely showing an added value (a YAM
-        // shape, the pan target) stays usable so it can be turned back.
-        const bool addition = isAddition (p);
-        if (addition && isAdditionControl (p) && ! audioProcessor.additionsOn())
+        // A whole control the hardware lacks is greyed out while its EXTRA
+        // is off; a knob merely showing an added value (a YAM shape, the pan
+        // target) stays usable so it can be turned back.
+        if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
         canvas.knob (cx, cy, r, value, enabled);
-        if (addition)
-            additionMark (cx + r, cy - r - 3);
         canvas.bandLabel (label, cx, labelBandY, focus.param == p, enabled);
         knobs.push_back (k);
         Hit h;
@@ -505,30 +510,58 @@ namespace ambika_plugin
         hits.push_back (std::move (h));
     }
 
-    // A 5 x 5 gold cross, the one sign for "not on the hardware".
-    void AmbikaAudioProcessorEditor::additionMark (int x, int y)
-    {
-        canvas.fill (x + 2, y, 1, 5, GOLD);
-        canvas.fill (x, y + 2, 5, 1, GOLD);
-    }
-
     bool AmbikaAudioProcessorEditor::isAdditionControl (const juce::RangedAudioParameter* p) const
     {
         if (p == nullptr)
             return false;
-        const auto id = p->paramID;
-        return id == kVoiceModeId || id == kUnisonId || id == kOutputGainId || engineIdOf (id) == "part_pan";
+        const auto engineId = engineIdOf (p->paramID);
+        return isAddition (p).has_value() && ! (engineId == "osc1_shape" || engineId == "osc2_shape"
+                                                || (engineId.startsWith ("mod") && engineId.endsWith ("_destination")));
     }
 
-    bool AmbikaAudioProcessorEditor::isAddition (const juce::RangedAudioParameter* p) const
+    std::optional<AdditionId> AmbikaAudioProcessorEditor::isAddition (const juce::RangedAudioParameter* p) const
     {
         if (p == nullptr)
-            return false;
-        if (isAdditionControl (p))
-            return true;
+            return std::nullopt;
+        const auto id = p->paramID;
+        if (id == kVoiceModeId)
+            return AdditionId::VoiceModes;
+        if (id == kUnisonId)
+            return AdditionId::Unison;
+        if (id == kOutputGainId)
+            return AdditionId::OutputGain;
+        const auto engineId = engineIdOf (id);
+        if (engineId == "part_pan")
+            return AdditionId::Pan;
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            if (id == voiceOutputId (v))
+                return AdditionId::OwnOutputs;
+            if (id == voicePoleMixId (v) || id == voiceFlavourId (v))
+                return AdditionId::FourPoleModes;
+        }
         // Values the hardware lacks: the YAM shapes and the pan mod target.
-        const auto text = valueText (const_cast<juce::RangedAudioParameter*> (p));
-        return text.startsWith ("yam_") || text == "pan";
+        const auto text = plainValueText (p);
+        if ((engineId == "osc1_shape" || engineId == "osc2_shape") && text.startsWith ("yam_"))
+            return AdditionId::Yam;
+        if (engineId.startsWith ("mod") && engineId.endsWith ("_destination") && text == "pan")
+            return AdditionId::PanMod;
+        return std::nullopt;
+    }
+
+    bool AmbikaAudioProcessorEditor::valueIsOff (const juce::RangedAudioParameter* p) const
+    {
+        const auto addition = isAddition (p);
+        if (! addition || audioProcessor.extraOn (*addition))
+            return false;
+        if (! isAdditionControl (p))
+            return true;  // a YAM shape or the pan target
+        // A whole control: off only when it holds something other than what
+        // the hardware does (per part, unison 1, centre, 0 dB, main mix, lp4).
+        const float raw = p->convertFrom0to1 (p->getValue());
+        if (p->paramID == kUnisonId)
+            return juce::roundToInt (raw) != 1;
+        return std::abs (raw) > 0.01f;
     }
 
     const AmbikaAudioProcessorEditor::Hit* AmbikaAudioProcessorEditor::hitAt (juce::Point<int> p) const
@@ -617,12 +650,14 @@ namespace ambika_plugin
 
         // Pages, one knob pitch each; the Seq page (index 4) sits after Mod.
         {
-            const juce::StringArray labels { "SYNTH", "MOD", "SEQ", "MULTI", "PRESET" };
-            static const int pages[] = { 0, 1, 4, 2, 3 };
+            const auto& keys = page_model::pageKeys();
+            juce::StringArray labels;
+            for (const auto& key : keys)
+                labels.add (key.label);
             const auto xs = buttonRow (kPageBoxX, kPageBoxW, labels);
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < labels.size(); ++i)
             {
-                const int target = pages[i];
+                const int target = keys[(size_t) i].page;
                 button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], target == page,
                         [this, target] { showPage (target); });
             }
@@ -644,12 +679,14 @@ namespace ambika_plugin
         sectionBand (326, bandY, 154, "PROGRAM");
         sectionFrame (326, boxY, 154, boxH);
 
-        // Setup: zoom and the options, in a popup.
+        // Setup: the options popup, and the EXTRAS page.
         {
-            const auto xs = buttonRow (486, 100, { "OPTIONS" });
+            const auto xs = buttonRow (486, 100, { page_model::kOptionsKey, page_model::kExtrasKey });
             const bool open = dialog == Dialog::Options || dialog == Dialog::Colours;
-            button (xs[0].getStart(), by, xs[0].getLength(), "OPTIONS", open,
+            button (xs[0].getStart(), by, xs[0].getLength(), page_model::kOptionsKey, open,
                     [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, false);
+            button (xs[1].getStart(), by, xs[1].getLength(), page_model::kExtrasKey, page == page_model::kExtras,
+                    [this] { dialog = Dialog::None; showPage (page_model::kExtras); }, false);
         }
         sectionBand (486, bandY, 100, "SETUP");
         sectionFrame (486, boxY, 100, boxH);
@@ -1066,7 +1103,8 @@ namespace ambika_plugin
 
         // Voice cards.
         constexpr int cardY = kRowY[0], cardH = 106;
-        const bool additions = audioProcessor.additionsOn();
+        const bool fourPoleModes = audioProcessor.extraOn (AdditionId::FourPoleModes);
+        const bool ownOutputs = audioProcessor.extraOn (AdditionId::OwnOutputs);
         for (int v = 0; v < kNumVoices; ++v)
         {
             const int x = kLeft + v * (kRight - kLeft + kGap) / kNumVoices;
@@ -1074,19 +1112,19 @@ namespace ambika_plugin
             const int owner = rawInt (voicePartId (v)) - 1;  // -1 = off
             sectionBand (x, cardY, w, "VOICE " + juce::String (v + 1));
             // Display: the part, its patch, and the filter card the voice is
-            // built with. On a 4P card with the additions on, the Shruthi
-            // 4-Pole Mission mode and flavour follow the card name, marked +.
+            // built with. On a 4P card with EXTRAS > 4P MODES on, the Shruthi
+            // 4-Pole Mission mode and flavour follow the card name.
             canvas.well (x, cardY + 12, w, 40);
             canvas.fill (x + 2, cardY + 14, w - 4, 36, BLK);
             const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
-            const bool extras = card == 1 && additions;
+            const bool extras = card == 1 && fourPoleModes;
             const auto modeName = poleMixNames()[rawInt (voicePoleMixId (v))];
             const auto flavourName = flavourNames()[rawInt (voiceFlavourId (v))].substring (0, 3);
             const auto cardName = extras ? juce::String ("4p") : lower (voiceCardNames()[card]);
             juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
                                                : juce::StringArray { "part " + juce::String (owner + 1),
                                                                      lower (presets.presetName (owner)) };
-            text.add (extras ? cardName + " " + modeName.paddedRight (' ', 6) + " " + flavourName.paddedRight (' ', 3) + "+"
+            text.add (extras ? cardName + " " + modeName.paddedRight (' ', 6) + " " + flavourName.paddedRight (' ', 3)
                              : cardName);
             const int tx = x + 2 + (w - 4 - 83) / 2, ty = cardY + 20, cardLineY = ty + 18;
             canvas.vfd (tx, ty, text, 14);
@@ -1131,8 +1169,7 @@ namespace ambika_plugin
             canvas.button (ex, by, ew, "EDIT", owner >= 0 && owner == edited, true);
             canvas.led (ex + (ew >> 1) - 2, by - 8, audioProcessor.voiceLevel (v) > 8);
             const bool ownOutput = rawInt (voiceOutputId (v)) == 1;
-            canvas.button (ox, by, ow, "OUT", ownOutput, additions);
-            additionMark (ox + ow - 5, by - 8);
+            canvas.button (ox, by, ow, "OUT", ownOutput, ownOutputs);
             canvas.led (ox + (ow >> 1) - 2, by - 8, audioProcessor.voiceDirect (v));
             sectionFrame (x, cardY, w, cardH);
             addHit ({ ex - 1, by - 1, ew + 2, Canvas::buttonHeight + 2 }, [this, owner]
@@ -1145,8 +1182,8 @@ namespace ambika_plugin
             });
             addHit ({ ox - 1, by - 1, ow + 2, Canvas::buttonHeight + 2 }, [this, v, ownOutput]
             {
-                if (! audioProcessor.additionsOn())
-                    notify ("Turn the additions on to give a voice its own output", true);
+                if (! audioProcessor.extraOn (AdditionId::OwnOutputs) && ! ownOutput)
+                    notify ("Turn on EXTRAS > OWN OUTPUTS to give a voice its own output", true);
                 else if (auto* p = parameter (voiceOutputId (v)))
                 {
                     p->beginChangeGesture();
@@ -1166,11 +1203,18 @@ namespace ambika_plugin
         knob (kLeft + kPitch / 2 + kPitch, y2 + kKnobDy, kKnobR, y2 + kLabelDy, parameter (kUnisonId), "UNISON", "uni", "allocation", mode != 0);
         canvas.well (kLeft + 80, y2 + 17, 62, 30);
         canvas.fill (kLeft + 82, y2 + 19, 58, 26, BLK);
-        canvas.vfd (kLeft + 84, y2 + 24, valueText (parameter (kVoiceModeId)).substring (0, 9),
-                    mode == 0 ? juce::String ("unison -") : "unison " + juce::String (unison), 9);
+        // With EXTRAS > VOICE MODES off the stored mode is kept but every part
+        // uses its own voicing: the box says so on its own line.
+        const bool modesOff = valueIsOff (parameter (kVoiceModeId));
+        canvas.vfd (kLeft + 84, y2 + 24, plainValueText (parameter (kVoiceModeId)).substring (0, 9),
+                    modesOff ? juce::String ("(off)")
+                             : mode == 0 ? juce::String ("unison -") : "unison " + juce::String (unison), 9);
 
         juce::String description;
-        if (mode == 0)
+        if (modesOff)
+            description = "EXTRAS > VOICE MODES is off: every part plays with its own Voicing from the Synth page, "
+                          "as on the hardware. The stored mode returns when it is turned on.";
+        else if (mode == 0)
             description = "Every part plays every note on its own cards, using its Voicing (poly, mono, 2x unison, cyclic) "
                           "from the Synth page. Parts that own cards layer. Unison applies to Cyclic and Poly.";
         else
@@ -1396,6 +1440,112 @@ namespace ambika_plugin
                 if (! tags.contains (t, true))
                     tags.add (t);
         return tags;
+    }
+
+    // The EXTRAS page: one ON/OFF row per feature eureka adds to the
+    // hardware, the master first. Each row is a two-step knob as well (drag,
+    // wheel, double click for the default), so the display follows it.
+    void AmbikaAudioProcessorEditor::drawExtrasPage()
+    {
+        constexpr int y = kRowY[0], w = kRight - kLeft, rowH = kPopRowH, rowsY = y + 16, perColumn = 6;
+        constexpr int colW = (w - kGap) / 2, descY = rowsY + perColumn * rowH + 4, descH = 34;
+        constexpr int buttonsY = descY + descH + 6, h = buttonsY + Canvas::buttonHeight + 6 - y;
+        const bool master = audioProcessor.extrasMasterOn();
+        const auto summary = page_model::extrasSummary (master, audioProcessor.extrasMask());
+        sectionBand (kLeft, y, w, "EXTRAS", summary);
+        canvas.well (kLeft, y + 12, w, h - 13);
+        canvas.fill (kLeft + 2, y + 14, w - 4, h - 17, BLK);
+
+        static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
+                                                   "rout", "outs", "gain", "4p", "whis" };
+        const auto& rows = page_model::extrasRows();
+        const page_model::ExtrasRow* described = &rows.front();
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            const auto& row = rows[i];
+            auto* p = parameter (row.hostId);
+            if (p == nullptr)
+                continue;
+            const bool isMaster = row.id == AdditionId::Count;
+            const bool on = isMaster ? master : audioProcessor.extraSwitch (row.id);
+            const int column = (int) i / perColumn, x = kLeft + column * (colW + kGap);
+            const int ry = rowsY + ((int) i % perColumn) * rowH;
+            const juce::String section = column == 0 ? "extras" : "extras 2";
+
+            Knob k;
+            k.param = p;
+            k.label = row.label;
+            k.shortName = shortNames[i];
+            k.longName = lower ("extras " + row.label);
+            k.section = section;
+            knobs.push_back (k);
+            Hit hit;
+            hit.area = { x + 4, ry - 1, 146, Canvas::buttonHeight + 2 };
+            hit.knob = (int) knobs.size() - 1;
+            hits.push_back (std::move (hit));
+
+            const bool focused = focus.param == p;
+            if (focused)
+                described = &row;
+            const int ink = focused ? VON : (! isMaster && ! master ? D3 : VHALO);
+            canvas.text5 (lower (row.label), x + 8, ry + (Canvas::buttonHeight - 7) / 2, ink);
+
+            const auto xs = buttonRow (x + 150, colW - 154, { "ON", "OFF" });
+            for (int b = 0; b < 2; ++b)
+            {
+                const bool value = b == 0;
+                button (xs[(size_t) b].getStart(), ry, xs[(size_t) b].getLength(), value ? "ON" : "OFF", on == value,
+                        [this, k, isMaster, id = row.id, value]
+                        {
+                            focus = k;
+                            edited();
+                            if (isMaster)
+                                audioProcessor.setExtrasMaster (value);
+                            else
+                                audioProcessor.setExtra (id, value);
+                        }, false);
+            }
+        }
+
+        // What the row under focus does, and what off means.
+        {
+            const bool isMaster = described->id == AdditionId::Count;
+            const bool on = isMaster ? master : audioProcessor.extraSwitch (described->id);
+            juce::StringArray text;
+            text.add (lower (described->label) + ": " + (on ? "on" : "off")
+                      + (! isMaster && on && ! master ? " (extras off)" : ""));
+            text.addArray (wrap (lower (described->description), 100));
+            while (text.size() > 3)
+                text.remove (text.size() - 1);
+            canvas.well (kLeft + 4, descY, w - 8, descH);
+            canvas.fill (kLeft + 6, descY + 2, w - 12, descH - 4, BLK);
+            canvas.vfd (kLeft + 10, descY + 4, text, 100);
+        }
+
+        {
+            const juce::StringArray labels { page_model::kHardwareButton, page_model::kAllOnButton,
+                                             page_model::kSaveDefaultButton };
+            const auto xs = buttonRow (kLeft + 4, 300, labels);
+            button (xs[0].getStart(), buttonsY, xs[0].getLength(), labels[0], summary == page_model::kHardwareButton,
+                    [this]
+                    {
+                        audioProcessor.setAllExtras (false);
+                        notify ("EXTRAS off: the plug-in behaves as the hardware");
+                    }, false);
+            button (xs[1].getStart(), buttonsY, xs[1].getLength(), labels[1], summary == page_model::kAllOnButton,
+                    [this]
+                    {
+                        audioProcessor.setAllExtras (true);
+                        notify ("Every EXTRA on");
+                    }, false);
+            button (xs[2].getStart(), buttonsY, xs[2].getLength(), labels[2], false,
+                    [this]
+                    {
+                        audioProcessor.saveExtrasAsDefault();
+                        notify ("These EXTRAS are now the default for new instances and INIT ALL");
+                    }, false);
+        }
+        sectionFrame (kLeft, y, w, h);
     }
 
     void AmbikaAudioProcessorEditor::drawPresetsPage()
@@ -1675,12 +1825,10 @@ namespace ambika_plugin
         canvas.well (x, y, w, h);
         constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
         auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
-                        std::function<void (int)> pick, bool marked = false)
+                        std::function<void (int)> pick)
         {
             const int ry = popRowY (r);
             canvas.text5 (caption, cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
-            if (marked)
-                additionMark (cx + Canvas::width5 (caption) + 3, ry + (Canvas::buttonHeight - 7) / 2 + 1);
             const auto xs = buttonRow (bx, bw, labels);
             for (int i = 0; i < labels.size(); ++i)
                 button (xs[(size_t) i].getStart(), ry, xs[(size_t) i].getLength(), labels[i], i == on,
@@ -1692,19 +1840,20 @@ namespace ambika_plugin
             if (zoomHalves == halves[i])
                 zoomIndex = i;
         row (0, "zoom", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i) { setZoom (halves[i]); });
+        // What INIT ALL gives; a click here also applies it now.
         row (1, "voices", { "SPLIT 1/2", "ALL ON 1" }, audioProcessor.allVoicesOnPart1() ? 1 : 0, [this] (int i)
         {
-            if (! audioProcessor.additionsOn() && i == 1)
+            if (! audioProcessor.extraOn (AdditionId::VoiceRouting) && i == 1)
             {
-                notify ("Turn the additions on to put every voice on part 1", true);
+                notify ("Turn on EXTRAS > VOICE ROUTING to put every voice on part 1", true);
                 return;
             }
             audioProcessor.setAllVoicesOnPart1 (i == 1);
             notify (i == 1 ? "All six voices on part 1, every part on all channels"
                            : "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)");
-        }, true);
+        });
         // The filter card of all six voices at once (per voice: the Multi
-        // page). Lit when all six agree. A hardware choice, so not marked.
+        // page). Lit when all six agree. A hardware choice.
         int allCards = rawInt (voiceCardId (0));
         for (int v = 1; v < kNumVoices; ++v)
             if (rawInt (voiceCardId (v)) != allCards)
@@ -1720,25 +1869,25 @@ namespace ambika_plugin
                 }
             notify ("All six voices: " + voiceCardNames()[i] + " filter card");
         });
-        const bool custom = audioProcessor.additionsOn() && (audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0);
-        row (3, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        // The EXTRAS in one word; the button opens their page.
+        const auto summary = page_model::extrasSummary (audioProcessor.extrasMasterOn(), audioProcessor.extrasMask());
+        row (3, "extras", { summary }, -1, [this] (int)
+        {
+            dialog = Dialog::None;
+            showPage (page_model::kExtras);
+        });
+        // The colours are the plug-in's look, not an EXTRA.
+        const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
+        row (4, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
         {
             if (i == 0)
             {
                 setColours (0, 0);
                 notify ("Default display and LED colours");
             }
-            else if (! audioProcessor.additionsOn())
-                notify ("Turn the additions on to choose the colours", true);
             else
                 dialog = Dialog::Colours;
-        }, true);
-        row (4, "additions", { "ON", "OFF (HW)" }, audioProcessor.additionsOn() ? 0 : 1, [this] (int i)
-        {
-            audioProcessor.setAdditions (i == 0);
-            notify (i == 0 ? "Plug-in additions on (marked +)"
-                           : "Additions off: pan, voice modes, unison, YAM, own outputs, output gain, 4P modes, colours act as on the hardware");
-        }, true);
+        });
     }
 
     void AmbikaAudioProcessorEditor::setColours (juce::uint32 display, juce::uint32 led, bool save)
@@ -1914,7 +2063,7 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::showPage (int index)
     {
-        page = juce::jlimit (0, 4, index);
+        page = juce::jlimit (0, (int) page_model::kNumPages - 1, index);
         deleteArmed = false;
         if (page == 3)
             refreshLibrary();

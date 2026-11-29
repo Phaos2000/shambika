@@ -79,7 +79,7 @@ namespace
     std::vector<float> render (const juce::File& program, const Variant& variant)
     {
         AmbikaAudioProcessor processor;
-        processor.setAdditions (variant.additions, false);
+        processor.setAllExtras (variant.additions);
         processor.presets().setDirectory (juce::File::getSpecialLocation (juce::File::tempDirectory)
                                               .getChildFile ("eureka-render-baseline"));
         processor.setRateAndBufferSizeDetails (variant.rate, variant.block);

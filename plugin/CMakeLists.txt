@@ -253,6 +253,10 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PixelGfx.h
 		source/PluginParameters.cpp
 		source/PluginParameters.h
+		source/Extras.cpp
+		source/Extras.h
+		source/PageModel.cpp
+		source/PageModel.h
 		source/PresetManager.cpp
 		source/PresetManager.h
 		source/PluginEditor.cpp
@@ -301,6 +305,8 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PluginEditor.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
+			source/Extras.cpp
+			source/PageModel.cpp
 			source/PresetManager.cpp)
 		target_include_directories(ambika_preset_test PRIVATE source)
 		target_compile_definitions(ambika_preset_test PRIVATE
@@ -326,6 +332,8 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/PluginEditor.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
+			source/Extras.cpp
+			source/PageModel.cpp
 			source/PresetManager.cpp)
 		target_include_directories(ambika_render_baseline PRIVATE source)
 		target_compile_definitions(ambika_render_baseline PRIVATE
@@ -345,6 +353,8 @@ if(AMBIKA_BUILD_PLUGIN)
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginParameters.cpp
+			source/Extras.cpp
+			source/PageModel.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
 			source/PluginProcessor.cpp)

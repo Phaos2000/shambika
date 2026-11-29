@@ -191,6 +191,10 @@ if(BUILD_TESTING)
 	# rate (the numbers behind the oversampling choice).
 	add_executable(ambika_filter_bench tests/filter_bench.cc)
 	target_link_libraries(ambika_filter_bench PRIVATE ambika_engine)
+	# Renders a note through one card to a raw file, for comparisons with
+	# recordings.
+	add_executable(ambika_filter_render tests/filter_render.cc)
+	target_link_libraries(ambika_filter_render PRIVATE ambika_engine)
 endif()
 
 # --- Plug-in ------------------------------------------------------------------

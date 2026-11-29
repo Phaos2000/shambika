@@ -589,7 +589,7 @@ namespace ambika_plugin::pixel
         const int tw = width7 (s);
         if (reversed)
         {
-            fill (cx - (tw >> 1) - 2, bandY, tw + 4, bandHeight - 1, LT);
+            fill (cx - (tw >> 1) - 1, bandY, tw + 2, bandHeight - 1, LT);  // 1 px pad: clear of every section frame
             text7c (s, cx, bandY + 2, D1);
         }
         else

@@ -428,10 +428,10 @@ namespace ambika_plugin
         drawText (gr, title, x0, y - g.q (3) - g.FH, ink[kLegend], false);
     }
 
-    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y) const
+    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y, bool active) const
     {
         const int tw = textWidth (s), x0 = cx - (tw >> 1) - g.PAD;
-        gr.setColour (ink[kLegend]);
+        gr.setColour (ink[active ? kLegend : kGrey]);
         gr.fillRect (x0, y - g.PAD, tw + 2 * g.PAD, g.FH + 2 * g.PAD);
         drawText (gr, s, x0 + g.PAD, y, ink[kPlate], false);
     }
@@ -542,13 +542,14 @@ namespace ambika_plugin
     }
 
     void HardwarePanelView::key (juce::Graphics& gr, int cx, int y, const juce::String& label, bool down, Led led,
-                                 std::function<void()> onClick, const juce::String& sectionName, const juce::String& note)
+                                 std::function<void()> onClick, const juce::String& sectionName, const juce::String& note,
+                                 bool active)
     {
         if (led != Led::None)
             gr.drawImageAt (sprite (led), cx - g.LD / 2, y - g.U);
         gr.drawImageAt (down ? sprites.keyDown : sprites.key, cx - g.KW / 2, y);
         if (label.isNotEmpty())
-            plateLabel (gr, label, cx, y + 2 * g.U);
+            plateLabel (gr, label, cx, y + 2 * g.U, active);
         jassert (textWidth (label) + 2 * g.PAD <= 4 * g.U - g.PAD);  // plates keep to the 4-unit column
         Control c;
         const int w = juce::jmax (g.KW, textWidth (label) + 2 * g.PAD);
@@ -576,6 +577,60 @@ namespace ambika_plugin
             gr.drawImageAt (sprites.screw, x, y);
     }
 
+    void HardwarePanelView::seqBarCells (std::array<std::array<uint8_t, 8>, char_lcd::kColumns>& cells,
+                                         std::array<bool, char_lcd::kColumns>& inverted)
+    {
+        // One cell per step, a bar 4 dots wide (the fifth column parts the steps) and
+        // 1..8 dots high; a step with no gate is one dot on the floor. The step playing
+        // now is drawn inverted, as the Ambika marks it.
+        struct Lane { const char* label; const char* prefix; int sequence; int startCell; };
+        const Lane lanes[2][2] = { { { "note", "pattern_note", 2, 0 }, { "vel", "pattern_velocity", 2, 21 } },
+                                   { { "seq1", "seq1_step", 0, 0 }, { "seq2", "seq2_step", 1, 21 } } };
+        const int part = audioProcessor.editedPart();
+        auto raw = [this] (const juce::String& id)
+        {
+            auto* p = partParameter (id);
+            return p == nullptr ? 0 : juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+        };
+        auto norm = [this] (const juce::String& id)
+        {
+            auto* p = partParameter (id);
+            return p == nullptr ? 0.0f : p->getValue();
+        };
+        for (const auto& lane : lanes[subPage == 1 ? 1 : 0])
+        {
+            const juce::String label (lane.label);
+            const auto codes = char_lcd::fit (label);
+            for (int c = 0; c < label.length(); ++c)
+                cells[(size_t) (lane.startCell + c)] = char_lcd::glyph (codes[(size_t) c]);
+            const bool pattern = lane.sequence == 2;
+            int lo = 127, hi = 0;  // notes: scaled to the pattern's own range
+            if (juce::String (lane.prefix) == "pattern_note")
+                for (int i = 1; i <= 16; ++i)
+                    if (raw ("pattern_gate" + juce::String (i)) != 0)
+                    {
+                        lo = juce::jmin (lo, raw ("pattern_note" + juce::String (i)));
+                        hi = juce::jmax (hi, raw ("pattern_note" + juce::String (i)));
+                    }
+            const int playing = audioProcessor.currentStep (part, lane.sequence);
+            const int first = lane.startCell + label.length();
+            for (int i = 0; i < 16; ++i)
+            {
+                const juce::String id = lane.prefix + juce::String (i + 1);
+                const bool gated = ! pattern || raw ("pattern_gate" + juce::String (i + 1)) != 0;
+                int h = 1;
+                if (gated && juce::String (lane.prefix) == "pattern_note")
+                    h = hi > lo ? 2 + juce::roundToInt (6.0f * (float) (raw (id) - lo) / (float) (hi - lo)) : 5;
+                else if (gated)
+                    h = 1 + juce::roundToInt (7.0f * norm (id));
+                auto& rows = cells[(size_t) (first + i)];
+                for (int y = 0; y < 8; ++y)
+                    rows[(size_t) y] = (uint8_t) (y >= 8 - h ? 0x0F : 0);
+                inverted[(size_t) (first + i)] = i == playing;
+            }
+        }
+    }
+
     void HardwarePanelView::drawLcd (juce::Graphics& gr)
     {
         const int x0 = g.colX (3) - g.HK, y0 = g.lcdCY() - g.LCDH / 2;
@@ -597,6 +652,7 @@ namespace ambika_plugin
 
         // The two lines: what was touched last, or the part and its program.
         juce::String lines[2];
+        bool seqBars = false;
         const auto now = juce::Time::getMillisecondCounter();
         const int part = audioProcessor.editedPart();
         if (focusCard >= 0)
@@ -626,13 +682,21 @@ namespace ambika_plugin
                                                            : juce::String (page_model::pageName (page)).toLowerCase();
             const bool twoHalves = page == page_model::kMod || page == page_model::kSeq || page == page_model::kMulti;
             lines[1] = name + (twoHalves ? (subPage == 1 ? " 2/2" : " 1/2") : "");
+            if (page == page_model::kSeq)
+            {
+                // Line 1: part and program, the page at the right; line 2: the two
+                // step lanes of this half as bars (4 + 16 + 1 + 3 + 16 = 40 cells).
+                lines[0] = lines[0].substring (0, 31).paddedRight (' ', 33) + lines[1];
+                lines[1] = {};
+                seqBars = true;
+            }
         }
         const int tx = x0 + (W - (39 * g.CHX + 5 * g.DOT)) / 2, ty = y0 + (H - (g.CHY + 8 * g.DOT)) / 2;
         if (viewOn)
         {
-            // VIEW: the curve of the section touched last across all 200 x 16
-            // dots (the dots keep their places in the character cells).
-            constexpr int dotsW = char_lcd::kColumns * 5, dotsH = 16;
+            // VIEW: line 1 names what is shown (as the pixel SCOPE band does), line 2
+            // draws the curve of the section touched last across its 200 x 8 dots.
+            constexpr int dotsW = char_lcd::kColumns * 5, dotsH = 8;
             auto kind = scope::Kind::Mix;
             if (focusSection == "osc 1")
                 kind = scope::Kind::Osc1;
@@ -669,13 +733,9 @@ namespace ambika_plugin
                 for (int dx = 0; dx < dotsW; ++dx)
                 {
                     gr.setColour (ink[on[dy][dx] ? kLcdOn : kLcdOff]);
-                    gr.fillRect (tx + (dx / 5) * g.CHX + (dx % 5) * g.DOT, ty + (dy / 8) * g.CHY + (dy % 8) * g.DOT, g.DOT, g.DOT);
+                    gr.fillRect (tx + (dx / 5) * g.CHX + (dx % 5) * g.DOT, ty + g.CHY + dy * g.DOT, g.DOT, g.DOT);
                 }
-            return;
-        }
-        for (int r = 0; r < 2; ++r)
-        {
-            const auto codes = char_lcd::fit (lines[r]);
+            const auto codes = char_lcd::fit (caption.toLowerCase());
             for (int ch = 0; ch < char_lcd::kColumns; ++ch)
             {
                 const auto rows = char_lcd::glyph (codes[(size_t) ch]);
@@ -683,6 +743,31 @@ namespace ambika_plugin
                     for (int x = 0; x < 5; ++x)
                     {
                         gr.setColour (ink[((rows[(size_t) y] >> x) & 1) ? kLcdOn : kLcdOff]);
+                        gr.fillRect (tx + ch * g.CHX + x * g.DOT, ty + y * g.DOT, g.DOT, g.DOT);
+                    }
+            }
+            return;
+        }
+        std::array<std::array<uint8_t, 8>, char_lcd::kColumns> cells[2];
+        std::array<bool, char_lcd::kColumns> inverted[2] {};
+        for (int r = 0; r < 2; ++r)
+        {
+            const auto codes = char_lcd::fit (lines[r]);
+            for (int ch = 0; ch < char_lcd::kColumns; ++ch)
+                cells[r][(size_t) ch] = char_lcd::glyph (codes[(size_t) ch]);
+        }
+        if (seqBars)
+            seqBarCells (cells[1], inverted[1]);
+        for (int r = 0; r < 2; ++r)
+        {
+            for (int ch = 0; ch < char_lcd::kColumns; ++ch)
+            {
+                const auto& rows = cells[r][(size_t) ch];
+                const bool inv = inverted[r][(size_t) ch];
+                for (int y = 0; y < 8; ++y)
+                    for (int x = 0; x < 5; ++x)
+                    {
+                        gr.setColour (ink[(((rows[(size_t) y] >> x) & 1) != 0) != inv ? kLcdOn : kLcdOff]);
                         gr.fillRect (tx + ch * g.CHX + x * g.DOT, ty + r * g.CHY + y * g.DOT, g.DOT, g.DOT);
                     }
             }
@@ -826,7 +911,8 @@ namespace ambika_plugin
         {
             const juce::String e = "env" + juce::String (n), l = "lfo" + juce::String (n);
             const int col = n == 2 ? 0 : 7, r = n == 1 ? 1 : 2;
-            section (gr, "ENV " + juce::String (n) + " / LFO " + juce::String (n), col, 7, r);
+            section (gr, "ENV " + juce::String (n), col, 4, r);
+            section (gr, "LFO " + juce::String (n), col + 4, 3, r);
             const juce::String sec = "env " + juce::String (n);
             knob (gr, col + 0, r, partParameter (e + "_attack"), "ATTACK", sec);
             knob (gr, col + 1, r, partParameter (e + "_decay"), "DECAY", sec);
@@ -892,8 +978,9 @@ namespace ambika_plugin
             for (int i = 0; i < 16; ++i)
             {
                 knob (gr, i, r, partParameter (prefix + juce::String (i + 1)), juce::String (i + 1), sec);
-                if (i == playing)
-                    plateLabel (gr, juce::String (i + 1), g.colX (i), g.rowY (r) + 2 * g.U);
+                if (sequence >= 0)  // one LED per step right of its number, lit on the playing step
+                    gr.drawImageAt (sprite (i == playing ? Led::Green : Led::Off), g.colX (i) + g.U,
+                                    g.rowY (r) + 2 * g.U + (g.FH >> 1) - g.LD / 2);
             }
         };
         if (subPage == 1)
@@ -979,14 +1066,17 @@ namespace ambika_plugin
         for (int v = 0; v < kNumVoices; ++v)
         {
             const juce::String label = "VOICE " + juce::String (v + 1), sec = "voice " + juce::String (v + 1);
-            knob (gr, v, 0, parameter (voicePoleMixId (v)), label, sec);
-            knob (gr, v, 1, parameter (voiceFlavourId (v)), label, sec);
-            // The jumper: lit = 2-pole. No LED on a voice without an SMR4 card.
+            // Pole mix and flavour act only on a 4P card with 4P MODES on; elsewhere they are
+            // drawn as the synth page draws a knob with no effect (grey legend, first position).
             const int stored = storedCardOf (v);
+            const bool fourP = page_model::cardOf (stored) == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
+            knob (gr, v, 0, parameter (voicePoleMixId (v)), label, sec, fourP ? juce::String() : "no effect", "only on a 4p card");
+            knob (gr, v, 1, parameter (voiceFlavourId (v)), label, sec, fourP ? juce::String() : "no effect", "only on a 4p card");
+            // The jumper: lit = 2-pole. No LED and a grey plate on a voice without an SMR4 card.
             const bool smr4 = page_model::cardOf (stored) == page_model::kSmr4Card, on = page_model::jumperOf (stored);
             key (gr, g.colX (v), g.rowY (2), label, on, smr4 ? (on ? Led::Green : Led::Off) : Led::None,
                  [this, v, on] { setJumper (v, ! on); }, sec + " 2-pole",
-                 smr4 ? "jumper: 2-pole 12 db/oct, else 24 db/oct" : "no smr4 card on this voice");
+                 smr4 ? "jumper: 2-pole 12 db/oct, else 24 db/oct" : "no smr4 card on this voice", smr4);
             if (smr4)
                 controls.back().description = page_model::kJumperNote;
         }
@@ -1530,7 +1620,7 @@ namespace ambika_plugin
         const juce::String mark = "NOT ON THE HARDWARE";
         drawText (gr, mark, g.colX (13) + g.HK - textWidth (mark), g.rowY (0) - 2 * g.U - g.q (3) - g.FH, ink[kGrey], false);
 
-        const int tickW = 2 * g.FA;
+        const int tickW = g.PAD + 7 * g.T + g.q (3);  // mark plus the 1x 3-unit gap, at every size
         for (size_t gi = 0; gi < groups.size(); ++gi)
         {
             const auto& grp = groups[gi];
@@ -1545,7 +1635,7 @@ namespace ambika_plugin
                 {
                     gr.setColour (ink[kLegend]);
                     gr.fillRect (gx0, y - g.PAD, gx1 - gx0, g.FH + 2 * g.PAD);
-                    tick (gr, gx0 + g.PAD, y, ink[kPlate]);
+                    tick (gr, gx0 + g.PAD, y - (g.big ? g.T : 0), ink[kPlate]);  // 1.5x: inside the bar
                 }
                 drawText (gr, name, gx0 + tickW, y, ink[on ? kPlate : kLegend], false);
                 Control c;

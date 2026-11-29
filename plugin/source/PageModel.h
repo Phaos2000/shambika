@@ -103,6 +103,7 @@ namespace ambika_plugin::page_model
     // Filter cards. The stored choice is SVF, 4P, SMR4, or SMR4 with its
     // 2-pole jumper set; the interface shows three cards and the jumper as a
     // switch of its own, as on the hardware.
+    inline constexpr int k4PCard = 1;  // the card whose POLE MIX and FLAVOUR act
     inline constexpr int kSmr4Card = 2;
     inline int cardOf (int stored) { return stored < kSmr4Card ? stored : kSmr4Card; }
     inline bool jumperOf (int stored) { return stored > kSmr4Card; }

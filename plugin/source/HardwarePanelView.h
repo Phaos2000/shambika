@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "CharLcd.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "ThemeView.h"
@@ -93,13 +94,15 @@ namespace ambika_plugin
         void drawText (juce::Graphics&, const juce::String&, int x, int y, juce::Colour, bool centred) const;
         int textWidth (const juce::String& s) const { return s.length() * g.FA - 1; }
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
-        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y) const;
+        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true) const;
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {});
         void cardKnob (juce::Graphics&, int col, int row, int voice, const juce::String& label, const juce::String& section);
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
-                  const juce::String& section = {}, const juce::String& note = {});
+                  const juce::String& section = {}, const juce::String& note = {}, bool active = true);
         void section (juce::Graphics&, const juce::String& title, int col, int span, int row) const;
+        void seqBarCells (std::array<std::array<uint8_t, 8>, char_lcd::kColumns>& cells,
+                          std::array<bool, char_lcd::kColumns>& inverted);
         void drawLcd (juce::Graphics&);
         void drawList (juce::Graphics&);
         void drawModList (juce::Graphics&);  // the MOD page's source or destination list

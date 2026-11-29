@@ -453,6 +453,9 @@ namespace ambika_plugin
         const int raw = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
         if (dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr)
             return juce::String::formatted ("%+.1f db", p->convertFrom0to1 (p->getValue()));
+        const auto id = p->getParameterID();
+        if (const int at = id.lastIndexOf ("pattern_note"); at >= 0)
+            return engineValue ("pattern_gate" + id.substring (at + 12)) != 0 ? lower (noteName (raw)) : juce::String ("-");
         auto text = lower (p->getCurrentValueAsText());
         if (dynamic_cast<const juce::AudioParameterInt*> (p) != nullptr && p->getNormalisableRange().start < 0
             && raw > 0 && ! text.startsWithChar ('+'))
@@ -967,21 +970,24 @@ namespace ambika_plugin
             canvas.text5 (n.paddedLeft ('0', 2), 22, y, ink);
             canvas.text5 (valueText (source).toUpperCase().substring (0, 14), 42, y, ink);
             canvas.text5 (valueText (destination).toUpperCase().substring (0, 14), 134, y, ink);
-            canvas.text5 (valueText (amount).toUpperCase(), 226, y, ink);
+            const auto amountText = valueText (amount).toUpperCase();
+            canvas.text5 (amountText, 243 - Canvas::width5 (amountText), y, ink);
 
             // Amount bar: 16 segments each way from the centre.
             const int value = juce::roundToInt (amount->convertFrom0to1 (amount->getValue()));
             const int lit = juce::roundToInt (std::abs (value) / 63.0 * 16.0);
-            canvas.fill (406, y - 1, 2, 9, ink);
+            // Columns: amount ends 243, bar 252..542, last column 552..617 (8 px inset like the left).
+            constexpr int barC = 396, segPitch = 9, segW = 8;
+            canvas.fill (barC, y - 1, 2, 9, ink);
             for (int s = 0; s < 16; ++s)
             {
                 const bool right = s < lit && value > 0, left = s < lit && value < 0;
                 const int off = selected ? VHALO : VOFF;
-                canvas.fill (409 + s * 6, y, 5, 7, right ? ink : off);
-                canvas.fill (400 - s * 6, y, 5, 7, left ? ink : off);
+                canvas.fill (barC + 3 + s * segPitch, y, segW, 7, right ? ink : off);
+                canvas.fill (barC - 9 - s * segPitch, y, segW, 7, left ? ink : off);
             }
             if (slot == 13)
-                canvas.text5 ("X MOD WHEEL", 522, y, ink);
+                canvas.text5 ("X MOD WHEEL", 552, y, ink);
 
             // Click selects the slot; dragging the row sets its amount.
             Knob k;
@@ -1382,7 +1388,7 @@ namespace ambika_plugin
                 const juce::String step (i + 1);
                 knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (prefix + step), step, "st" + step,
                       "seq " + n + (i < 8 ? " 1-8" : " 9-16"));
-                canvas.led (cx - 2, y + 13, lit[s][i]);
+                canvas.led (cx - 2, y + 12, lit[s][i]);
             }
         }
         {
@@ -1403,7 +1409,7 @@ namespace ambika_plugin
                 knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("pattern_note" + step),
                       gate ? lower (noteName (note)) : juce::String ("-"), "nt" + step,
                       juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16"), true);
-                canvas.led (cx - 2, y + 13, lit[2][i]);
+                canvas.led (cx - 2, y + 12, lit[2][i]);
                 // Velocity: a thin bar right of the knob, full height = 127.
                 const int barH = 26, filled = (velocity * barH + 63) / 127;
                 canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, D1);

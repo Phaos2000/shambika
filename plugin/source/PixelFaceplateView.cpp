@@ -809,8 +809,9 @@ namespace ambika_plugin
         if (lastEditTime != 0 && juce::Time::getMillisecondCounter() - lastEditTime < kDetailMs)
         {
             juce::String detail;
-            detail << ' ' << focus.longName.substring (0, 18).paddedRight (' ', 18) << kDelimiter
-                   << (focus.fixedValue.isNotEmpty() ? focus.fixedValue : valueText (focus.param)).substring (0, 20).paddedLeft (' ', 20);
+            const auto value = (focus.fixedValue.isNotEmpty() ? focus.fixedValue : valueText (focus.param)).substring (0, 20);
+            const int nameW = 38 - value.length();
+            detail << ' ' << focus.longName.substring (0, nameW).paddedRight (' ', nameW) << kDelimiter << value;
             lines[focusLine] = detail;
         }
         line0 = lines[0];
@@ -891,7 +892,8 @@ namespace ambika_plugin
         row (kLeft + 5 * kPitch + kGap, 1, "VOICE LFO", "voice lfo",
              { { "voice_lfo_shape", "SHAPE", "shap" }, { "voice_lfo_rate", "RATE", "rate" } }, {}, {}, {}, kVoiceLfoPitch);
 
-        // Maker's print: the right column, centred over rows 1 and 2.
+        // Maker's print: the right column, centred over rows 1 and 2 (off under the OPTIONS popup).
+        if (dialog != Dialog::Options && dialog != Dialog::Colours)
         {
             constexpr int mid = (kRowY[1] + kRowY[2] + kRowH) / 2;
             canvas.text7c ("6 PART", 592, mid - 20, MID);
@@ -1175,7 +1177,7 @@ namespace ambika_plugin
                 Hit h;
                 h.area = { jx - 1, cardLineY - 2, 6 * 6 + 1, 11 };
                 h.onClick = flip;
-                h.onWheel = [flip] (int) { flip(); };
+                h.onWheel = [flip, jumper] (int direction) { if ((direction > 0) != jumper) flip(); };
                 hits.push_back (std::move (h));
             }
             if (extras)
@@ -1444,7 +1446,7 @@ namespace ambika_plugin
                 };
                 h.onWheel = [this, step, velocity] (int direction)
                 {
-                    const int v = juce::jlimit (0, 127, velocity + 8 * direction);
+                    const int v = juce::jlimit (0, 127, velocity + direction);
                     setEngineValue ("pattern_velocity" + step, v);
                     notify ("Pattern step " + step + " velocity " + juce::String (v));
                 };
@@ -1693,25 +1695,26 @@ namespace ambika_plugin
 
         // Actions.
         const int actionButtonY = actionY + 16, actionH = bottom - actionY;
-        sectionBand (kLeft, actionY, leftW, "PRESET");
         const auto* selected = selectedPreset();
-        button (kLeft + 2, actionButtonY, 42, "LOAD", false, [this] { loadSelected(); }, false);
-        button (kLeft + 48, actionButtonY, 42, "RENAME", false, [this] { openRename(); }, false);
-        button (kLeft + 94, actionButtonY, 42, deleteArmed ? "SURE?" : "DELETE", deleteArmed, [this] { deleteSelected(); }, false);
-        button (kLeft + 140, actionButtonY, 42, "FOLDER", false, [this]
+        sectionBand (kLeft, actionY, leftW, "PRESET", selected != nullptr && selected->factory ? "READ ONLY" : "");
+        const auto ax = buttonRow (kLeft, leftW, { "LOAD", "RENAME", "DELETE", "FOLDER", "RESCAN", "SAVE MULTI..." });
+        const auto at = [&ax] (int i) { return ax[(size_t) i].getStart(); };
+        const auto aw = [&ax] (int i) { return ax[(size_t) i].getLength(); };
+        button (at (0), actionButtonY, aw (0), "LOAD", false, [this] { loadSelected(); }, false);
+        button (at (1), actionButtonY, aw (1), "RENAME", false, [this] { openRename(); }, false);
+        button (at (2), actionButtonY, aw (2), deleteArmed ? "SURE?" : "DELETE", deleteArmed, [this] { deleteSelected(); }, false);
+        button (at (3), actionButtonY, aw (3), "FOLDER", false, [this]
         {
             auto dir = presets.getDirectory();
             dir.createDirectory();
             dir.revealToUser();
         }, false);
-        button (kLeft + 186, actionButtonY, 42, "RESCAN", false, [this]
+        button (at (4), actionButtonY, aw (4), "RESCAN", false, [this]
         {
             refreshLibrary();
             notify ("Library rescanned: " + juce::String ((int) library.size()) + " presets");
         }, false);
-        button (kLeft + 232, actionButtonY, 88, "SAVE MULTI...", false, [this] { showSaveMultiDialog(); }, false);
-        if (selected != nullptr && selected->factory)
-            canvas.text7 ("READ ONLY", kLeft + 326, actionButtonY + 5, MID);
+        button (at (5), actionButtonY, aw (5), "SAVE MULTI...", false, [this] { showSaveMultiDialog(); }, false);
         sectionFrame (kLeft, actionY, leftW, actionH);
 
         // Ambika files.

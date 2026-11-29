@@ -959,8 +959,8 @@ namespace ambika_plugin
             section (gr, "LIST", 14, 2, 0);
             key (gr, g.colX (14), g.rowY (0), "SOURCE", false, Led::None, [this, n] { openListFor ("mod" + n + "_source"); },
                  "list", "every source for slot " + n + " (plug-in)");
-            key (gr, g.colX (15), g.rowY (0), "TARGET", false, Led::None, [this, n] { openListFor ("mod" + n + "_destination"); },
-                 "list", "every target for slot " + n + " (plug-in)");
+            key (gr, g.colX (15), g.rowY (0), "DEST", false, Led::None, [this, n] { openListFor ("mod" + n + "_destination"); },
+                 "list", "every destination for slot " + n + " (plug-in)");
             return;
         }
         // R07-1: one section per modifier (IN 1, OP, IN 2), as the pixel MODIFIER boxes,
@@ -1395,8 +1395,8 @@ namespace ambika_plugin
         const float pixels = 200.0f * (float) halves / 2.0f;
         if (dataDrag)
         {
-            // The encoder: one step per 6 pixels, applied to the control touched last.
-            const int steps = (dragStartY - e.y) / 6;
+            // The encoder: one step per kStepDragPixels at 1x, applied to the control touched last.
+            const int steps = juce::roundToInt ((float) (dragStartY - e.y) / ((float) page_model::kStepDragPixels * (float) halves / 2.0f));
             if (focusCard >= 0 && steps != dataSteps)
             {
                 setCard (focusCard, page_model::cardOf (storedCardOf (focusCard)) + steps - dataSteps);
@@ -1623,10 +1623,8 @@ namespace ambika_plugin
         gr.fillRect (x0, y0 + H - T, W, T);
         gr.fillRect (x0 + W - T, y0, T, H);
 
-        head (gr, "SLOT " + slot + (destination ? " DESTINATION" : " SOURCE"), g.colX (0) - g.HK, g.colX (13) + g.HK,
-              g.rowY (0) - 2 * g.U);
-        const juce::String mark = "NOT ON THE HARDWARE";
-        drawText (gr, mark, g.colX (13) + g.HK - textWidth (mark), g.rowY (0) - 2 * g.U - g.q (3) - g.FH, ink[kGrey], false);
+        head (gr, "SLOT " + slot + (destination ? " DESTINATION" : " SOURCE") + " LIST (PLUG-IN, NOT ON THE HARDWARE)",
+              g.colX (0) - g.HK, g.colX (13) + g.HK, g.rowY (0) - 2 * g.U);
 
         const int tickW = g.PAD + 7 * g.T + g.q (3);  // mark plus the 1x 3-unit gap, at every size
         for (size_t gi = 0; gi < groups.size(); ++gi)

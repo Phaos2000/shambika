@@ -5,6 +5,7 @@
 //
 //   ambika_filter_bench
 //   ambika_filter_bench audit
+//   ambika_filter_bench fold     (ctest ambika_filter_fold)
 //   ambika_filter_bench whistle
 //   ambika_filter_bench whistle-table > ../engine/ambika_whistle_table.h
 //
@@ -449,9 +450,9 @@ void Whistle(int card, int oversampling, int cutoff, int resonance, bool tuned, 
 }
 
 // The grid of the correction table. Rows are cutoff values at 2x, a quarter
-// of an octave apart, the top one just under the solver ceiling; the lowest
-// rows are measured at 4x two octaves up, which is the same cutoff per solver
-// step. Columns are resonance values from the onset of oscillation to 255.
+// of an octave apart. The solver step is 1 / VoiceFilter::kCoreRate at 2x and
+// 4x alike; the lowest rows are measured at 8x with two solver steps one
+// octave up, which is the same cutoff per solver step. Columns are resonance values from the onset of oscillation to 255.
 struct WhistleGrid { int card; const char* name; int top_cutoff; int first_byte; int byte_step; int columns; };
 const int kWhistleRows = 41;
 const int kWhistleCutoffStep = 6;
@@ -504,7 +505,7 @@ int WhistleHeader() {
   for (const WhistleGrid& grid : kWhistleGrids) {
     const int low_cutoff = grid.top_cutoff - kWhistleCutoffStep * (kWhistleRows - 1);
     const double x0 = 2.0 * af::kPi * af::CutoffToHz(static_cast<af::Card>(grid.card), low_cutoff)
-                      / (kNative * 2.0 * AnalogVoice::kSolverSteps);
+                      / af::VoiceFilter::kCoreRate;
     std::printf("\nconst int kWhistle%sColumns = %d;\n", grid.name, grid.columns);
     std::printf("const float kWhistle%sLog2X0 = %.6ff;\n", grid.name, std::log2(x0));
     std::printf("const float kWhistle%sFirstByte = %d.0f;\n", grid.name, grid.first_byte);
@@ -515,7 +516,7 @@ int WhistleHeader() {
       const int cutoff = low_cutoff + kWhistleCutoffStep * row;
       const bool low = cutoff < 48;
       for (int column = 0; column < grid.columns; ++column) {
-        Whistle(grid.card, low ? 4 : 2, low ? cutoff + 24 : cutoff, grid.first_byte + grid.byte_step * column,
+        Whistle(grid.card, low ? 8 : 2, low ? cutoff + 24 : cutoff, grid.first_byte + grid.byte_step * column,
                 false, &cents[column], &rms[column]);
       }
       // Under the onset: the cell next to the oscillating ones continues their
@@ -544,9 +545,101 @@ int WhistleHeader() {
   return 0;
 }
 
+// Fold-back test (ctest ambika_filter_fold). Spectrum of one card, 10 Hz bands
+// up to 20 kHz, dB against a full-scale sine. Input: 0 silence, 1 saw, 2
+// square, 110 Hz, through the 8-bit DAC and its hold.
+std::vector<double> FoldSpectrum(int card, bool two_pole, int oversampling, int steps, int input,
+                                 int cutoff, int resonance, int mode) {
+  Filter f(card, oversampling, steps, cutoff, resonance);
+  f.filter.SetTwoPole(two_pole);
+  f.filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance),
+                       static_cast<uint8_t>(mode), 1.0f);
+  const double rate = kNative * oversampling;
+  const size_t n = static_cast<size_t>(1) << static_cast<int>(std::ceil(std::log2(rate * 0.8)));
+  std::vector<std::complex<double>> x(n);
+  double phase = 0.0;
+  float held = 0.0f;
+  for (long i = -static_cast<long>(rate); i < static_cast<long>(n); ++i) {
+    if (((i % oversampling) + oversampling) % oversampling == 0) {
+      phase += 110.0 / kNative;
+      phase -= std::floor(phase);
+      const double v = input == 1 ? 2.0 * phase - 1.0 : input == 2 ? (phase < 0.5 ? 1.0 : -1.0) : 0.0;
+      held = static_cast<float>(std::round(v * 127.0) / 128.0 * af::kDacVolts);
+    }
+    const double y = f.Step(held) / af::kDacVolts;
+    if (i >= 0) x[static_cast<size_t>(i)] = y * (0.5 - 0.5 * std::cos(2.0 * af::kPi * i / n));
+  }
+  Fft(x);
+  std::vector<double> band(2000, 1e-30);
+  for (size_t k = 1; k < n / 2; ++k) {
+    const double hz = k * rate / n;
+    // Hann: a full-scale sine sums to 1.5 / 16 over its three bins.
+    if (hz < 20000.0) band[static_cast<size_t>(hz / 10.0)] += std::norm(x[k]) / (double(n) * n) * 16.0 / 1.5;
+  }
+  for (double& b : band) b = 10.0 * std::log10(b);
+  return band;
+}
+
+// A folded line is a band below 19 kHz more than 6 dB louder than anything in
+// the reference within 150 Hz of it. The loudest one, dB.
+double LoudestFold(const std::vector<double>& b, const std::vector<double>& ref, double* at_hz) {
+  double worst = -300.0;
+  *at_hz = 0.0;
+  for (int i = 10; i < 1900; ++i) {
+    double near = -300.0;
+    for (int j = std::max(0, i - 15); j <= std::min(1999, i + 15); ++j) near = std::max(near, ref[j]);
+    if (b[i] > near + 6.0 && b[i] > worst) {
+      worst = b[i];
+      *at_hz = i * 10.0 + 5.0;
+    }
+  }
+  return worst;
+}
+
+// Every card at full cutoff and high resonance, silent and driven with a full
+// level saw or square, at 2x and 4x against a 16x reference: no folded line
+// below 19 kHz may be louder than -50 dB.
+int FoldCheck() {
+  struct Case { const char* name; int card; bool two_pole; int input; int cutoff, resonance, mode; };
+  const Case cases[] = {
+    { "SVF HP res 255", af::CARD_SVF, false, 0, 255, 255, 2 },
+    { "SVF HP res 255 saw", af::CARD_SVF, false, 1, 255, 255, 2 },
+    { "SVF HP res 200 saw", af::CARD_SVF, false, 1, 255, 200, 2 },
+    { "SVF LP res 255", af::CARD_SVF, false, 0, 255, 255, 0 },
+    { "SVF BP res 255", af::CARD_SVF, false, 0, 255, 255, 1 },
+    { "SVF BP res 200 square", af::CARD_SVF, false, 2, 255, 200, 1 },
+    { "4P res 255", af::CARD_4P, false, 0, 255, 255, 0 },
+    { "4P res 200 square", af::CARD_4P, false, 2, 255, 200, 0 },
+    { "SMR4 res 255", af::CARD_SMR4, false, 0, 255, 255, 0 },
+    { "SMR4 res 200 square", af::CARD_SMR4, false, 2, 255, 200, 0 },
+    { "SMR4 2-pole res 255", af::CARD_SMR4, true, 0, 255, 255, 0 },
+  };
+  int failures = 0;
+  for (const Case& c : cases) {
+    const auto ref = FoldSpectrum(c.card, c.two_pole, 16, 2, c.input, c.cutoff, c.resonance, c.mode);
+    for (int oversampling : { 2, 4 }) {
+      const auto b = FoldSpectrum(c.card, c.two_pole, oversampling, AnalogVoice::kSolverSteps, c.input,
+                                  c.cutoff, c.resonance, c.mode);
+      double at = 0.0;
+      const double db = LoudestFold(b, ref, &at);
+      const bool ok = db < -50.0;
+      failures += ok ? 0 : 1;
+      if (db < -250.0) {
+        std::printf("%s  %-24s %dx  no folded line\n", ok ? "ok  " : "FAIL", c.name, oversampling);
+      } else {
+        std::printf("%s  %-24s %dx  loudest folded line %.1f dB at %.0f Hz\n", ok ? "ok  " : "FAIL", c.name,
+                    oversampling, db, at);
+      }
+    }
+  }
+  std::printf("%d failure(s)\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "fold") == 0) return FoldCheck();
   if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return Audit();
   if (argc > 1 && std::strcmp(argv[1], "whistle") == 0) return WhistleCheck();
   if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0) return WhistleHeader();

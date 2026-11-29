@@ -190,11 +190,27 @@ class VoiceFilter {
   // sample_rate: rate at which Process() is called.
   // control_rate: rate at which Tick() is called.
   // substeps: solver steps per sample for the 4P and SMR4 ladders.
+  //
+  // The nonlinear cores (Zener clamps, rail clips, tanh stages) run at
+  // kCoreRate or faster, whatever the caller's rate (the same core rate at 2x
+  // and 4x, so the two settings sound alike): a whistle near 20 kHz,
+  // squared off by a clamp, has odd harmonics at 60, 100, 140 kHz, which at
+  // 78.4 kHz fold back into the audible band as a ladder of tones the analog
+  // card does not make. A low-pass at the core rate (DecimatorLowPass) takes
+  // them out before the result is handed back at the caller's rate.
   void Init(double sample_rate, double control_rate, int substeps) {
     sample_rate_ = sample_rate;
     control_rate_ = control_rate;
-    substeps_ = substeps < 1 ? 1 : substeps;
-    step_ = 1.0f / (static_cast<float>(sample_rate_) * substeps_);
+    inner_ = static_cast<int>(std::ceil(kCoreRate / sample_rate - 1e-9));
+    if (inner_ < 1) inner_ = 1;
+    core_rate_ = sample_rate_ * inner_;
+    // Solver steps per core sample: never fewer per second than asked for.
+    substeps = substeps < 1 ? 1 : substeps;
+    substeps_ = static_cast<int>(
+        std::ceil(sample_rate_ * substeps / core_rate_ - 1e-9));
+    if (substeps_ < 1) substeps_ = 1;
+    step_ = 1.0f / (static_cast<float>(core_rate_) * substeps_);
+    DesignDecimator();
     card_ = CARD_SVF;
     two_pole_ = false;
     extras_ = false;
@@ -294,6 +310,24 @@ class VoiceFilter {
     noise_ = noise_ * 1664525u + 1013904223u;
     in += static_cast<float>(static_cast<int32_t>(noise_)) *
           (1e-5f / 2147483648.0f);
+    if (inner_ == 1) return ProcessCore(in);
+    // The input is the held DAC level, constant over the core samples.
+    float y = 0.0f;
+    for (int i = 0; i < inner_; ++i) y = Decimate(ProcessCore(in));
+    return y;
+  }
+
+  // Cutoff after smoothing, hertz (before the solver ceiling).
+  float cutoff_hz() const { return hz_; }
+
+  // Rate at which the nonlinear cores run, hertz.
+  double core_rate() const { return core_rate_; }
+
+  static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
+
+ private:
+  // One core sample, volts in, volts out (after the VCA).
+  float ProcessCore(float in) {
     if (card_ == CARD_SVF) {
       // V2164 cell (linear in the signal), then the output op-amp's rail.
       return HardClip(ProcessSvf(in) * vca_gain_, kSvfOutputRail);
@@ -308,10 +342,38 @@ class VoiceFilter {
     return vca_scale_ * FastTanh(out * vca_inv_scale_) * vca_gain_;
   }
 
-  // Cutoff after smoothing, hertz (before the solver ceiling).
-  float cutoff_hz() const { return hz_; }
+  // 8th-order Butterworth low-pass at 24 kHz on the core rate: -0.2 dB at
+  // 20 kHz, -62 dB at 58.4 kHz (the lowest frequency that folds below 20 kHz
+  // at 78.4 kHz). Four direct-form II transposed biquads.
+  static constexpr int kDecimatorSections = 4;
+  void DesignDecimator() {
+    static const double kQ[kDecimatorSections] = {
+      0.50979558, 0.60134489, 0.89997622, 2.56291545 };
+    const double w = 2.0 * kPi * 24000.0 / core_rate_;
+    const double c = std::cos(w), s = std::sin(w);
+    for (int i = 0; i < kDecimatorSections; ++i) {
+      const double alpha = s / (2.0 * kQ[i]);
+      const double a0 = 1.0 + alpha;
+      Biquad& b = dec_[i];
+      b.b0 = static_cast<float>((1.0 - c) * 0.5 / a0);
+      b.b1 = static_cast<float>((1.0 - c) / a0);
+      b.b2 = b.b0;
+      b.a1 = static_cast<float>(-2.0 * c / a0);
+      b.a2 = static_cast<float>((1.0 - alpha) / a0);
+      b.z1 = b.z2 = 0.0f;
+    }
+  }
+  float Decimate(float x) {
+    for (int i = 0; i < kDecimatorSections; ++i) {
+      Biquad& b = dec_[i];
+      const float y = b.b0 * x + b.z1;
+      b.z1 = b.b1 * x - b.a1 * y + b.z2;
+      b.z2 = b.b2 * x - b.a2 * y;
+      x = y;
+    }
+    return x;
+  }
 
- private:
   bool FourPoleExtrasEnabled() const { return extras_; }
   bool TunedWhistleEnabled() const { return tuned_whistle_; }
 
@@ -333,6 +395,7 @@ class VoiceFilter {
     for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
     s1_ = s2_ = 0.0f;
     ff_low_ = 0.0f;
+    for (int i = 0; i < kDecimatorSections; ++i) dec_[i].z1 = dec_[i].z2 = 0.0f;
   }
 
   // The smoothed VCA quantity: decades of attenuation on the SVF card (its
@@ -365,7 +428,7 @@ class VoiceFilter {
     reso_coeff_ = OnePole(c.reso_corner_hz);
     vca_coeff_ = OnePole(c.vca_corner_hz);
     ff_coeff_ = static_cast<float>(
-        1.0 - std::exp(-2.0 * kPi * c.feedforward_hz / sample_rate_));
+        1.0 - std::exp(-2.0 * kPi * c.feedforward_hz / core_rate_));
     vca_scale_ = c.vca_scale;
     vca_inv_scale_ = c.vca_scale > 0.0f ? 1.0f / c.vca_scale : 0.0f;
   }
@@ -374,7 +437,7 @@ class VoiceFilter {
   }
 
   void UpdateCoefficients() {
-    const float rate = static_cast<float>(sample_rate_);
+    const float rate = static_cast<float>(core_rate_);
     hz_ = ConstantsFor(card_).f0_hz * std::exp2(cutoff_ * (1.0f / 24.0f));
     switch (card_) {
       case CARD_SVF: {
@@ -524,8 +587,12 @@ class VoiceFilter {
     return two_pole_ ? v_[1] : v_[3];
   }
 
+  struct Biquad { float b0, b1, b2, a1, a2, z1, z2; };
+
   double sample_rate_;
   double control_rate_;
+  double core_rate_;
+  int inner_;                        // core samples per Process() call
   int substeps_;
   float step_;
   Card card_;
@@ -547,6 +614,7 @@ class VoiceFilter {
   float hz_, g_, damping_, inv_denom_, w_, k_;
   float v_[4];
   float s1_, s2_;
+  Biquad dec_[kDecimatorSections];
   uint32_t noise_;
 };
 

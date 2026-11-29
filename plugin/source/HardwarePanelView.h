@@ -124,6 +124,7 @@ namespace ambika_plugin
         void touch (const Control&);
         void setNormalised (juce::RangedAudioParameter*, float);
         void stepParameter (juce::RangedAudioParameter*, int delta);
+        static int steppedValues (const juce::RangedAudioParameter*);  // 0 = a continuous knob
         // Filter cards: the stored choice, a card set with the jumper kept, the jumper.
         int storedCardOf (int voice) const;
         juce::String cardText (int voice) const;
@@ -160,6 +161,7 @@ namespace ambika_plugin
         bool dataDrag = false;
         float dragStart = 0.0f;
         int dragStartY = 0, dataSteps = 0;
+        float wheelRest = 0.0f;  // part of a notch from a smooth wheel
         juce::uint32 touchTime = 0;
 
         // The library.

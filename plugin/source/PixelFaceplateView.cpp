@@ -370,6 +370,17 @@ namespace ambika_plugin
         return ambika_plugin::engineParameterId (parameterId);
     }
 
+    bool PixelFaceplateView::isStepped (const Knob& k)
+    {
+        if (k.card >= 0)
+            return true;
+        if (k.param == nullptr || dynamic_cast<juce::AudioParameterFloat*> (k.param) != nullptr)
+            return false;
+        const bool named = k.maxIndex >= 0 || dynamic_cast<juce::AudioParameterChoice*> (k.param) != nullptr
+                           || dynamic_cast<juce::AudioParameterBool*> (k.param) != nullptr;
+        return page_model::isSteppedKnob (k.param->paramID, stepCount (k), named);
+    }
+
     int PixelFaceplateView::stepCount (const Knob& k)
     {
         if (k.card >= 0)
@@ -2281,7 +2292,9 @@ namespace ambika_plugin
         // (one bar segment, 6 canvas pixels, is about 4 steps).
         double pixelsPerStep = dragKnob.horizontal ? 1.5 * zoomHalves / 2.0
                                                    : juce::jlimit (1.5, 12.0, 200.0 / stepCount (dragKnob));
-        if (e.mods.isShiftDown())
+        if (! dragKnob.horizontal && isStepped (dragKnob))
+            pixelsPerStep = page_model::kStepDragPixels * zoomHalves / 2.0;  // shift changes nothing: already one step
+        else if (e.mods.isShiftDown())
             pixelsPerStep *= 4.0;
         const int moved = dragKnob.horizontal ? e.x - dragStartX : dragStartY - e.y;
         const int index = dragStartIndex + (int) std::floor (moved / pixelsPerStep + 0.5);
@@ -2337,7 +2350,15 @@ namespace ambika_plugin
         const float delta = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
         if (delta == 0.0f)
             return;
-        const int direction = (delta > 0.0f) != wheel.isReversed ? 1 : -1;
+        int direction = (delta > 0.0f) != wheel.isReversed ? 1 : -1;
+        if (wheel.isSmooth)
+        {
+            wheelRest += (float) direction * std::abs (delta);
+            if (std::abs (wheelRest) < page_model::kWheelNotch)
+                return;
+            direction = wheelRest > 0.0f ? 1 : -1;
+            wheelRest = 0.0f;
+        }
         const auto* hit = hitAt (toCanvas (e.getPosition()));
         if (hit == nullptr)
             return;

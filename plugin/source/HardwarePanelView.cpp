@@ -1182,6 +1182,20 @@ namespace ambika_plugin
             p->setValueNotifyingHost (v);
     }
 
+    int HardwarePanelView::steppedValues (const juce::RangedAudioParameter* p)
+    {
+        if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (p))
+            return page_model::isSteppedKnob (p->paramID, choice->choices.size(), true) ? choice->choices.size() : 0;
+        if (dynamic_cast<const juce::AudioParameterBool*> (p) != nullptr)
+            return 2;
+        if (auto* integer = dynamic_cast<const juce::AudioParameterInt*> (p))
+        {
+            const int values = integer->getRange().getLength() + 1;
+            return page_model::isSteppedKnob (p->paramID, values, false) ? values : 0;
+        }
+        return 0;
+    }
+
     void HardwarePanelView::stepParameter (juce::RangedAudioParameter* p, int delta)
     {
         if (p == nullptr || delta == 0)
@@ -1270,6 +1284,20 @@ namespace ambika_plugin
         }
         if (dragging == nullptr)
             return;
+        if (const int values = steppedValues (dragging); values > 0)
+        {
+            // A stepped knob: one value per kStepDragPixels at 1x; shift changes nothing.
+            const auto& range = dragging->getNormalisableRange();
+            const float stepPixels = (float) page_model::kStepDragPixels * (float) halves / 2.0f;
+            const int moved = (int) std::floor ((float) (dragStartY - e.y) / stepPixels + 0.5f);
+            const float step = range.interval > 0.0f ? range.interval : 1.0f;
+            const float start = dragging->convertFrom0to1 (dragStart);
+            const float next = range.snapToLegalValue (juce::jlimit (range.start, range.end, start + (float) moved * step));
+            if (std::abs (dragging->convertTo0to1 (next) - dragging->getValue()) > 1.0e-6f)
+                setNormalised (dragging, dragging->convertTo0to1 (next));
+            touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+            return;
+        }
         const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
         setNormalised (dragging, dragStart + fine * (float) (dragStartY - e.y) / pixels);
         touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
@@ -1325,7 +1353,15 @@ namespace ambika_plugin
     void HardwarePanelView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
         const auto* c = controlAt (toBase (e.getPosition()));
-        const int wheelStep = wheel.deltaY > 0 ? 1 : wheel.deltaY < 0 ? -1 : 0;
+        int wheelStep = wheel.deltaY > 0 ? 1 : wheel.deltaY < 0 ? -1 : 0;
+        if (wheel.isSmooth && wheelStep != 0)
+        {
+            wheelRest += wheel.deltaY;
+            if (std::abs (wheelRest) < page_model::kWheelNotch)
+                return;
+            wheelStep = wheelRest > 0.0f ? 1 : -1;
+            wheelRest = 0.0f;
+        }
         if (c != nullptr && c->cardVoice >= 0)
         {
             touch (*c);
@@ -1342,7 +1378,7 @@ namespace ambika_plugin
             return;
         if (c->param != nullptr)
             touch (*c);
-        stepParameter (p, wheel.deltaY > 0 ? 1 : wheel.deltaY < 0 ? -1 : 0);
+        stepParameter (p, wheelStep);
     }
 
     bool HardwarePanelView::keyPressed (const juce::KeyPress& k)

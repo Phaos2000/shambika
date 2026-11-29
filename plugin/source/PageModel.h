@@ -15,6 +15,23 @@
 // reads it; a themed editor reuses it so both offer the same controls.
 namespace ambika_plugin::page_model
 {
+    // Stepped knobs (modes, shapes, operators, short ranges, lists): one value per
+    // kStepDragPixels of drag at 1x, scaled with the UI size, so a value can be landed on.
+    // Stepped: a named list of at most kMaxSteppedChoices values (LFO rate, with its
+    // 140-odd values, stays continuous), an on/off, a number of at most kMaxSteppedNumbers
+    // values (octave), or an oscillator range in semitones.
+    inline constexpr int kStepDragPixels = 10;
+    inline constexpr int kMaxSteppedChoices = 64;
+    inline constexpr int kMaxSteppedNumbers = 8;
+    inline bool isSteppedKnob (const juce::String& parameterId, int values, bool named)
+    {
+        if (values < 2) return false;
+        if (named) return values <= kMaxSteppedChoices;
+        return values <= kMaxSteppedNumbers || parameterId.endsWith ("_range");
+    }
+    // A smooth (trackpad or high-resolution) wheel sends parts of a notch: this much is one step.
+    inline constexpr float kWheelNotch = 0.2f;
+
     // Page indices, as the views' showPage takes them.
     enum Page : int { kSynth = 0, kMod = 1, kMulti = 2, kPresets = 3, kSeq = 4, kExtras = 5, kNumPages = 6 };
 

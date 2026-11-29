@@ -126,6 +126,7 @@ namespace ambika_plugin
         int engineValue (const juce::String& engineId) const;
         int rawInt (const juce::String& id) const;
         static int stepCount (const Knob& k);
+        static bool isStepped (const Knob& k);
         static int indexOf (const Knob& k);
         void setIndex (const Knob& k, int index);
         void setJumper (int voice, bool on);
@@ -265,6 +266,7 @@ namespace ambika_plugin
         std::array<std::pair<juce::uint32, juce::uint32>, 4> palettes {};  // display, LED per scheme
         juce::Random random;
         bool wheelDragging = false;
+        float wheelRest = 0.0f;  // part of a notch from a smooth wheel
         juce::Point<int> clickPoint;  // canvas point of the last mouse down
         juce::Image overlay1x, overlayZoomed;
         juce::Point<int> overlayOrigin, overlayZoomedOrigin;

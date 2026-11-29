@@ -347,6 +347,15 @@ if(AMBIKA_BUILD_PLUGIN)
 			juce::juce_recommended_config_flags)
 		add_test(NAME ambika_preset_test COMMAND ambika_preset_test)
 
+		# The knob feel and wheel rules both editor themes share.
+		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")
+		target_sources(ambika_knob_feel_test PRIVATE tests/knob_feel_test.cpp)
+		target_include_directories(ambika_knob_feel_test PRIVATE source)
+		target_link_libraries(ambika_knob_feel_test PRIVATE
+			juce::juce_core
+			juce::juce_recommended_config_flags)
+		add_test(NAME ambika_knob_feel_test COMMAND ambika_knob_feel_test)
+
 		# Development tool: renders every factory program to raw audio and
 		# compares with a reference render (not a test; see the source).
 		juce_add_console_app(ambika_render_baseline PRODUCT_NAME "ambika_render_baseline")

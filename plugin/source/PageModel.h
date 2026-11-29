@@ -74,6 +74,9 @@ namespace ambika_plugin::page_model
     };
     const std::vector<ListGroup>& modSourceGroups();
     std::vector<ListGroup> modDestinationGroups (bool pan);  // pan: the PAN MOD extra's target at the end
+    // Drop-down lists with heads: the oscillator and LFO shapes. Other
+    // drop-downs list their values with no heads (an empty vector here).
+    std::vector<ListGroup> listGroupsFor (const juce::String& engineId, int values);
     inline constexpr int kPanDestination = 19;  // ambika::kModDstPan
     inline constexpr const char* kListNote = "plug-in only: a list of every value";
 

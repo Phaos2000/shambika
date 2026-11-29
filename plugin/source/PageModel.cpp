@@ -82,6 +82,24 @@ namespace ambika_plugin::page_model
         return groups;
     }
 
+    std::vector<ListGroup> listGroupsFor (const juce::String& engineId, int values)
+    {
+        std::vector<ListGroup> groups;
+        if (engineId.startsWith ("osc") && engineId.endsWith ("_shape"))
+            groups = { { "CLASSIC", 0, 5 }, { "DIGITAL", 5, 14 }, { "NOISE", 19, 1 }, { "WAVETABLE", 20, 18 }, { "YAM", 38, 7 } };
+        else if (engineId.contains ("lfo") && engineId.endsWith ("_shape"))
+            groups = { { "BASIC", 0, 4 }, { "WAVETABLE", 4, 16 } };
+        // Only the values there are (the YAM shapes are left out when their extra is off).
+        std::vector<ListGroup> kept;
+        for (auto g : groups)
+        {
+            g.count = std::min (g.count, values - g.first);
+            if (g.count > 0)
+                kept.push_back (g);
+        }
+        return kept;
+    }
+
     juce::String extrasSummary (bool master, uint32_t switches)
     {
         switches &= kAllAdditionsMask;

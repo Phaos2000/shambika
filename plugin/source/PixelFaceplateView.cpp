@@ -129,6 +129,7 @@ namespace ambika_plugin
     PixelFaceplateView::~PixelFaceplateView()
     {
         cancelPendingUpdate();
+        wheelBurst.end();
         if (dragParam != nullptr)
             dragParam->endChangeGesture();
     }
@@ -183,6 +184,7 @@ namespace ambika_plugin
         // Mouse and key edits redraw at once; the timer picks up host automation,
         // preset loads, the voice LEDs and messages timing out. Anything else the
         // hash misses still shows within a second.
+        wheelBurst.expire (juce::Time::getMillisecondCounterHiRes());
         const auto now = juce::Time::getMillisecondCounter();
         const auto hash = shownStateHash();
         if (hash == timerStateHash && now - timerRefreshTime < 1000)
@@ -473,6 +475,9 @@ namespace ambika_plugin
         if (const int at = id.lastIndexOf ("pattern_note"); at >= 0)
             return engineValue ("pattern_gate" + id.substring (at + 12)) != 0 ? lower (noteName (raw)) : juce::String ("-");
         auto text = lower (p->getCurrentValueAsText());
+        if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (p);
+            choice != nullptr && knob_feel::kindOf (engineIdOf (id), choice->choices.size()) == knob_feel::Kind::LfoRate)
+            return (raw < knob_feel::kLfoSynced ? "sync " : "free ") + text;
         if (dynamic_cast<const juce::AudioParameterInt*> (p) != nullptr && p->getNormalisableRange().start < 0
             && raw > 0 && ! text.startsWithChar ('+'))
             text = "+" + text;
@@ -561,13 +566,158 @@ namespace ambika_plugin
         // target) stays usable so it can be turned back.
         if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
-        canvas.knob (cx, cy, r, value, enabled);
+        k.control = controlOf (k);
         canvas.bandLabel (label, cx, labelBandY, focus.param == p, enabled);
         knobs.push_back (k);
         Hit h;
         h.area = { cx - r - 4, cy - r - 4, 2 * r + 9, labelBandY + Canvas::bandHeight - (cy - r - 4) };
         h.knob = (int) knobs.size() - 1;
+        if (k.control != Control::Dial)
+        {
+            h.area = h.area.getUnion ({ cx - 18, cy - 18, 36, 36 });
+            hits.push_back (std::move (h));
+            drawWell (k, (int) knobs.size() - 1, cx, cy);
+            return;
+        }
+        canvas.knob (cx, cy, r, value, enabled);
+        if (knob_feel::kindOf (engineIdOf (p->paramID), steps) == knob_feel::Kind::LfoRate)
+        {
+            // The border between the synced divisions and the free rates.
+            const double a = (-135.0 + 270.0 * (knob_feel::kLfoSynced - 0.5) / (steps - 1)) * juce::MathConstants<double>::pi / 180.0;
+            for (int d = r + 1; d <= r + 4; ++d)
+                canvas.put (cx + juce::roundToInt (std::sin (a) * d), cy - juce::roundToInt (std::cos (a) * d), enabled ? LT : D3);
+        }
         hits.push_back (std::move (h));
+    }
+
+    PixelFaceplateView::Control PixelFaceplateView::controlOf (const Knob& k)
+    {
+        if (k.horizontal || k.param == nullptr)
+            return Control::Dial;
+        if (k.card >= 0)
+            return Control::Buttons;
+        if (dynamic_cast<juce::AudioParameterBool*> (k.param) != nullptr)
+            return Control::Toggle;
+        if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (k.param))
+        {
+            const auto& names = choice->choices;
+            if (names.size() == 2 && names[0].equalsIgnoreCase ("off") && names[1].equalsIgnoreCase ("on"))
+                return Control::Toggle;
+            if (knob_feel::kindOf (engineIdOf (k.param->paramID), names.size()) == knob_feel::Kind::LfoRate)
+                return Control::Dial;
+            return names.size() <= 3 ? Control::Buttons : Control::DropDown;
+        }
+        return Control::Dial;
+    }
+
+    juce::String PixelFaceplateView::shortValue (const juce::String& text)
+    {
+        auto s = text.trim().toLowerCase();
+        if (s.isNotEmpty() && s.containsOnly ("x. "))
+            return s.substring (0, 4).toUpperCase();  // an arp rhythm: its first beat
+        static const std::pair<const char*, const char*> declared[] = {
+            { "arpeggio", "ARP" }, { "pattern", "PATT" }, { "per part", "PART" }, { "cyclic", "CYCL" },
+            { "2x unison", "2XUNI" }, { "main", "MIX" }, { "own output", "OWN" }, { "triangle", "TRI" },
+            { "square", "SQR" }, { "ztriangle", "ZTRI" }, { "female", "FEMAL" }, { "metallic", "METAL" },
+            { "wavquence", "WAVQ" }, { "tampura", "TAMPR" }, { "digital", "DIGIT" },
+        };
+        for (const auto& d : declared)
+            if (s == d.first)
+                return d.second;
+        if (s.startsWith ("part ") && s.substring (5).containsOnly ("0123456789"))
+            return "PART" + s.substring (5);  // a voice's part: PART1
+        if (s.contains ("~"))  // env~lfo, lfo~env
+            return (s.substring (0, 1) + "~" + s.fromFirstOccurrenceOf ("~", false, false).substring (0, 3)).toUpperCase();
+        juce::String prefix;
+        if (s.startsWith ("yam_"))
+        {
+            prefix = "Y";
+            s = s.substring (4);
+        }
+        const int room = 5 - prefix.length();
+        // Too long: drop vowels from the end (never the first letter), then cut.
+        for (int i = s.length() - 1; i > 0 && s.length() > room; --i)
+            if (juce::String ("aeiou").containsChar (s[i]))
+                s = s.substring (0, i) + s.substring (i + 1);
+        return (prefix + s.removeCharacters (" ").substring (0, room)).toUpperCase();
+    }
+
+    void PixelFaceplateView::drawWell (const Knob& k, int knobIndex, int cx, int cy)
+    {
+        const int x = cx - 18, y = cy - 18;
+        canvas.well (x, y, 36, 36);
+        const bool usable = k.enabled;
+        const auto textAt = [&] (const juce::String& s, int ty, int ink) { canvas.text5 (s, cx - Canvas::width5 (s) / 2, ty, ink); };
+        const auto addLineHit = [&] (juce::Rectangle<int> area, std::function<void()> onClick)
+        {
+            Hit h;
+            h.area = area;
+            h.knob = knobIndex;
+            h.onClick = std::move (onClick);
+            hits.push_back (std::move (h));
+        };
+        const auto optionText = [&k] (int i) -> juce::String
+        {
+            if (k.card >= 0)
+                return i == 0 ? "SVF" : i == 1 ? "4P" : "SMR4";
+            const float raw = k.param->getNormalisableRange().start + (float) i;
+            return shortValue (k.param->getText (k.param->convertTo0to1 (raw), 32));
+        };
+        if (k.control == Control::Buttons)
+        {
+            const int n = stepCount (k), lineH = 36 / n;
+            // A fixed value (MODE on an SMR4 card) lights its option and strikes the others through.
+            int current = indexOf (k);
+            if (k.fixedValue.isNotEmpty())
+                for (int i = 0; i < n; ++i)
+                    if (optionText (i).equalsIgnoreCase (k.fixedValue))
+                        current = i;
+            for (int i = 0; i < n; ++i)
+            {
+                const int ly = y + i * lineH, ty = ly + (lineH - 7) / 2 + 1;
+                const auto s = optionText (i);
+                const bool lit = i == current, struck = k.fixedValue.isNotEmpty() && ! lit;
+                if (lit)
+                    canvas.fill (x + 2, ly + 2, 32, lineH - 3, usable || k.fixedValue.isNotEmpty() ? LT : MID);
+                textAt (s, ty, lit ? D1 : struck || ! usable ? MID : LT);
+                if (struck)
+                    canvas.fill (cx - Canvas::width5 (s) / 2 - 1, ty + 3, Canvas::width5 (s) + 2, 1, MID);
+                addLineHit ({ x, ly, 36, i == n - 1 ? 36 - i * lineH : lineH }, [this, k, i]
+                {
+                    if (k.fixedValue.isNotEmpty())
+                        notify (page_model::kSmr4ModeNote);
+                    if (! k.enabled)
+                        return;
+                    k.param->beginChangeGesture();
+                    setIndex (k, i);
+                    k.param->endChangeGesture();
+                    edited();
+                });
+            }
+        }
+        else if (k.control == Control::Toggle)
+        {
+            const bool on = indexOf (k) != 0;
+            if (on)
+                canvas.fill (x + 2, y + 12, 32, 12, usable ? LT : MID);
+            textAt (on ? "ON" : "OFF", y + 15, on ? D1 : usable ? LT : MID);
+            addLineHit ({ x, y, 36, 36 }, [this, k]
+            {
+                if (! k.enabled)
+                    return;
+                k.param->beginChangeGesture();
+                setIndex (k, indexOf (k) == 0 ? 1 : 0);
+                k.param->endChangeGesture();
+                edited();
+            });
+        }
+        else
+        {
+            textAt (shortValue (plainValueText (k.param)), y + 6, usable ? LT : MID);
+            for (int row = 0; row < 4; ++row)  // the grey down-arrow, 7 x 4
+                canvas.fill (cx - 3 + row, y + 23 + row, 7 - 2 * row, 1, usable ? MID : D3);
+            addLineHit ({ x, y, 36, 36 }, [this, k] { if (k.enabled) openList (k); });
+        }
     }
 
     bool PixelFaceplateView::isAdditionControl (const juce::RangedAudioParameter* p) const
@@ -1121,84 +1271,29 @@ namespace ambika_plugin
             const int w = kLeft + (v + 1) * (kRight - kLeft + kGap) / kNumVoices - kGap - x;
             const int owner = rawInt (voicePartId (v)) - 1;  // -1 = off
             sectionBand (x, cardY, w, "VOICE " + juce::String (v + 1));
-            // Display: the part, its patch, and the filter card the voice is
-            // built with. On a 4P card with EXTRAS > 4P MODES on, the Shruthi
-            // 4-Pole Mission mode and flavour follow the card name.
-            canvas.well (x, cardY + 12, w, 40);
-            canvas.fill (x + 2, cardY + 14, w - 4, 36, BLK);
+            // The display: the part and its patch. The well below shows the
+            // card, so the card line has gone. The LEDs sit at its right end:
+            // the card sounding, and the card on its own output bus.
             const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
-            const bool extras = card == 1 && fourPoleModes;
-            const auto modeName = poleMixNames()[rawInt (voicePoleMixId (v))];
-            const auto flavourName = flavourNames()[rawInt (voiceFlavourId (v))].substring (0, 3);
-            const bool smr4Card = page_model::cardOf (card) == page_model::kSmr4Card, jumper = page_model::jumperOf (card);
-            const auto cardName = extras ? juce::String ("4p") : lower (voiceCardNames()[page_model::cardOf (card)]);
-            const juce::String jumperName = jumper ? "2-pole" : "4-pole";
-            juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
-                                               : juce::StringArray { "part " + juce::String (owner + 1),
-                                                                     lower (presets.presetName (owner)) };
-            text.add (extras ? cardName + " " + modeName.paddedRight (' ', 6) + " " + flavourName.paddedRight (' ', 3)
-                             : smr4Card ? cardName + " " + jumperName : cardName);
-            const int tx = x + 2 + (w - 4 - 83) / 2, ty = cardY + 20, cardLineY = ty + 18;
-            canvas.vfd (tx, ty, text, 14);
-            canvas.band (x, cardY + 94, w);
-            knob (x + 21, cardY + 71, kKnobR, cardY + 94, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
-            // The fields of the card line turn like knobs: drag up or down,
-            // or use the wheel; a double click resets. The one being edited
-            // is underlined.
-            const juce::String voiceNumber (v + 1), cardSection = "card " + voiceNumber;
-            const auto field = [&] (const juce::String& id, const char* shortName, const juce::String& longName,
-                                    int column, int columns, int inkColumns)
-            {
-                auto* p = parameter (id);
-                if (p == nullptr)
-                    return;
-                Knob k;
-                k.param = p;
-                k.shortName = shortName;
-                k.longName = longName;
-                k.section = cardSection;
-                if (id == voiceCardId (v))
-                    k.card = v;
-                knobs.push_back (k);
-                Hit h;
-                h.area = { tx + column * 6 - 1, cardLineY - 2, columns * 6 + 1, 11 };
-                h.knob = (int) knobs.size() - 1;
-                hits.push_back (std::move (h));
-                if (focus.param == p && focus.section == cardSection)
-                    canvas.fill (tx + column * 6, cardLineY + 8, inkColumns * 6 - 1, 1, VON);
-            };
-            field (voiceCardId (v), "card", "voice " + voiceNumber + " card", 0, extras ? 2 : smr4Card ? 4 : 14, cardName.length());
-            if (smr4Card)
-            {
-                // The SMR4 jumper, a switch of its own on the hardware card: a
-                // click or the wheel sets it.
-                const int jx = tx + 5 * 6;
-                const auto flip = [this, v, jumper] { setJumper (v, ! jumper); notify (page_model::kJumperNote); };
-                Hit h;
-                h.area = { jx - 1, cardLineY - 2, 6 * 6 + 1, 11 };
-                h.onClick = flip;
-                h.onWheel = [flip, jumper] (int direction) { if ((direction > 0) != jumper) flip(); };
-                hits.push_back (std::move (h));
-            }
-            if (extras)
-            {
-                field (voicePoleMixId (v), "mode", "voice " + voiceNumber + " 4p mode", 3, 6, modeName.length());
-                field (voiceFlavourId (v), "flav", "voice " + voiceNumber + " 4p flavour", 10, 3, flavourName.length());
-            }
-            // EDIT (LED: the card is sounding) and OUT: on = the card plays on
-            // its own output bus; its LED lights only while the host has that
-            // bus enabled, otherwise the card stays in the main mix.
-            const int by = cardY + 66;
-            const auto row = buttonRow (x + 38, w - 38, { "EDIT", "OUT" });
-            const int ex = row[0].getStart(), ew = row[0].getLength();
-            const int ox = row[1].getStart(), ow = row[1].getLength();
-            canvas.button (ex, by, ew, "EDIT", owner >= 0 && owner == edited, true);
-            canvas.led (ex + (ew >> 1) - 2, by - 8, voiceLit (v));
+            const bool fourPole = page_model::cardOf (card) == 1, smr4Card = page_model::cardOf (card) == page_model::kSmr4Card;
+            canvas.well (x, cardY + 12, w, 23);
+            canvas.fill (x + 2, cardY + 14, w - 4, 19, BLK);
+            const juce::StringArray text = owner < 0 ? juce::StringArray { "off", "" }
+                                                     : juce::StringArray { "part " + juce::String (owner + 1),
+                                                                           lower (presets.presetName (owner)) };
+            canvas.vfd (x + 5, cardY + 16, text, 13);
+            canvas.led (x + w - 9, cardY + 17, voiceLit (v));
+            canvas.led (x + w - 9, cardY + 26, audioProcessor.voiceDirect (v));
+
+            // EDIT, then OUTPUT as two buttons: MIX and OWN.
+            const int by = cardY + 36;
             const bool ownOutput = rawInt (voiceOutputId (v)) == 1;
-            canvas.button (ox, by, ow, "OUT", ownOutput, ownOutputs);
-            canvas.led (ox + (ow >> 1) - 2, by - 8, audioProcessor.voiceDirect (v));
-            sectionFrame (x, cardY, w, cardH);
-            addHit ({ ex - 1, by - 1, ew + 2, Canvas::buttonHeight + 2 }, [this, owner]
+            canvas.button (x + 3, by, 30, "EDIT", owner >= 0 && owner == edited, false);
+            canvas.button (x + 35, by, 30, "MIX", ! ownOutput, false);
+            canvas.button (x + 67, by, 30, "OWN", ownOutput, false);
+            if (! ownOutputs)
+                canvas.fill (x + 72, by + 9, 20, 1, MID);  // struck through: the extra is off
+            addHit ({ x + 2, by - 1, 32, Canvas::buttonHeight + 2 }, [this, owner]
             {
                 if (owner >= 0)
                 {
@@ -1206,17 +1301,62 @@ namespace ambika_plugin
                     showPage (0);
                 }
             });
-            addHit ({ ox - 1, by - 1, ow + 2, Canvas::buttonHeight + 2 }, [this, v, ownOutput]
+            const auto setOutput = [this, v] (bool own)
             {
-                if (! audioProcessor.extraOn (AdditionId::OwnOutputs) && ! ownOutput)
-                    notify ("Turn on EXTRAS > OWN OUTS to give a voice its own output", true);
-                else if (auto* p = parameter (voiceOutputId (v)))
+                if (own && ! audioProcessor.extraOn (AdditionId::OwnOutputs))
+                    return notify ("Turn on EXTRAS > OWN OUTS to give a voice its own output", true);
+                if (auto* p = parameter (voiceOutputId (v)))
                 {
                     p->beginChangeGesture();
-                    p->setValueNotifyingHost (ownOutput ? 0.0f : 1.0f);
+                    p->setValueNotifyingHost (own ? 1.0f : 0.0f);
                     p->endChangeGesture();
                 }
+            };
+            addHit ({ x + 34, by - 1, 32, Canvas::buttonHeight + 2 }, [setOutput] { setOutput (false); });
+            addHit ({ x + 66, by - 1, 32, Canvas::buttonHeight + 2 }, [setOutput] { setOutput (true); });
+
+            // The wells: the PART drop-down and the FILTER CARD buttons, on the
+            // 38 px pitch; the CARD SETTINGS key at the right.
+            const juce::String voiceNumber (v + 1);
+            const int wellY = cardY + 74, labelY = cardY + 94;
+            canvas.band (x, labelY, w);
+            knob (x + 21, wellY, kKnobR, labelY, parameter (voicePartId (v)), "PART", "v" + voiceNumber, "voices");
+            if (auto* p = parameter (voiceCardId (v)))
+            {
+                Knob k;
+                k.param = p;
+                k.label = "CARD";
+                k.shortName = "card";
+                k.longName = "voice " + voiceNumber + " card";
+                k.section = "card " + voiceNumber;
+                k.card = v;
+                k.control = Control::Buttons;
+                canvas.bandLabel (k.label, x + 59, labelY, focus.param == p && focus.section == k.section, true);
+                knobs.push_back (k);
+                Hit h;
+                h.area = { x + 41, wellY - 18, 36, 36 };
+                h.knob = (int) knobs.size() - 1;
+                hits.push_back (std::move (h));
+                drawWell (k, (int) knobs.size() - 1, x + 59, wellY);
+            }
+            const bool settings = (fourPole && fourPoleModes) || smr4Card;
+            const int sx = x + 79, sy = wellY - 18;
+            canvas.well (sx, sy, 16, 36);
+            if (settings)
+                canvas.fill (sx + 2, sy + 2, 12, 32, D2);
+            for (int row = 0; row < 3; ++row)  // the down-arrow, 5 x 3
+                canvas.fill (sx + 6 + row, sy + 16 + row, 5 - 2 * row, 1, settings ? LT : D3);
+            addHit ({ sx, sy, 16, 36 }, [this, v, settings, fourPole]
+            {
+                if (! settings)
+                    return notify (fourPole ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
+                                            : "The SVF card has no settings of its own", ! fourPole ? false : true);
+                wheelBurst.end();
+                listKnob = {};
+                cardSettingsVoice = v;
+                dialog = Dialog::List;
             });
+            sectionFrame (x, cardY, w, cardH);
         }
 
         // Allocation.
@@ -1270,20 +1410,30 @@ namespace ambika_plugin
             const int y = y2 + 19 + p * 12;
             const int low = rawInt (partKeyLowId (p)), high = rawInt (partKeyHighId (p));
             const int ink = p == edited ? VON : VHALO;
-            // Click the channel to step it: all, 1 .. 16.
+            // The MIDI channel is a drop-down (all, 1 .. 16): a click opens
+            // its list, the wheel steps it; a grey arrow follows the value.
             const int channel = rawInt (partChannelId (p));
-            canvas.text5 ("p" + juce::String (p + 1) + " " + (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel)).paddedRight (' ', 4)
-                              + " " + lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)),
-                          keysX + 6, y, ink);
-            addHit ({ keysX + 24, y - 2, 24, 11 }, [this, p, channel]
+            canvas.text5 ("p" + juce::String (p + 1), keysX + 6, y, ink);
+            canvas.text5 (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel), keysX + 24, y, ink);
+            for (int row = 0; row < 3; ++row)  // 5 x 3
+                canvas.fill (keysX + 50 + row, y + 2 + row, 5 - 2 * row, 1, MID);
+            canvas.text5 (lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)), keysX + 60, y, ink);
+            if (auto* pc = parameter (partChannelId (p)))
             {
-                if (auto* pc = parameter (partChannelId (p)))
-                {
-                    pc->beginChangeGesture();
-                    pc->setValueNotifyingHost (pc->convertTo0to1 ((float) ((channel + 1) % 17)));
-                    pc->endChangeGesture();
-                }
-            });
+                Knob k;
+                k.param = pc;
+                k.label = "MIDI CHANNEL";
+                k.shortName = "ch";
+                k.longName = "part " + juce::String (p + 1) + " midi channel";
+                k.section = "part " + juce::String (p + 1);
+                k.control = Control::DropDown;
+                knobs.push_back (k);
+                Hit h;
+                h.area = { keysX + 22, y - 2, 36, 11 };
+                h.knob = (int) knobs.size() - 1;
+                h.onClick = [this, k] { openList (k); };
+                hits.push_back (std::move (h));
+            }
             for (int note = 0; note < 128; ++note)
             {
                 const int pc = note % 12;
@@ -1424,7 +1574,7 @@ namespace ambika_plugin
         {
             const int y = kRowY[3];
             sectionBand (kLeft, y, kRight - kLeft, "PATTERN",
-                         "CLICK NAME: REST / NOTE / TIE   WHEEL ON NAME: VELOCITY   LENGTH "
+                         "CLICK NAME: REST / NOTE / TIE   BAR: VELOCITY   LENGTH "
                              + juce::String (engineValue ("pattern_length")));
             canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
             sectionFrame (kLeft, y, kRight - kLeft, kRowH);
@@ -1440,10 +1590,29 @@ namespace ambika_plugin
                       gate ? lower (noteName (note)) : juce::String ("-"), "nt" + step,
                       juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16"), true);
                 canvas.led (cx - 2, y + 12, lit[2][i]);
-                // Velocity: a thin bar right of the knob, full height = 127.
+                // Velocity: a thin bar right of the knob, full height = 127. It
+                // is a knob drawn as a bar: drag it up and down, or wheel it,
+                // anywhere in the step column beside the note knob.
                 const int barH = 26, filled = (velocity * barH + 63) / 127;
-                canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, D1);
+                const auto* velocityParam = partParameter ("pattern_velocity" + step);
+                const bool barFocus = velocityParam != nullptr && focus.param == velocityParam;
+                canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, barFocus ? D3 : D1);
                 canvas.fill (cx + 15, y + kKnobDy - 13 + barH - filled, 2, filled, gate ? LT : D3);
+                if (auto* vp = partParameter ("pattern_velocity" + step))
+                {
+                    Knob k;
+                    k.param = vp;
+                    k.label = "VELOCITY";
+                    k.shortName = "vl" + step;
+                    k.longName = "pattern step " + step + " velocity";
+                    k.section = juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16");
+                    k.control = Control::Dial;
+                    knobs.push_back (k);
+                    Hit bar;
+                    bar.area = { cx + 13, y + 12, 6, kLabelDy - 12 };
+                    bar.knob = (int) knobs.size() - 1;
+                    hits.push_back (std::move (bar));
+                }
                 // Tie: a bar joining the knob to the one before it.
                 if (tie && i > 0)
                     canvas.fill (stepX (i - 1) + 18, y + kKnobDy, cx - stepX (i - 1) - 32, 2, LT);
@@ -1455,12 +1624,6 @@ namespace ambika_plugin
                     setEngineValue ("pattern_gate" + step, tie ? 0 : 1);
                     setEngineValue ("pattern_legato" + step, gate && ! tie ? 1 : 0);
                     focusParameter ("pattern_note" + step);
-                };
-                h.onWheel = [this, step, velocity] (int direction)
-                {
-                    const int v = juce::jlimit (0, 127, velocity + direction);
-                    setEngineValue ("pattern_velocity" + step, v);
-                    notify ("Pattern step " + step + " velocity " + juce::String (v));
                 };
                 hits.push_back (std::move (h));
             }
@@ -1481,8 +1644,8 @@ namespace ambika_plugin
     }
 
     // The EXTRAS page: one ON/OFF row per feature eureka adds to the
-    // hardware, the master first. Each row is a two-step knob as well (drag,
-    // wheel, double click for the default), so the display follows it.
+    // hardware, the master first. Each row is a toggle: a click on its name
+    // flips it, the ON and OFF buttons set it.
     void PixelFaceplateView::drawExtrasPage()
     {
         constexpr int y = kRowY[0], w = kRight - kLeft, rowH = kPopRowH, rowsY = y + 16, perColumn = 6;
@@ -1516,10 +1679,19 @@ namespace ambika_plugin
             k.shortName = shortNames[i];
             k.longName = lower ("extras " + row.label);
             k.section = section;
+            k.control = Control::Toggle;  // a click on the name flips it; no drag, no wheel
             knobs.push_back (k);
             Hit hit;
             hit.area = { x + 4, ry - 1, 146, Canvas::buttonHeight + 2 };
             hit.knob = (int) knobs.size() - 1;
+            hit.onClick = [this, isMaster, id = row.id, on]
+            {
+                edited();
+                if (isMaster)
+                    audioProcessor.setExtrasMaster (! on);
+                else
+                    audioProcessor.setExtra (id, ! on);
+            };
             hits.push_back (std::move (hit));
 
             const bool focused = focus.param == p;
@@ -1839,68 +2011,260 @@ namespace ambika_plugin
 
     static_assert (page_model::kPanDestination == ambika::MOD_DST_LAST, "the pan target follows the firmware's");
 
-    // The MOD page's source or destination list, over the matrix: one group
-    // per column, the head on the matrix's first row and the values on its
-    // row pitch below. A plug-in convenience: the hardware only turns a knob.
+    void PixelFaceplateView::openList (const juce::String& engineId)
+    {
+        Knob k;
+        k.param = partParameter (engineId);
+        if (k.param == nullptr)
+            return;
+        const bool mod = engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination"));
+        k.section = mod ? "slot " + juce::String (engineId.substring (3).getIntValue()) : juce::String();
+        k.label = mod ? juce::String (engineId.endsWith ("_destination") ? "DEST" : "SOURCE") : engineId.replaceCharacter ('_', ' ').toUpperCase();
+        openList (k);
+    }
+
+    void PixelFaceplateView::openList (const Knob& k)
+    {
+        if (k.param == nullptr || ! k.enabled)
+            return;
+        wheelBurst.end();
+        cardSettingsVoice = -1;
+        listKnob = k;
+        listHighlight = indexOf (k);
+        dialog = Dialog::List;
+        focus = k;
+    }
+
+    int PixelFaceplateView::listCount() const
+    {
+        return listKnob.param == nullptr ? 0 : stepCount (listKnob);
+    }
+
+    void PixelFaceplateView::stepDropDown (const Knob& k, int direction)
+    {
+        // A closed drop-down steps one choice a notch, and stops at the ends.
+        const int target = juce::jlimit (0, stepCount (k) - 1, indexOf (k) + direction);
+        if (target == indexOf (k))
+            return;
+        k.param->beginChangeGesture();
+        setIndex (k, target);
+        k.param->endChangeGesture();
+        edited();
+    }
+
+    // The list of an open drop-down, over the first two rows: groups flow down
+    // the columns (a head never ends a column), or one group per column when
+    // they all fit; lists with no groups flow 8 values a column. A plug-in
+    // convenience: the hardware only turns a knob.
     void PixelFaceplateView::drawModList()
     {
-        auto* p = partParameter (listId);
-        if (p == nullptr)
+        if (cardSettingsVoice >= 0)
+            return drawCardSettings();
+        auto* p = listKnob.param;
+        const int count = listCount();
+        if (p == nullptr || count <= 0)
         {
             dialog = Dialog::None;
             return;
         }
-        const bool destination = listId.endsWith ("_destination");
-        const int current = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
-        const auto groups = destination
-            ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
-            : page_model::modSourceGroups();
-        constexpr int pitchX = 86, pitchY = 14, x0 = 22;
-        const int matrixY = kRowY[0], matrixH = kRowY[1] - kRowY[0] + kRowH, rowsY = matrixY + 21;
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
-        addHit ({ kLeft, matrixY, kRight - kLeft, matrixH }, [] {});
-        const juce::String slot (listId.substring (3).getIntValue());
-        sectionBand (kLeft, matrixY, kRight - kLeft, "SLOT " + slot.paddedLeft ('0', 2) + (destination ? " DESTINATION" : " SOURCE"),
-                     "NOT ON THE HARDWARE");
-        canvas.well (kLeft, matrixY + 12, kRight - kLeft, matrixH - 13);
-        canvas.fill (kLeft + 4, matrixY + 16, kRight - kLeft - 8, matrixH - 21, BLK);
-        for (size_t gi = 0; gi < groups.size(); ++gi)
+        const juce::String engineId = engineIdOf (p->paramID);
+        const bool mod = engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination"));
+        const bool destination = mod && engineId.endsWith ("_destination");
+        const int current = indexOf (listKnob);
+        std::vector<page_model::ListGroup> groups;
+        if (mod)
+            groups = destination
+                ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
+                : page_model::modSourceGroups();
+        else
+            groups = page_model::listGroupsFor (engineId, count);
+
+        // Lay out: each entry is a head (index -1 - group) or a value.
+        constexpr int linesPerColumn = 8, pitchY = 14, x0 = 22, maxColumns = 7;
+        struct Line { int column, row, index; const char* head; };
+        std::vector<Line> lines;
+        int columns = 1;
+        bool oneEach = ! groups.empty() && (int) groups.size() <= maxColumns;
+        for (const auto& g : groups)
+            oneEach = oneEach && g.count <= linesPerColumn - 1;
+        if (oneEach)
         {
-            const auto& grp = groups[gi];
-            const int x = x0 + (int) gi * pitchX;
-            canvas.text5 (grp.title, x, rowsY, VHALO);
-            canvas.fill (x, rowsY + 9, pitchX - 8, 1, VHALO);
-            for (int i = 0; i < grp.count; ++i)
+            columns = (int) groups.size();
+            for (size_t gi = 0; gi < groups.size(); ++gi)
             {
-                const int index = grp.first + i, y = rowsY + (i + 1) * pitchY;
-                const bool on = index == current;
-                const int ink = on ? BLK : VON;
-                if (on)
-                {
-                    canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
-                    static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
-                    for (const auto& d : dots)
-                        canvas.fill (x + d[0], y + d[1], 1, 2, ink);
-                }
-                canvas.text5 (p->getText (p->convertTo0to1 ((float) index), 32).toUpperCase(), x + 10, y, ink);
-                addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, index] { pickListValue (index); });
+                lines.push_back ({ (int) gi, 0, -1, groups[gi].title });
+                for (int i = 0; i < groups[gi].count; ++i)
+                    lines.push_back ({ (int) gi, i + 1, groups[gi].first + i, nullptr });
             }
         }
-        sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
+        else if (! groups.empty())
+        {
+            int column = 0, row = 0;
+            for (const auto& g : groups)
+            {
+                if (row >= linesPerColumn - 1)  // a head never sits on a column's last line
+                {
+                    ++column;
+                    row = 0;
+                }
+                lines.push_back ({ column, row++, -1, g.title });
+                for (int i = 0; i < g.count; ++i)
+                {
+                    if (row >= linesPerColumn)
+                    {
+                        ++column;
+                        row = 0;
+                    }
+                    lines.push_back ({ column, row++, g.first + i, nullptr });
+                }
+            }
+            columns = column + 1;
+        }
+        else
+        {
+            for (int i = 0; i < count; ++i)
+                lines.push_back ({ i / linesPerColumn, i % linesPerColumn, i, nullptr });
+            columns = (count + linesPerColumn - 1) / linesPerColumn;
+        }
+        columns = juce::jlimit (1, maxColumns, columns);
+        const int pitchX = std::min (150, (kRight - kLeft - 24) / columns);
+
+        const int listY = kRowY[0], listH = kRowY[1] - kRowY[0] + kRowH, rowsY = listY + 21;
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addHit ({ kLeft, listY, kRight - kLeft, listH }, [] {});
+        juce::String title;
+        if (mod)
+            title = "SLOT " + juce::String (engineId.substring (3).getIntValue()).paddedLeft ('0', 2) + (destination ? " DESTINATION" : " SOURCE");
+        else
+            title = (listKnob.section + " " + listKnob.label).toUpperCase().trim();
+        sectionBand (kLeft, listY, kRight - kLeft, title, "NOT ON THE HARDWARE");
+        canvas.well (kLeft, listY + 12, kRight - kLeft, listH - 13);
+        canvas.fill (kLeft + 4, listY + 16, kRight - kLeft - 8, listH - 21, BLK);
+        const int maxChars = (pitchX - 16) / 6;
+        for (const auto& line : lines)
+        {
+            if (line.column >= maxColumns)
+                continue;
+            const int x = x0 + line.column * pitchX, y = rowsY + line.row * pitchY;
+            if (line.head != nullptr)
+            {
+                canvas.text5 (line.head, x, y, VHALO);
+                canvas.fill (x, y + 9, pitchX - 8, 1, VHALO);
+                continue;
+            }
+            const int index = line.index;
+            const bool on = index == current;
+            const int ink = on ? BLK : VON;
+            if (on)
+            {
+                canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
+                static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
+                for (const auto& d : dots)
+                    canvas.fill (x + d[0], y + d[1], 1, 2, ink);
+            }
+            if (index == listHighlight && ! on)  // the keyboard's line: an outline
+            {
+                canvas.fill (x - 3, y - 3, pitchX - 5, 1, VHALO);
+                canvas.fill (x - 3, y + 9, pitchX - 5, 1, VHALO);
+                canvas.fill (x - 3, y - 3, 1, 13, VHALO);
+                canvas.fill (x + pitchX - 9, y - 3, 1, 13, VHALO);
+            }
+            auto text = p->getText (p->convertTo0to1 ((float) index), 32).toUpperCase();
+            if (text.length() > maxChars)
+                text = text.substring (0, maxChars);
+            canvas.text5 (text, x + 10, y, ink);
+            addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, index] { pickListValue (index); });
+        }
+        sectionFrame (kLeft, listY, kRight - kLeft, listH);
+    }
+
+    // A voice card's settings in the list panel: the 4P card's POLE MIX and
+    // FLAVOUR (with EXTRAS > 4P MODES on), or the SMR4 card's jumper pair.
+    void PixelFaceplateView::drawCardSettings()
+    {
+        const int v = cardSettingsVoice;
+        const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
+        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes);
+        const bool smr4 = page_model::cardOf (card) == page_model::kSmr4Card;
+        if (! fourPole && ! smr4)
+        {
+            cardSettingsVoice = -1;
+            dialog = Dialog::None;
+            return;
+        }
+        constexpr int pitchY = 14, x0 = 22, pitchX = 98;
+        const int listY = kRowY[0], listH = kRowY[1] - kRowY[0] + kRowH, rowsY = listY + 21;
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; cardSettingsVoice = -1; });
+        addHit ({ kLeft, listY, kRight - kLeft, listH }, [] {});
+        sectionBand (kLeft, listY, kRight - kLeft, "VOICE " + juce::String (v + 1) + (smr4 ? " SMR4 JUMPER" : " 4P MODE AND FLAVOUR"),
+                     smr4 ? juce::String() : juce::String ("NOT ON THE HARDWARE"));
+        canvas.well (kLeft, listY + 12, kRight - kLeft, listH - 13);
+        canvas.fill (kLeft + 4, listY + 16, kRight - kLeft - 8, listH - 21, BLK);
+        const auto entry = [&] (int column, int row, const juce::String& text, bool on, std::function<void()> pick)
+        {
+            const int x = x0 + column * pitchX, y = rowsY + row * pitchY;
+            const int ink = on ? BLK : VON;
+            if (on)
+                canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
+            canvas.text5 (text.toUpperCase(), x + 10, y, ink);
+            addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, pick] { pick(); dialog = Dialog::None; cardSettingsVoice = -1; });
+        };
+        const auto head = [&] (int column, const char* title)
+        {
+            const int x = x0 + column * pitchX;
+            canvas.text5 (title, x, rowsY, VHALO);
+            canvas.fill (x, rowsY + 9, pitchX - 8, 1, VHALO);
+        };
+        if (smr4)
+        {
+            const bool jumper = page_model::jumperOf (card);
+            head (0, "JUMPER");
+            entry (0, 1, "24 db 4-pole", ! jumper, [this, v] { setJumper (v, false); notify (page_model::kJumperNote); });
+            entry (0, 2, "12 db 2-pole", jumper, [this, v] { setJumper (v, true); notify (page_model::kJumperNote); });
+        }
+        else
+        {
+            const auto pickInto = [this] (const juce::String& id, int value)
+            {
+                return [this, id, value]
+                {
+                    if (auto* p = parameter (id))
+                    {
+                        p->beginChangeGesture();
+                        p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+                        p->endChangeGesture();
+                    }
+                };
+            };
+            const auto& modes = poleMixNames();
+            const int mode = rawInt (voicePoleMixId (v)), flavour = rawInt (voiceFlavourId (v));
+            head (0, "POLE MIX");
+            for (int i = 0; i < modes.size(); ++i)  // 7 under the head, then a column of 8
+                entry (i < 7 ? 0 : 1, i < 7 ? i + 1 : i - 7, modes[i], i == mode, pickInto (voicePoleMixId (v), i));
+            head (2, "FLAVOUR");
+            const auto& flavours = flavourNames();
+            for (int i = 0; i < flavours.size(); ++i)
+                entry (2, i + 1, flavours[i], i == flavour, pickInto (voiceFlavourId (v), i));
+        }
+        sectionFrame (kLeft, listY, kRight - kLeft, listH);
     }
 
     void PixelFaceplateView::pickListValue (int index)
     {
         dialog = Dialog::None;
-        auto* p = partParameter (listId);
-        if (p == nullptr)
+        auto* p = listKnob.param;
+        if (p == nullptr || index < 0 || index >= listCount())
             return;
         p->beginChangeGesture();
-        p->setValueNotifyingHost (p->convertTo0to1 ((float) index));
+        setIndex (listKnob, index);
         p->endChangeGesture();
-        const juce::String slot (listId.substring (3).getIntValue());
-        notify ("Slot " + slot + (listId.endsWith ("_destination") ? " destination: " : " source: ") + valueText (p)
-                + " (the list is a plug-in convenience)");
+        const juce::String engineId = engineIdOf (p->paramID);
+        if (engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination")))
+            notify ("Slot " + juce::String (engineId.substring (3).getIntValue())
+                    + (engineId.endsWith ("_destination") ? " destination: " : " source: ") + valueText (p)
+                    + " (the list is a plug-in convenience)");
+        else
+            edited();
     }
 
     void PixelFaceplateView::drawInitPopup()
@@ -1962,6 +2326,14 @@ namespace ambika_plugin
             if (fitted != halves[i])
                 notify ("Too large for this screen: " + juce::String (fitted == 3 ? "1.5" : juce::String (fitted / 2)) + "x");
         });
+        {
+            // A size that does not fit this screen is struck through.
+            const auto xs = equalRow (bx, bw, 4);
+            const int ry = popRowY (1);
+            for (int i = 0; i < 4; ++i)
+                if (largestFittingZoom (halves[i]) != halves[i])
+                    canvas.fill (xs[(size_t) i].getStart() + 4, ry + Canvas::buttonHeight / 2, xs[(size_t) i].getLength() - 8, 1, MID);
+        }
         row (2, "oversamp", { "2X", "4X" }, audioProcessor.oversampling() == 4 ? 1 : 0, [this] (int i)
         {
             const int factor = i == 0 ? 2 : 4;
@@ -2019,17 +2391,26 @@ namespace ambika_plugin
         });
         // EXTRAS has one home, its key in the header (a second press returns).
         // The colours are the plug-in's look, not an EXTRA.
+        // Two keys, not a choice: CHOOSE opens the picker, DEFAULT puts the
+        // default colours back (greyed while they are already the defaults).
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (6, "colours", { "DEFAULT", "CHOOSE" }, custom ? 1 : 0, [this] (int i)
+        row (6, "colours", { "CHOOSE", "DEFAULT" }, -1, [this, custom] (int i)
         {
             if (i == 0)
+                dialog = Dialog::Colours;
+            else if (custom)
             {
                 setColours (0, 0);
                 notify ("Default display and LED colours");
             }
-            else
-                dialog = Dialog::Colours;
         });
+        if (! custom)
+        {
+            const auto xs = equalRow (bx, bw, 2);
+            const int ry = popRowY (6), bxs = xs[1].getStart(), bws = xs[1].getLength();
+            canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
+            canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
+        }
     }
 
     void PixelFaceplateView::setColours (juce::uint32 display, juce::uint32 led, bool save)
@@ -2215,8 +2596,8 @@ namespace ambika_plugin
         if (page == page_model::kExtras && previous != page_model::kExtras)
             pageBeforeExtras = previous;
         deleteArmed = false;
-        if (dialog == Dialog::List && page != page_model::kMod)
-            dialog = Dialog::None;  // the source or destination list belongs to the MOD page
+        if (dialog == Dialog::List && page != previous)
+            dialog = Dialog::None;  // a drop-down's list belongs to its page
         if (page == 3)
             refreshLibrary();
         refresh();
@@ -2332,22 +2713,26 @@ namespace ambika_plugin
         }
         const Hit h = *hit;
         clickPoint = toCanvas (e.getPosition());
+        wheelBurst.end();  // anything touched ends a wheel gesture
         if (h.knob >= 0)
         {
             const Knob k = knobs[(size_t) h.knob];
             if (k.section.isNotEmpty())
                 focus = k;
-            if (k.enabled)
+            if (k.enabled && k.control == Control::Dial)
             {
                 dragKnob = k;
                 dragParam = k.param;
                 dragStartIndex = indexOf (k);
-                dragStartY = e.y;
-                dragStartX = e.x;
+                const int values = stepCount (k);
+                drag.begin (k.horizontal ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (k.param->paramID), values),
+                            values, dragStartIndex);
+                lastDragPoint = e.position;
+                dragKnobCentre = e.getPosition();
+                if (e.source.isMouse())
+                    e.source.enableUnboundedMouseMovement (true);  // hidden pointer, endless travel
                 dragParam->beginChangeGesture();
             }
-            else if (k.fixedValue.isNotEmpty())
-                notify (page_model::kSmr4ModeNote);  // the one fixed knob: MODE on an SMR4 card
         }
         if (h.onClick)
             h.onClick();
@@ -2364,17 +2749,12 @@ namespace ambika_plugin
         }
         if (dragParam == nullptr)
             return;
-        // Knobs: up raises. Matrix rows: right raises, and the bar follows the mouse
-        // (one bar segment, 6 canvas pixels, is about 4 steps).
-        double pixelsPerStep = dragKnob.horizontal ? 1.5 * zoomHalves / 2.0
-                                                   : juce::jlimit (1.5, 12.0, 200.0 / stepCount (dragKnob)) * zoomHalves / 2.0;
-        if (! dragKnob.horizontal && isStepped (dragKnob))
-            pixelsPerStep = page_model::kStepDragPixels * zoomHalves / 2.0;  // shift changes nothing: already one step
-        else if (e.mods.isShiftDown())
-            pixelsPerStep *= 4.0;
-        const int moved = dragKnob.horizontal ? e.x - dragStartX : dragStartY - e.y;
-        const int index = dragStartIndex + (int) std::floor (moved / pixelsPerStep + 0.5);
-        if (juce::jlimit (0, stepCount (dragKnob) - 1, index) != indexOf (dragKnob))
+        // Knobs: up raises; bars (matrix rows): right raises. The movement
+        // adds up in editor pixels, whatever the size (knob feel, KnobFeel.h).
+        const auto delta = e.position - lastDragPoint;
+        lastDragPoint = e.position;
+        const int index = drag.move (dragKnob.horizontal ? delta.x : -delta.y, e.mods.isShiftDown());
+        if (index != indexOf (dragKnob))
         {
             setIndex (dragKnob, index);
             edited();
@@ -2383,7 +2763,7 @@ namespace ambika_plugin
         }
     }
 
-    void PixelFaceplateView::mouseUp (const juce::MouseEvent&)
+    void PixelFaceplateView::mouseUp (const juce::MouseEvent& e)
     {
         if (wheelDragging)
         {
@@ -2394,6 +2774,12 @@ namespace ambika_plugin
         {
             dragParam->endChangeGesture();
             dragParam = nullptr;
+            if (e.source.isMouse())
+            {
+                auto source = e.source;
+                source.enableUnboundedMouseMovement (false);
+                source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());  // back on the knob
+            }
         }
     }
 
@@ -2406,7 +2792,7 @@ namespace ambika_plugin
         if (h.knob >= 0)
         {
             const Knob k = knobs[(size_t) h.knob];
-            if (! k.enabled)
+            if (! k.enabled || k.control != Control::Dial)  // only knobs and bars reset
                 return;
             const bool open = dragParam == k.param;
             if (! open)
@@ -2438,13 +2824,25 @@ namespace ambika_plugin
             const Knob k = knobs[(size_t) h.knob];
             if (k.section.isNotEmpty())
                 focus = k;
-            if (k.enabled)
+            if (dialog == Dialog::List || dragParam != nullptr)
+                return refresh();
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            if (k.param != lastNotchParam)
+                lastNotchMs = now - 1000.0;  // a new knob starts paused
+            lastNotchParam = k.param;
+            if (k.enabled && k.control == Control::Dial)
             {
-                k.param->beginChangeGesture();
-                setIndex (k, indexOf (k) + direction);
-                k.param->endChangeGesture();
+                const int values = stepCount (k);
+                const auto kind = k.horizontal ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (k.param->paramID), values);
+                const int target = knob_feel::wheelTarget (kind, values, indexOf (k), direction, e.mods.isShiftDown(), now, lastNotchMs);
+                wheelBurst.touch (k.param, now);
+                if (target != indexOf (k))
+                    setIndex (k, target);
                 edited();
             }
+            else if (k.enabled && k.control == Control::DropDown)
+                stepDropDown (k, direction);
+            // Buttons and toggles ignore the wheel.
         }
         else if (h.onWheel)
             for (int i = 0; i < std::abs (direction); ++i)
@@ -2483,6 +2881,17 @@ namespace ambika_plugin
             if (key == juce::KeyPress::escapeKey)
             {
                 dialog = Dialog::None;
+                handled = true;
+            }
+            else if (dialog == Dialog::List && (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey))
+            {
+                listHighlight = juce::jlimit (0, std::max (0, listCount() - 1),
+                                              listHighlight + (key == juce::KeyPress::downKey ? 1 : -1));
+                handled = true;
+            }
+            else if (dialog == Dialog::List && key == juce::KeyPress::returnKey)
+            {
+                pickListValue (listHighlight);
                 handled = true;
             }
         }

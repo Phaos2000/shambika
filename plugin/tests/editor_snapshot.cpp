@@ -169,6 +169,10 @@ namespace
                 writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[si] + ".png"));
             }
             panel->showPage (0, 0);
+            panel->openListFor ("osc1_shape");
+            writePng (panel->renderImage(), dir.getChildFile (juce::String ("osc-shape-list-") + sizes[si] + ".png"));
+            panel->openListFor ({});
+            panel->showPage (0, 0);
             panel->openSave();
             writePng (panel->renderImage(), dir.getChildFile (juce::String ("save-") + sizes[si] + ".png"));
             panel->showPage (0, 0);
@@ -348,6 +352,19 @@ int main (int argc, char** argv)
     snapshot (*editor, dir, "mod-list-source");
     editor->showList ("mod1_destination");
     snapshot (*editor, dir, "mod-list-destination");
+    editor->showPage (0);
+    editor->showList ("osc1_shape");
+    snapshot (*editor, dir, "osc-shape-list");
+    if (auto* card = processor.parameters().getParameter (ambika_plugin::voiceCardId (0)))
+    {
+        // Voice 1 on an SMR4 card: its settings list (the jumper).
+        const float keptCard = card->getValue();
+        card->setValueNotifyingHost (card->convertTo0to1 (2.0f));
+        editor->showPage (2);
+        editor->showCardSettings (0);
+        snapshot (*editor, dir, "card-settings-list");
+        card->setValueNotifyingHost (keptCard);
+    }
     editor->showPage (1);
     editor->focusParameter ("modifier2_operator");
     snapshot (*editor, dir, "mod-modifier");

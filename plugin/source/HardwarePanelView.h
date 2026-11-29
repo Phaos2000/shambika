@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "CharLcd.h"
+#include "KnobFeel.h"
+#include "PageModel.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "ThemeView.h"
@@ -96,8 +98,15 @@ namespace ambika_plugin
 
         enum class Led { None, Off, Green, Orange, Red };
 
+        // What a control does under the mouse (docs/review/20-control-types-review.md):
+        // a knob, number cell or bar drags and wheels; a chip picks on a click;
+        // a drop-down opens its list on a click and steps on the wheel; plain
+        // text and keys only click.
+        enum class Kind { Plain, Knob, Chip, DropDown, Number, Bar };
+
         struct Control
         {
+            Kind kind = Kind::Plain;
             juce::Rectangle<int> area;  // base pixels
             juce::RangedAudioParameter* param = nullptr;  // a knob
             juce::String label, section;
@@ -145,11 +154,31 @@ namespace ambika_plugin
         // Tables: a ruled field of 24 px lines, one white-plate cursor.
         int line() const { return g.q (24); }
         void field (juce::Graphics&, const Box&, const std::vector<Col>&, int y, int lines, int selectedLine = -1, bool head = true);
-        void cellText (juce::Graphics&, const Col&, int ty, const juce::String&, bool atCursor, int inkIndex = 8);
+        void cellText (juce::Graphics&, const Col&, int ty, const juce::String&, bool atCursor, int inkIndex = 8,
+                       bool selected = false);  // selected: the library's chosen line, inverted
+        // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's 7 x 9 up/down mark.
+        void arrow (juce::Graphics&, int x, int y, int inkIndex) const;
+        void upDown (juce::Graphics&, int x, int y, int inkIndex) const;
+        void strike (juce::Graphics&, int x, int y, int w, int inkIndex) const;  // a 1 px line struck through
+        // A 1x chip with its text; lit = inverted; inert = struck through.
+        void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, bool inert = false, bool dim = false) const;
+        // Chips and drop-downs in a knob's place (outside tables).
+        void chipStack (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
+                        const juce::String& section, const std::vector<juce::String>& names, int shift = 0,
+                        const std::vector<bool>& inert = {});
+        void dropKnob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
+                       const juce::String& section, int shift = 0, const juce::String& note = {});
+        // A table cell of chips (one per value, or half chips for a pair) and a drop-down cell.
+        void chipCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
+                       const juce::String& section, const std::vector<juce::String>& names, const juce::String& note = {},
+                       bool active = true);
+        void dropCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
+                       const juce::String& section, const juce::String& note = {}, int inkIndex = 8,
+                       bool active = true);
         bool isCursor (const juce::Rectangle<int>& area) const { return area == cursorArea; }
         void paramCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
                         const juce::String& section, const juce::String& note = {}, int inkIndex = 8,
-                        const juce::String& shown = {});
+                        const juce::String& shown = {}, Kind kind = Kind::Number);
         void stepCell (juce::Graphics&, const Col&, int ty, std::function<juce::String()> valueOf, int inkIndex,
                        std::function<void (int)> onStep, const juce::String& label, const juce::String& section,
                        const juce::String& note = {});
@@ -170,7 +199,7 @@ namespace ambika_plugin
         void seqBarCells (std::array<std::array<uint8_t, 8>, char_lcd::kColumns>& cells,
                           std::array<bool, char_lcd::kColumns>& inverted);
         void drawLcd (juce::Graphics&);
-        void drawModList (juce::Graphics&);  // the MOD page's source or destination list
+        void drawList (juce::Graphics&);  // the open drop-down's list, over the page
         void tick (juce::Graphics&, int x, int y, juce::Colour) const;
         void drawPage (juce::Graphics&);
         void synthPage (juce::Graphics&);
@@ -189,10 +218,22 @@ namespace ambika_plugin
         juce::String valueText (const juce::RangedAudioParameter*) const;
         const Control* controlAt (juce::Point<int> base) const;
         juce::Point<int> toBase (juce::Point<int> p) const;
+        juce::Point<int> fromBase (juce::Point<int> p) const;
         void touch (const Control&);
         void setNormalised (juce::RangedAudioParameter*, float);
         void stepParameter (juce::RangedAudioParameter*, int delta);
         static int steppedValues (const juce::RangedAudioParameter*);  // 0 = a continuous knob
+        // Discrete positions of a parameter as the hardware allows them (a
+        // continuous one: 128), its position, and setting it in a gesture.
+        std::vector<juce::String> chipNamesOf (const juce::RangedAudioParameter*) const;
+        int valueCount (const juce::RangedAudioParameter*) const;
+        int indexOf (const juce::RangedAudioParameter*) const;
+        void setIndex (juce::RangedAudioParameter*, int index, bool gesture = true);  // gesture false: inside a drag or wheel burst
+        juce::String engineIdOf (const juce::RangedAudioParameter*) const;
+        juce::RangedAudioParameter* listParameter() const;
+        std::vector<page_model::ListGroup> listGroups (const juce::RangedAudioParameter*) const;
+        void moveListHighlight (int delta);
+        void pickList (int index);
         // Filter cards: the stored choice, a card set with the jumper kept, the jumper.
         int storedCardOf (int voice) const;
         juce::String cardText (int voice) const;
@@ -250,6 +291,16 @@ namespace ambika_plugin
         float dragStart = 0.0f;
         int dragStartY = 0, dataSteps = 0;
         float wheelRest = 0.0f;  // part of a notch from a smooth wheel
+        // The knob feel (KnobFeel.h): one drag, one wheel gesture.
+        knob_feel::Drag drag;
+        knob_feel::WheelBurst<juce::RangedAudioParameter> wheelBurst;
+        double lastNotchMs = 0.0;
+        const void* lastNotchParam = nullptr;
+        juce::Point<float> lastDragPoint;
+        juce::Point<int> dragKnobCentre;
+        bool dragMoved = false;
+        float dragAccum = 0.0f;  // DATA and key-range drags: movement not yet a step
+        Kind dragKind = Kind::Plain;
         juce::uint32 touchTime = 0;
 
         // The library.
@@ -260,6 +311,7 @@ namespace ambika_plugin
 
         // The source or destination list: the engine id of the slot's parameter, or empty.
         juce::String listId;
+        int listHighlight = -1;  // the line Up and Down move to; Enter picks it
 
         // The cursor: the cell clicked or moved to last (base pixels), and how
         // DATA, a drag and the wheel step it when it is not a plain parameter.

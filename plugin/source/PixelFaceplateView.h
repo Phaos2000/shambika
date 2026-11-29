@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Extras.h"
+#include "KnobFeel.h"
 #include "PageModel.h"
 #include "PixelGfx.h"
 #include "PluginProcessor.h"
@@ -57,7 +58,8 @@ namespace ambika_plugin
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() override { dialog = Dialog::Options; refresh(); }
-        void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // the MOD source or destination list
+        void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // a part parameter's list
+        void showCardSettings (int voice) { wheelBurst.end(); listKnob = {}; cardSettingsVoice = voice; dialog = Dialog::List; refresh(); }
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
@@ -85,9 +87,19 @@ namespace ambika_plugin
         const pixel::Canvas& renderCanvas();
 
     private:
+        // How a value is drawn and answers the mouse (docs/review/20-control-types-review.md).
+        enum class Control
+        {
+            Dial,      // a knob, or a bar (horizontal): drag and wheel
+            Buttons,   // 2-3 named choices in a well: a click picks
+            DropDown,  // 4 or more: a click opens the list, the wheel steps
+            Toggle     // off/on: a click flips
+        };
+
         // A knob drawn this frame.
         struct Knob
         {
+            Control control = Control::Dial;
             juce::RangedAudioParameter* param = nullptr;
             juce::String label, shortName, longName, section;
             int maxIndex = -1;  // limits the range (filter variants)
@@ -152,10 +164,27 @@ namespace ambika_plugin
         void drawDisplay();
         void drawSynthPage();
         void drawModPage();
-        void drawModList();  // the source or destination list over the matrix
-        void openList (const juce::String& engineId) { listId = engineId; dialog = Dialog::List; }
+        // The list panel of a drop-down, over the first two rows.
+        void drawModList();
+        void openList (const juce::String& engineId);  // a part parameter (the MOD matrix)
+        void openList (const Knob& k);
         void pickListValue (int index);
-        juce::String listId;  // the slot parameter the list sets
+        int listCount() const;  // values the open list offers
+        Knob listKnob;          // the drop-down the list sets
+        int listHighlight = -1; // the line Up and Down move to
+        int cardSettingsVoice = -1;  // the list shows this voice's card settings instead
+        void drawCardSettings();
+        static Control controlOf (const Knob& k);
+        static juce::String shortValue (const juce::String& text);  // 5 characters for a well
+        // Draws a non-dial control in its 36 x 36 well and adds its click areas.
+        void drawWell (const Knob& k, int knobIndex, int cx, int cy);
+        void stepDropDown (const Knob& k, int direction);
+        double lastNotchMs = 0.0;  // the wheel's previous notch (the LFO RATE border stop)
+        juce::RangedAudioParameter* lastNotchParam = nullptr;
+        knob_feel::WheelBurst<juce::RangedAudioParameter> wheelBurst;
+        knob_feel::Drag drag;
+        juce::Point<float> lastDragPoint;
+        juce::Point<int> dragKnobCentre;  // canvas point the pointer returns to after a drag
         void drawMultiPage();
         void drawSeqPage();
         void drawExtrasPage();
@@ -241,8 +270,6 @@ namespace ambika_plugin
         juce::RangedAudioParameter* dragParam = nullptr;
         Knob dragKnob;
         int dragStartIndex = 0;
-        int dragStartY = 0;
-        int dragStartX = 0;
 
         // Message in the program window for a moment.
         juce::String toast;

@@ -218,7 +218,15 @@ namespace ambika_plugin
         rescan();
     }
 
-    HardwarePanelView::~HardwarePanelView() = default;
+    HardwarePanelView::~HardwarePanelView()
+    {
+        wheelBurst.end();
+        if (dragging != nullptr)
+            dragging->endChangeGesture();
+        dragging = nullptr;
+        if (dataDrag && focused != nullptr)
+            focused->endChangeGesture();
+    }
 
     void HardwarePanelView::syncAccessibility()
     {
@@ -248,7 +256,20 @@ namespace ambika_plugin
             info.title = sectionName.isNotEmpty() && ! label.contains (sectionName) ? sectionName + " " + label : label;
             info.description = c.description.isNotEmpty() ? c.description : c.note;
             auto* param = c.param;
-            if (param != nullptr || c.fixedText)
+            if (c.kind == Kind::Chip && c.onClick)
+            {
+                // A chip is a button for its one value ("filter mode lp").
+                if (c.fixedValue.isNotEmpty())
+                    info.title << " " << c.fixedValue.toLowerCase();
+                info.button = true;
+                info.press = [this, action = c.onClick]
+                {
+                    action();
+                    dirty = true;
+                    repaint();
+                };
+            }
+            else if (param != nullptr || c.fixedText)
             {
                 info.slider = true;
                 const bool editable = param != nullptr && ! c.fixedText;
@@ -409,8 +430,8 @@ namespace ambika_plugin
         subPage = newSubPage;
         cursorArea = {};
         saving = false;
-        if (page != page_model::kMod)
-            listId = {};  // the source or destination list belongs to the MOD page
+        listId = {};  // a drop-down's list belongs to the page it opened on
+        listHighlight = -1;
         if (page == page_model::kPresets)
             rescan();
         dirty = true;
@@ -495,6 +516,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::tick()
     {
+        wheelBurst.expire (juce::Time::getMillisecondCounterHiRes());  // a wheel gesture ends after a pause
         // A note started on a card (keys, arpeggiator or sequencer) flashes its part's LED.
         for (int v = 0; v < kNumVoices; ++v)
         {
@@ -618,6 +640,7 @@ namespace ambika_plugin
         c.fixedValue = fixedValue.isEmpty() && extraOff ? juce::String ("EXTRA off") : fixedValue;
         c.note = note;
         c.nav = true;
+        c.kind = Kind::Knob;
         controls.push_back (c);
     }
 
@@ -732,24 +755,193 @@ namespace ambika_plugin
     }
 
     void HardwarePanelView::cellText (juce::Graphics& gr, const Col& col, int ty, const juce::String& s, bool atCursor,
-                                      int inkIndex)
+                                      int inkIndex, bool selected)
     {
         const auto shown = s.substring (0, juce::jmax (1, (col.w - 8) / 6));
-        if (atCursor)
-        {
-            const int w = col.centred ? col.w - 4 : juce::jmin (col.w - 4, width1 (shown) + 8);
+        const int w = col.centred ? col.w - 4 : juce::jmin (col.w - 4, width1 (shown) + 8);
+        if (selected)
             fill (gr, kLegend, col.x + 2, ty + 4, w, 16);
+        // The cursor: a 1 px outline round the cell (2 px at 1.5x), the text as it was.
+        if (atCursor)
+            frame (gr, kLegend, col.x + 2, ty + 3, col.w - 4, 18);
+        text (gr, shown, col.centred ? col.x + col.w / 2 : col.x + 6, ty + 9, selected ? kPlate : inkIndex, col.centred);
+    }
+
+    namespace
+    {
+        // A mark of centred rows (widths in pixels, one row each), at a base point.
+        void marks (juce::Graphics& gr, juce::Colour colour, int cx, int y, std::initializer_list<int> widths, int rowHeight)
+        {
+            gr.setColour (colour);
+            for (const int w : widths)
+            {
+                if (w > 0)
+                    gr.fillRect (cx - w / 2, y, w, rowHeight);
+                y += rowHeight;
+            }
         }
-        text (gr, shown, col.centred ? col.x + col.w / 2 : col.x + 6, ty + 9, atCursor ? kPlate : inkIndex, col.centred);
+    }
+
+    // At 1.5x the marks are drawn with 2 px rows, so the 0.75x drawing (the
+    // 1.5x one halved) keeps every row: 7 x 4 / 7 x 9 at 1x, 5 x 3 / 5 x 7 at 0.75x.
+    void HardwarePanelView::arrow (juce::Graphics& gr, int x, int y, int inkIndex) const
+    {
+        if (g.big)
+            marks (gr, ink[inkIndex], g.q (x + 3.5), g.q (y) + 1, { 10, 6, 2 }, 2);
+        else
+            marks (gr, ink[inkIndex], x + 3, y, { 7, 5, 3, 1 }, 1);
+    }
+
+    void HardwarePanelView::upDown (juce::Graphics& gr, int x, int y, int inkIndex) const
+    {
+        if (g.big)
+            marks (gr, ink[inkIndex], g.q (x + 3.5), g.q (y) - 1, { 2, 6, 10, 0, 10, 6, 2 }, 2);
+        else
+            marks (gr, ink[inkIndex], x + 3, y, { 1, 3, 5, 7, 0, 7, 5, 3, 1 }, 1);
+    }
+
+    void HardwarePanelView::strike (juce::Graphics& gr, int x, int y, int w, int inkIndex) const
+    {
+        gr.setColour (ink[inkIndex]);
+        gr.fillRect (g.q (x), g.q (y), g.q (x + w) - g.q (x), g.T);
+    }
+
+    void HardwarePanelView::chip (juce::Graphics& gr, int x, int y, int w, const juce::String& s, bool lit, bool inert,
+                                  bool dim) const
+    {
+        fill (gr, lit ? kLegend : kBody, x, y, w, 16);
+        const auto shown = s.substring (0, juce::jmax (1, (w + 1) / 6));
+        const int inkIndex = lit ? kPlate : (inert || dim) ? kGrey : kLegend;
+        text (gr, shown, x + w / 2, y + 5, inkIndex, true);
+        if (inert)
+            strike (gr, x + 2, y + 8, w - 4, lit ? kPlate : kGrey);
+    }
+
+    void HardwarePanelView::chipStack (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
+                                       const juce::String& label, const juce::String& sectionName,
+                                       const std::vector<juce::String>& names, int shift, const std::vector<bool>& inert)
+    {
+        // In a knob's place: the chips stacked on the knob centre, 4 px apart,
+        // the label where the knob's label goes.
+        const int cx = un (g.CX (col)) + shift, cy = un (g.CY (row));
+        const int n = (int) names.size(), h = n * 16 + (n - 1) * 4;
+        const int current = indexOf (p);
+        for (int i = 0; i < n; ++i)
+        {
+            const int y = cy - h / 2 + i * 20;
+            const bool isInert = i < (int) inert.size() && inert[(size_t) i];
+            chip (gr, cx - 24, y, 48, names[(size_t) i], i == current, isInert);
+            Control c;
+            c.kind = Kind::Chip;
+            c.area = sc (cx - 24, y - 2, 48, 20);
+            if (isCursor (c.area))
+                frame (gr, kLegend, cx - 25, y - 1, 50, 18);
+            c.param = p;
+            c.label = label;
+            c.section = sectionName;
+            c.fixedValue = names[(size_t) i];
+            c.nav = true;
+            if (! isInert)
+                c.onClick = [this, p, i] { setIndex (p, i); };
+            controls.push_back (c);
+        }
+        drawText (gr, label, g.q (cx), g.CY (row) + 2 * g.U, ink[kLegend], true);
+    }
+
+    void HardwarePanelView::dropKnob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
+                                      const juce::String& label, const juce::String& sectionName, int shift,
+                                      const juce::String& note)
+    {
+        // A drop-down in a knob's place: a 48 x 16 chip with the value and the arrow.
+        const int cx = un (g.CX (col)) + shift, cy = un (g.CY (row));
+        const int x = cx - 24, y = cy - 8;
+        fill (gr, kBody, x, y, 48, 16);
+        text (gr, upper (valueText (p)).substring (0, 5), x + 4, y + 5, kLegend);
+        arrow (gr, x + 38, y + 6, kGrey);
+        Control c;
+        c.kind = Kind::DropDown;
+        c.area = sc (x, y - 2, 48, 20);
+        if (isCursor (c.area))
+            frame (gr, kLegend, x - 1, y - 1, 50, 18);
+        c.param = p;
+        c.label = label;
+        c.section = sectionName;
+        c.note = note;
+        c.nav = true;
+        if (p != nullptr)
+            c.onClick = [this, id = engineIdOf (p)] { openListFor (id); };
+        controls.push_back (c);
+        drawText (gr, label, g.q (cx), g.CY (row) + 2 * g.U, ink[p != nullptr ? kLegend : kGrey], true);
+    }
+
+    void HardwarePanelView::chipCell (juce::Graphics& gr, const Col& col, int ty, juce::RangedAudioParameter* p,
+                                      const juce::String& label, const juce::String& sectionName,
+                                      const std::vector<juce::String>& names, const juce::String& note, bool active)
+    {
+        // One chip per value across the cell: 48 px chips, or 22 px half chips
+        // for a pair in a 60 px cell; 4 px apart, centred.
+        const int n = (int) names.size();
+        const int w = n == 2 && col.w <= 60 ? 22 : 48;
+        const int total = n * w + (n - 1) * 4;
+        int x = col.x + (col.w - total) / 2;
+        const int current = indexOf (p);
+        for (int i = 0; i < n; ++i, x += w + 4)
+        {
+            chip (gr, x, ty + 4, w, names[(size_t) i], active && i == current, false, ! active);
+            Control c;
+            c.kind = Kind::Chip;
+            c.area = sc (x, ty + 2, w, 20);
+            if (isCursor (c.area))
+                frame (gr, kLegend, x - 1, ty + 3, w + 2, 18);
+            c.param = p;
+            c.label = label;
+            c.section = sectionName;
+            c.note = note;
+            c.fixedValue = names[(size_t) i];
+            c.nav = true;
+            if (active)
+                c.onClick = [this, p, i] { setIndex (p, i); };
+            else
+                c.fixedText = true;
+            controls.push_back (c);
+        }
+    }
+
+    void HardwarePanelView::dropCell (juce::Graphics& gr, const Col& col, int ty, juce::RangedAudioParameter* p,
+                                      const juce::String& label, const juce::String& sectionName,
+                                      const juce::String& note, int inkIndex, bool active)
+    {
+        // The value and a grey arrow at the cell's right: a click opens its list.
+        const auto addition = controlAddition (p);
+        const bool locked = (addition.has_value() && ! audioProcessor.extraOn (*addition)) || p == nullptr || ! active;
+        Control c;
+        c.kind = Kind::DropDown;
+        c.area = sc (col.x, ty, col.w, kLine);
+        c.param = p;
+        c.label = label;
+        c.section = sectionName;
+        c.note = note;
+        c.nav = true;
+        c.fixedText = locked;
+        c.fixedValue = locked && p != nullptr ? (active ? juce::String ("EXTRA off") : upper (valueText (p))) : juce::String();
+        const auto value = upper (valueText (p));
+        const int room = juce::jmax (1, (col.w - 22) / 6);
+        const Col textCol { col.x, col.w, false };
+        cellText (gr, textCol, ty, value.substring (0, room), isCursor (c.area), locked ? kGrey : inkIndex);
+        arrow (gr, col.x + col.w - 13, ty + 10, kGrey);
+        if (! locked)
+            c.onClick = [this, id = engineIdOf (p)] { openListFor (id); };
+        controls.push_back (c);
     }
 
     void HardwarePanelView::paramCell (juce::Graphics& gr, const Col& col, int ty, juce::RangedAudioParameter* p,
                                        const juce::String& label, const juce::String& sectionName,
-                                       const juce::String& note, int inkIndex, const juce::String& shown)
+                                       const juce::String& note, int inkIndex, const juce::String& shown, Kind kind)
     {
         const auto addition = controlAddition (p);
         const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
         Control c;
+        c.kind = kind;
         c.area = sc (col.x, ty, col.w, kLine);
         c.param = p;
         c.label = label;
@@ -758,8 +950,17 @@ namespace ambika_plugin
         c.nav = true;
         c.fixedText = extraOff || p == nullptr;
         c.fixedValue = extraOff ? juce::String ("EXTRA off") : juce::String();
-        cellText (gr, col, ty, shown.isNotEmpty() ? shown : upper (valueText (p)), isCursor (c.area),
-                  extraOff ? kGrey : inkIndex);
+        const auto value = shown.isNotEmpty() ? shown : upper (valueText (p));
+        const int inkUsed = extraOff ? kGrey : inkIndex;
+        if (kind == Kind::Number && p != nullptr)
+        {
+            // The number and a grey up/down mark at the cell's right.
+            const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
+            cellText (gr, col, ty, value.substring (0, room), isCursor (c.area), inkUsed);
+            upDown (gr, col.x + col.w - 12, ty + 8, kGrey);
+        }
+        else
+            cellText (gr, col, ty, value, isCursor (c.area), inkUsed);
         controls.push_back (c);
     }
 
@@ -1083,9 +1284,9 @@ namespace ambika_plugin
         key (gr, g.CX (15), g.CY (4), "SAVE", saving, Led::None, [this] { if (saving) saveNow(); else openSave(); }, {},
              "save: name, tags, file");
 
-        // The source or destination list sits over everything else on the MOD page.
-        if (page == page_model::kMod && listId.isNotEmpty() && ! saving)
-            drawModList (gr);
+        // An open drop-down's list sits over everything else.
+        if (listOpen() && ! saving)
+            drawList (gr);
 
         syncAccessibility();
         dirty = false;
@@ -1112,17 +1313,40 @@ namespace ambika_plugin
             auto* p = parameter (id);
             return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
         });
+        // A choice of 2-3 values: chips; 4 or more names: a drop-down; else a knob.
+        const auto chipNames = [this] (juce::RangedAudioParameter* p) { return chipNamesOf (p); };
         const auto knobs = [&] (const juce::String& sectionName, int col, int r,
                                 std::initializer_list<std::pair<const char*, const char*>> list)
         {
             int i = 0;
             for (const auto& [id, label] : list)
             {
-                const bool lpOnly = smr4 && juce::String (id) == "filter_mode";
-                knob (gr, col + i++, r, partParameter (id), label, sectionName, lpOnly ? "lp" : "",
-                      lpOnly ? "smr4: low-pass only, as on the hardware" : "");
-                if (lpOnly)
-                    controls.back().description = page_model::kSmr4ModeNote;
+                auto* p = partParameter (id);
+                const juce::String engineId (id);
+                const int c = col + i++;
+                if (engineId.endsWith ("_shape") || engineId == "mix_operator")
+                {
+                    dropKnob (gr, c, r, p, label, sectionName);
+                    continue;
+                }
+                if (const auto names = engineId == "filter_mode" ? chipNames (p) : std::vector<juce::String>(); ! names.empty())
+                {
+                    // SMR4: low-pass only, as on the hardware: LP lit, BP and HP struck through.
+                    const bool lpOnly = smr4 && engineId == "filter_mode";
+                    const auto before = controls.size();
+                    std::vector<bool> inert;
+                    if (lpOnly)
+                        inert = { false, true, true };
+                    chipStack (gr, c, r, p, label, sectionName, names, 0, inert);
+                    if (lpOnly)
+                        for (auto k = before; k < controls.size(); ++k)
+                        {
+                            controls[k].note = "smr4: low-pass only, as on the hardware";
+                            controls[k].description = page_model::kSmr4ModeNote;
+                        }
+                    continue;
+                }
+                knob (gr, c, r, p, label, sectionName);
             }
         };
         box (gr, { { "OSC 1", 0 } }, 0, 4, 1);
@@ -1152,9 +1376,12 @@ namespace ambika_plugin
             knob (gr, 9, n, partParameter (e + "_decay"), "DECAY", sec);
             knob (gr, 10, n, partParameter (e + "_sustain"), "SUSTAIN", sec);
             knob (gr, 11, n, partParameter (e + "_release"), "RELEASE", sec);
-            knob (gr, 13, n, partParameter (l + "_shape"), "SHAPE", lsec);
+            dropKnob (gr, 13, n, partParameter (l + "_shape"), "SHAPE", lsec);
             knob (gr, 14, n, partParameter (l + "_rate"), "RATE", lsec);
-            knob (gr, 15, n, partParameter (l + "_sync"), "TRIG", lsec);
+            if (const auto names = chipNames (partParameter (l + "_sync")); ! names.empty())
+                chipStack (gr, 15, n, partParameter (l + "_sync"), "TRIG", lsec, names);
+            else
+                knob (gr, 15, n, partParameter (l + "_sync"), "TRIG", lsec);
             fill (gr, kLit, e1 (12) + 30, rt1 (n) + 24, 1, 84);
         }
     }
@@ -1164,7 +1391,7 @@ namespace ambika_plugin
         // The 14 slots as one table: the slot, its source, destination and amount.
         const auto b = box (gr, { { "SLOT", 0 }, { "SOURCE", 1 }, { "DESTINATION", 4 }, { "AMOUNT", 7 } }, 0, 12, 1, 3);
         const std::vector<Col> cols { { e1 (0) + 2, 58, true }, { e1 (1), 180, false }, { e1 (4), 180, false },
-                                      { e1 (7), 60, false }, { e1 (8), e1 (12) - 2 - e1 (8), false } };
+                                      { e1 (7), e1 (12) - 2 - e1 (7), false } };
         field (gr, b, cols, b.top, 14, modSlot - 1, false);
         for (int s = 0; s < 14; ++s)
         {
@@ -1178,16 +1405,25 @@ namespace ambika_plugin
             const int slotNumber = s + 1;
             stepCell (gr, cols[0], ty, [n] { return n; }, rowInk,
                       [this, slotNumber] (int delta) { modSlot = juce::jlimit (1, 14, modSlot + delta); }, n, sec);
-            // A click on a source or destination opens its list; the wheel and
-            // DATA still step it.
-            paramCell (gr, cols[1], ty, source, "SOURCE", sec, "click: the list", rowInk);
-            controls.back().onClick = [this, n] { openListFor ("mod" + n + "_source"); };
-            paramCell (gr, cols[2], ty, dest, "DEST", sec, "click: the list", rowInk);
-            controls.back().onClick = [this, n] { openListFor ("mod" + n + "_destination"); };
-            paramCell (gr, cols[3], ty, amount, "AMOUNT", sec, {}, rowInk);
-            // The amount as a bar about zero.
-            const auto& col = cols[4];
-            const int x = col.x + 12, y = ty + 8, w = col.w - 24, z = x + w / 2;
+            // Drop-downs: a click opens the list, the wheel and DATA step them.
+            dropCell (gr, cols[1], ty, source, "SOURCE", sec, "click: the list", rowInk);
+            dropCell (gr, cols[2], ty, dest, "DEST", sec, "click: the list", rowInk);
+            // The amount: a bar about zero with its number as the readout; a
+            // drag (up or right) or the wheel moves it.
+            const auto& col = cols[3];
+            Control c;
+            c.kind = Kind::Bar;
+            c.area = sc (col.x, ty, col.w, kLine);
+            c.param = amount;
+            c.label = "AMOUNT";
+            c.section = sec;
+            c.nav = true;
+            c.fixedText = amount == nullptr;
+            if (isCursor (c.area))
+                frame (gr, kLegend, col.x + 2, ty + 3, col.w - 4, 18);
+            controls.push_back (c);
+            text (gr, juce::String (juce::roundToInt (value)), col.x + 6, ty + 9, rowInk);
+            const int x = col.x + 40, y = ty + 8, w = col.w - 52, z = x + w / 2;
             fill (gr, kLit, x, y + 3, w, 1);
             fill (gr, kGrey, z, y, 1, 8);
             if (amount != nullptr)
@@ -1203,8 +1439,8 @@ namespace ambika_plugin
         box (gr, { { "SLOT " + n, 12 } }, 12, 4, 1);
         // Three knobs centred in the four columns (a click on a name in the
         // table opens its list).
-        knob (gr, 12, 1, partParameter ("mod" + n + "_source"), "SOURCE", sec, {}, {}, 30);
-        knob (gr, 13, 1, partParameter ("mod" + n + "_destination"), "DEST", sec, {}, {}, 30);
+        dropKnob (gr, 12, 1, partParameter ("mod" + n + "_source"), "SOURCE", sec, 30, "click: the list");
+        dropKnob (gr, 13, 1, partParameter ("mod" + n + "_destination"), "DEST", sec, 30, "click: the list");
         knob (gr, 14, 1, partParameter ("mod" + n + "_amount"), "AMOUNT", sec, {}, {}, 30);
 
         const auto m = box (gr, { { "MODIFIERS", 12 } }, 12, 4, 2, 2);
@@ -1221,11 +1457,12 @@ namespace ambika_plugin
             const int ty = m.top + (r + 1) * kLine;
             cellText (gr, mc[0], ty, mn, false, kLegend);
             for (int c = 0; c < 3; ++c)
-                paramCell (gr, mc[(size_t) c + 1], ty, partParameter ("modifier" + mn + roles[c]), labels[c], "modifier " + mn);
+                dropCell (gr, mc[(size_t) c + 1], ty, partParameter ("modifier" + mn + roles[c]), labels[c], "modifier " + mn,
+                          "click: the list");
         }
         const int ny = m.top + 5 * kLine + 10;
-        text (gr, "CLICK SOURCE OR DEST: ITS LIST.", m.x + 6, ny, kGrey);
-        text (gr, "DRAG, WHEEL OR DATA. ARROWS MOVE.", m.x + 6, ny + 12, kGrey);
+        text (gr, "CLICK A NAME: ITS LIST. WHEEL", m.x + 6, ny, kGrey);
+        text (gr, "OR DATA STEPS. DRAG THE AMOUNT.", m.x + 6, ny + 12, kGrey);
         text (gr, "GREY = AMOUNT 0, NOT IN USE.", m.x + 6, ny + 30, kGrey);
         text (gr, "MODIFIER OUT = SOURCE MOD 1-4", m.x + 6, ny + 48, kGrey);
     }
@@ -1277,17 +1514,24 @@ namespace ambika_plugin
             return;
         }
         const auto a = box (gr, { { "ARPEGGIATOR", 0 } }, 0, 10, 1);
-        std::vector<Col> ac;
-        for (int i = 0; i < 5; ++i)
-            ac.push_back ({ i == 0 ? e1 (0) + 2 : e1 (2 * i), i == 0 ? 118 : 120, true });
+        // MODE as three chips, OCTAVE a number, the rest drop-downs:
+        // 180 + 120 + 60 + 120 + 120 px.
+        const std::vector<Col> ac { { e1 (0) + 2, 178, true }, { e1 (3), 120, true }, { e1 (5), 60, true },
+                                    { e1 (6), 120, true }, { e1 (8), 118, true } };
         field (gr, a, ac, a.top, 2, -1, true);
         const char* heads[5] = { "MODE", "DIRECTION", "OCTAVE", "PATTERN", "DIVIDER" };
         const char* ids[5] = { "arp_mode", "arp_direction", "arp_octave", "arp_pattern", "arp_divider" };
         for (int i = 0; i < 5; ++i)
         {
+            auto* p = partParameter (ids[i]);
             cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
-            paramCell (gr, ac[(size_t) i], a.top + kLine, partParameter (ids[i]), heads[i], "arp", {}, kLegend,
-                       i == 3 && partParameter (ids[i]) != nullptr ? juce::String (juce::roundToInt (partParameter (ids[i])->convertFrom0to1 (partParameter (ids[i])->getValue())) + 1) : juce::String());
+            const int ty = a.top + kLine;
+            if (i == 0 && ! chipNamesOf (p).empty())
+                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
+            else if (i == 2)
+                paramCell (gr, ac[2], ty, p, heads[i], "arp");
+            else
+                dropCell (gr, { ac[(size_t) i].x, ac[(size_t) i].w, false }, ty, p, heads[i], "arp", "click: the list");
         }
         if (auto* p = partParameter ("arp_pattern"))
         {
@@ -1313,7 +1557,10 @@ namespace ambika_plugin
         for (int i = 0; i < 5; ++i)
         {
             cellText (gr, lc[(size_t) i], l.top, lheads[i], false, kLegend);
-            paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
+            if (i == 4)
+                dropCell (gr, { lc[4].x, lc[4].w, false }, l.top + kLine, lparams[i], lheads[i], lsecs[i], "click: the list");
+            else
+                paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
         }
         text (gr, "STEPS PLAYED PER LANE", l.x + 6, l.top + 2 * kLine + 12, kGrey);
 
@@ -1332,43 +1579,81 @@ namespace ambika_plugin
         std::vector<Col> vc { { e1 (0) + 2, 118, false } };
         for (int i = 0; i < kNumVoices; ++i)
             vc.push_back ({ e1 (2 + i), i == kNumVoices - 1 ? 58 : 60, true });
-        field (gr, v, vc, v.top, 7, 1, true);
+        // Nine lines of 24 px (216 of the 218 the box holds): the card is one
+        // lit chip of three, the jumper a pair of half chips.
+        field (gr, v, vc, v.top, 9, -1, true);
         for (int i = 0; i < kNumVoices; ++i)
             cellText (gr, vc[(size_t) i + 1], v.top, juce::String (i + 1), false, kLegend);
-        const char* vrows[6] = { "PART", "FILTER CARD", "OUTPUT", "POLE MIX", "FLAVOUR", "SMR4 JUMPER" };
-        for (int r = 0; r < 6; ++r)
+        const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "POLE MIX", "FLAVOUR", "JUMPER" };
+        for (int r = 0; r < 8; ++r)
             cellText (gr, vc[0], v.top + (r + 1) * kLine, vrows[r], false, kLegend);
+        const juce::String voiceNote ("voice card settings, one column per voice");
         for (int i = 0; i < kNumVoices; ++i)
         {
             const auto& col = vc[(size_t) i + 1];
             const juce::String sec = "voice " + juce::String (i + 1);
-            auto* partP = parameter (voicePartId (i));
-            paramCell (gr, col, v.top + kLine, partP, "PART", sec, {}, kLegend, intOf (partP) == 0 ? juce::String ("-") : juce::String (intOf (partP)));
-            stepCell (gr, col, v.top + 2 * kLine, [this, i] { return cardText (i); }, kLegend,
-                      [this, i] (int delta) { stepCard (i, delta); }, "CARD", sec);
-            paramCell (gr, col, v.top + 3 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec);
+            const Col cell { col.x, col.w, false };
+            dropCell (gr, cell, v.top + kLine, parameter (voicePartId (i)), "PART", sec, voiceNote);
+            chipCell (gr, col, v.top + 2 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec, { "MIX", "OWN" }, voiceNote,
+                      audioProcessor.extraOn (AdditionId::OwnOutputs));
             const int stored = storedCardOf (i);
-            const bool fourP = page_model::cardOf (stored) == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
-            paramCell (gr, col, v.top + 4 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
-                       fourP ? juce::String() : "only on a 4p card", fourP ? kLegend : kGrey, fourP ? juce::String() : juce::String (" "));
-            paramCell (gr, col, v.top + 5 * kLine, parameter (voiceFlavourId (i)), "FLAVOUR", sec,
-                       fourP ? juce::String() : "only on a 4p card", fourP ? kLegend : kGrey, fourP ? juce::String() : juce::String (" "));
-            if (! fourP)
-                controls[controls.size() - 2].fixedText = controls.back().fixedText = true;
-            const bool smr4 = page_model::cardOf (stored) == page_model::kSmr4Card;
-            stepCell (gr, col, v.top + 6 * kLine,
-                      [this, i, smr4]
-                      {
-                          return smr4 ? juce::String (page_model::jumperOf (storedCardOf (i)) ? "2-POLE" : "4-POLE")
-                                      : juce::String ("-");
-                      },
-                      smr4 ? kLegend : kGrey,
-                      [this, i, smr4] (int delta) { if (smr4) setJumper (i, delta > 0); }, "JUMPER", sec,
-                      smr4 ? "jumper: 2-pole 12 db/oct, else 24 db/oct" : "no smr4 card on this voice");
-            if (smr4)
-                controls.back().description = page_model::kJumperNote;
+            const int card = page_model::cardOf (stored);
+            auto* cardP = parameter (voiceCardId (i));
+            const char* cardNames[3] = { "SVF", "4P", "SMR4" };
+            for (int k = 0; k < 3; ++k)
+            {
+                const int ty = v.top + (3 + k) * kLine, x = col.x + (col.w - 48) / 2;
+                chip (gr, x, ty + 4, 48, cardNames[k], card == k);
+                Control c;
+                c.kind = Kind::Chip;
+                c.area = sc (x, ty + 2, 48, 20);
+                if (isCursor (c.area))
+                    frame (gr, kLegend, x - 1, ty + 3, 50, 18);
+                c.param = cardP;
+                c.label = "CARD";
+                c.section = sec;
+                c.note = voiceNote;
+                c.fixedValue = cardNames[k];
+                c.nav = true;
+                c.onClick = [this, i, k, cardP]
+                {
+                    if (cardP == nullptr)
+                        return;
+                    cardP->beginChangeGesture();
+                    setCard (i, k);
+                    cardP->endChangeGesture();
+                };
+                controls.push_back (c);
+            }
+            const bool fourP = card == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
+            dropCell (gr, cell, v.top + 6 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
+                      fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
+            dropCell (gr, cell, v.top + 7 * kLine, parameter (voiceFlavourId (i)), "FLAVOUR", sec,
+                      fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
+            const bool smr4 = card == page_model::kSmr4Card;
+            const bool twoPole = page_model::jumperOf (stored);
+            const char* jumperNames[2] = { "24", "12" };
+            for (int j = 0; j < 2; ++j)
+            {
+                const int ty = v.top + 8 * kLine, x = col.x + (col.w - 48) / 2 + j * 26;
+                chip (gr, x, ty + 4, 22, jumperNames[j], smr4 && twoPole == (j == 1), false, ! smr4);
+                Control c;
+                c.kind = Kind::Chip;
+                c.area = sc (x, ty + 2, 22, 20);
+                if (isCursor (c.area))
+                    frame (gr, kLegend, x - 1, ty + 3, 24, 18);
+                c.label = "JUMPER";
+                c.section = sec;
+                c.note = smr4 ? juce::String ("jumper: 2-pole 12 db/oct, else 24 db/oct") : juce::String ("no smr4 card on this voice");
+                c.description = page_model::kJumperNote;
+                c.fixedValue = jumperNames[j];
+                c.fixedText = ! smr4;
+                c.nav = true;
+                if (smr4)
+                    c.onClick = [this, i, j] { setJumper (i, j == 1); };
+                controls.push_back (c);
+            }
         }
-        text (gr, "VOICE CARD SETTINGS, ONE COLUMN PER VOICE", v.x + 6, v.top + 8 * kLine + 9, kGrey);
 
         // PARTS: one column per part.
         const auto p = box (gr, { { "PARTS", 8 } }, 8, 8, 1, 2);
@@ -1380,14 +1665,14 @@ namespace ambika_plugin
         field (gr, p, pc, p.top, 7, 1, true);
         for (int i = 0; i < kNumParts; ++i)
             cellText (gr, pc[(size_t) i + 1], p.top, juce::String (i + 1), false, kLegend);
-        const char* prows[6] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOC / UNISON", "GROOVE / AMNT" };
+        const char* prows[6] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "VOICES", "ALLOCATION", "GROOVE" };
         for (int r = 0; r < 6; ++r)
             cellText (gr, pc[0], p.top + (r + 1) * kLine, prows[r], false, kLegend);
         for (int i = 0; i < kNumParts; ++i)
         {
             const auto& col = pc[(size_t) i + 1];
             const juce::String sec = "part " + juce::String (i + 1);
-            paramCell (gr, col, p.top + kLine, parameter (partChannelId (i)), "CHANNEL", sec);
+            dropCell (gr, { col.x, col.w, false }, p.top + kLine, parameter (partChannelId (i)), "CHANNEL", sec);
             paramCell (gr, col, p.top + 2 * kLine, parameter (partKeyLowId (i)), "KEY LOW", sec);
             paramCell (gr, col, p.top + 3 * kLine, parameter (partKeyHighId (i)), "KEY HIGH", sec);
             int count = 0;
@@ -1395,13 +1680,20 @@ namespace ambika_plugin
                 count += audioProcessor.voiceOwner (voice) == i ? 1 : 0;
             cellText (gr, col, p.top + 4 * kLine, juce::String (count), false, count > 0 ? kLegend : kGrey);
         }
-        paramCell (gr, pc[1], p.top + 5 * kLine, parameter (kVoiceModeId), "ALLOCATION", "voices");
-        paramCell (gr, pc[2], p.top + 5 * kLine, parameter (kUnisonId), "unison", "voices");
+        // Allocation: one chip per mode across three columns, unison beside it.
+        auto* modeP = parameter (kVoiceModeId);
+        const auto modeNames = chipNamesOf (modeP);
+        if (! modeNames.empty())
+            chipCell (gr, { pc[1].x, pc[4].x - pc[1].x, true }, p.top + 5 * kLine, modeP, "ALLOCATION", "voices", modeNames);
+        else
+            paramCell (gr, pc[1], p.top + 5 * kLine, modeP, "ALLOCATION", "voices");
+        cellText (gr, pc[4], p.top + 5 * kLine, "UNISON", false, kLegend);
+        paramCell (gr, pc[5], p.top + 5 * kLine, parameter (kUnisonId), "unison", "voices");
         // Multi bytes 25-27: the internal clock's groove and its latch (beats
         // without a key before the internal clock stops).
-        paramCell (gr, pc[1], p.top + 6 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
-                   "internal clock only; host or midi clock play straight");
-        paramCell (gr, pc[2], p.top + 6 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
+        dropCell (gr, { pc[1].x, pc[3].x - pc[1].x, false }, p.top + 6 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
+                  "internal clock only; host or midi clock play straight");
+        paramCell (gr, pc[3], p.top + 6 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
         cellText (gr, pc[4], p.top + 6 * kLine, "LATCH", false, kLegend);
         paramCell (gr, pc[5], p.top + 6 * kLine, parameter (kClockReleaseId), "LATCH", "clock",
                    "beats without a key before the internal clock stops");
@@ -1595,7 +1887,7 @@ namespace ambika_plugin
             const bool on = libraryTag == tag;
             const auto& col = tc[(size_t) (i / 8)];
             const int ty = t.top + (i % 8) * kLine;
-            cellText (gr, col, ty, i == 0 ? juce::String ("ALL") : upper (tag), on, kLegend);
+            cellText (gr, col, ty, i == 0 ? juce::String ("ALL") : upper (tag), isCursor (sc (col.x, ty, col.w, kLine)), kLegend, on);
             Control c;
             c.area = sc (col.x, ty, col.w, kLine);
             c.label = i == 0 ? juce::String ("all") : tag.toLowerCase();
@@ -1619,7 +1911,7 @@ namespace ambika_plugin
             const int ty = b.top + i * kLine;
             const bool sel = index == librarySelected;
             cellText (gr, lc[0], ty, juce::String (index + 1), false, kGrey);
-            cellText (gr, lc[1], ty, upper (info.name), sel, info.factory ? kGrey : kLegend);
+            cellText (gr, lc[1], ty, upper (info.name), false, info.factory ? kGrey : kLegend, sel);
             cellText (gr, lc[2], ty, upper (info.tags.joinIntoString (" ")), false, kGrey);
             cellText (gr, lc[3], ty, info.factory ? "ROM" : "USER", false, kGrey);
             Control c;
@@ -1684,6 +1976,8 @@ namespace ambika_plugin
                 const int w = juce::jmax (48, width1 (label) + 12);
                 fill (gr, on ? kLegend : kBody, x, ty + 4, w, 16);
                 text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || l.dim) ? kGrey : kLegend, true);
+                if (inert)
+                    strike (gr, x + 4, ty + 11, w - 8, kGrey);  // a size too large: struck through
                 Control ctl;
                 ctl.area = sc (x, ty + 2, w, 20);
                 if (isCursor (ctl.area))
@@ -1699,7 +1993,7 @@ namespace ambika_plugin
                     ctl.onClick = [this, action] { if (action) action(); dirty = true; repaint(); };
                 }
                 controls.push_back (ctl);
-                x += w + 6;
+                x += w + 4;
             }
             text (gr, l.note, e1 (9) + 6, ty + 9, kGrey);
         }
@@ -1842,12 +2136,131 @@ namespace ambika_plugin
         setNormalised (p, p->convertTo0to1 (range.snapToLegalValue (juce::jlimit (range.start, range.end, now + (float) delta * step))));
         p->endChangeGesture();
     }
+
+    std::vector<juce::String> HardwarePanelView::chipNamesOf (const juce::RangedAudioParameter* p) const
+    {
+        // A choice of 2-3 values gets chips: their names, else none.
+        std::vector<juce::String> names;
+        const int n = valueCount (p);
+        if (p != nullptr && dynamic_cast<const juce::AudioParameterFloat*> (p) == nullptr && n >= 2 && n <= 3)
+            for (int i = 0; i < n; ++i)
+                names.push_back (upper (p->getText (p->convertTo0to1 (p->getNormalisableRange().start + (float) i), 16)));
+        return names;
+    }
+
+    int HardwarePanelView::valueCount (const juce::RangedAudioParameter* p) const
+    {
+        // The values a control offers now: the added ones only with their EXTRA on
+        // (or while the value already sits there).
+        if (p == nullptr)
+            return 0;
+        int count;
+        const auto& range = p->getNormalisableRange();
+        if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (p))
+            count = choice->choices.size();
+        else if (dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr)
+            count = range.interval > 0.0f ? juce::roundToInt ((range.end - range.start) / range.interval) + 1 : 128;
+        else
+            count = juce::roundToInt (range.end - range.start) + 1;
+        if (const int hardwareMax = hardwareMaxIndex (audioProcessor, const_cast<juce::RangedAudioParameter*> (p)); hardwareMax >= 0)
+            count = juce::jmin (count, juce::jmax (hardwareMax, indexOf (p)) + 1);
+        return juce::jmax (1, count);
+    }
+
+    int HardwarePanelView::indexOf (const juce::RangedAudioParameter* p) const
+    {
+        if (p == nullptr)
+            return 0;
+        const auto& range = p->getNormalisableRange();
+        const float step = range.interval > 0.0f && dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr ? range.interval : 1.0f;
+        const float v = p->convertFrom0to1 (p->getValue());
+        return juce::jmax (0, juce::roundToInt ((v - range.start) / step));
+    }
+
+    void HardwarePanelView::setIndex (juce::RangedAudioParameter* p, int i, bool gesture)
+    {
+        if (p == nullptr)
+            return;
+        const auto& range = p->getNormalisableRange();
+        const float step = range.interval > 0.0f && dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr ? range.interval : 1.0f;
+        i = juce::jlimit (0, valueCount (p) - 1, i);
+        if (gesture)
+            p->beginChangeGesture();
+        setNormalised (p, p->convertTo0to1 (juce::jlimit (range.start, range.end, range.start + (float) i * step)));
+        if (gesture)
+            p->endChangeGesture();
+        focused = p;
+        touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+        dirty = true;
+        repaint();
+    }
+
+    juce::String HardwarePanelView::engineIdOf (const juce::RangedAudioParameter* p) const
+    {
+        // The list id: the edited part's engine id, or "#" and the host id for a
+        // parameter outside the part (the voice cards).
+        if (p == nullptr)
+            return {};
+        const auto engineId = engineParameterId (p->paramID);
+        if (partParameter (engineId) == p)
+            return engineId;
+        return "#" + p->paramID;
+    }
+
+    juce::RangedAudioParameter* HardwarePanelView::listParameter() const
+    {
+        if (listId.isEmpty())
+            return nullptr;
+        return listId.startsWithChar ('#') ? parameter (listId.substring (1)) : partParameter (listId);
+    }
+
+    void HardwarePanelView::moveListHighlight (int delta)
+    {
+        auto* p = listParameter();
+        if (p == nullptr)
+            return;
+        const auto groups = listGroups (p);
+        const int n = groups.empty() ? 1 : groups.back().first + groups.back().count;
+        listHighlight = juce::jlimit (0, n - 1, (listHighlight < 0 ? indexOf (p) : listHighlight) + delta);
+        dirty = true;
+        repaint();
+    }
+
+    void HardwarePanelView::pickList (int index)
+    {
+        if (auto* p = listParameter())
+        {
+            if (listId.startsWith ("mod") && (listId.endsWith ("_source") || listId.endsWith ("_destination")))
+            {
+                p->beginChangeGesture();
+                setNormalised (p, p->convertTo0to1 ((float) index));
+                p->endChangeGesture();
+                focused = p;
+            }
+            else
+                setIndex (p, index);
+        }
+        listId = {};
+        listHighlight = -1;
+        dirty = true;
+        repaint();
+    }
+
+    juce::Point<int> HardwarePanelView::fromBase (juce::Point<int> p) const
+    {
+        return quarters == 8 ? p * 2 : quarters == 3 ? juce::Point<int> (p.x / 2, p.y / 2) : p;
+    }
+
     void HardwarePanelView::mouseDown (const juce::MouseEvent& e)
     {
         grabKeyboardFocus();
+        wheelBurst.end();  // anything touched ends a wheel gesture
         const auto* c = controlAt (toBase (e.getPosition()));
         if (c == nullptr)
             return;
+        lastDragPoint = e.position;
+        dragAccum = 0.0f;
+        dragMoved = false;
         if (c->label == "data")
         {
             // The encoder: edits the control touched last, so it does not take the focus.
@@ -1883,19 +2296,25 @@ namespace ambika_plugin
                 p->beginChangeGesture();
             return;
         }
-        if (c->param != nullptr && ! c->fixedText)
+        // Knobs, number cells and bars drag; chips, drop-downs and text do not.
+        if (c->param != nullptr && ! c->fixedText && (c->kind == Kind::Knob || c->kind == Kind::Number || c->kind == Kind::Bar))
         {
             dragging = c->param;
-            dragStart = dragging->getValue();
-            dragStartY = e.y;
+            dragKind = c->kind;
+            const int values = valueCount (dragging);
+            const auto kind = dragKind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (dragging), values);
+            drag.begin (kind, values, indexOf (dragging));
+            dragKnobCentre = fromBase (c->area.getCentre());
             dragging->beginChangeGesture();
+            if (dragKind != Kind::Bar && e.source.isMouse() && e.source.canDoUnboundedMovement())
+                e.source.enableUnboundedMouseMovement (true);
         }
     }
 
     void HardwarePanelView::mouseDrag (const juce::MouseEvent& e)
     {
-        const float pixels = 200.0f * (float) quarters / 4.0f;
-        const float stepPixels = (float) page_model::kStepDragPixels * (float) quarters / 4.0f;
+        // Distances in editor pixels, whatever the size.
+        const float stepPixels = (float) page_model::kStepDragPixels;
         const auto now = [this] { touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); dirty = true; repaint(); };
         if (dataDrag)
         {
@@ -1905,13 +2324,7 @@ namespace ambika_plugin
                 if (focusStep)
                     focusStep (steps - dataSteps);
                 else if (focused != nullptr)
-                {
-                    const auto& range = focused->getNormalisableRange();
-                    const float step = range.interval > 0.0f ? range.interval : (range.end - range.start) / 100.0f;
-                    const float v = focused->convertFrom0to1 (focused->getValue());
-                    setNormalised (focused, focused->convertTo0to1 (range.snapToLegalValue (
-                                                juce::jlimit (range.start, range.end, v + (float) (steps - dataSteps) * step))));
-                }
+                    setIndex (focused, indexOf (focused) + steps - dataSteps, false);
                 dataTurns += steps - dataSteps;
                 dataSteps = steps;
                 now();
@@ -1931,6 +2344,7 @@ namespace ambika_plugin
         }
         if (rangePart >= 0)
         {
+            // The bar end follows the pointer: 7 panel pixels per note.
             const int x = toBase (e.getPosition()).x;
             const int note = juce::jlimit (0, 127, (int) std::floor (((float) x / (g.big ? 1.5f : 1.0f) - 56.0f) / 7.0f));
             if (auto* p = parameter (rangeEnd == 0 ? partKeyLowId (rangePart) : partKeyHighId (rangePart)))
@@ -1940,25 +2354,19 @@ namespace ambika_plugin
         }
         if (dragging == nullptr)
             return;
-        if (const int values = steppedValues (dragging); values > 0)
-        {
-            // A stepped knob: one value per kStepDragPixels at 1x; shift changes nothing.
-            const auto& range = dragging->getNormalisableRange();
-            const int moved = (int) std::floor ((float) (dragStartY - e.y) / stepPixels + 0.5f);
-            const float step = range.interval > 0.0f ? range.interval : 1.0f;
-            const float start = dragging->convertFrom0to1 (dragStart);
-            const float next = range.snapToLegalValue (juce::jlimit (range.start, range.end, start + (float) moved * step));
-            if (std::abs (dragging->convertTo0to1 (next) - dragging->getValue()) > 1.0e-6f)
-                setNormalised (dragging, dragging->convertTo0to1 (next));
-            touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+        const auto d = e.position - lastDragPoint;
+        lastDragPoint = e.position;
+        const float pixels = dragKind == Kind::Bar ? d.x - d.y : -d.y;
+        if (pixels == 0.0f)
             return;
-        }
-        const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
-        setNormalised (dragging, dragStart + fine * (float) (dragStartY - e.y) / pixels);
-        touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter());
+        dragMoved = true;
+        const int index = drag.move (pixels, e.mods.isShiftDown());
+        if (index != indexOf (dragging))
+            setIndex (dragging, index, false);
+        now();
     }
 
-    void HardwarePanelView::mouseUp (const juce::MouseEvent&)
+    void HardwarePanelView::mouseUp (const juce::MouseEvent& e)
     {
         // VIEW held down longer than a tap only peeks: letting go turns it back.
         if (viewPressTime != 0 && juce::Time::getMillisecondCounter() - viewPressTime > (juce::uint32) kPeekMs)
@@ -1968,8 +2376,18 @@ namespace ambika_plugin
             focused->endChangeGesture();
         dataDrag = false;
         if (dragging != nullptr)
+        {
             dragging->endChangeGesture();
+            if (dragKind != Kind::Bar && e.source.isMouse() && e.source.isUnboundedMouseMovementEnabled())
+            {
+                // The pointer comes back at the knob it turned.
+                e.source.enableUnboundedMouseMovement (false);
+                auto source = e.source;
+                source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());
+            }
+        }
         dragging = nullptr;
+        dragKind = Kind::Plain;
         if (rangePart >= 0)
             if (auto* p = parameter (rangeEnd == 0 ? partKeyLowId (rangePart) : partKeyHighId (rangePart)))
                 p->endChangeGesture();
@@ -1991,7 +2409,8 @@ namespace ambika_plugin
             audioProcessor.presets().load (audioProcessor.editedPart(), library[(size_t) librarySelected].file);
             return;
         }
-        if (c->param != nullptr && ! c->fixedText)
+        // Only a knob goes back to its default.
+        if (c->kind == Kind::Knob && c->param != nullptr && ! c->fixedText)
         {
             c->param->beginChangeGesture();
             setNormalised (c->param, c->param->getDefaultValue());
@@ -2003,7 +2422,7 @@ namespace ambika_plugin
     {
         const auto* c = controlAt (toBase (e.getPosition()));
         const int wheelStep = page_model::wheelSteps (wheelRest, wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
-        if (wheelStep == 0 || c == nullptr)
+        if (wheelStep == 0 || c == nullptr || dragging != nullptr)
             return;
         if (c->onStep)
         {
@@ -2026,10 +2445,29 @@ namespace ambika_plugin
             repaint();
             return;
         }
-        if (c->param == nullptr || c->fixedText)
+        // Knobs, number cells, bars and closed drop-downs step; chips, keys
+        // and text never answer the wheel.
+        const bool steps = c->kind == Kind::Knob || c->kind == Kind::Number || c->kind == Kind::Bar || c->kind == Kind::DropDown;
+        if (! steps || c->param == nullptr || c->fixedText)
             return;
+        auto* p = c->param;
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        if (lastNotchParam != p)
+        {
+            lastNotchParam = p;
+            lastNotchMs = 0.0;
+        }
+        const int values = valueCount (p), index = indexOf (p);
+        const int target = c->kind == Kind::DropDown
+                               ? juce::jlimit (0, values - 1, index + wheelStep)
+                               : knob_feel::wheelTarget (c->kind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (p), values),
+                                                         values, index, wheelStep, e.mods.isShiftDown(), nowMs, lastNotchMs);
         touch (*c);
-        stepParameter (c->param, wheelStep);
+        wheelBurst.touch (p, nowMs);  // one host gesture for the whole burst
+        if (target != index)
+            setIndex (p, target, false);
+        dirty = true;
+        repaint();
     }
 
     bool HardwarePanelView::keyPressed (const juce::KeyPress& k)
@@ -2076,9 +2514,20 @@ namespace ambika_plugin
             repaint();
             return true;
         }
-        if (listId.isNotEmpty() && k == juce::KeyPress::escapeKey)
+        if (listOpen() && (k == juce::KeyPress::upKey || k == juce::KeyPress::downKey))
+        {
+            moveListHighlight (k == juce::KeyPress::upKey ? -1 : 1);
+            return true;
+        }
+        if (listOpen() && k == juce::KeyPress::returnKey && listHighlight >= 0)
+        {
+            pickList (listHighlight);
+            return true;
+        }
+        if (listOpen() && k == juce::KeyPress::escapeKey)
         {
             listId = {};
+            listHighlight = -1;
             dirty = true;
             repaint();
             return true;
@@ -2177,88 +2626,124 @@ namespace ambika_plugin
         for (const auto& p : dots)
             gr.fillRect (x + p[0] * s, y + p[1] * s, s, 2 * s);
     }
-    void HardwarePanelView::drawModList (juce::Graphics& gr)
+    std::vector<page_model::ListGroup> HardwarePanelView::listGroups (const juce::RangedAudioParameter* p) const
     {
-        // Over the slots: a box of every source or destination, one group per
-        // column. Not on the hardware, which only turns a knob.
-        auto* p = partParameter (listId);
+        // The open list's values in headed groups: the MOD lists and the shapes
+        // have heads, every other drop-down is one group without a head.
+        if (p == nullptr)
+            return {};
+        const auto engineId = engineParameterId (p->paramID);
+        if (engineId.startsWith ("mod") && engineId.endsWith ("_source"))
+            return page_model::modSourceGroups();
+        if (engineId.startsWith ("mod") && engineId.endsWith ("_destination"))
+            return page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod)
+                                                     || indexOf (p) == page_model::kPanDestination);
+        const int n = valueCount (p);
+        auto groups = page_model::listGroupsFor (engineId, n);
+        if (groups.empty())
+            groups.push_back ({ "", 0, n });
+        return groups;
+    }
+
+    void HardwarePanelView::drawList (juce::Graphics& gr)
+    {
+        // Over the page: a box of every value, a column per group (a long group
+        // runs on into the next column). Not on the hardware, which only turns
+        // a knob. Up/Down move the highlight, Return or a click picks, Escape or
+        // a click outside closes.
+        auto* p = listParameter();
         if (p == nullptr)
         {
             listId = {};
             return;
         }
-        const bool destination = listId.endsWith ("_destination");
-        const int current = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
-        const auto groups = destination
-            ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
-            : page_model::modSourceGroups();
-        const juce::String slot (listId.substring (3).getIntValue());
-        const auto slotLabel = slot, slotSection = "slot " + slot;
-        const auto close = [this, slotLabel, slotSection]
+        const auto groups = listGroups (p);
+        const int current = indexOf (p);
+        const auto engineId = engineParameterId (p->paramID);
+        const bool modList = engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination"));
+        const bool pattern = engineId == "arp_pattern";
+        juce::String title, sectionName;
+        if (modList)
+        {
+            const juce::String slot (engineId.substring (3).getIntValue());
+            title = "SLOT " + slot + (engineId.endsWith ("_destination") ? " DESTINATION" : " SOURCE");
+            sectionName = "slot " + slot;
+        }
+        else
+        {
+            title = upper (engineId.replaceCharacter ('_', ' '));
+            sectionName = focusSection;
+        }
+        const auto openerLabel = focusLabel, openerSection = focusSection;
+        const auto close = [this, openerLabel, openerSection]
         {
             listId = {};
-            focusLabel = slotLabel;
-            focusSection = slotSection;
+            listHighlight = -1;
+            focusLabel = openerLabel;
+            focusSection = openerSection;
         };
         {
             Control c;  // a click outside the window closes it
             c.area = { 0, 0, g.W, g.H };
-            c.label = slotLabel;
-            c.section = slotSection;
+            c.label = openerLabel;
+            c.section = openerSection;
             c.onClick = close;
             controls.push_back (c);
         }
         fill (gr, kPlate, 24, 144, 960, 360);
-        const auto b = box (gr, { { "SLOT " + slot + (destination ? " DESTINATION" : " SOURCE") + " LIST (PLUG-IN)", 0 } }, 0, 16, 1, 3);
+        const auto b = box (gr, { { title + " LIST (PLUG-IN)", 0 } }, 0, 16, 1, 3);
         fill (gr, kHeld, b.x + 1, b.top, b.w - 2, b.y + b.h - 1 - b.top);
         {
             Control c;  // the window itself swallows clicks
             c.area = sc (b.x, b.y, b.w, b.h);
-            c.label = slotLabel;
-            c.section = slotSection;
+            c.label = openerLabel;
+            c.section = openerSection;
             c.note = page_model::kListNote;
             c.onClick = [] {};
             controls.push_back (c);
         }
-        const int colW = 136;
-        for (size_t gi = 0; gi < groups.size(); ++gi)
+        const int colW = 136, rows = (b.y + b.h - b.top) / kLine - 1, maxColumns = (b.w - 2) / colW;
+        int column = 0;
+        for (const auto& grp : groups)
         {
-            const auto& grp = groups[gi];
-            const int gx = b.x + 1 + (int) gi * colW;
-            fill (gr, kField, gx, b.top, colW - 1, kLine);
-            text (gr, grp.title, gx + 6, b.top + 9, kGrey);
-            if (gi > 0)
-                fill (gr, kLit, gx - 1, b.top, 1, b.y + b.h - 1 - b.top);
-            for (int i = 0; i < grp.count; ++i)
+            for (int first = 0; first < grp.count && column < maxColumns; first += rows, ++column)
             {
-                const int index = grp.first + i, ty = b.top + (i + 1) * kLine;
-                if (ty + kLine > b.y + b.h)
-                    break;
-                const bool on = index == current;
-                const auto name = upper (p->getText (p->convertTo0to1 ((float) index), 32)).substring (0, (colW - 22) / 6);
-                if (on)
+                const int gx = b.x + 1 + column * colW;
+                fill (gr, kField, gx, b.top, colW - 1, kLine);
+                if (first == 0)
+                    text (gr, grp.title, gx + 6, b.top + 9, kGrey);
+                if (column > 0)
+                    fill (gr, kLit, gx - 1, b.top, 1, b.y + b.h - 1 - b.top);
+                for (int i = first; i < juce::jmin (grp.count, first + rows); ++i)
                 {
-                    fill (gr, kLegend, gx + 2, ty + 4, colW - 5, 16);
-                    tick (gr, g.q (gx + 4), g.q (ty + 7), ink[kPlate]);
-                }
-                text (gr, name, gx + 16, ty + 9, on ? kPlate : kLegend);
-                Control c;
-                c.area = sc (gx, ty, colW - 1, kLine);
-                c.label = name.toLowerCase();
-                c.section = slotSection;
-                c.nav = true;
-                c.onClick = [this, index, close]
-                {
-                    if (auto* param = partParameter (listId))
+                    const int index = grp.first + i, ty = b.top + (i - first + 1) * kLine;
+                    const bool on = index == current;
+                    juce::String name;
+                    if (pattern)
                     {
-                        param->beginChangeGesture();
-                        param->setValueNotifyingHost (param->convertTo0to1 ((float) index));
-                        param->endChangeGesture();
-                        focused = param;
+                        // The rhythm as a picture: X a note, . a rest.
+                        const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, index)];
+                        for (int s = 0; s < 16; ++s)
+                            name << (((bits >> s) & 1u) != 0 ? "X" : ".");
                     }
-                    close();
-                };
-                controls.push_back (c);
+                    else
+                        name = upper (p->getText (p->convertTo0to1 ((float) index), 32));
+                    const auto shown = name.substring (0, (colW - 22) / 6);
+                    if (on)
+                    {
+                        fill (gr, kLegend, gx + 2, ty + 4, colW - 5, 16);
+                        tick (gr, g.q (gx + 4), g.q (ty + 7), ink[kPlate]);
+                    }
+                    if (index == listHighlight)
+                        frame (gr, kLegend, gx + 1, ty + 3, colW - 3, 18);
+                    text (gr, shown, gx + 16, ty + 9, on ? kPlate : kLegend);
+                    Control c;
+                    c.area = sc (gx, ty, colW - 1, kLine);
+                    c.label = shown.toLowerCase();
+                    c.section = sectionName;
+                    c.onClick = [this, index] { pickList (index); };
+                    controls.push_back (c);
+                }
             }
         }
     }

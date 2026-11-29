@@ -929,30 +929,38 @@ namespace ambika_plugin
 
     void HardwarePanelView::modPage (juce::Graphics& gr)
     {
+        // R18-3: columns 14-15 hold the page's own keys, so every row runs the full
+        // panel width: the two halves below on both halves, the lists above on 1/2.
+        section (gr, "HALF", 14, 2, 2);
+        for (int h = 0; h < 2; ++h)
+            key (gr, g.colX (14 + h), g.rowY (2), h == 0 ? "SLOTS" : "MODS", subPage == h,
+                 subPage == h ? (h == 1 ? Led::Orange : Led::Green) : Led::Off,
+                 [this, h] { showPage (page_model::kMod, h); }, "half",
+                 h == 0 ? "the 14 modulation slots (1/2)" : "the four modifiers (2/2)");
         if (subPage == 0)
         {
             const char* roles[3] = { "_source", "_destination", "_amount" };
             const char* titles[3] = { "SOURCE", "DESTINATION", "AMOUNT" };
+            int slot = 1;  // the slot touched last
             for (int r = 0; r < 3; ++r)
             {
                 section (gr, titles[r], 0, 14, r);
                 for (int s = 0; s < 14; ++s)
                 {
-                    const auto id = "mod" + juce::String (s + 1) + roles[r];
-                    knob (gr, s, r, partParameter (id), juce::String (s + 1), "slot " + juce::String (s + 1));
-                    if (r == 2)
-                        continue;
-                    // A click on the number opens the list of every value.
-                    Control c;
-                    c.area = { g.colX (s) - g.HK, g.rowY (r) + 2 * g.U - g.PAD, g.KN, g.FH + 2 * g.PAD };
-                    c.param = partParameter (id);
-                    c.label = juce::String (s + 1);
-                    c.section = "slot " + juce::String (s + 1);
-                    c.note = r == 0 ? "number: list of every source (plug-in)" : "number: list of every target (plug-in)";
-                    c.onClick = [this, id] { openListFor (id); };
-                    controls.push_back (c);
+                    auto* p = partParameter ("mod" + juce::String (s + 1) + roles[r]);
+                    knob (gr, s, r, p, juce::String (s + 1), "slot " + juce::String (s + 1));
+                    if (p != nullptr && p == focused)
+                        slot = s + 1;
                 }
             }
+            // R18-2: the slot numbers are print, as under every knob; the lists of every
+            // value open from two keys (a plug-in convenience).
+            const juce::String n (slot);
+            section (gr, "LIST", 14, 2, 0);
+            key (gr, g.colX (14), g.rowY (0), "SOURCE", false, Led::None, [this, n] { openListFor ("mod" + n + "_source"); },
+                 "list", "every source for slot " + n + " (plug-in)");
+            key (gr, g.colX (15), g.rowY (0), "TARGET", false, Led::None, [this, n] { openListFor ("mod" + n + "_destination"); },
+                 "list", "every target for slot " + n + " (plug-in)");
             return;
         }
         // R07-1: one section per modifier (IN 1, OP, IN 2), as the pixel MODIFIER boxes,

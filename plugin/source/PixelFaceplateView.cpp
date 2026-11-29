@@ -43,7 +43,7 @@ namespace ambika_plugin
 
         // The OPTIONS and colours popups, under the SETUP box: one grid, a
         // caption column at x + 8 and the choices from x + 64 to x + w - 8.
-        constexpr int kPopX = 366, kPopY = 97, kPopW = 220, kPopRowH = 22;
+        constexpr int kPopX = 370, kPopY = 106, kPopW = 216, kPopRowH = 22;
         constexpr int kPopCaptionX = kPopX + 8, kPopButtonX = kPopX + 64, kPopButtonW = kPopW - 72;
         constexpr int popRowY (int row) { return kPopY + 7 + row * kPopRowH; }
         // Colour wheel: a hue / saturation disc at one brightness, filling rows 1 to 3.
@@ -52,6 +52,22 @@ namespace ambika_plugin
 
         // Lays out buttons in a box from x to x + w: each as wide as its label
         // (at least minW) plus an even share of the room left over, 4 pixels apart.
+        // Choice rows: n equal buttons 4 pixels apart, so two-, three- and
+        // four-way choices in one column share their edges.
+        std::vector<juce::Range<int>> equalRow (int x, int w, int n)
+        {
+            const int cell = (w - 4 - 4 * (n - 1)) / n;
+            std::vector<juce::Range<int>> out;
+            int bx = x + 2;
+            for (int i = 0; i < n; ++i)
+            {
+                const int bw = i == n - 1 ? x + w - 2 - bx : cell;
+                out.push_back ({ bx, bx + bw });
+                bx += bw + 4;
+            }
+            return out;
+        }
+
         std::vector<juce::Range<int>> buttonRow (int x, int w, const juce::StringArray& labels, int minW = 18)
         {
             const int n = labels.size();
@@ -1204,7 +1220,7 @@ namespace ambika_plugin
         // Allocation.
         const int mode = rawInt (kVoiceModeId);
         const int unison = rawInt (kUnisonId);
-        constexpr int y2 = cardY + cardH + kRowGap, bottom = kRowY[3] + kRowH, allocW = 146;
+        constexpr int y2 = cardY + cardH + kRowGap, bottom = kRowY[3] + kRowH, allocW = 4 * kPitch;
         sectionBand (kLeft, y2, allocW, "VOICE ALLOCATION");
         canvas.band (kLeft, y2 + kLabelDy, 2 * kPitch);
         knob (kLeft + kPitch / 2, y2 + kKnobDy, kKnobR, y2 + kLabelDy, parameter (kVoiceModeId), "MODE", "mode", "allocation");
@@ -1237,9 +1253,9 @@ namespace ambika_plugin
         }
         canvas.well (kLeft, y2 + 66, allocW, bottom - 1 - (y2 + 66));
         canvas.fill (kLeft + 2, y2 + 68, allocW - 4, bottom - 5 - (y2 + 68), BLK);
-        auto lines = wrap (lower (description), 23);
+        auto lines = wrap (lower (description), 24);
         lines.removeRange (10, lines.size());
-        canvas.vfd (kLeft + 5, y2 + 70, lines, 23);
+        canvas.vfd (kLeft + 5, y2 + 70, lines, 24);
         sectionFrame (kLeft, y2, allocW, bottom - y2);
 
         // Key ranges.
@@ -1256,8 +1272,8 @@ namespace ambika_plugin
             const int channel = rawInt (partChannelId (p));
             canvas.text5 ("p" + juce::String (p + 1) + " " + (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel)).paddedRight (' ', 4)
                               + " " + lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)),
-                          keysX + 8, y, ink);
-            addHit ({ keysX + 26, y - 2, 24, 11 }, [this, p, channel]
+                          keysX + 6, y, ink);
+            addHit ({ keysX + 24, y - 2, 24, 11 }, [this, p, channel]
             {
                 if (auto* pc = parameter (partChannelId (p)))
                 {
@@ -1271,9 +1287,9 @@ namespace ambika_plugin
                 const int pc = note % 12;
                 const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
                 const bool in = note >= low && note <= high;
-                canvas.fill (keysX + 102 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
+                canvas.fill (keysX + 98 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
             }
-            canvas.text5 (lower (presets.presetName (p)).substring (0, 16), keysX + 364, y, ink);
+            canvas.text5 (lower (presets.presetName (p)).substring (0, 15), keysX + 360, y, ink);
         }
         sectionFrame (keysX, y2, keysW, keysH);
         for (int p = 0; p < kNumParts; ++p)
@@ -1498,7 +1514,7 @@ namespace ambika_plugin
             const int ink = focused ? VON : (! isMaster && ! master ? D3 : VHALO);
             canvas.text5 (lower (row.label), x + 8, ry + (Canvas::buttonHeight - 7) / 2, ink);
 
-            const auto xs = buttonRow (x + 150, colW - 154, { "ON", "OFF" });
+            const auto xs = equalRow (x + 150, colW - 154, 2);
             for (int b = 0; b < 2; ++b)
             {
                 const bool value = b == 0;
@@ -1670,6 +1686,8 @@ namespace ambika_plugin
             lines.addArray (wrap ("type to search. tags narrow the list to presets that have them all.", cols));
         }
         lines.removeRange (11, lines.size());
+        while (lines.size() < 11)
+            lines.add ({});
         canvas.vfd (rightX + 6, detailsY + 18, lines, cols);
         sectionFrame (rightX, detailsY, rightW, detailsH);
 
@@ -1746,7 +1764,8 @@ namespace ambika_plugin
     {
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [] {});  // modal
         const bool rename = dialog == Dialog::Rename;
-        constexpr int x0 = 56, y0 = 86, w0 = 528, h0 = 228, fx = 152, fw = 416;
+        constexpr int x0 = 60, y0 = kRowY[0], w0 = 520, h0 = 228, fx = x0 + 96, fw = 416;
+        static_assert (fx + fw == x0 + w0 - 8, "dialog content keeps 8 px from both sides");
         canvas.fill (x0 - 1, y0 - 1, w0 + 2, h0 + 1, BLK);
         canvas.well (x0, y0, w0, h0);
         sectionBand (x0, y0, w0, rename ? juce::String (PresetManager::isEurekaMulti (renaming) ? "RENAME MULTI" : "RENAME PRESET")
@@ -1792,7 +1811,7 @@ namespace ambika_plugin
         if (! rename)
             canvas.text7 ("TAB: NEXT FIELD   ENTER: SAVE   ESC: CANCEL", x0 + 8, by + 5, MID);
 
-        button (fx + fw - 152, by, 72, "CANCEL", false, [this] { closeDialog(); }, false);
+        button (fx + fw - 148, by, 72, "CANCEL", false, [this] { closeDialog(); }, false);
         const bool canConfirm = fieldText[0].trim().isNotEmpty() && ! (rename && dialogClash());
         const juce::String confirm = rename ? "RENAME" : (dialogClash() ? "REPLACE" : "SAVE");
         const int cx = fx + fw - 72;
@@ -1872,16 +1891,17 @@ namespace ambika_plugin
     void PixelFaceplateView::drawInitPopup()
     {
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
-        canvas.fill (399, 97, 170, 56, BLK);
-        canvas.well (400, 98, 168, 54);
+        constexpr int w = 168, x = 326 + 154 - w, y = kPopY, h = 12 + 2 * kPopRowH - 2;
+        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x, y, w, h);
         const int part = audioProcessor.editedPart();
-        button (408, 105, 152, "INIT PART " + juce::String (part + 1), false, [this, part]
+        button (x + 8, popRowY (0), w - 16, "INIT PART " + juce::String (part + 1), false, [this, part]
         {
             dialog = Dialog::None;
             presets.initialise (part);
             notify ("Part " + juce::String (part + 1) + " initialised");
         }, false);
-        button (408, 127, 152, "INIT ALL PARTS", false, [this]
+        button (x + 8, popRowY (1), w - 16, "INIT ALL PARTS", false, [this]
         {
             dialog = Dialog::None;
             presets.initialiseAll();
@@ -1903,7 +1923,7 @@ namespace ambika_plugin
         {
             const int ry = popRowY (r);
             canvas.text5 (caption, cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
-            const auto xs = buttonRow (bx, bw, labels);
+            const auto xs = equalRow (bx, bw, labels.size());
             for (int i = 0; i < labels.size(); ++i)
                 button (xs[(size_t) i].getStart(), ry, xs[(size_t) i].getLength(), labels[i], i == on,
                         [pick, i] { pick (i); }, false);
@@ -2077,7 +2097,7 @@ namespace ambika_plugin
         caption (0, "set");
         {
             const juce::StringArray labels { "DISPLAY", "LED" };
-            const auto xs = buttonRow (bx, bw, labels);
+            const auto xs = equalRow (bx, bw, labels.size());
             for (int i = 0; i < labels.size(); ++i)
                 button (xs[(size_t) i].getStart(), popRowY (0), xs[(size_t) i].getLength(), labels[i], i == colourTarget,
                         [this, i] { colourTarget = i; }, false);
@@ -2148,7 +2168,7 @@ namespace ambika_plugin
         // Row 8: new palettes, or back to the defaults.
         {
             const juce::StringArray labels { "SHUFFLE", "RESET" };
-            const auto xs = buttonRow (bx, bw, labels);
+            const auto xs = equalRow (bx, bw, labels.size());
             button (xs[0].getStart(), popRowY (8), xs[0].getLength(), labels[0], false, [this] { shufflePalettes(); }, false);
             button (xs[1].getStart(), popRowY (8), xs[1].getLength(), labels[1], false, [this]
             {

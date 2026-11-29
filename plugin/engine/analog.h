@@ -69,9 +69,6 @@ class AnalogVoice {
   ambika_filters::VoiceFilter filter_;
 
   // DC blocker on the output (the hardware is AC-coupled).
-  float dc_x_ = 0.0f;
-  float dc_y_ = 0.0f;
-  float dc_coefficient_ = 0.0f;
 };
 
 }  // namespace plugin

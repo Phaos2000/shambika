@@ -63,6 +63,9 @@ struct CardConstants {
   float feedforward_hz;     // high-pass corner of the loudness feedforward
   float vca_scale;          // input scale of the VCA's tanh, volts (0: none)
   float vca_gain;           // gain at full level, relative to the SVF card
+  float input_hp_hz;        // input coupling capacitor (4.7 uF into the input R)
+  float output_hp_hz;       // coupling capacitor between the filter and the VCA
+  float output_lp_hz;       // 100 pF across the output op-amp's feedback R
 };
 
 // Cutoff at PWM 0. SVF and 4P: 4.7 V reference times 15k / 33k (10k / 22k)
@@ -78,13 +81,16 @@ struct CardConstants {
 inline const CardConstants& ConstantsFor(Card card) {
   static const CardConstants table[CARD_COUNT] = {
     // SVF: R9 15k / C19 68 nF; 15k||5k / 100 nF; 470R||5k / 1 uF
-    { 156.0f, 424.0f, 370.0f, 12.7f, 0.0f, 0.0f, 1.0f },
+    // coupling C21 / C20 4.7 uF into 33k; output op-amp R1 47k / C3 100 pF
+    { 156.0f, 424.0f, 370.0f, 12.7f, 0.0f, 0.0f, 1.0f, 1.026f, 1.026f, 33863.0f },
     // 4P: R17 10k / C17 100 nF; R12 2.2k / C15 100 nF; R1 2.2k / C2 100 nF;
     // feedforward C26 220 nF into R18 22k + R19 220R
-    { 159.0f, 723.0f, 723.0f, 12.7f, 32.6f, 3.70f, 1.16f },
+    // coupling C27 / C1 4.7 uF into 33k; output op-amp R3 33k / C4 100 pF
+    { 159.0f, 723.0f, 723.0f, 12.7f, 32.6f, 3.70f, 1.16f, 1.026f, 1.026f, 48229.0f },
     // SMR4: R19 2.2k / C14 220 nF; R15 2.2k / C12 100 nF; same for the VCA;
     // feedforward C22 220 nF into R29 10k + R30 220R
-    { 329.0f, 723.0f, 723.0f, 16.2f, 70.8f, 2.415f, 1.185f },
+    // coupling C21 / C1 4.7 uF into 10k; output op-amp R11 18k / C10 100 pF
+    { 329.0f, 723.0f, 723.0f, 16.2f, 70.8f, 2.415f, 1.185f, 3.386f, 3.386f, 88419.0f },
   };
   return table[card];
 }
@@ -310,10 +316,14 @@ class VoiceFilter {
     noise_ = noise_ * 1664525u + 1013904223u;
     in += static_cast<float>(static_cast<int32_t>(noise_)) *
           (1e-5f / 2147483648.0f);
-    if (inner_ == 1) return ProcessCore(in);
+    // Input coupling capacitor; the 4P and SMR4 feedforward has its own
+    // (220 nF straight from the DAC), so it takes the raw input.
+    in_hp_low_ += in_hp_coeff_ * (in - in_hp_low_);
+    const float coupled = in - static_cast<float>(in_hp_low_);
+    if (inner_ == 1) return ProcessCore(coupled, in);
     // The input is the held DAC level, constant over the core samples.
     float y = 0.0f;
-    for (int i = 0; i < inner_; ++i) y = Decimate(ProcessCore(in));
+    for (int i = 0; i < inner_; ++i) y = Decimate(ProcessCore(coupled, in));
     return y;
   }
 
@@ -327,19 +337,32 @@ class VoiceFilter {
 
  private:
   // One core sample, volts in, volts out (after the VCA).
-  float ProcessCore(float in) {
+  float ProcessCore(float in, float raw) {
     if (card_ == CARD_SVF) {
       // V2164 cell (linear in the signal), then the output op-amp's rail.
-      return HardClip(ProcessSvf(in) * vca_gain_, kSvfOutputRail);
+      // Output coupling capacitor, then the V2164 cell (linear in the
+      // signal), the op-amp's feedback capacitor and its rail.
+      return HardClip(OutputLowPass(OutputHighPass(ProcessSvf(in)) * vca_gain_),
+                      kSvfOutputRail);
     }
     // The loudness feedforward is AC coupled (220 nF), so it fades out below
-    // its corner; the filter input itself is not.
-    ff_low_ += ff_coeff_ * (in - ff_low_);
-    const float ff = in - ff_low_;
-    const float out = card_ == CARD_4P ? Process4P(in, ff)
-                                       : ProcessSmr4(in, ff);
+    // its corner (its own 220 nF, from the DAC before the input coupling).
+    ff_low_ += ff_coeff_ * (raw - ff_low_);
+    const float ff = raw - ff_low_;
+    const float out = OutputHighPass(card_ == CARD_4P ? Process4P(in, ff)
+                                                      : ProcessSmr4(in, ff));
     // LM13700 VCA: tanh at its input divider, linear in its bias current.
-    return vca_scale_ * FastTanh(out * vca_inv_scale_) * vca_gain_;
+    // Then the output op-amp's feedback capacitor.
+    return OutputLowPass(vca_scale_ * FastTanh(out * vca_inv_scale_) * vca_gain_);
+  }
+
+  float OutputHighPass(float x) {
+    out_hp_low_ += out_hp_coeff_ * (x - out_hp_low_);
+    return x - static_cast<float>(out_hp_low_);
+  }
+  float OutputLowPass(float x) {
+    out_lp_ += out_lp_coeff_ * (x - out_lp_);
+    return out_lp_;
   }
 
   // 8th-order Butterworth low-pass at 24 kHz on the core rate: -0.2 dB at
@@ -395,6 +418,8 @@ class VoiceFilter {
     for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
     s1_ = s2_ = 0.0f;
     ff_low_ = 0.0f;
+    in_hp_low_ = out_hp_low_ = 0.0;
+    out_lp_ = 0.0f;
     for (int i = 0; i < kDecimatorSections; ++i) dec_[i].z1 = dec_[i].z2 = 0.0f;
   }
 
@@ -429,6 +454,10 @@ class VoiceFilter {
     vca_coeff_ = OnePole(c.vca_corner_hz);
     ff_coeff_ = static_cast<float>(
         1.0 - std::exp(-2.0 * kPi * c.feedforward_hz / core_rate_));
+    in_hp_coeff_ = 1.0 - std::exp(-2.0 * kPi * c.input_hp_hz / sample_rate_);
+    out_hp_coeff_ = 1.0 - std::exp(-2.0 * kPi * c.output_hp_hz / core_rate_);
+    out_lp_coeff_ = static_cast<float>(
+        1.0 - std::exp(-2.0 * kPi * c.output_lp_hz / core_rate_));
     vca_scale_ = c.vca_scale;
     vca_inv_scale_ = c.vca_scale > 0.0f ? 1.0f / c.vca_scale : 0.0f;
   }
@@ -610,6 +639,10 @@ class VoiceFilter {
   float vca_gain_;                   // gain applied to the signal
   float vca_scale_, vca_inv_scale_;  // LM13700 input scale (4P, SMR4)
   float ff_coeff_, ff_low_;          // feedforward coupling capacitor
+  // Coupling capacitors (high-pass, state in double: corners near 1 Hz) and
+  // the output op-amp's feedback capacitor (low-pass, core rate).
+  double in_hp_coeff_, in_hp_low_, out_hp_coeff_, out_hp_low_;
+  float out_lp_coeff_, out_lp_;
   // Coefficients for the current smoothed controls.
   float hz_, g_, damping_, inv_denom_, w_, k_;
   float v_[4];

@@ -614,12 +614,41 @@ void TestFilterCards() {
     const double expected[] = { 0.0, 1.58, 1.68 };    // gain at 500 Hz over 8 Hz
     for (int c = af::CARD_4P; c <= af::CARD_SMR4; ++c) {
       const af::Card card = static_cast<af::Card>(c);
-      const double ratio = SineThrough(card, 200, resonance[c], 500.0, 0.02f).gain
+      // The two 4.7 uF couplings (1.03 Hz, 3.39 Hz) also take some 8 Hz away.
+      const double fc = c == af::CARD_SMR4 ? 3.386 : 1.026;
+      const double coupling = 64.0 / (64.0 + fc * fc);
+      const double ratio = coupling * SineThrough(card, 200, resonance[c], 500.0, 0.02f).gain
                            / SineThrough(card, 200, resonance[c], 8.0, 0.02f).gain;
       std::snprintf(what, sizeof(what), "filter %s: loudness compensation fades out in the low bass (%.2f)",
                     names[c], ratio);
       Check(Near(ratio, expected[c], 0.15), what);
     }
+  }
+
+  // Coupling capacitors: 4.7 uF at the input and before the VCA (corners
+  // 1.03 Hz on the SVF and 4P, 3.39 Hz on the SMR4). A held 1 V step passes
+  // at first and has died away three seconds later.
+  for (int c = 0; c < af::CARD_COUNT; ++c) {
+    FilterRun run(static_cast<af::Card>(c), 200, 0);
+    double early = 0.0, late = 0.0;
+    const int n = static_cast<int>(kFilterRate * 3.0);
+    for (int i = 0; i < n; ++i) {
+      const double y = std::fabs(run.Step(1.0f));
+      if (i == static_cast<int>(kFilterRate * 0.005)) early = y;
+      if (i == n - 1) late = y;
+    }
+    std::snprintf(what, sizeof(what), "filter %s: DC is blocked by the coupling capacitors (%.3f V, then %.5f V)",
+                  names[c], early, late);
+    Check(early > 0.5 && late < 0.002, what);
+  }
+
+  // Output op-amp's 100 pF feedback capacitor: the SVF's 47k gives 33.9 kHz,
+  // which is 1.3 dB down at 20 kHz. Without it the open high-pass is already 1.1 dB
+  // down there (0.2 dB decimator, 0.9 dB in the SVF core: open question).
+  {
+    const double drop = FilterGainDb(af::CARD_SVF, 0, 20000.0, 2) - FilterGainDb(af::CARD_SVF, 0, 1000.0, 2);
+    std::snprintf(what, sizeof(what), "filter SVF: output op-amp pole, open high-pass at 20 kHz is %.2f dB", drop);
+    Check(drop < -2.0 && drop > -2.7, what);
   }
 
   // Nothing blows up at the corners, with every 4-Pole Mission mode and
@@ -660,7 +689,7 @@ void TestFilterCards() {
       analog.Process(samples, 40, 255, 0, 0, is_open ? 255 : 0, 1, out);
       if (block >= 100 && block < 200) {
         open.insert(open.end(), out, out + 80);
-      } else if (block >= 500) {   // after the 8 Hz DC blocker has settled
+      } else if (block >= 500) {   // long after the VCA has closed
         closed.insert(closed.end(), out, out + 80);
       }
     }

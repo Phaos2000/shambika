@@ -23,7 +23,6 @@ void AnalogVoice::Init(double sample_rate, int oversampling) {
   filter_.Init(sample_rate_, sample_rate_ / oversampling_, kSolverSteps);
   filter_.SetCard(card);
   filter_.SetTwoPole(two_pole);
-  dc_coefficient_ = static_cast<float>(std::exp(-2.0 * kPi * 8.0 / sample_rate_));
   Reset();
 }
 
@@ -31,7 +30,6 @@ void AnalogVoice::Reset() {
   dac_value_ = 0.0f;
   crush_counter_ = 0;
   filter_.Reset();
-  dc_x_ = dc_y_ = 0.0f;
 }
 
 void AnalogVoice::SetCard(int card) {
@@ -72,11 +70,8 @@ void AnalogVoice::Process(const uint8_t* samples, int num_samples,
     for (int j = 0; j < oversampling_; ++j) {
       const float y = filter_.Process(dac_value_) * (1.0f / kDacVolts);
 
-      // DC blocker.
-      const float dc = y - dc_x_ + dc_coefficient_ * dc_y_;
-      dc_x_ = y;
-      dc_y_ = dc;
-      *out++ += dc;
+      // No DC blocker: the cards' coupling capacitors are in the filter model.
+      *out++ += y;
     }
   }
 }

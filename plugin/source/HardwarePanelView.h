@@ -56,6 +56,9 @@ namespace ambika_plugin
         juce::Image renderImage();
         // How many of the screen-reader children have this role.
         int countAccessible (juce::AccessibilityRole) const;
+        // Sets a control by its screen-reader title, as a screen reader would;
+        // false if there is none or it is read-only.
+        bool setAccessibleValue (const juce::String& title, double normalised);
 
     private:
         struct Geometry

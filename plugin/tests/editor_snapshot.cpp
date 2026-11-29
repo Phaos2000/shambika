@@ -16,6 +16,7 @@
 #include "PluginEditor.h"
 #include "PluginParameters.h"
 #include "PluginProcessor.h"
+#include "parameters.h"
 
 namespace
 {
@@ -133,6 +134,36 @@ namespace
         {
             std::printf ("hardware: EXTRAS does not toggle back (%d, %d)\n", inExtras, panel->currentPage());
             ++failures;
+        }
+        // EXTRAS off: an added control is locked, and the added values (the
+        // YAM shapes) are out of reach, as on the pixel theme.
+        {
+            using ambika_plugin::AdditionId;
+            auto* shape = processor.parameters().getParameter (ambika_plugin::partParameterId (processor.editedPart(), juce::String ("osc1_shape")));
+            processor.setExtra (AdditionId::Unison, false);
+            processor.setExtra (AdditionId::Yam, false);
+            if (shape != nullptr)
+                shape->setValueNotifyingHost (shape->getDefaultValue());
+            panel->showPage (2, 0);
+            panel->renderImage();
+            const bool unisonLocked = ! panel->setAccessibleValue ("voices unison", 1.0);
+            panel->showPage (0, 0);
+            panel->renderImage();
+            const bool shapeSet = panel->setAccessibleValue ("osc 1 shape", 1.0);
+            const int shapeIndex = shape != nullptr ? juce::roundToInt (shape->convertFrom0to1 (shape->getValue())) : -1;
+            processor.setExtra (AdditionId::Unison, true);
+            processor.setExtra (AdditionId::Yam, true);
+            panel->showPage (2, 0);
+            panel->renderImage();
+            const bool unisonFree = panel->setAccessibleValue ("voices unison", 0.0);
+            if (! unisonLocked || ! unisonFree || ! shapeSet || shapeIndex != ambika::WAVEFORM_LAST - 1)
+            {
+                std::printf ("hardware EXTRAS greying: unison locked %d, free %d, shape set %d, shape %d (want %d)\n",
+                             unisonLocked, unisonFree, shapeSet, shapeIndex, (int) ambika::WAVEFORM_LAST - 1);
+                ++failures;
+            }
+            if (shape != nullptr)
+                shape->setValueNotifyingHost (shape->getDefaultValue());
         }
         panel->showPage (0, 0);
         if (processor.hardwareZoomHalves() != 4)

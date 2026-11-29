@@ -884,7 +884,7 @@ namespace ambika_plugin
                  { { ids[0].toRawUTF8(), "ATK", "atk" }, { ids[1].toRawUTF8(), "DEC", "dec" },
                    { ids[2].toRawUTF8(), "SUS", "sus" }, { ids[3].toRawUTF8(), "REL", "rel" },
                    { ids[4].toRawUTF8(), "SHAPE", "shap" }, { ids[5].toRawUTF8(), "RATE", "rate" },
-                   { ids[6].toRawUTF8(), "SYNC", "sync" } });
+                   { ids[6].toRawUTF8(), "TRIG", "trig" } });
         }
         // VOICE LFO follows FILTER, as on the hardware: its two knobs sit on a
         // 35 pixel pitch so it fills the 70 pixels up to ENVELOPE 1's column.

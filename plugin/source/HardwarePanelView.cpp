@@ -3,8 +3,10 @@
 #include "HardwarePanelView.h"
 
 #include <cstring>
+#include <optional>
 
 #include "CharLcd.h"
+#include "parameters.h"
 #include "PageModel.h"
 #include "PluginParameters.h"
 #include "Scope.h"
@@ -57,6 +59,47 @@ namespace ambika_plugin
         }
 
         juce::String upper (const juce::String& s) { return s.toUpperCase(); }
+
+        // The EXTRAS greying, as the pixel theme does it
+        // (PixelFaceplateView::isAddition / isAdditionControl / knob).
+        // A whole control the hardware lacks: its EXTRA, else none.
+        std::optional<AdditionId> controlAddition (const juce::RangedAudioParameter* p)
+        {
+            if (p == nullptr)
+                return std::nullopt;
+            const auto id = p->paramID;
+            if (id == kVoiceModeId)
+                return AdditionId::VoiceModes;
+            if (id == kUnisonId)
+                return AdditionId::Unison;
+            if (id == kOutputGainId)
+                return AdditionId::OutputGain;
+            if (engineParameterId (id) == "part_pan")
+                return AdditionId::Pan;
+            for (int v = 0; v < kNumVoices; ++v)
+            {
+                if (id == voiceOutputId (v))
+                    return AdditionId::OwnOutputs;
+                if (id == voicePoleMixId (v) || id == voiceFlavourId (v))
+                    return AdditionId::FourPoleModes;
+            }
+            return std::nullopt;
+        }
+
+        // With the YAM or PAN MOD extra off, the last index the hardware
+        // offers (the added values sit at the end of the list); -1 if the
+        // control has no such limit.
+        int hardwareMaxIndex (AmbikaAudioProcessor& processor, const juce::RangedAudioParameter* p)
+        {
+            if (p == nullptr)
+                return -1;
+            const auto engineId = engineParameterId (p->paramID);
+            if ((engineId == "osc1_shape" || engineId == "osc2_shape") && ! processor.extraOn (AdditionId::Yam))
+                return ambika::WAVEFORM_LAST - 1;
+            if (engineId.startsWith ("mod") && engineId.endsWith ("_destination") && ! processor.extraOn (AdditionId::PanMod))
+                return ambika::MOD_DST_LAST - 1;
+            return -1;
+        }
     }
 
     // An invisible child over one control, for screen readers: the panel
@@ -447,9 +490,13 @@ namespace ambika_plugin
     {
         // A fixed value: the knob has no effect here, so it rests at its first
         // position with a grey legend and shows what applies instead.
-        const bool fixed = fixedValue.isNotEmpty();
+        // A control the hardware lacks, with its EXTRA off: greyed and locked
+        // where it stands, as the pixel theme does.
+        const auto addition = controlAddition (p);
+        const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
+        const bool fixed = fixedValue.isNotEmpty() || extraOff;
         const int cx = g.colX (col), cy = g.rowY (row);
-        const float v = p != nullptr && ! fixed ? p->getValue() : 0.0f;
+        const float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
         const int frame = juce::jlimit (0, kFrames - 1, juce::roundToInt (v * (kFrames - 1)));
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frame * g.KN, g.KN, g.KN);
         const bool isFocused = p != nullptr && p == focused;
@@ -463,7 +510,7 @@ namespace ambika_plugin
         c.label = label;
         c.section = sectionName;
         c.fixedText = fixed;
-        c.fixedValue = fixedValue;
+        c.fixedValue = fixedValue.isEmpty() && extraOff ? juce::String ("EXTRA off") : fixedValue;
         c.note = note;
         controls.push_back (c);
     }
@@ -921,7 +968,7 @@ namespace ambika_plugin
             const juce::String lsec = "lfo " + juce::String (n);
             knob (gr, col + 4, r, partParameter (l + "_shape"), "SHAPE", lsec);
             knob (gr, col + 5, r, partParameter (l + "_rate"), "RATE", lsec);
-            knob (gr, col + 6, r, partParameter (l + "_sync"), "SYNC", lsec);
+            knob (gr, col + 6, r, partParameter (l + "_sync"), "TRIG", lsec);
         }
         section (gr, "OUT", 14, 2, 2);
         knob (gr, 14, 2, parameter (kOutputGainId), "GAIN", "output");
@@ -1271,6 +1318,21 @@ namespace ambika_plugin
         return n;
     }
 
+    bool HardwarePanelView::setAccessibleValue (const juce::String& title, double value)
+    {
+        for (const auto& proxy : proxies)
+            if (proxy->getTitle() == title)
+                if (auto handler = static_cast<HardwareControlProxy&> (*proxy).createAccessibilityHandler())
+                {
+                    auto* v = handler->getValueInterface();
+                    if (v == nullptr || v->isReadOnly())
+                        return false;
+                    v->setValue (value);
+                    return true;
+                }
+        return false;
+    }
+
     juce::Image HardwarePanelView::renderImage()
     {
         render();
@@ -1319,6 +1381,13 @@ namespace ambika_plugin
         if (p == nullptr)
             return;
         v = juce::jlimit (0.0f, 1.0f, v);
+        // The added values stay out of reach while their EXTRA is off; a
+        // value already there can still be turned back.
+        if (const int hardwareMax = hardwareMaxIndex (audioProcessor, p); hardwareMax >= 0)
+        {
+            const int now = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+            v = juce::jmin (v, p->convertTo0to1 ((float) juce::jmax (hardwareMax, now)));
+        }
         if (p->getValue() != v)
             p->setValueNotifyingHost (v);
     }

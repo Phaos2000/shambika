@@ -104,7 +104,37 @@ namespace
                 writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[halves - 2] + ".png"));
             }
             panel->showPage (0, 0);
+            panel->setView (true);
+            writePng (panel->renderImage(), dir.getChildFile (juce::String ("view-") + sizes[halves - 2] + ".png"));
+            panel->setView (false);
+            panel->showPage (0, 0);
         }
+
+        // Screen readers: one titled child per control, sliders for the knobs.
+        panel->showPage (0, 0);
+        panel->renderImage();
+        int untitled = 0;
+        for (auto* child : panel->getChildren())
+            untitled += child->getTitle().isEmpty() ? 1 : 0;
+        const int sliders = panel->countAccessible (juce::AccessibilityRole::slider);
+        const int buttons = panel->countAccessible (juce::AccessibilityRole::button);
+        if (panel->getNumChildComponents() == 0 || untitled > 0 || sliders == 0 || buttons == 0)
+        {
+            std::printf ("hardware accessibility: %d children, %d untitled, %d sliders, %d buttons\n",
+                         panel->getNumChildComponents(), untitled, sliders, buttons);
+            ++failures;
+        }
+        // A second press of EXTRAS returns to the page it was pressed on.
+        panel->showPage (4, 0);
+        panel->selectPage (ambika_plugin::page_model::kExtras);
+        const int inExtras = panel->currentPage();
+        panel->selectPage (ambika_plugin::page_model::kExtras);
+        if (inExtras != ambika_plugin::page_model::kExtras || panel->currentPage() != 4)
+        {
+            std::printf ("hardware: EXTRAS does not toggle back (%d, %d)\n", inExtras, panel->currentPage());
+            ++failures;
+        }
+        panel->showPage (0, 0);
         if (processor.hardwareZoomHalves() != 4)
         {
             std::printf ("the hardware size is not kept\n");
@@ -156,6 +186,21 @@ int main (int argc, char** argv)
     {
         std::printf ("editor size %d x %d does not match the zoom\n", shell->getWidth(), shell->getHeight());
         ++failures;
+    }
+
+    // A second press of EXTRAS returns to the page it was pressed on.
+    {
+        editor->showPage (4);
+        editor->toggleExtras();
+        const int inExtras = editor->currentPage();
+        editor->toggleExtras();
+        const int afterKey = editor->currentPage();
+        if (inExtras != ambika_plugin::page_model::kExtras || afterKey != 4)
+        {
+            std::printf ("pixel: EXTRAS does not toggle back (%d, %d)\n", inExtras, afterKey);
+            ++failures;
+        }
+        editor->showPage (0);
     }
 
     // Synth page: default focus, then the detailed line after an edit, then

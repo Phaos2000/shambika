@@ -711,7 +711,7 @@ namespace ambika_plugin
             button (xs[0].getStart(), by, xs[0].getLength(), page_model::kOptionsKey, open,
                     [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, false);
             button (xs[1].getStart(), by, xs[1].getLength(), page_model::kExtrasKey, page == page_model::kExtras,
-                    [this] { dialog = Dialog::None; showPage (page_model::kExtras); }, false);
+                    [this] { dialog = Dialog::None; toggleExtras(); }, false);
         }
         sectionBand (486, bandY, 100, "SETUP");
         sectionFrame (486, boxY, 100, boxH);
@@ -797,10 +797,10 @@ namespace ambika_plugin
         auto row = [this] (int x, int rowIndex, const juce::String& title, const juce::String& section,
                            std::initializer_list<KnobSpec> specs, std::function<bool (const juce::String&)> enabled = {},
                            std::function<int (const juce::String&)> maxIndex = {},
-                           std::function<juce::String (const juce::String&)> fixed = {})
+                           std::function<juce::String (const juce::String&)> fixed = {}, int pitch = kPitch)
         {
             const int y = kRowY[rowIndex];
-            const int w = (int) specs.size() * kPitch;
+            const int w = (int) specs.size() * pitch;
             sectionBand (x, y, w, title);
             canvas.band (x, y + kLabelDy, w);
             sectionFrame (x, y, w, kRowH);
@@ -808,7 +808,7 @@ namespace ambika_plugin
             for (const auto& s : specs)
             {
                 const juce::String id (s.id);
-                knob (x + kPitch / 2 + i * kPitch, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (id), s.label, s.shortName, section,
+                knob (x + pitch / 2 + i * pitch, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (id), s.label, s.shortName, section,
                       enabled ? enabled (id) : true, maxIndex ? maxIndex (id) : -1, fixed ? fixed (id) : juce::String());
                 ++i;
             }
@@ -850,13 +850,20 @@ namespace ambika_plugin
                    { ids[4].toRawUTF8(), "SHAPE", "shap" }, { ids[5].toRawUTF8(), "RATE", "rate" },
                    { ids[6].toRawUTF8(), "SYNC", "sync" } });
         }
-        row (554, 1, "VOICE LFO", "voice lfo", { { "voice_lfo_shape", "SHAPE", "shap" }, { "voice_lfo_rate", "RATE", "rate" } });
+        // VOICE LFO follows FILTER, as on the hardware: its two knobs sit on a
+        // 35 pixel pitch so it fills the 70 pixels up to ENVELOPE 1's column.
+        constexpr int kVoiceLfoPitch = 35;
+        row (kLeft + 5 * kPitch + kGap, 1, "VOICE LFO", "voice lfo",
+             { { "voice_lfo_shape", "SHAPE", "shap" }, { "voice_lfo_rate", "RATE", "rate" } }, {}, {}, {}, kVoiceLfoPitch);
 
-        // Maker's print.
-        canvas.text7c ("6 PART", 592, kRowY[2] + 15, MID);
-        canvas.text7c ("HYBRID", 592, kRowY[2] + 25, MID);
-        canvas.text7c ("POLYSYNTH", 592, kRowY[2] + 35, MID);
-        canvas.fill (560, kRowY[2] + 47, 64, 1, D3);
+        // Maker's print: the right column, centred over rows 1 and 2.
+        {
+            constexpr int mid = (kRowY[1] + kRowY[2] + kRowH) / 2;
+            canvas.text7c ("6 PART", 592, mid - 20, MID);
+            canvas.text7c ("HYBRID", 592, mid - 10, MID);
+            canvas.text7c ("POLYSYNTH", 592, mid, MID);
+            canvas.fill (560, mid + 12, 64, 1, D3);
+        }
 
         row (kLeft, 3, "PART", "part",
              { { "part_polyphony", "VOICE", "voic" }, { "part_legato", "LEG", "lega" }, { "part_volume", "VOLUME", "vol" },
@@ -2126,10 +2133,20 @@ namespace ambika_plugin
     //==========================================================================
     // Navigation
 
+    void PixelFaceplateView::toggleExtras()
+    {
+        showPage (page == page_model::kExtras ? pageBeforeExtras : (int) page_model::kExtras);
+    }
+
     void PixelFaceplateView::showPage (int index)
     {
+        const int previous = page;
         page = juce::jlimit (0, (int) page_model::kNumPages - 1, index);
+        if (page == page_model::kExtras && previous != page_model::kExtras)
+            pageBeforeExtras = previous;
         deleteArmed = false;
+        if (dialog == Dialog::List && page != page_model::kMod)
+            dialog = Dialog::None;  // the source or destination list belongs to the MOD page
         if (page == 3)
             refreshLibrary();
         refresh();

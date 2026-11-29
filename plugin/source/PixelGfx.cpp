@@ -179,19 +179,19 @@ namespace ambika_plugin::pixel
         // dark eight-petalled lotus (one quadrant, mirrored both ways); wordmark:
         // whole-pixel bars and circle rings, cap height = mark height, x-height
         // half of it. 1 = ink.
-        constexpr int kLogoH = 12, kLogoMaxW = 96;
+        constexpr int kLogoH = 16, kLogoMaxW = 128;
         struct LogoMask { int w = 0; uint8_t px[kLogoH][kLogoMaxW] {}; };
         LogoMask makeLogo()
         {
             LogoMask l;
-            constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 1, G = 1, top = H - xh;
+            constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 2, G = 1, top = H - xh, Q = MK / 2;
             auto set = [&l] (int x, int y, uint8_t v) { if (x >= 0 && x < kLogoMaxW && y >= 0 && y < H) l.px[y][x] = v; };
             for (int y = 0; y < MK; ++y)
                 for (int x = 0; x < MK; ++x)
                     set (x, y, 1);
-            const char* q[] = { "......", ".....#", ".#...#", "..#..#", "...#..", ".###.." };
-            for (int y = 0; y < 6; ++y)
-                for (int x = 0; x < 6; ++x)
+            const char* q[] = { "........", ".......#", ".......#", ".#.....#", "..#....#", "...#....", "....#...", ".####..." };
+            for (int y = 0; y < Q; ++y)
+                for (int x = 0; x < Q; ++x)
                     if (q[y][x] == '#')
                         for (auto [px, py] : { std::pair { x, y }, { MK - 1 - x, y }, { x, MK - 1 - y }, { MK - 1 - x, MK - 1 - y } })
                             set (px, py, 0);

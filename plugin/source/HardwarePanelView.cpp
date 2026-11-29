@@ -58,6 +58,70 @@ namespace ambika_plugin
         juce::String upper (const juce::String& s) { return s.toUpperCase(); }
     }
 
+    // An invisible child over one control, for screen readers: the panel
+    // itself is one painted image. Mouse clicks pass through to the panel.
+    class HardwareControlProxy final : public juce::Component
+    {
+    public:
+        struct Info
+        {
+            juce::String title, description;
+            bool slider = false, button = false, readOnly = true;
+            std::function<double()> value;
+            std::function<juce::String()> valueText;
+            std::function<void (double)> setValue;
+            std::function<void (const juce::String&)> setText;
+            std::function<void()> press;
+        };
+
+        HardwareControlProxy()
+        {
+            setInterceptsMouseClicks (false, false);
+            setWantsKeyboardFocus (false);
+        }
+
+        void setInfo (Info newInfo)
+        {
+            const bool roleChanged = newInfo.slider != info.slider || newInfo.button != info.button;
+            info = std::move (newInfo);
+            if (getTitle() != info.title)
+                setTitle (info.title);
+            if (getDescription() != info.description)
+                setDescription (info.description);
+            if (roleChanged)
+                invalidateAccessibilityHandler();
+        }
+
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+        {
+            if (info.slider)
+                return std::make_unique<juce::AccessibilityHandler> (
+                    *this, juce::AccessibilityRole::slider, juce::AccessibilityActions(),
+                    juce::AccessibilityHandler::Interfaces { std::make_unique<Value> (*this) });
+            if (info.button)
+                return std::make_unique<juce::AccessibilityHandler> (
+                    *this, juce::AccessibilityRole::button,
+                    juce::AccessibilityActions().addAction (juce::AccessibilityActionType::press,
+                                                            [this] { if (info.press) info.press(); }));
+            return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::staticText);
+        }
+
+    private:
+        struct Value final : public juce::AccessibilityValueInterface
+        {
+            explicit Value (HardwareControlProxy& o) : owner (o) {}
+            bool isReadOnly() const override { return owner.info.readOnly; }
+            double getCurrentValue() const override { return owner.info.value ? owner.info.value() : 0.0; }
+            juce::String getCurrentValueAsString() const override { return owner.info.valueText ? owner.info.valueText() : juce::String(); }
+            void setValue (double v) override { if (! isReadOnly() && owner.info.setValue) owner.info.setValue (v); }
+            void setValueAsString (const juce::String& t) override { if (! isReadOnly() && owner.info.setText) owner.info.setText (t); }
+            AccessibleValueRange getRange() const override { return { { 0.0, 1.0 }, 0.01 }; }
+            HardwareControlProxy& owner;
+        };
+
+        Info info;
+    };
+
     HardwarePanelView::HardwarePanelView (AmbikaAudioProcessor& p)
         : audioProcessor (p)
     {
@@ -72,6 +136,76 @@ namespace ambika_plugin
     }
 
     HardwarePanelView::~HardwarePanelView() = default;
+
+    void HardwarePanelView::syncAccessibility()
+    {
+        while (proxies.size() > controls.size())
+        {
+            removeChildComponent (proxies.back().get());
+            proxies.pop_back();
+        }
+        while (proxies.size() < controls.size())
+        {
+            proxies.push_back (std::make_unique<HardwareControlProxy>());
+            addAndMakeVisible (*proxies.back());
+        }
+        const int scale = halves == 4 ? 2 : 1;
+        for (size_t i = 0; i < controls.size(); ++i)
+        {
+            const auto& c = controls[i];
+            auto& proxy = static_cast<HardwareControlProxy&> (*proxies[i]);
+            const auto bounds = c.area * scale;
+            if (proxy.getBounds() != bounds)
+                proxy.setBounds (bounds);
+
+            HardwareControlProxy::Info info;
+            const auto label = c.label.toLowerCase(), sectionName = c.section.toLowerCase();
+            info.title = sectionName.isNotEmpty() && ! label.contains (sectionName) ? sectionName + " " + label : label;
+            info.description = c.description.isNotEmpty() ? c.description : c.note;
+            auto* param = c.param;
+            if (param != nullptr || c.fixedText)
+            {
+                info.slider = true;
+                const bool editable = param != nullptr && ! c.fixedText;
+                info.readOnly = ! editable;
+                info.value = [param] { return param != nullptr ? (double) param->getValue() : 0.0; };
+                if (c.fixedText)
+                    info.valueText = [fixedValue = c.fixedValue] { return fixedValue; };
+                else
+                    info.valueText = [this, param] { return valueText (param); };
+                if (editable)
+                {
+                    info.setValue = [this, param] (double v)
+                    {
+                        param->beginChangeGesture();
+                        setNormalised (param, (float) v);
+                        param->endChangeGesture();
+                        dirty = true;
+                        repaint();
+                    };
+                    info.setText = [this, param] (const juce::String& t)
+                    {
+                        param->beginChangeGesture();
+                        setNormalised (param, param->getValueForText (t));
+                        param->endChangeGesture();
+                        dirty = true;
+                        repaint();
+                    };
+                }
+            }
+            else if (c.onClick)
+            {
+                info.button = true;
+                info.press = [this, action = c.onClick]
+                {
+                    action();
+                    dirty = true;
+                    repaint();
+                };
+            }
+            proxy.setInfo (std::move (info));
+        }
+    }
 
     juce::Point<int> HardwarePanelView::preferredSize() const
     {
@@ -140,8 +274,14 @@ namespace ambika_plugin
 
     void HardwarePanelView::showPage (int newPage, int newSubPage)
     {
+        const int previous = page;
         page = juce::jlimit (0, kOptionsPage, newPage);
+        const auto aside = [] (int p) { return p == page_model::kExtras || p == kOptionsPage; };
+        if (aside (page) && ! aside (previous))
+            pageBeforeExtras = previous;
         subPage = newSubPage;
+        if (page != page_model::kMod)
+            listId = {};  // the source or destination list belongs to the MOD page
         if (page == page_model::kPresets)
             rescan();
         dirty = true;
@@ -155,6 +295,8 @@ namespace ambika_plugin
         const bool twoPages = newPage == page_model::kMod || newPage == page_model::kSeq || newPage == page_model::kMulti;
         if (newPage == page && twoPages)
             showPage (page, 1 - subPage);
+        else if (newPage == page && (page == page_model::kExtras || page == kOptionsPage))
+            showPage (pageBeforeExtras, 0);  // pressed again: back
         else
             showPage (newPage, 0);
     }
@@ -623,6 +765,7 @@ namespace ambika_plugin
              page == page_model::kPresets ? Led::Green : Led::Off, [this] { selectPage (page_model::kPresets); });
         key (gr, g.colX (15), y3, "SAVE", false, Led::Off, [this] { savePreset(); });
 
+        syncAccessibility();
         dirty = false;
     }
 
@@ -658,6 +801,8 @@ namespace ambika_plugin
                 const bool lpOnly = smr4 && juce::String (id) == "filter_mode";
                 knob (gr, col + i++, r, partParameter (id), label, sectionName, lpOnly ? "lp" : "",
                       lpOnly ? "smr4: low-pass only, as on the hardware" : "");
+                if (lpOnly)
+                    controls.back().description = page_model::kSmr4ModeNote;
             }
         };
         row ("OSC 1", "osc 1", 0, 0, { { "osc1_shape", "SHAPE" }, { "osc1_parameter", "PARAM" },
@@ -808,6 +953,8 @@ namespace ambika_plugin
             key (gr, g.colX (v), g.rowY (2), label, on, smr4 ? (on ? Led::Green : Led::Off) : Led::None,
                  [this, v, on] { setJumper (v, ! on); }, sec + " 2-pole",
                  smr4 ? "jumper: 2-pole 12 db/oct, else 24 db/oct" : "no smr4 card on this voice");
+            if (smr4)
+                controls.back().description = page_model::kJumperNote;
         }
     }
 
@@ -885,6 +1032,7 @@ namespace ambika_plugin
             key (gr, g.colX (10 + i), g.rowY (0), i == 0 ? "4-POLE" : "2-POLE", on, on ? Led::Green : Led::Off,
                  [this, i] { for (int v = 0; v < kNumVoices; ++v) setJumper (v, i == 1); }, "smr4 jumper",
                  i == 0 ? "every smr4 card: 24 db/oct (4th stage)" : "every smr4 card: 12 db/oct (2nd stage)");
+            controls.back().description = page_model::kJumperNote;
         }
     }
 
@@ -976,6 +1124,15 @@ namespace ambika_plugin
             scaledCanvas = halves == 4 ? doubled (canvas) : juce::Image();
         }
         gr.drawImageAt (halves == 4 ? scaledCanvas : canvas, 0, 0);
+    }
+
+    int HardwarePanelView::countAccessible (juce::AccessibilityRole role) const
+    {
+        int n = 0;
+        for (const auto& proxy : proxies)
+            if (auto handler = static_cast<HardwareControlProxy&> (*proxy).createAccessibilityHandler())
+                n += handler->getRole() == role ? 1 : 0;
+        return n;
     }
 
     juce::Image HardwarePanelView::renderImage()

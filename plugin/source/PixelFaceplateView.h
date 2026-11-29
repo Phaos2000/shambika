@@ -50,6 +50,8 @@ namespace ambika_plugin
 
         // For tools and tests.
         void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq, 5 extras (page_model::Page)
+        int currentPage() const { return page; }
+        void toggleExtras();             // EXTRAS key: in, or back to the page it was pressed on
         void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
         void editPart (int part);
         void showSaveDialog();
@@ -211,6 +213,7 @@ namespace ambika_plugin
         int headerStyle = 5;
         int logoVariant = 3;
         int page = 0;
+        int pageBeforeExtras = 0;  // where a second press of EXTRAS returns to
         int matrixPage = 0;
         int selectedSlot = 0;
         std::vector<Hit> hits;

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "PluginProcessor.h"
@@ -44,6 +45,7 @@ namespace ambika_plugin
 
         // For tools and tests.
         void showPage (int page, int subPage = 0);
+        void selectPage (int newPage);  // a page key: second press turns the page, or leaves EXTRAS/OPTIONS
         int currentPage() const { return page; }
         int currentSubPage() const { return subPage; }
         void setSizeHalves (int halves);  // 2 = 1x, 3 = 1.5x, 4 = 2x
@@ -51,6 +53,8 @@ namespace ambika_plugin
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
         // The panel as painted at the current size.
         juce::Image renderImage();
+        // How many of the screen-reader children have this role.
+        int countAccessible (juce::AccessibilityRole) const;
 
     private:
         struct Geometry
@@ -78,11 +82,13 @@ namespace ambika_plugin
             std::function<void()> onClick;  // a key
             bool fixedText = false;  // shows `fixedValue` instead of the value (and does not edit)
             juce::String fixedValue, note;
+            juce::String description;  // for screen readers, when longer than the LCD note
             int cardVoice = -1;  // a filter-card knob: turns over the three cards and keeps the jumper
         };
 
         // Drawing.
         void render();
+        void syncAccessibility();  // one invisible child per control, for screen readers
         void drawStatic (juce::Graphics&);
         void drawText (juce::Graphics&, const juce::String&, int x, int y, juce::Colour, bool centred) const;
         int textWidth (const juce::String& s) const { return s.length() * g.FA - 1; }
@@ -116,7 +122,6 @@ namespace ambika_plugin
         const Control* controlAt (juce::Point<int> base) const;
         juce::Point<int> toBase (juce::Point<int> p) const;
         void touch (const Control&);
-        void selectPage (int newPage);
         void setNormalised (juce::RangedAudioParameter*, float);
         void stepParameter (juce::RangedAudioParameter*, int delta);
         // Filter cards: the stored choice, a card set with the jumper kept, the jumper.
@@ -136,7 +141,9 @@ namespace ambika_plugin
         juce::Image canvas, scaledCanvas;
         juce::Colour ink[16];
         std::vector<Control> controls;
+        std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;
+        int pageBeforeExtras = 0;  // where a second press of EXTRAS or OPTIONS returns to
         bool viewOn = false;
         juce::uint32 viewPressTime = 0;  // when VIEW went down (0: not held)
         static constexpr int kPeekMs = 400;

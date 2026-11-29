@@ -869,14 +869,16 @@ namespace ambika_plugin
             }
             return;
         }
+        // R07-1: one section per modifier (IN 1, OP, IN 2), as the pixel MODIFIER boxes,
+        // four columns apart like the synth page's sections.
         const char* roles[3] = { "_in1", "_operator", "_in2" };
-        const char* titles[3] = { "INPUT 1", "OPERATOR", "INPUT 2" };
-        for (int r = 0; r < 3; ++r)
+        const char* labels[3] = { "IN 1", "OP", "IN 2" };
+        for (int m = 0; m < 4; ++m)
         {
-            section (gr, titles[r], 0, 4, r);
-            for (int m = 0; m < 4; ++m)
-                knob (gr, m, r, partParameter ("modifier" + juce::String (m + 1) + roles[r]), "MOD " + juce::String (m + 1),
-                      "modifier " + juce::String (m + 1));
+            const juce::String n (m + 1);
+            section (gr, "MODIFIER " + n, 4 * m, 3, 0);
+            for (int r = 0; r < 3; ++r)
+                knob (gr, 4 * m + r, 0, partParameter ("modifier" + n + roles[r]), labels[r], "modifier " + n);
         }
     }
 
@@ -894,11 +896,38 @@ namespace ambika_plugin
                     plateLabel (gr, juce::String (i + 1), g.colX (i), g.rowY (r) + 2 * g.U);
             }
         };
-        if (subPage == 0)
+        if (subPage == 1)
         {
-            steps (0, "SEQUENCE 1", "seq1_step", "seq 1", 0);
-            steps (1, "SEQUENCE 2", "seq2_step", "seq 2", 1);
-            steps (2, "NOTES", "pattern_note", "note", 2);
+            // One step per column: its note, velocity and gate. A gate key steps
+            // rest -> note -> tie (LED off, green, orange), as the pixel PATTERN does.
+            steps (0, "NOTES", "pattern_note", "note", 2);
+            steps (1, "VELOCITY", "pattern_velocity", "velocity", 2);
+            section (gr, "GATE", 0, 16, 2);
+            for (int i = 0; i < 16; ++i)
+            {
+                const juce::String step (i + 1);
+                auto* gateParam = partParameter ("pattern_gate" + step);
+                auto* tieParam = partParameter ("pattern_legato" + step);
+                const bool gate = gateParam != nullptr && gateParam->getValue() > 0.5f;
+                const bool tie = gate && tieParam != nullptr && tieParam->getValue() > 0.5f;
+                key (gr, g.colX (i), g.rowY (2), step, false, tie ? Led::Orange : gate ? Led::Green : Led::Off,
+                     [this, gateParam, tieParam, gate, tie]
+                     {
+                         const auto set = [this] (juce::RangedAudioParameter* p, bool on)
+                         {
+                             if (p == nullptr)
+                                 return;
+                             p->beginChangeGesture();
+                             setNormalised (p, on ? 1.0f : 0.0f);
+                             p->endChangeGesture();
+                         };
+                         set (gateParam, ! tie);
+                         set (tieParam, gate && ! tie);
+                         dirty = true;
+                         repaint();
+                     },
+                     "gate", "gate: rest, note, tie. click to step");
+            }
             return;
         }
         section (gr, "LENGTH", 0, 3, 0);
@@ -911,8 +940,8 @@ namespace ambika_plugin
         knob (gr, 6, 0, partParameter ("arp_octave"), "OCTAVE", "arp");
         knob (gr, 7, 0, partParameter ("arp_pattern"), "PATTERN", "arp");
         knob (gr, 8, 0, partParameter ("arp_divider"), "DIVIDER", "arp");
-        steps (1, "VELOCITY", "pattern_velocity", "velocity", -1);
-        steps (2, "GATE", "pattern_gate", "gate", -1);
+        steps (1, "SEQUENCE 1", "seq1_step", "seq 1", 0);
+        steps (2, "SEQUENCE 2", "seq2_step", "seq 2", 1);
     }
 
     void HardwarePanelView::multiPage (juce::Graphics& gr)

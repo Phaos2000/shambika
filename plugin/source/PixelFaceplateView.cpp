@@ -25,12 +25,15 @@ namespace ambika_plugin
         constexpr juce::uint32 kToastMs = 3000;
         constexpr int kLibraryRows = 17;
 
-        // Everything sits between x = kLeft and kRight; sections are kGap apart.
+        // Everything sits between x = kLeft and kRight. Sections are kGap apart across and
+        // kRowGap apart down; both leave 5 clear pixels between frames (one gutter).
         constexpr int kLeft = 10, kRight = 630, kGap = 6;
         // Knob rows: a section band at y, the knob centre at y + kKnobDy and the
         // label band at y + kLabelDy; a row is kRowH high.
         constexpr int kRowY[] { 112, 184, 256, 328 };
-        constexpr int kRowH = 64, kKnobDy = 31, kLabelDy = 52, kKnobR = 13;
+        constexpr int kRowH = 66, kKnobDy = 32, kLabelDy = 54, kKnobR = 13;
+        constexpr int kRowGap = kRowY[1] - kRowY[0] - kRowH;
+        static_assert (kRowGap == kGap, "one gutter across and down");
         constexpr int kPitch = 38;
         // Header: the PART box is three knob pitches wide and the PAGE box five
         // (one per page button), so both end on the pitch grid at x = 320, where
@@ -56,7 +59,7 @@ namespace ambika_plugin
             int total = 4 * (n - 1);
             for (const auto& s : labels)
             {
-                widths.push_back (juce::jmax (minW, Canvas::width7 (s) + 8));
+                widths.push_back (juce::jmax (minW, Canvas::width7 (s) + 6));
                 total += widths.back();
             }
             const int room = juce::jmax (0, w - 4 - total);
@@ -494,7 +497,7 @@ namespace ambika_plugin
     {
         static const int inks[] = { -1, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, D3, D3, LED_OFF, LED_OFF };
         if (inks[headerStyle] >= 0)
-            canvas.frame (x - 1, y - 1, w + 2, h + 1, inks[headerStyle]);
+            canvas.frame (x - 1, y - 1, w + 1, h + 1, inks[headerStyle]);  // inside x + w, like the bottom
     }
 
     void PixelFaceplateView::knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p,
@@ -672,7 +675,7 @@ namespace ambika_plugin
 
         // The control row. Each group is a box whose edges line up with the
         // sections of the first row below; the buttons sit two pixels inside it.
-        constexpr int by = 69, bandY = by + 23, boxY = by - 11, boxH = 46;
+        constexpr int by = 69, bandY = by + 23, boxY = by - 11, boxH = 48;
 
         // Parts.
         {
@@ -941,7 +944,7 @@ namespace ambika_plugin
     void PixelFaceplateView::drawModPage()
     {
         const int first = matrixPage * 8;
-        const int matrixY = kRowY[0], matrixH = kRowY[2] - kRowY[0] - 8 + 1;
+        const int matrixY = kRowY[0], matrixH = kRowY[1] - kRowY[0] + kRowH;
         sectionBand (kLeft, matrixY, kRight - kLeft, "MODULATION MATRIX",
                      "SLOTS " + juce::String (first + 1) + "-" + juce::String (std::min (first + 8, 14)) + " OF 14");
         canvas.well (kLeft, matrixY + 12, kRight - kLeft, matrixH - 13);
@@ -1114,7 +1117,7 @@ namespace ambika_plugin
             const int tx = x + 2 + (w - 4 - 83) / 2, ty = cardY + 20, cardLineY = ty + 18;
             canvas.vfd (tx, ty, text, 14);
             canvas.band (x, cardY + 94, w);
-            knob (x + 22, cardY + 71, kKnobR, cardY + 94, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
+            knob (x + 21, cardY + 71, kKnobR, cardY + 94, parameter (voicePartId (v)), "PART", "v" + juce::String (v + 1), "voices");
             // The fields of the card line turn like knobs: drag up or down,
             // or use the wheel; a double click resets. The one being edited
             // is underlined.
@@ -1195,7 +1198,7 @@ namespace ambika_plugin
         // Allocation.
         const int mode = rawInt (kVoiceModeId);
         const int unison = rawInt (kUnisonId);
-        constexpr int y2 = cardY + cardH + 8, bottom = kRowY[3] + kRowH, allocW = 146;
+        constexpr int y2 = cardY + cardH + kRowGap, bottom = kRowY[3] + kRowH, allocW = 146;
         sectionBand (kLeft, y2, allocW, "VOICE ALLOCATION");
         canvas.band (kLeft, y2 + kLabelDy, 2 * kPitch);
         knob (kLeft + kPitch / 2, y2 + kKnobDy, kKnobR, y2 + kLabelDy, parameter (kVoiceModeId), "MODE", "mode", "allocation");
@@ -1234,7 +1237,7 @@ namespace ambika_plugin
         sectionFrame (kLeft, y2, allocW, bottom - y2);
 
         // Key ranges.
-        constexpr int keysX = kLeft + allocW + kGap, keysW = kRight - keysX, keysH = kRowY[3] - 8 - y2;
+        constexpr int keysX = kLeft + allocW + kGap, keysW = kRight - keysX, keysH = kRowY[3] - kRowGap - y2;
         sectionBand (keysX, y2, keysW, "MIDI CHANNELS AND KEY RANGES");
         canvas.well (keysX, y2 + 12, keysW, keysH - 13);
         canvas.fill (keysX + 2, y2 + 14, keysW - 4, keysH - 17, BLK);
@@ -1813,7 +1816,7 @@ namespace ambika_plugin
             ? page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod) || current == page_model::kPanDestination)
             : page_model::modSourceGroups();
         constexpr int pitchX = 86, pitchY = 14, x0 = 22;
-        const int matrixY = kRowY[0], matrixH = kRowY[2] - kRowY[0] - 8 + 1, rowsY = matrixY + 21;
+        const int matrixY = kRowY[0], matrixH = kRowY[1] - kRowY[0] + kRowH, rowsY = matrixY + 21;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ kLeft, matrixY, kRight - kLeft, matrixH }, [] {});
         const juce::String slot (listId.substring (3).getIntValue());

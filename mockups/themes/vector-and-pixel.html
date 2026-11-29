@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vector and pixel - eureka-vst mockup</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<nav><a href="index.html">Index</a><a href="hardware-panel.html">1 Hardware panel</a><a href="lcd-colours.html">2 LCD colours</a><a href="lcd-pages.html">3 LCD pages</a><a class="here" href="vector-and-pixel.html">4 Vector and pixel</a></nav>
+<h1>The three looks side by side</h1>
+<p class="dim">One build, one theme row in OPTIONS. All shown at the same width.</p>
+<h2>Theme: Ambika hardware style, all controls (new)</h2>
+<figure><div id="hw"></div><figcaption>Mockup.</figcaption></figure>
+<h2>Theme: pixel faceplate (current default)</h2>
+<figure><img class="shot pixel" src="img/pixel-synth-1x.png" alt="Pixel faceplate"><figcaption>Real snapshot of the current plug-in (640 x 400, SYNTH page), enlarged without smoothing. Snapshot dated 21 November 2026; later header changes may be missing.</figcaption></figure>
+<h2>Theme: Eureka vector (kept, decision Q48)</h2>
+<div class="grid2">
+<figure><img class="shot" src="img/vector-synth-dark.png" alt="Vector GUI dark"><figcaption>Dark palette, SYNTH page. Real screenshot from branch fork/eureka-plugin.</figcaption></figure>
+<figure><img class="shot" src="img/vector-multi-light.png" alt="Vector GUI light"><figcaption>Light palette, MULTI page. Real screenshot from the same branch.</figcaption></figure></div>
+<p class="note">The vector screenshots show the old engine's controls; as a theme it still needs the newer parameters (YAM shapes, voice routing, additions). Those are not sketched here.</p></main>
+<script src="lcd.js"></script><script>document.getElementById('hw').innerHTML = window.AmbikaMock.fullPanelSvg();</script></body></html>

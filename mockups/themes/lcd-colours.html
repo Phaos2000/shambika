@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LCD colours - eureka-vst mockup</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<nav><a href="index.html">Index</a><a href="hardware-panel.html">1 Hardware panel</a><a class="here" href="lcd-colours.html">2 LCD colours</a><a href="lcd-pages.html">3 LCD pages</a><a href="vector-and-pixel.html">4 Vector and pixel</a></nav>
+<h1>The 40x2 LCD in its four colours</h1>
+<p class="dim">Same text on each. Left: the whole module (182 x 33.4 mm). Right: the first ten characters enlarged, showing the 5x8 dot cells, unlit dots and glow. Each colour is palette data only. A fifth, the OLED, is an extra.</p>
+<div id="list"></div></main>
+<script src="lcd.js"></script>
+<script>
+const M = window.AmbikaMock;
+document.getElementById('list').innerHTML = Object.entries(M.PALETTES).map(([k, p]) =>
+  `<h2>${p.name}</h2><div class="grid2" style="grid-template-columns:3fr 1.35fr;align-items:center"><figure>${M.panelSvg({ palette: k, crop: 'lcd' })}</figure><figure>${M.panelSvg({ palette: k, crop: 'closeup' })}</figure></div><p class="note" style="margin-bottom:32px">${p.note}</p>`).join('');
+</script></body></html>

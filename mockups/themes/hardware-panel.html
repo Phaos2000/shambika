@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hardware panel - eureka-vst mockup</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<nav><a href="index.html">Index</a><a class="here" href="hardware-panel.html">1 Hardware panel</a><a href="lcd-colours.html">2 LCD colours</a><a href="lcd-pages.html">3 LCD pages</a><a href="vector-and-pixel.html">4 Vector and pixel</a></nav>
+<h1>Hardware-style theme: every control on the panel</h1>
+<p class="dim">All plug-in controls at once, built from the hardware's parts: glossy black acrylic, knobs, square keys with LEDs, white legends, and the real 40x2 LCD as the readout. Smooth vector drawing, fitted to the window with proportions kept. Click the keys; pick an LCD colour. "Strict replica" shows the real 8-knob Ambika panel for reference.</p>
+<div class="bar" id="bar"></div>
+<figure class="stage"><div id="stage"></div><figcaption id="cap"></figcaption></figure>
+<p class="note" id="foot"></p>
+</main>
+<script src="lcd.js"></script>
+<script>
+const M = window.AmbikaMock;
+const st = { palette: 'stock', view: 'all', page: 'osc', sw: 0, part: 0, guesses: false };
+const bar = document.getElementById('bar'), stage = document.getElementById('stage'), cap = document.getElementById('cap'), foot = document.getElementById('foot');
+function render() {
+  bar.innerHTML = [['all', 'All controls'], ['full', 'Strict replica (8 knobs)'], ['compact', 'Strict, compact crop']].map(([k, n]) =>
+    `<button class="chip" data-view="${k}" aria-pressed="${st.view === k}">${n}</button>`).join('') + '<span class="sep"></span>' +
+    Object.entries(M.PALETTES).map(([k, p]) => `<button class="chip" data-pal="${k}" aria-pressed="${st.palette === k}"><i style="background:${p.on};box-shadow:0 0 0 3px ${p.glass}"></i>${p.name}</button>`).join('') +
+    (st.view === 'all' ? '' : `<label class="chk"><input type="checkbox" id="g" ${st.guesses ? 'checked' : ''}>outline guesses</label>`);
+  if (st.view === 'all') {
+    stage.innerHTML = M.fullPanelSvg({ palette: st.palette, part: st.part, activeSwitch: st.sw });
+    cap.textContent = 'All controls. Grid unit 4.445 mm (a quarter of the hardware key pitch); controls every 4 units in 16 columns, rows every 8 units; panel 68 x 42 units (1.62 : 1). LCD: ' + M.PALETTES[st.palette].note;
+    foot.textContent = 'The LCD keeps the hardware module size and dot geometry and shows the section of the last touched control with its values. Layout sketch: the MOD, MULTI, PRESETS and OPTIONS pages are not drawn, and the scope of the pixel faceplate has no place yet.';
+  } else {
+    const blank = ['  This page is not drawn in the mockup', ''];
+    stage.innerHTML = M.panelSvg({ page: st.page || 'osc', palette: st.palette, crop: st.view, guesses: st.guesses, activeSwitch: st.sw, lines: st.page ? undefined : blank, cursor: st.page ? undefined : null });
+    cap.textContent = 'Strict replica, board 259.7 x 156.2 mm. ' + (st.page ? 'Page: ' + M.PAGES[st.page].title : 'Page not drawn') + '. LCD: ' + M.PALETTES[st.palette].note;
+    foot.textContent = 'Measured from the board drawing: outline, LCD module and glass, 8 pots, S1 to S8. Estimated from a raster image: LED row, encoder, part LEDs, status LED. Guessed: all printed legends, case screws, knob caps, bezel width (tick "outline guesses"). Knobs sit 3.4 mm right of their LCD columns because the real pot pitch (37.46 mm) differs from the LCD column pitch (37.0 mm).';
+  }
+}
+bar.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pal) st.palette = b.dataset.pal;
+  if (b.dataset.view) { st.view = b.dataset.view; st.sw = 0; st.page = 'osc'; }
+  render(); });
+bar.addEventListener('change', e => { if (e.target.id === 'g') { st.guesses = e.target.checked; render(); } });
+stage.addEventListener('click', e => { const s = e.target.closest('.sw'); if (!s) return; const n = +s.dataset.sw;
+  if (n >= 100) st.part = n - 100; else { st.sw = n; if (st.view !== 'all') st.page = M.PAGE_FOR_SWITCH[n]; }
+  render(); });
+render();
+</script></body></html>

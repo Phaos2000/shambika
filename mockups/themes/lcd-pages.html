@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LCD pages - eureka-vst mockup</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<nav><a href="index.html">Index</a><a href="hardware-panel.html">1 Hardware panel</a><a href="lcd-colours.html">2 LCD colours</a><a class="here" href="lcd-pages.html">3 LCD pages</a><a href="vector-and-pixel.html">4 Vector and pixel</a></nav>
+<h1>The plug-in's own pages, written in LCD style</h1>
+<p class="dim">Decision Q50: the plug-in's pages in the firmware's format, not exact firmware pages. Four 10-character columns per line, split by the firmware's dotted bar; each column is a 4-letter name and a value; the selected name starts with a capital. On the all-controls panel the LCD shows the page of the last touched control.</p>
+<div id="list"></div>
+<h2>The 7 firmware custom characters and the block cursor</h2>
+<figure id="glyphs"></figure></main>
+<script src="lcd.js"></script>
+<script>
+const M = window.AmbikaMock;
+const notes = {
+  osc: 'Line 1 oscillator 1, line 2 oscillator 2. "Wave" is selected.',
+  filter: 'Adds the plug-in filter model (modl) and variant (vari) to frequency, resonance and mode. Last column of line 2 is empty.',
+  env: 'Line 1 envelope, line 2 the matching LFO; e/l picks which of the three pairs is shown.',
+  mod: 'Line 1 one modulation slot (number, source, destination, amount); line 2 one modifier (two inputs, operator).',
+  add: 'Plug-in additions, which the hardware does not have. Where this page lives is an open question.',
+  lib: 'Program name with the note character in front, underscore edit cursor under the name, actions on line 2.' };
+document.getElementById('list').innerHTML = Object.entries(M.PAGES).map(([k, p]) =>
+  `<h2>${p.title}</h2><figure>${M.panelSvg({ page: k, crop: 'lcd' })}<figcaption>${notes[k] || ''}</figcaption></figure>`).join('');
+const g = ['1:\x01 2:\x02 3:\x03 4:\x04 5:\x05 6:\x06 7:\x07   block:', 'codes 1 to 7 above   \\ = yen   \x7e \x7f'];
+document.getElementById('glyphs').innerHTML = M.panelSvg({ crop: 'lcd', lines: g, cursor: { row: 0, col: 26, mode: 'block' } }) +
+  '<figcaption>Codes 1 to 7 from controller\\resources\\characters.py. Code 0x5C is the yen sign and 0x7E, 0x7F the arrows, as in the built-in character set. The block cursor blinks on the hardware; static here.</figcaption>';
+</script></body></html>

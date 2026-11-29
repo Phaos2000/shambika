@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theme mockups - eureka-vst</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<nav><a class="here" href="index.html">Index</a><a href="hardware-panel.html">1 Hardware panel</a><a href="lcd-colours.html">2 LCD colours</a><a href="lcd-pages.html">3 LCD pages</a><a href="vector-and-pixel.html">4 Vector and pixel</a></nav>
+<h1>eureka-vst theme mockups</h1>
+<p class="dim">Design mockups only; nothing here is plug-in code. Open questions: NOTES.md in this folder.</p>
+<div class="cards">
+<div class="card"><a href="hardware-panel.html">1 Hardware panel</a><p>Hardware-style panel with every control exposed, plus the strict 8-knob Ambika replica at real proportions for reference. Clickable keys, LCD colour switch.</p></div>
+<div class="card"><a href="lcd-colours.html">2 LCD colours</a><p>Yellow-green on black (default), Optrex green, blue, black/white, plus the OLED as an extra.</p></div>
+<div class="card"><a href="lcd-pages.html">3 LCD pages</a><p>Six plug-in pages in LCD style, the 7 firmware custom characters and the cursors.</p></div>
+<div class="card"><a href="vector-and-pixel.html">4 Vector and pixel</a><p>The hardware-style mockup beside the current pixel faceplate and the old vector GUI.</p></div>
+<div class="card"><a href="sprites.html">5 Sprite panel</a><p>The hardware panel built from separate 16-colour bitmaps (knob strip, keys, LEDs, plate, LCD, font).</p></div></div>
+<figure><div id="hw"></div></figure></main>
+<script src="lcd.js"></script><script>document.getElementById('hw').innerHTML = window.AmbikaMock.fullPanelSvg();</script></body></html>

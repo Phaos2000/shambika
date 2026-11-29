@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite panel - eureka-vst mockup</title><link rel="stylesheet" href="style.css">
+<style>img.px{image-rendering:pixelated;image-rendering:crisp-edges;display:block;max-width:none}</style></head>
+<body><main>
+<nav><a href="index.html">Index</a><a href="hardware-panel.html">1 Hardware panel</a><a href="lcd-colours.html">2 LCD colours</a><a href="lcd-pages.html">3 LCD pages</a><a href="vector-and-pixel.html">4 Vector and pixel</a><a class="here" href="sprites.html">5 Sprite panel</a></nav>
+<h1>Hardware panel built from separate bitmaps</h1>
+<p class="dim">Every part is its own indexed PNG in one 16-colour palette (folder sprites). The panel below is those bitmaps placed on the 16-pixel grid, shown at exactly 1x. Rebuild: node sprites/make_sprites.js</p>
+<p class="dim">The theme has three fixed sizes and the window snaps to them: 1x, 1.5x (drawn again on a 24-pixel grid, not resampled) and 2x (every pixel doubled). Each is shown one pixel per pixel; scroll sideways for the larger ones.</p>
+<figure><img class="px" src="sprites/panel.png" width="1088" height="672" alt="Panel at 1x"><figcaption>1x: 1088 x 672.</figcaption></figure>
+<figure style="overflow-x:auto"><img class="px" src="sprites/x1.5/panel.png" width="1632" height="1008" alt="Panel at 1.5x"><figcaption>1.5x: 1632 x 1008. Lines 2 px, legends 8x10, LCD dots 3 x 3, curves in 2 x 2 pixel blocks.</figcaption></figure>
+<figure style="overflow-x:auto"><img class="px" src="sprites/x2/panel.png" width="2176" height="1344" alt="Panel at 2x"><figcaption>2x: 2176 x 1344.</figcaption></figure>
+<h2>The separate bitmaps, enlarged 4 times</h2>
+<figure><img class="px" src="sprites/sheet.png" width="2240" height="320" alt="Sprite sheet"><figcaption>Knob frames 0, 8, 15, 23, 30 of 31; data knob; key up, down; LEDs; screw; logo; the 16 colours.</figcaption></figure>
+<p class="dim" id="dpr"></p>
+<script>
+// Show every bitmap at one image pixel per screen pixel, whatever the Windows display scaling or browser zoom is.
+function fit() {
+  var r = window.devicePixelRatio || 1;
+  document.querySelectorAll('img.px').forEach(function (im) {
+    if (!im.dataset.w) { im.dataset.w = im.getAttribute('width'); im.dataset.h = im.getAttribute('height'); }
+    im.style.width = (im.dataset.w / r) + 'px'; im.style.height = (im.dataset.h / r) + 'px';
+  });
+  document.getElementById('dpr').textContent = 'Screen scaling detected: ' + Math.round(r * 100) + ' per cent. The images above are corrected for it, so each image pixel is exactly one screen pixel.';
+}
+fit(); window.addEventListener('resize', fit);
+</script>
+</main></body></html>

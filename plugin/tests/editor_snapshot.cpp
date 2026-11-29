@@ -81,8 +81,8 @@ namespace
             return;
         }
         struct Shot { const char* name; int page, subPage; };
-        const Shot shots[] = { { "synth", 0, 0 }, { "mod", 1, 0 }, { "mod-modifiers", 1, 1 }, { "multi", 2, 0 },
-                               { "multi-cards", 2, 1 }, { "library", 3, 0 }, { "seq", 4, 0 }, { "seq-arp", 4, 1 },
+        const Shot shots[] = { { "synth", 0, 0 }, { "mod", 1, 0 }, { "multi", 2, 0 },
+                               { "library", 3, 0 }, { "seq", 4, 0 }, { "seq-arp", 4, 1 },
                                { "extras", 5, 0 }, { "options", Panel::kOptionsPage, 0 } };
         const char* sizes[] = { "0h75x", "1x", "1h5x", "2x" };
         for (int si = 0; si < Panel::kNumSizes; ++si)
@@ -108,6 +108,9 @@ namespace
                 panel->openListFor (juce::String ("mod1_") + list);
                 writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-list-") + list + "-" + sizes[si] + ".png"));
             }
+            panel->showPage (0, 0);
+            panel->openSave();
+            writePng (panel->renderImage(), dir.getChildFile (juce::String ("save-") + sizes[si] + ".png"));
             panel->showPage (0, 0);
             panel->setView (true);
             writePng (panel->renderImage(), dir.getChildFile (juce::String ("view-") + sizes[si] + ".png"));
@@ -175,7 +178,7 @@ namespace
             std::printf ("the hardware size is not kept\n");
             ++failures;
         }
-        // Fit to a 1024 x 728 screen: 2x steps down to 0.75x (816 x 504), the
+        // Fit to a 1024 x 728 screen: the boxed panel fits at 1x (1008 x 648), the
         // saved size stays 2x, and OPTIONS greys the sizes that do not fit.
         const auto shellFits = panel->sizeFits;
         panel->sizeFits = [] (juce::Point<int> s)
@@ -183,10 +186,10 @@ namespace
             return s.x + Shell::kFrameWidth <= 1024 && s.y + Shell::kFrameHeight <= 728;
         };
         panel->fitToScreen();
-        if (panel->sizeQuarters() != 3 || processor.hardwareZoomQuarters() != 8 || shell.getWidth() != 816
-            || shell.getHeight() != 504)
+        if (panel->sizeQuarters() != 4 || processor.hardwareZoomQuarters() != 8 || shell.getWidth() != 1008
+            || shell.getHeight() != 648)
         {
-            std::printf ("hardware fit to 1024 x 728: size %d/4, saved %d/4, window %d x %d (want 3, 8, 816 x 504)\n",
+            std::printf ("hardware fit to 1024 x 728: size %d/4, saved %d/4, window %d x %d (want 4, 8, 1008 x 648)\n",
                          panel->sizeQuarters(), processor.hardwareZoomQuarters(), shell.getWidth(), shell.getHeight());
             ++failures;
         }

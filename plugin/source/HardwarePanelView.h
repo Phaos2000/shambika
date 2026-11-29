@@ -17,11 +17,15 @@
 
 namespace ambika_plugin
 {
-    // The hardware theme: the Shambika front panel as indexed-colour sprites
-    // on a 16-pixel grid (68 x 42 units). It is drawn at 1x or 1.5x from the
-    // same rules; 2x is the 1x drawing with every pixel doubled. The PART
-    // keys, the character display, the DATA knob, the PART SETUP row and the
-    // PAGE and PROGRAM keys stay put; knob rows 0-2 show the page.
+    // The hardware theme: the Shambika front panel as indexed-colour sprites,
+    // 1008 x 648 at 1x: 16 columns of 60 px from x 24 and 5 rows of 120 px
+    // from y 24, every module a framed box on those lines with a 4 px gutter.
+    // It is drawn at 1x or 1.5x from the same rules; 2x is the 1x drawing
+    // with every pixel doubled, 0.75x the 1.5x drawing averaged 2:1. Row 0
+    // holds the PART keys, the display and DATA; row 4 PART SETUP and the
+    // page keys; rows 1-3 show the page. Discrete values are tables with one
+    // cursor (the white plate): click a cell, then drag, wheel or DATA;
+    // arrow keys move the cursor.
     class HardwarePanelView final : public ThemeView
     {
     public:
@@ -42,7 +46,7 @@ namespace ambika_plugin
 
         // Pages: page_model::Page, plus kOptionsPage.
         static constexpr int kOptionsPage = 6;
-        static constexpr int kWidth = 1088, kHeight = 672;  // at 1x
+        static constexpr int kWidth = 1008, kHeight = 648;  // at 1x
 
         // For tools and tests.
         void showPage (int page, int subPage = 0);
@@ -61,6 +65,8 @@ namespace ambika_plugin
         void fitToScreen() override;
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
+        void openSave();                  // the SAVE key: the name, tags and file in the panel
+        bool isSaving() const { return saving; }
         // The panel as painted at the current size.
         juce::Image renderImage();
         // How many of the screen-reader children have this role.
@@ -75,9 +81,10 @@ namespace ambika_plugin
             bool big = false;  // 1.5x
             int U, T, FW, FH, FA, KN, HK, KW, KH, KS, LD, PAD, DOT, CHX, CHY, LCDW, LCDH, W, H;
             int q (double v) const { return juce::roundToInt (v * (big ? 1.5 : 1.0)); }
-            int colX (int c) const { return (4 + 4 * c) * U; }
-            int rowY (int r) const { return (14 + 8 * r) * U; }
-            int lcdCY() const { return 6 * U; }
+            int E (int k) const { return q (24 + 60 * k); }    // column line k
+            int RT (int r) const { return q (24 + 120 * r); }  // row line r
+            int CX (int c) const { return q (54 + 60 * c); }   // knob and key centres
+            int CY (int r) const { return q (84 + 120 * r); }
         };
 
         struct Sprites
@@ -96,8 +103,14 @@ namespace ambika_plugin
             bool fixedText = false;  // shows `fixedValue` instead of the value (and does not edit)
             juce::String fixedValue, note;
             juce::String description;  // for screen readers, when longer than the LCD note
-            int cardVoice = -1;  // a filter-card knob: turns over the three cards and keeps the jumper
+
+            std::function<void (int)> onStep;  // a cell with its own steps (drag, wheel, DATA, + and -)
+            std::function<juce::String()> valueOf;  // its value on the display
+            bool nav = false;   // the arrow keys can put the cursor here
+            int keyStrip = -1;  // a key-range bar: the part whose range a drag moves
         };
+        struct Box { int x, y, w, h, top; };       // a module frame; top: below the title band
+        struct Col { int x, w; bool centred; };     // a table column
 
         // Drawing.
         void render();
@@ -105,18 +118,55 @@ namespace ambika_plugin
         void drawStatic (juce::Graphics&);
         void drawText (juce::Graphics&, const juce::String&, int x, int y, juce::Colour, bool centred) const;
         int textWidth (const juce::String& s) const { return s.length() * g.FA - 1; }
+        // Layout in 1x numbers: an ink rectangle, a scaled area, text at a 1x point.
+        void fill (juce::Graphics&, int inkIndex, int x, int y, int w, int h) const;
+        void frame (juce::Graphics&, int inkIndex, int x, int y, int w, int h) const;
+        juce::Rectangle<int> sc (int x, int y, int w, int h) const
+        {
+            return { g.q (x), g.q (y), g.q (x + w) - g.q (x), g.q (y + h) - g.q (y) };
+        }
+        void text (juce::Graphics& gr, const juce::String& s, int x, int y, int inkIndex, bool centred = false) const
+        {
+            drawText (gr, s, g.q (x), g.q (y), ink[inkIndex], centred);
+        }
+        // The 1x number of a scaled base coordinate (to go back from E, CX and the like).
+        int un (int v) const { return g.big ? juce::roundToInt (v / 1.5) : v; }
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true) const;
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {});
-        void cardKnob (juce::Graphics&, int col, int row, int voice, const juce::String& label, const juce::String& section);
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
                   const juce::String& section = {}, const juce::String& note = {}, bool active = true);
-        void section (juce::Graphics&, const juce::String& title, int col, int span, int row) const;
+        // A module frame over columns c0..c0+n-1 and rows r0..r0+m-1; titles: name and the column it starts on.
+        Box box (juce::Graphics&, std::initializer_list<std::pair<juce::String, int>> titles, int c0, int n, int r0, int m = 1);
+        // Tables: a ruled field of 24 px lines, one white-plate cursor.
+        int line() const { return g.q (24); }
+        void field (juce::Graphics&, const Box&, const std::vector<Col>&, int y, int lines, int selectedLine = -1, bool head = true);
+        void cellText (juce::Graphics&, const Col&, int ty, const juce::String&, bool atCursor, int inkIndex = 8);
+        bool isCursor (const juce::Rectangle<int>& area) const { return area == cursorArea; }
+        void paramCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
+                        const juce::String& section, const juce::String& note = {}, int inkIndex = 8,
+                        const juce::String& shown = {});
+        void stepCell (juce::Graphics&, const Col&, int ty, std::function<juce::String()> valueOf, int inkIndex,
+                       std::function<void (int)> onStep, const juce::String& label, const juce::String& section,
+                       const juce::String& note = {});
+        // OPTIONS and EXTRAS: a list of name | choices | explanation lines.
+        struct ListLine
+        {
+            juce::String name, note, description, group;  // group: a heading line
+            std::vector<std::pair<juce::String, bool>> choices;  // text, chosen
+            std::vector<std::function<void()>> actions;
+            std::vector<juce::String> choiceNotes;  // on the display when a choice is touched
+            bool dim = false;
+            std::vector<bool> inert;  // a choice that does nothing here (a size too large)
+        };
+        void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section);
+        void savePage (juce::Graphics&);
+        void moveCursor (int dx, int dy);
+        juce::Rectangle<int> saveCell (int i) const;  // a letter cell of the name, base pixels
         void seqBarCells (std::array<std::array<uint8_t, 8>, char_lcd::kColumns>& cells,
                           std::array<bool, char_lcd::kColumns>& inverted);
         void drawLcd (juce::Graphics&);
-        void drawList (juce::Graphics&);
         void drawModList (juce::Graphics&);  // the MOD page's source or destination list
         void tick (juce::Graphics&, int x, int y, juce::Colour) const;
         void drawPage (juce::Graphics&);
@@ -146,7 +196,7 @@ namespace ambika_plugin
         void setCard (int voice, int card);
         void stepCard (int voice, int delta);
         void setJumper (int voice, bool on);
-        void savePreset();
+        void saveNow();
         void loadGeometry();
         void rescan();
 
@@ -173,7 +223,7 @@ namespace ambika_plugin
         juce::RangedAudioParameter* focused = nullptr;  // the DATA knob edits it
         juce::String focusLabel, focusSection, focusNote;
         juce::String focusFixed;
-        int focusCard = -1, cardDrag = -1, cardDragStart = 0;  // a filter-card knob touched or dragged
+        bool focusLocked = false;  // the touched control shows a value but does not edit
         // A voice LED lights above level 8 and goes out below 4, so a voice ringing
         // around one level does not flicker the LED and redraw the panel each tick.
         mutable std::array<bool, kNumVoices> ledLit {};
@@ -199,6 +249,22 @@ namespace ambika_plugin
 
         // The source or destination list: the engine id of the slot's parameter, or empty.
         juce::String listId;
+
+        // The cursor: the cell clicked or moved to last (base pixels), and how
+        // DATA, a drag and the wheel step it when it is not a plain parameter.
+        juce::Rectangle<int> cursorArea;
+        std::function<void (int)> focusStep;
+        std::function<juce::String()> focusValueOf;
+        bool stepDrag = false;
+        int stepDragDone = 0;
+        int rangePart = -1, rangeEnd = 0;  // a key-range bar being dragged: the part, 0 = low end, 1 = high
+        int modSlot = 1;  // the MOD page's slot: the SLOT box and the selected table line
+
+        // SAVE: the name as 16 letter cells, the tags, in the panel.
+        bool saving = false;
+        juce::String saveName;
+        int saveCursor = 0;
+        juce::StringArray saveTags;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HardwarePanelView)
     };

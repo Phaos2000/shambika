@@ -429,7 +429,7 @@ namespace ambika_plugin
     int PixelFaceplateView::stepCount (const Knob& k)
     {
         if (k.card >= 0)
-            return page_model::kSmr4Card + 1;
+            return page_model::kOfferedCards;
         if (k.maxIndex >= 0)
             return k.maxIndex + 1 - k.minIndex;
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (k.param))
@@ -446,7 +446,7 @@ namespace ambika_plugin
         const float step = dynamic_cast<juce::AudioParameterFloat*> (k.param) != nullptr ? 0.5f : 1.0f;
         const float raw = k.param->convertFrom0to1 (k.param->getValue());
         if (k.card >= 0)
-            return page_model::cardOf (juce::roundToInt (raw));
+            return page_model::cardPosition (page_model::cardOf (juce::roundToInt (raw)));  // -1 on a hidden card: none lit
         return juce::jlimit (0, stepCount (k) - 1, juce::roundToInt ((raw - range.start) / step) - k.minIndex);
     }
 
@@ -461,7 +461,7 @@ namespace ambika_plugin
             auto& jumper = jumperMemory[(size_t) k.card];
             if (page_model::cardOf (now) == page_model::kSmr4Card)
                 jumper = page_model::jumperOf (now);
-            k.param->setValueNotifyingHost (k.param->convertTo0to1 ((float) page_model::storedCard (index, jumper)));
+            k.param->setValueNotifyingHost (k.param->convertTo0to1 ((float) page_model::storedCard (page_model::offeredCard (index), jumper)));
             return;
         }
         k.param->setValueNotifyingHost (k.param->convertTo0to1 (range.start + (float) (index + k.minIndex) * step));
@@ -850,7 +850,7 @@ namespace ambika_plugin
         const auto optionText = [&k] (int i) -> juce::String
         {
             if (k.card >= 0)
-                return i == 0 ? "SVF" : i == 1 ? "4P" : "SMR4";
+                return voiceCardNames()[page_model::offeredCard (i)];
             const float raw = k.param->getNormalisableRange().start + (float) i;
             return shortValue (k.param->getText (k.param->convertTo0to1 (raw), 32));
         };
@@ -1239,6 +1239,8 @@ namespace ambika_plugin
             const juce::StringArray names[] = { voiceCardNames(), poleMixNames(), flavourNames() };
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
+                if (page_model::k4PHidden && s != page_model::kPartCard)
+                    continue;  // POLE MIX and FLAVOUR act only on the hidden 4P card
                 const int kx = kLeft + (2 + s) * kPitch + layout::kInset, ky = kRowY[1], kw = kPitch - 2 * layout::kInset;
                 const bool on = ! cards.voices.empty() && (s == page_model::kPartCard || (modes && cards.fourPole));
                 const int value = cards.value[s];
@@ -1617,7 +1619,7 @@ namespace ambika_plugin
                 hits.push_back (std::move (h));
                 drawWell (k, (int) knobs.size() - 1, x + 59, wellY);
             }
-            const bool settings = (fourPole && fourPoleModes) || smr4Card;
+            const bool settings = (fourPole && fourPoleModes && ! page_model::k4PHidden) || smr4Card;
             const int sx = x + 79, sy = wellY - 18;
             canvas.well (sx, sy, 16, 36);
             if (settings)
@@ -1628,8 +1630,10 @@ namespace ambika_plugin
             addHit ({ sx, sy, 16, 36 }, [this, v, settings, fourPole]
             {
                 if (! settings)
-                    return notify (fourPole ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
-                                            : "The SVF card has no settings of its own", ! fourPole ? false : true);
+                    return notify (! fourPole ? "The SVF card has no settings of its own"
+                                   : page_model::k4PHidden ? "The 4P card is hidden for now; it plays as saved"
+                                                           : "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour",
+                                   ! fourPole ? false : true);
                 showCardSettings (v);
             });
             sectionFrame (x, cardY, w, cardH);
@@ -1977,7 +1981,7 @@ namespace ambika_plugin
         {
             const auto& row = rows[i];
             auto* p = parameter (row.hostId);
-            if (p == nullptr || row.id == AdditionId::Count)
+            if (p == nullptr || row.id == AdditionId::Count || ! page_model::extraOffered (row.id))
                 continue;
             const bool isMaster = false;
             const bool on = audioProcessor.extraSwitch (row.id);
@@ -2854,7 +2858,7 @@ namespace ambika_plugin
     {
         const int v = cardSettingsVoice;
         const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
-        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes);
+        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes) && ! page_model::k4PHidden;
         const bool smr4 = page_model::cardOf (card) == page_model::kSmr4Card;
         if (! fourPole && ! smr4)
         {
@@ -2945,6 +2949,8 @@ namespace ambika_plugin
         lines.push_back (std::move (h));
         for (int i = 0; i < names.size(); ++i)
         {
+            if (s == page_model::kPartCard && ! page_model::storedCardOffered (i))
+                continue;
             ListLine l;
             l.text = names[i].toUpperCase();
             l.on = i == cards.value[s];
@@ -3018,7 +3024,8 @@ namespace ambika_plugin
         // The last row has no keys: the preset folder's path, under its keys.
         static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
-                                                       { "SPLIT 1/2", "ALL ON 1" }, { "SVF", "4P", "SMR4" },
+                                                       { "SPLIT 1/2", "ALL ON 1" },
+                                                       page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
                                                        { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" } };
         constexpr int rows = 8, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
         int captionW = 0, bw = 0;
@@ -3110,7 +3117,7 @@ namespace ambika_plugin
                 twoPole += page_model::jumperOf (stored) ? 1 : 0;
             }
         }
-        row (4, "cards", { "SVF", "4P", "SMR4" }, allCards, [this] (int i)
+        row (4, "cards", rowLabels[4], allCards < 0 ? -1 : page_model::cardPosition (allCards), [this] (int i)
         {
             for (int v = 0; v < kNumVoices; ++v)
                 if (auto* p = parameter (voiceCardId (v)))
@@ -3122,7 +3129,7 @@ namespace ambika_plugin
                     setIndex (k, i);
                     p->endChangeGesture();
                 }
-            notify ("All six voices: " + voiceCardNames()[i] + " filter card");
+            notify ("All six voices: " + voiceCardNames()[page_model::offeredCard (i)] + " filter card");
         });
         // The SMR4 jumper of every SMR4 card. Lit when they all agree.
         row (5, "jumper", { "4-POLE", "2-POLE" }, smr4Cards == 0 ? -1 : twoPole == smr4Cards ? 1 : twoPole == 0 ? 0 : -1,

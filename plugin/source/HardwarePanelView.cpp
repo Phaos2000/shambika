@@ -1741,6 +1741,8 @@ namespace ambika_plugin
             const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
+                if (page_model::k4PHidden && s != page_model::kPartCard)
+                    continue;  // POLE MIX and FLAVOUR act only on the hidden 4P card
                 const int x = e1 (2 + s) + 2, y = filterBox.y + 1, w = 55;
                 auto* p = cards.voices.empty() ? nullptr : parameter (page_model::partCardId (s, cards.voices.front()));
                 const bool on = p != nullptr && (s == page_model::kPartCard || (modes && cards.fourPole));
@@ -1772,7 +1774,11 @@ namespace ambika_plugin
                 if (on)
                 {
                     c.onClick = [this, s, area = c.area] { openPartCardList (s); listOpener = area; };
-                    c.onStep = [this, s, p] (int delta) { setPartCard (s, juce::jlimit (0, valueCount (p) - 1, indexOf (p) - delta)); };
+                    c.onStep = [this, s, p] (int delta)
+                    {
+                        setPartCard (s, s == page_model::kPartCard ? page_model::stepStoredCard (indexOf (p), -juce::jlimit (-1, 1, delta), valueCount (p))
+                                                                   : juce::jlimit (0, valueCount (p) - 1, indexOf (p) - delta));
+                    };
                 }
                 controls.push_back (c);
             }
@@ -2020,14 +2026,24 @@ namespace ambika_plugin
         // The filter section (card, 4p mode and flavour, jumper): one head cell
         // over its six lines in the head row's shade, the labels beside it, a
         // frame-ink rule above it across the table.
+        // With the 4P card hidden its lines (4P, POLE MIX, FLAVOUR) go and the
+        // lines below close up: the filter section is SVF, SMR4 and JUMPER.
         const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "POLE MIX", "FLAVOUR", "JUMPER" };
+        const auto lineOf = [] (int r)  // r: the line in vrows, 1-based on the table
+        {
+            if (! page_model::k4PHidden)
+                return r;
+            return r <= 3 ? r : r == 4 ? -1 : r == 5 ? 4 : r == 8 ? 5 : -1;
+        };
+        const int filterLines = page_model::k4PHidden ? 3 : 6;
         const int filterTop = v.top + 3 * kLine, filterHead = 58;  // one column: the labels in the next (A08-6)
         for (int r = 0; r < 8; ++r)
-            cellText (gr, r < 2 ? vc[0] : Col { vc[0].x + filterHead, vc[0].w - filterHead, false },
-                      v.top + (r + 1) * kLine, vrows[r], false, kLegend);
-        fill (gr, kField, v.x + 1, filterTop, vc[0].x + filterHead - v.x - 1, 6 * kLine);
-        fill (gr, kLit, vc[0].x + filterHead, filterTop, 1, 6 * kLine);
-        text (gr, "FILTER", vc[0].x + filterHead / 2, filterTop + 3 * kLine - 3, kLegend, true);
+            if (const int line = lineOf (r + 1); line > 0)
+                cellText (gr, r < 2 ? vc[0] : Col { vc[0].x + filterHead, vc[0].w - filterHead, false },
+                          v.top + line * kLine, vrows[r], false, kLegend);
+        fill (gr, kField, v.x + 1, filterTop, vc[0].x + filterHead - v.x - 1, filterLines * kLine);
+        fill (gr, kLit, vc[0].x + filterHead, filterTop, 1, filterLines * kLine);
+        text (gr, "FILTER", vc[0].x + filterHead / 2, filterTop + filterLines * kLine / 2 - 3, kLegend, true);
         fill (gr, kGrey, v.x + 1, filterTop, v.w - 2, 1);
         const juce::String voiceNote ("voice card settings, one column per voice");
         for (int i = 0; i < kNumVoices; ++i)
@@ -2044,7 +2060,9 @@ namespace ambika_plugin
             const char* cardNames[3] = { "SVF", "4P", "SMR4" };
             for (int k = 0; k < 3; ++k)
             {
-                const int ty = v.top + (3 + k) * kLine, x = col.x + (col.w - kTableChip) / 2;
+                if (lineOf (3 + k) < 0)
+                    continue;
+                const int ty = v.top + lineOf (3 + k) * kLine, x = col.x + (col.w - kTableChip) / 2;
                 chip (gr, x, ty + 4, kTableChip, cardNames[k], card == k);
                 Control c;
                 c.kind = Kind::Chip;
@@ -2067,18 +2085,21 @@ namespace ambika_plugin
                 };
                 controls.push_back (c);
             }
-            const bool fourP = card == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
-            dropCell (gr, cell, v.top + 6 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
-                      fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
-            dropCell (gr, cell, v.top + 7 * kLine, parameter (voiceFlavourId (i)), "FLAVOUR", sec,
-                      fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
+            if (! page_model::k4PHidden)
+            {
+                const bool fourP = card == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
+                dropCell (gr, cell, v.top + 6 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
+                          fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
+                dropCell (gr, cell, v.top + 7 * kLine, parameter (voiceFlavourId (i)), "FLAVOUR", sec,
+                          fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
+            }
             const bool smr4 = card == page_model::kSmr4Card;
             const bool twoPole = page_model::jumperOf (stored);
             const char* jumperNames[2] = { "24", "12" };
             for (int j = 0; j < 2; ++j)
             {
                 const int half = (kTableChip - 4) / 2;
-                const int ty = v.top + 8 * kLine, x = col.x + (col.w - kTableChip) / 2 + j * (half + 4);
+                const int ty = v.top + lineOf (8) * kLine, x = col.x + (col.w - kTableChip) / 2 + j * (half + 4);
                 chip (gr, x, ty + 4, half, jumperNames[j], smr4 && twoPole == (j == 1), false, ! smr4);
                 Control c;
                 c.kind = Kind::Chip;
@@ -2225,7 +2246,7 @@ namespace ambika_plugin
         }
         for (const auto& row : rows)
         {
-            if (row.id == AdditionId::Count)
+            if (row.id == AdditionId::Count || ! page_model::extraOffered (row.id))
                 continue;
             auto* p = parameter (row.hostId);
             const bool on = p != nullptr && p->getValue() >= 0.5f;
@@ -2981,7 +3002,19 @@ namespace ambika_plugin
         else
         {
             const int n = groups.empty() ? 1 : groups.back().first + groups.back().count;
-            listHighlight = juce::jlimit (0, n - 1, (listHighlight < 0 ? indexOf (p) : listHighlight) + delta);
+            const int from = listHighlight < 0 ? indexOf (p) : listHighlight;
+            const auto listed = [&groups] (int index)  // a list may leave a value out (the hidden 4P card)
+            {
+                for (const auto& group : groups)
+                    if (index >= group.first && index < group.first + group.count)
+                        return true;
+                return false;
+            };
+            listHighlight = juce::jlimit (0, n - 1, from + delta);
+            if (! listed (listHighlight))
+                listHighlight = juce::jlimit (0, n - 1, listHighlight + (delta > 0 ? 1 : -1));
+            if (! listed (listHighlight))
+                listHighlight = from;
         }
         dirty = true;
         repaint();
@@ -3803,6 +3836,8 @@ namespace ambika_plugin
             return page_model::modDestinationGroups (audioProcessor.extraOn (AdditionId::PanMod)
                                                      || indexOf (p) == page_model::kPanDestination);
         const int n = valueCount (p);
+        if (page_model::k4PHidden && engineId.startsWith ("multi_voice") && engineId.endsWith ("_card"))
+            return { { "", 0, page_model::k4PCard }, { "", page_model::k4PCard + 1, n - page_model::k4PCard - 1 } };  // not the 4P card
         auto groups = page_model::listGroupsFor (engineId, n);
         if (groups.empty())
             groups.push_back ({ "", 0, n });

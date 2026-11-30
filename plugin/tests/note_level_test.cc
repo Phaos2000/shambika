@@ -300,6 +300,53 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (argc > 4 && std::strcmp(argv[1], "dump") == 0) {
+    // dump <setting name> <file> <note> [note ...]: the full preset, each
+    // note held 0.45 s (legato order, one engine), raw mono float32.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      avrlib::Random::Seed(0x21);
+      static Engine engine;
+      engine.SetOversampling(Oversampling());
+      engine.Init(kRate);
+      // DUMP_PLAIN_4P=1: the 4-pole additions (pole mix, flavour) off;
+      // DUMP_TWO_POLE=1: the card's 2-pole switch on.
+      uint32_t additions = ambika::plugin::kDefaultExtras;
+      if (std::getenv("DUMP_PLAIN_4P"))
+        additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
+      engine.SetAdditions(additions);
+      for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+        engine.SetVoiceCard(v, static_cast<uint8_t>(s.card),
+                            s.two_pole || std::getenv("DUMP_TWO_POLE") != nullptr);
+        engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                      static_cast<uint8_t>(s.flavour));
+      }
+      ambika::Patch patch = PresetPatch(engine);
+      patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+      patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+      engine.part(0).SetPatch(patch);
+      FILE* f = std::fopen(argv[3], "wb");
+      std::vector<float> left(256), right(256), mono(256);
+      for (int a = 4; a < argc; ++a) {
+        const uint8_t note = static_cast<uint8_t>(std::atoi(argv[a]));
+        engine.NoteOn(0, note, 100);
+        for (int i = 0; i < static_cast<int>(kRate * 0.45); i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), 256, f);
+        }
+        engine.NoteOff(0, note);
+        for (int i = 0; i < static_cast<int>(kRate * 0.05); i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), 256, f);
+        }
+      }
+      std::fclose(f);
+    }
+    return 0;
+  }
+
   if (argc > 1 && std::strcmp(argv[1], "peaks") == 0) {
     // peaks <setting name> <note> [balance]: the strongest off-harmonic lines.
     g_print_peaks = true;

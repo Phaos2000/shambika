@@ -28,6 +28,7 @@ filter models built from the analog filter card schematics.
 >   synth's 4-Pole Mission board. It is hidden for now; use the SVF or SMR4
 >   card.
 > - **Interface and layout fixes are still under way.**
+> - **The waveform selector buttons in the Pixel theme are much too large!** Just haven't had the time to fix it
 
 It is a modified fork of eureka! by Tootable Instruments
 ([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)). It

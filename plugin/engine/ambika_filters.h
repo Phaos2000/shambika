@@ -533,7 +533,7 @@ class VoiceFilter {
   // dv1/dt = -w (x + v1), dvi/dt = -w (v[i-1] + vi);
   // x = in - k S tanh((v4 - 0.22 ff) / S), S = 2VT / 0.0449; ff is the
   // input after the feedforward's coupling capacitor.
-  struct FourPoleParams { float w; float k; float wobble; bool first_off; };
+  struct FourPoleParams { float w; float w_max; float k; float wobble; bool first_off; };
 
   static void Derivative4P(const float* v, float in, float ff,
                            const FourPoleParams& p, float* d, float* x_out) {
@@ -546,6 +546,10 @@ class VoiceFilter {
       // LP1 into the cutoff summer through 47k (10k feedback): INFERENCE
       // for the sign; 10^(1.515 * 0.213 * v1).
       w *= std::exp2(HardClip(1.07f * p.wobble * v[0], 3.0f));
+      // The wobble can push the cutoff up to 8 x; keep it under the same
+      // solver ceiling as the plain cutoff, or the loop blows up into
+      // broadband grit on high notes (the cutoff tracks the keyboard).
+      if (w > p.w_max) w = p.w_max;
     }
     d[0] = p.first_off ? -w * v[0] : -w * (x + v[0]);
     const float first = p.first_off ? -x : v[0];
@@ -571,6 +575,7 @@ class VoiceFilter {
 
     FourPoleParams p;
     p.w = w_;
+    p.w_max = 0.7f / step_;
     p.k = k_;
     p.wobble = (fl == FLAVOUR_WOBBLY || fl == FLAVOUR_WHACKY) ? 1.0f : 0.0f;
     p.first_off = !FirstCellInLoop(pm);

@@ -199,6 +199,11 @@ if(BUILD_TESTING)
 	# recordings.
 	add_executable(ambika_filter_render tests/filter_render.cc)
 	target_link_libraries(ambika_filter_render PRIVATE ambika_engine)
+	# Level of a held note across the keyboard for every card, mode and
+	# flavour, with a resonant preset: no runaway, no NaN, an even level.
+	add_executable(ambika_note_level_test tests/note_level_test.cc)
+	target_link_libraries(ambika_note_level_test PRIVATE ambika_engine)
+	add_test(NAME ambika_note_level_test COMMAND ambika_note_level_test)
 endif()
 
 # --- Plug-in ------------------------------------------------------------------

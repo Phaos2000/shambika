@@ -1908,7 +1908,7 @@ namespace ambika_plugin
         constexpr int in = layout::kInset, perColumn = 6, ledW = 4, y = kPopY;
         const auto& rows = page_model::extrasRows();
         const juce::StringArray keys { page_model::kHardwareButton, page_model::kAllOnButton,
-                                       page_model::kSaveDefaultButton };
+                                       page_model::kBypassAllButton, page_model::kSaveDefaultButton };
         int nameW = 0, keyW = 0;
         for (const auto& row : rows)
             nameW = juce::jmax (nameW, Canvas::width5 (lower (row.label)));
@@ -1928,17 +1928,21 @@ namespace ambika_plugin
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
                                                    "rout", "outs", "gain", "4p", "whis" };
-        const page_model::ExtrasRow* described = &rows.front();
+        // The master switch is the BYPASS ALL key now, not a line; with no line
+        // under focus the help shows what BYPASS ALL does.
+        const page_model::ExtrasRow* described = nullptr;
+        int slot = 0;
         for (size_t i = 0; i < rows.size(); ++i)
         {
             const auto& row = rows[i];
             auto* p = parameter (row.hostId);
-            if (p == nullptr)
+            if (p == nullptr || row.id == AdditionId::Count)
                 continue;
-            const bool isMaster = row.id == AdditionId::Count;
-            const bool on = isMaster ? master : audioProcessor.extraSwitch (row.id);
-            const int column = (int) i / perColumn, x = x0 + in + column * (colW + in);
-            const int ry = popRowY ((int) i % perColumn);
+            const bool isMaster = false;
+            const bool on = audioProcessor.extraSwitch (row.id);
+            const int column = slot / perColumn, x = x0 + in + column * (colW + in);
+            const int ry = popRowY (slot % perColumn);
+            ++slot;
             const juce::String section = column == 0 ? "extras" : "extras 2";
 
             Knob k;
@@ -1993,24 +1997,48 @@ namespace ambika_plugin
                     audioProcessor.setAllExtras (true);
                     notify ("Every EXTRA on");
                 },
+                [this, master]
+                {
+                    edited();
+                    audioProcessor.setExtrasMaster (! master);
+                    notify (master ? "BYPASS ALL: plays exactly like the Ambika" : "EXTRAS back as they were set");
+                },
                 [this]
                 {
                     audioProcessor.saveExtrasAsDefault();
                     notify ("These EXTRAS are now the default for new instances and INIT ALL");
                 } };
-            for (int i = 0; i < 3; ++i)
-                button (kx, popRowY (i + 1), keyW, keys[i], i < 2 && summary == keys[i], actions[i], false);
+            // HARDWARE lit when every extra is off, ALL ON when every one is on
+            // and not bypassed, BYPASS ALL while the extras are bypassed.
+            // Each extra's own switch, which BYPASS ALL leaves as it is.
+            bool anyOn = false, allOn = true;
+            for (int a = 0; a < kNumAdditions; ++a)
+            {
+                const bool s = audioProcessor.extraSwitch (additionAt (a));
+                anyOn = anyOn || s;
+                allOn = allOn && s;
+            }
+            const bool lit[] = { ! anyOn, master && allOn, ! master, false };
+            for (int i = 0; i < 4; ++i)
+                button (kx, popRowY (i + 1), keyW, keys[i], lit[i], actions[i], false);
         }
 
-        // What the row under focus does, and what off means.
+        // What the row under focus does, and what off means; with none, BYPASS ALL.
         {
-            const bool isMaster = described->id == AdditionId::Count;
-            const bool on = isMaster ? master : audioProcessor.extraSwitch (described->id);
             juce::StringArray text;
             const int chars = (w - 2 * in - 12) / 6;
-            text.add (lower (described->label) + ": " + (on ? "on" : "off")
-                      + (! isMaster && on && ! master ? " (extras off)" : ""));
-            text.addArray (wrap (lower (described->description), chars));
+            if (described == nullptr)
+            {
+                text.add (juce::String ("bypass all: ") + (master ? "off" : "on"));
+                text.addArray (wrap (juce::String (page_model::kBypassAllHelp).fromFirstOccurrenceOf (": ", false, false), chars));
+            }
+            else
+            {
+                const bool on = audioProcessor.extraSwitch (described->id);
+                text.add (lower (described->label) + ": " + (on ? "on" : "off")
+                          + (on && ! master ? " (bypassed)" : ""));
+                text.addArray (wrap (lower (described->description), chars));
+            }
             while (text.size() > descLines)
                 text.remove (text.size() - 1);
             canvas.well (x0 + in, descY, w - 2 * in, descH);

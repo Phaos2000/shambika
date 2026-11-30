@@ -2096,29 +2096,19 @@ namespace ambika_plugin
                 repaint();
             };
         };
-        for (const auto& row : rows)
-            if (row.id == AdditionId::Count)
-            {
-                auto* p = parameter (row.hostId);
-                const bool on = p != nullptr && p->getValue() >= 0.5f;
-                ListLine l;
-                l.name = "MASTER";
-                l.note = "OFF = BEHAVES EXACTLY LIKE AMBIKA";
-                l.description = row.description;
-                l.choices = { { on ? "ON" : "OFF", on } };  // one switch per line (M97)
-                l.toggle = true;
-                l.actions = { toggle (p, ! on) };
-                lines.push_back (l);
-            }
         {
+            // BYPASS ALL is the master switch inverted: lit = the extras are bypassed.
             ListLine l;
             l.name = "SET ALL";
             l.note = "ONE CLICK FOR EVERY LINE BELOW";
-            l.choices = { { page_model::kHardwareButton, false }, { page_model::kAllOnButton, false }, { page_model::kSaveDefaultButton, false } };
-            l.actions = { [this] { audioProcessor.setAllExtras (false); },
-                          [this] { audioProcessor.setAllExtras (true); },
+            l.choices = { { page_model::kHardwareButton, false }, { page_model::kAllOnButton, false },
+                          { page_model::kBypassAllButton, ! master }, { page_model::kSaveDefaultButton, false } };
+            l.actions = { [this] { audioProcessor.setAllExtras (false); dirty = true; repaint(); },
+                          [this] { audioProcessor.setAllExtras (true); dirty = true; repaint(); },
+                          [this, master] { audioProcessor.setExtrasMaster (! master); dirty = true; repaint(); },
                           [this] { audioProcessor.saveExtrasAsDefault(); } };
-            l.choiceNotes = { "every extra off: plays as the hardware", "every extra on", "saved as the default" };
+            l.choiceNotes = { "every extra off: plays as the hardware", "every extra on",
+                              page_model::kBypassAllHelp, "saved as the default" };
             lines.push_back (l);
         }
         {

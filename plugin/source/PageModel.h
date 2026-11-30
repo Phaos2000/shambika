@@ -93,9 +93,12 @@ namespace ambika_plugin::page_model
     const std::vector<ExtrasRow>& extrasRows();
     const ExtrasRow* extrasRowOf (const juce::String& hostId);
 
-    // The page's three buttons.
+    // The page's SET ALL keys. BYPASS ALL is the master switch inverted (lit =
+    // the extras are bypassed); each extra keeps its own switch meanwhile.
     inline constexpr const char* kHardwareButton = "HARDWARE";
     inline constexpr const char* kAllOnButton = "ALL ON";
+    inline constexpr const char* kBypassAllButton = "BYPASS ALL";
+    inline constexpr const char* kBypassAllHelp = "bypass all: plays exactly like the Ambika; each extra keeps its own setting for when you switch it back.";
     inline constexpr const char* kSaveDefaultButton = "SAVE AS DEFAULT";
 
     // The EXTRAS summary: HARDWARE (the master off, or every switch

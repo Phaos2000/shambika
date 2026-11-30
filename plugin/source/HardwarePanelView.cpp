@@ -1539,6 +1539,9 @@ namespace ambika_plugin
         }
         controls.clear();
         drawn.clear();
+        libraryScrollArea = {};
+        libraryScrollTrack = {};
+        libraryScrollThumb = {};
         juce::Graphics gr (canvas);
         gr.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         drawStatic (gr);
@@ -1630,7 +1633,7 @@ namespace ambika_plugin
             knob (gr, i, 4, partParameter (setupIds[i]), setupLabels[i], "part");
         box (gr, { { "PAGE", 8 } }, 8, 4, 4);
         box (gr, { { "SETUP", 12 } }, 12, 2, 4);
-        box (gr, { { "PROGRAM", 14 } }, 14, 2, 4);
+        const auto programBox = box (gr, { { "PROGRAM", 14 } }, 14, 2, 4);
         struct PageKeyDef { const char* label; int page; };
         const PageKeyDef keys[7] = { { "SYNTH", page_model::kSynth }, { "MOD", page_model::kMod },
                                      { "SEQ", page_model::kSeq }, { "MULTI", page_model::kMulti },
@@ -1645,6 +1648,7 @@ namespace ambika_plugin
         }
         key (gr, g.CX (15), g.CY (4), "SAVE", saving, Led::None, [this] { if (saving) saveNow(); else openSave(); }, {},
              "save: name, tags, file");
+        programStatus (gr, programBox);
 
         // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
         if (! saving && page == page_model::kExtras)
@@ -1658,6 +1662,79 @@ namespace ambika_plugin
 
         syncAccessibility();
         dirty = false;
+    }
+
+    void HardwarePanelView::programStatus (juce::Graphics& gr, const Box& b)
+    {
+        const int part = audioProcessor.editedPart();
+        auto name = upper (audioProcessor.presets().presetName (part));
+        if (audioProcessor.presets().isModified (part))
+            name << '*';
+        const int chars = juce::jmax (1, (g.q (b.w) - 8 * g.FA) / g.FA);
+        const int y = b.top + 4;
+        text (gr, "<", b.x + 9, y, kLegend, true);
+        text (gr, page_model::fitValue (name, chars), b.x + b.w / 2, y, kLegend, true);
+        text (gr, ">", b.x + b.w - 9, y, kLegend, true);
+
+        Control previous;
+        previous.area = sc (b.x + 2, b.top, 16, 16);
+        previous.label = "previous preset";
+        previous.section = "program";
+        previous.note = "loads the previous preset";
+        previous.onClick = [this] { stepPreset (-1); };
+        controls.push_back (std::move (previous));
+
+        Control current;
+        current.area = sc (b.x + 18, b.top, b.w - 36, 16);
+        current.label = "preset";
+        current.section = "program";
+        current.note = "wheel: previous or next preset; click: open the preset library";
+        current.description = "Current preset. Turn the mouse wheel to load the previous or next preset, or click to open the library.";
+        current.onClick = [this] { openPresetLibrary(); };
+        controls.push_back (std::move (current));
+
+        Control next;
+        next.area = sc (b.x + b.w - 18, b.top, 16, 16);
+        next.label = "next preset";
+        next.section = "program";
+        next.note = "loads the next preset";
+        next.onClick = [this] { stepPreset (1); };
+        controls.push_back (std::move (next));
+    }
+
+    void HardwarePanelView::stepPreset (int direction)
+    {
+        if (direction == 0)
+            return;
+        const int part = audioProcessor.editedPart();
+        const int count = juce::jmin (8, std::abs (direction));
+        const int step = direction > 0 ? 1 : -1;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto file = audioProcessor.presets().neighbour (part, step);
+            if (file == juce::File())
+                break;
+            const auto result = audioProcessor.presets().load (part, file);
+            if (result.failed())
+                break;
+        }
+        dirty = true;
+        repaint();
+    }
+
+    void HardwarePanelView::openPresetLibrary()
+    {
+        showPage (page_model::kPresets, 0);
+        const auto current = audioProcessor.presets().presetFile (audioProcessor.editedPart());
+        for (int i = 0; i < (int) library.size(); ++i)
+            if (library[(size_t) i].file == current)
+            {
+                librarySelected = i;
+                libraryTop = juce::jlimit (0, juce::jmax (0, (int) library.size() - 14), i - 7);
+                break;
+            }
+        dirty = true;
+        repaint();
     }
 
     void HardwarePanelView::drawPage (juce::Graphics& gr)
@@ -2504,7 +2581,7 @@ namespace ambika_plugin
                 controls.push_back (c);
             }
         }
-        const std::vector<Col> lc { { e1 (4) + 2, 58, true }, { e1 (5), 240, false }, { e1 (9), 180, false }, { e1 (12), 58, false } };
+        const std::vector<Col> lc { { e1 (4) + 2, 58, true }, { e1 (5), 240, false }, { e1 (9), 180, false }, { e1 (12), 44, false } };
         field (gr, b, lc, b.top, 14, librarySelected >= libraryTop && librarySelected < libraryTop + 14 ? librarySelected - libraryTop : -1, false);
         for (int i = 0; i < 14; ++i)
         {
@@ -2528,6 +2605,8 @@ namespace ambika_plugin
             c.label = info.name;
             c.section = "library";
             c.nav = true;
+            c.note = "click to select and load this preset";
+            c.description = "Loads this preset into the edited part.";
             c.onClick = [this, index]
             {
                 if (librarySelected != index)
@@ -2536,10 +2615,32 @@ namespace ambika_plugin
                     libraryMessage = {};
                 }
                 librarySelected = index;
+                const int part = audioProcessor.editedPart();
+                const auto& selected = library[(size_t) index];
+                if (selected.file != audioProcessor.presets().presetFile (part))
+                {
+                    const auto result = audioProcessor.presets().load (part, selected.file);
+                    if (result.failed())
+                        libraryMessage = upper (result.getErrorMessage());
+                }
                 dirty = true;
                 repaint();
             };
             controls.push_back (c);
+        }
+
+        const int maxTop = juce::jmax (0, (int) library.size() - 14);
+        const int trackX = b.x + b.w - 12, trackW = 8, trackH = 14 * kLine;
+        libraryScrollArea = sc (lc[0].x, b.top, trackX + trackW - lc[0].x, trackH);
+        if (maxTop > 0)
+        {
+            const int thumbH = juce::jmax (20, trackH * 14 / (int) library.size());
+            const int thumbTravel = trackH - thumbH;
+            const int thumbY = b.top + (maxTop > 0 ? juce::roundToInt ((float) thumbTravel * libraryTop / maxTop) : 0);
+            fill (gr, kField, trackX, b.top, trackW, trackH);
+            fill (gr, kGrey, trackX, thumbY, trackW, thumbH);
+            libraryScrollTrack = sc (trackX, b.top, trackW, trackH);
+            libraryScrollThumb = sc (trackX, thumbY, trackW, thumbH);
         }
 
         box (gr, { { "ACTIONS", 13 } }, 13, 3, 1, 3);
@@ -2549,11 +2650,19 @@ namespace ambika_plugin
                 audioProcessor.presets().load (audioProcessor.editedPart(), library[(size_t) librarySelected].file);
         }, "library");
         key (gr, g.CX (14), g.CY (1), "UP", false, Led::None,
-             [this] { libraryTop = juce::jmax (0, libraryTop - 14); dirty = true; repaint(); }, "library");
+             [this]
+             {
+                 libraryTop = juce::jmax (0, libraryTop - 14);
+                 if (librarySelected < libraryTop || librarySelected >= libraryTop + 14)
+                     librarySelected = -1;
+                 dirty = true;
+                 repaint();
+             }, "library");
         key (gr, g.CX (15), g.CY (1), "DOWN", false, Led::None, [this]
         {
-            if (libraryTop + 14 < (int) library.size())
-                libraryTop += 14;
+            libraryTop = juce::jlimit (0, juce::jmax (0, (int) library.size() - 14), libraryTop + 14);
+            if (librarySelected < libraryTop || librarySelected >= libraryTop + 14)
+                librarySelected = -1;
             dirty = true;
             repaint();
         }, "library");
@@ -3279,6 +3388,15 @@ namespace ambika_plugin
         doubleBlocked = secondOfDouble && (afterOpen || afterClose);
         if (secondOfDouble && (afterOpen || afterInside))
             return;
+        if (! listOpen() && page == page_model::kPresets && libraryScrollTrack.contains (toBase (e.getPosition())))
+        {
+            libraryScrollBarDrag = true;
+            libraryScrollGrab = libraryScrollThumb.contains (toBase (e.getPosition()))
+                                    ? toBase (e.getPosition()).y - libraryScrollThumb.getY()
+                                    : libraryScrollThumb.getHeight() / 2;
+            scrollLibraryTo (toBase (e.getPosition()).y);
+            return;
+        }
         const auto overlayState = [this]
         {
             return listId + "|" + juce::String (page == page_model::kExtras || page == kOptionsPage ? page : -1);
@@ -3403,6 +3521,11 @@ namespace ambika_plugin
             scrollListTo (toBase (e.getPosition()).y);
             return;
         }
+        if (libraryScrollBarDrag)
+        {
+            scrollLibraryTo (toBase (e.getPosition()).y);
+            return;
+        }
         if (holdParam != nullptr)
         {
             // Moved off the press: the repeat stops and the cell drags from here.
@@ -3490,6 +3613,7 @@ namespace ambika_plugin
             setView (! viewOn);
         viewPressTime = 0;
         listBarDrag = false;
+        libraryScrollBarDrag = false;
         stopHold();
         if (dataDrag && focused != nullptr && ! focusStep)
             focused->endChangeGesture();
@@ -3525,12 +3649,6 @@ namespace ambika_plugin
         const auto* c = controlAt (toBase (e.getPosition()));
         if (c == nullptr)
             return;
-        if (c->section == "library" && librarySelected >= 0 && librarySelected < (int) library.size() && c->param == nullptr
-            && c->label == library[(size_t) librarySelected].name)
-        {
-            audioProcessor.presets().load (audioProcessor.editedPart(), library[(size_t) librarySelected].file);
-            return;
-        }
         // A value control (knob, bar, number cell) goes back to its default in
         // one undoable gesture (M80). Arrow halves, chips, drop-downs, keys and
         // text keep their single-click action and do nothing more.
@@ -3573,6 +3691,21 @@ namespace ambika_plugin
                 dirty = true;
                 repaint();
             }
+            return;
+        }
+        if (page == page_model::kPresets && library.size() > 14
+            && libraryScrollArea.contains (toBase (e.getPosition())))
+        {
+            libraryTop = juce::jlimit (0, (int) library.size() - 14, libraryTop - wheelStep);
+            if (librarySelected < libraryTop || librarySelected >= libraryTop + 14)
+                librarySelected = -1;
+            dirty = true;
+            repaint();
+            return;
+        }
+        if (c != nullptr && c->section == "program")
+        {
+            stepPreset (-wheelStep);  // wheel up: previous preset
             return;
         }
         if (c == nullptr || dragging != nullptr || holdParam != nullptr)
@@ -3838,6 +3971,21 @@ namespace ambika_plugin
                 listCatHighlight = groupOfIndex (groups, indexOf (p));
             }
         }
+        dirty = true;
+        repaint();
+    }
+
+    void HardwarePanelView::scrollLibraryTo (int thumbY)
+    {
+        const int maxTop = juce::jmax (0, (int) library.size() - 14);
+        const int travel = libraryScrollTrack.getHeight() - libraryScrollThumb.getHeight();
+        if (maxTop <= 0 || travel <= 0)
+            return;
+        const int y = juce::jlimit (libraryScrollTrack.getY(), libraryScrollTrack.getBottom() - libraryScrollThumb.getHeight(),
+                                    thumbY - libraryScrollGrab);
+        libraryTop = juce::roundToInt ((float) (y - libraryScrollTrack.getY()) * maxTop / travel);
+        if (librarySelected < libraryTop || librarySelected >= libraryTop + 14)
+            librarySelected = -1;
         dirty = true;
         repaint();
     }

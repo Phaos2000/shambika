@@ -107,19 +107,19 @@ only been tested on Windows.
    **Init** sound on voices 1, 3 and 5, the hardware's default layout (parts 1
    and 2 each listen on their own MIDI channel). For all six voices on part 1,
    use **OPTIONS > voices > ALL ON 1**.
-2. Click **PRESET**, then double-click a factory program to load it.
+2. Click **LIBRARY**, then click a factory program to load it.
 3. Shape the sound on the **SYNTH** page, then save it with **SAVE...**.
 
 ## The interface
 
 **Top row** (the same on every page)
 - **PART 1-6**: chooses which part the Synth and Mod pages edit.
-- **PAGE**: **SYNTH**, **MOD**, **SEQ**, **MULTI** and **PRESET**.
+- **PAGE**: **SYNTH**, **MOD**, **SEQ** and **MULTI**. **LIBRARY** opens the preset list.
 - **SETUP**: **OPTIONS** (zoom, voices, cards, EXTRAS summary, colours) and
   **EXTRAS** (the on/off switch of every feature the hardware lacks).
-- **PROGRAM**: **< / >** steps through presets. **SAVE** overwrites the
-  current preset and **SAVE...** saves a new one. **INIT** resets the edited
-  part, or all parts.
+- **PROGRAM**: **< / >** load the previous or next preset. Click the preset
+  name to open the library; the mouse wheel over it also steps through presets.
+  **SAVE** opens the overwrite and save-as controls.
 - **ZOOM**: 1X, 1.5X, 2X or 3X.
 - **OUT**: master output level.
 
@@ -127,7 +127,10 @@ only been tested on Windows.
 value. The right display shows the edited part's preset and its tags; a `*`
 means it has changed since it was loaded or saved.
 
-**Knob values**: turn on **OPTIONS > knob values** to show current values below rotary knobs in either theme; Pixel readouts are shortened to fit.
+**Knob values**: readouts are on by default in the Panel theme. Change **OPTIONS > knob values** in either theme; Pixel readouts are shortened to fit.
+
+In **LIBRARY**, scroll over the preset table or drag its scrollbar to browse.
+Click a row to select and load it; **LOAD** is also available as a dedicated key.
 
 Drag a knob up and down to change it.
 

@@ -230,6 +230,10 @@ namespace ambika_plugin
         void extrasPage (juce::Graphics&);
         void optionsPage (juce::Graphics&);
         void libraryPage (juce::Graphics&);
+        void programStatus (juce::Graphics&, const Box&);
+        void stepPreset (int direction);
+        void openPresetLibrary();
+        void scrollLibraryTo (int thumbY);
         juce::Image& sprite (Led);
 
         // State.
@@ -344,6 +348,9 @@ namespace ambika_plugin
         juce::String libraryTag;
         int libraryTop = 0;
         int librarySelected = -1;
+        juce::Rectangle<int> libraryScrollArea, libraryScrollTrack, libraryScrollThumb;
+        bool libraryScrollBarDrag = false;
+        int libraryScrollGrab = 0;
         // Search by name (UA-034): typed while active, Return or Escape ends it.
         juce::String librarySearch;
         bool searchActive = false;

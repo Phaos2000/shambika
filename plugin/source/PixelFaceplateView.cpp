@@ -771,6 +771,7 @@ namespace ambika_plugin
         if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
         k.control = controlOf (k);
+        const int wellSize = k.shortName == "shap" ? 30 : 36;
         const bool showValue = audioProcessor.showKnobValues() && k.control == Control::Dial;
         if (showValue)
             labelBandY -= 7;  // make room below the printed label for its value
@@ -785,7 +786,7 @@ namespace ambika_plugin
                             "knob-r" + juce::String (r));
             else
                 layoutItem (k.control == Control::DropDown ? LayoutItem::listCell : LayoutItem::button,
-                            { cx - 18, cy - 18, 36, 36 }, p->paramID, "wells");
+                            { cx - wellSize / 2, cy - wellSize / 2, wellSize, wellSize }, p->paramID, "wells");
         }
         knobs.push_back (k);
         Hit h;
@@ -793,7 +794,7 @@ namespace ambika_plugin
         h.knob = (int) knobs.size() - 1;
         if (k.control != Control::Dial)
         {
-            h.area = h.area.getUnion ({ cx - 18, cy - 18, 36, 36 });
+            h.area = h.area.getUnion ({ cx - wellSize / 2, cy - wellSize / 2, wellSize, wellSize });
             hits.push_back (std::move (h));
             drawWell (k, (int) knobs.size() - 1, cx, cy);
             return;
@@ -850,8 +851,9 @@ namespace ambika_plugin
 
     void PixelFaceplateView::drawWell (const Knob& k, int knobIndex, int cx, int cy)
     {
-        const int x = cx - 18, y = cy - 18;
-        canvas.well (x, y, 36, 36);
+        const int wellSize = k.shortName == "shap" ? 30 : 36;
+        const int x = cx - wellSize / 2, y = cy - wellSize / 2;
+        canvas.well (x, y, wellSize, wellSize);
         const bool usable = k.enabled;
         const auto textAt = [&] (const juce::String& s, int ty, int ink) { canvas.text5 (s, cx - Canvas::width5 (s) / 2, ty, ink); };
         const auto addLineHit = [&] (juce::Rectangle<int> area, std::function<void()> onClick)
@@ -871,7 +873,7 @@ namespace ambika_plugin
         };
         if (k.control == Control::Buttons)
         {
-            const int n = stepCount (k), lineH = 36 / n;
+            const int n = stepCount (k), lineH = wellSize / n;
             // A fixed value (MODE on an SMR4 card) lights its option and strikes the others through.
             int current = indexOf (k);
             if (k.fixedValue.isNotEmpty())
@@ -884,11 +886,11 @@ namespace ambika_plugin
                 const auto s = optionText (i);
                 const bool lit = i == current, struck = k.fixedValue.isNotEmpty() && ! lit;
                 if (lit)
-                    canvas.fill (x + 2, ly + 2, 32, lineH - 3, usable || k.fixedValue.isNotEmpty() ? LT : MID);
+                    canvas.fill (x + 2, ly + 2, wellSize - 4, lineH - 3, usable || k.fixedValue.isNotEmpty() ? LT : MID);
                 textAt (s, ty, lit ? D1 : struck || ! usable ? MID : LT);
                 if (struck)
                     canvas.fill (cx - Canvas::width5 (s) / 2 - 1, ty + 3, Canvas::width5 (s) + 2, 1, MID);
-                addLineHit ({ x, ly, 36, i == n - 1 ? 36 - i * lineH : lineH }, [this, k, i]
+                addLineHit ({ x, ly, wellSize, i == n - 1 ? wellSize - i * lineH : lineH }, [this, k, i]
                 {
                     if (k.fixedValue.isNotEmpty())
                         notify (page_model::kSmr4ModeNote);
@@ -905,9 +907,9 @@ namespace ambika_plugin
         {
             const bool on = indexOf (k) != 0;
             if (on)
-                canvas.fill (x + 2, y + 12, 32, 12, usable ? LT : MID);
-            textAt (on ? "ON" : "OFF", y + 15, on ? D1 : usable ? LT : MID);
-            addLineHit ({ x, y, 36, 36 }, [this, k]
+                canvas.fill (x + 2, y + (wellSize - 12) / 2, wellSize - 4, 12, usable ? LT : MID);
+            textAt (on ? "ON" : "OFF", y + (wellSize - 7) / 2, on ? D1 : usable ? LT : MID);
+            addLineHit ({ x, y, wellSize, wellSize }, [this, k]
             {
                 if (! k.enabled)
                     return;
@@ -921,9 +923,9 @@ namespace ambika_plugin
         {
             textAt (shortValue (plainValueText (k.param)), y + 6, usable ? LT : MID);
             for (int row = 0; row < 4; ++row)  // the grey down-arrow, 7 x 4
-                canvas.fill (cx - 3 + row, y + 23 + row, 7 - 2 * row, 1, usable ? MID : D3);
-            listAnchors[k.param] = { x, y, 36, 36 };
-            addLineHit ({ x, y, 36, 36 }, [this, k] { if (k.enabled) openList (k); });
+                canvas.fill (cx - 3 + row, y + wellSize - 13 + row, 7 - 2 * row, 1, usable ? MID : D3);
+            listAnchors[k.param] = { x, y, wellSize, wellSize };
+            addLineHit ({ x, y, wellSize, wellSize }, [this, k] { if (k.enabled) openList (k); });
         }
     }
 

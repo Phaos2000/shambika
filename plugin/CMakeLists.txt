@@ -212,8 +212,11 @@ if(AMBIKA_BUILD_PLUGIN)
 		PRODUCT_NAME "${AMBIKA_PLUGIN_NAME}"
 		COMPANY_NAME "Phaos"
 		BUNDLE_ID "com.phaos.shambika"
+		# Shambika's own plugin code: the older eureka! build is Akvs/Akv1, and the
+		# two must not share a VST3 class ID (hosts would take one for the other).
+		# Projects saved with the old ID do not find this plugin.
 		PLUGIN_MANUFACTURER_CODE Akvs
-		PLUGIN_CODE Akv1
+		PLUGIN_CODE Shb1
 		FORMATS VST3 AU Standalone
 		IS_SYNTH TRUE
 		NEEDS_MIDI_INPUT TRUE

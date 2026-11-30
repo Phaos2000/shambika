@@ -44,6 +44,47 @@ namespace
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     }
 
+    // The edited part's voices on the 4P card (EXTRAS > 4P MODES on), the
+    // first with another flavour: the FILTER head reads CARD 4P, MIXED
+    // flavour when the part has two voices or more. Put back when it ends.
+    struct MixedPartCards
+    {
+        explicit MixedPartCards (ambika_plugin::AmbikaAudioProcessor& p) : processor (p)
+        {
+            using namespace ambika_plugin;
+            keep (kExtrasMasterId);
+            keep (additionHostId (AdditionId::FourPoleModes));
+            for (int v = 0; v < kNumVoices; ++v)
+            {
+                keep (voiceCardId (v));
+                keep (voiceFlavourId (v));
+            }
+            setParameter (processor, kExtrasMasterId, 1.0f);
+            setParameter (processor, additionHostId (AdditionId::FourPoleModes), 1.0f);
+            bool first = true;
+            for (int v = 0; v < kNumVoices; ++v)
+                if (auto* part = processor.parameters().getParameter (voicePartId (v));
+                    part != nullptr && juce::roundToInt (part->convertFrom0to1 (part->getValue())) == processor.editedPart() + 1)
+                {
+                    setParameter (processor, voiceCardId (v), 1.0f);
+                    setParameter (processor, voiceFlavourId (v), first ? 2.0f : 0.0f);
+                    first = false;
+                }
+        }
+        ~MixedPartCards()
+        {
+            for (const auto& [p, value] : kept)
+                p->setValueNotifyingHost (value);
+        }
+        void keep (const juce::String& id)
+        {
+            if (auto* p = processor.parameters().getParameter (id))
+                kept.push_back ({ p, p->getValue() });
+        }
+        ambika_plugin::AmbikaAudioProcessor& processor;
+        std::vector<std::pair<juce::RangedAudioParameter*, float>> kept;
+    };
+
     int failures = 0;
 
     void writePng (const juce::Image& image, const juce::File& file)
@@ -197,6 +238,15 @@ namespace
                 writePng (panel->renderImage(), dir.getChildFile (juce::String (name) + sizes[si] + ".png"));
             }
             panel->openListFor ({});
+            {
+                // The FILTER head's CARD, POLE MIX and FLAVOUR, the flavour MIXED, and its list.
+                const MixedPartCards mixed (processor);
+                panel->showPage (0, 0);
+                writePng (panel->renderImage(), dir.getChildFile (juce::String ("synth-part-cards-") + sizes[si] + ".png"));
+                panel->openPartCardList (ambika_plugin::page_model::kPartFlavour);
+                writePng (panel->renderImage(), dir.getChildFile (juce::String ("part-card-list-") + sizes[si] + ".png"));
+                panel->openListFor ({});
+            }
             panel->showPage (0, 0);
             panel->openSave();
             writePng (panel->renderImage(), dir.getChildFile (juce::String ("save-") + sizes[si] + ".png"));
@@ -404,6 +454,14 @@ int main (int argc, char** argv)
         editor->showCardSettings (0);
         snapshot (*editor, dir, "card-settings-list");
         card->setValueNotifyingHost (keptCard);
+    }
+    {
+        // The FILTER head's CARD, POLE MIX and FLAVOUR, the flavour MIXED, and its list.
+        const MixedPartCards mixed (processor);
+        editor->showPage (0);
+        snapshot (*editor, dir, "synth-part-cards");
+        editor->showPartCards (ambika_plugin::page_model::kPartFlavour);
+        snapshot (*editor, dir, "part-card-list");
     }
     editor->showPage (1);
     editor->focusParameter ("modifier2_operator");

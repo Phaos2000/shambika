@@ -119,6 +119,22 @@ namespace ambika_plugin::page_model
     // least one does). raw: a parameter id to its stored value.
     bool partOnSmr4 (int part, const std::function<int (const juce::String&)>& raw);
 
+    // The part's CARD, POLE MIX and FLAVOUR on its FILTER section: the filter
+    // hardware of every voice playing the part, set all at once (per voice:
+    // the MULTI page). A value is -1 when the part's voices differ.
+    enum PartCardSetting { kPartCard, kPartPoleMix, kPartFlavour, kNumPartCardSettings };
+    inline constexpr const char* kPartCardLabels[kNumPartCardSettings] = { "CARD", "POLE MIX", "FLAVOUR" };
+    inline constexpr const char* kPartCardMixed = "MIXED";
+    inline constexpr const char* kPartCardNote = "Sets every voice on this part (per voice: the MULTI page)";
+    struct PartCards
+    {
+        std::vector<int> voices;           // the voices on the part
+        int value[kNumPartCardSettings] { -1, -1, -1 };  // card as stored (with the jumper)
+        bool fourPole = false;             // a voice on the part has the 4P card
+    };
+    PartCards partCards (int part, const std::function<int (const juce::String&)>& raw);
+    juce::String partCardId (int setting, int voice);  // the voice's parameter for a setting
+
     // The host parameters a page edits, where they follow from the layout
     // (the multi page and the EXTRAS page; the synth, mod and seq pages show
     // the edited part's engine parameters).

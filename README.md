@@ -16,8 +16,8 @@ Mutable Instruments Ambika.</b></p>
 </p>
 
 Shambika runs the original Ambika voicecard firmware natively on your
-computer. It adds models of the analog filter cards and the VCA, and stereo
-panning.
+computer, with eureka!'s stereo panning and extras. New in Shambika:
+filter models built from the analog filter card schematics.
 
 > [!WARNING]
 > **Work in progress. Known issues in this build:**
@@ -34,7 +34,7 @@ panning.
 
 It is a modified fork of eureka! by Tootable Instruments
 ([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)). It
-adds Windows builds and two interfaces you can switch between in
+adds two interfaces you can switch between in
 **OPTIONS > theme**:
 
 - **Pixel faceplate**: a hand-pixelled, mid-90s hardware faceplate, a
@@ -53,8 +53,7 @@ It comes as VST3 and as a standalone app.
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
 - Preset library with tags, the 128 Ambika factory programs built in, and
   import of Ambika `.PAT` / `.PRO` / `.MUL` / `.SEQ` / `.syx` files (all from
-  eureka!). New here: search by name, tag or author, and sorting by name,
-  tags or file type
+  eureka!). New here: sorting by name, tags or file type
 - Pixel faceplate at 1x / 1.5x / 2x / 3x; the last size you pick is
   remembered for every song and new instance
 
@@ -188,7 +187,7 @@ saved with your DAW project instead.
 - **LOAD**, **RENAME**, **DELETE**, **FOLDER** (opens the presets folder)
   and **RESCAN**.
 - **IMPORT AMBIKA FILES**: opens original Ambika SD-card files (`.PAT`,
-  `.PRO`, `.MUL`) and SysEx dumps (`.syx`). **TO PART** loads a file straight
+  `.PRO`, `.MUL`, `.SEQ`) and SysEx dumps (`.syx`). **TO PART** loads a file straight
   into the edited part (a `.MUL` multi sets up all six parts); **TO LIBRARY**
   adds whole folders to your library under `presets/Imported`.
 - **SAVE...** (top row) saves a new preset with a name, tags, author and
@@ -255,9 +254,12 @@ analog voice cards:
 - From those, each card's cutoff range, resonance curve, self-oscillation
   point, gain and limiting are worked out as numbers, and the model runs
   the circuit's equations at a high internal rate so the self-oscillation
-  and resonance behave like the hardware.
-- The numbers are derived from the documents and schematics rather than
-  tuned by ear.
+  and resonance follow the circuit.
+- The numbers come from the documents and schematics. A few small terms
+  have no source and were set by ear (the SMR4's even-order stage
+  distortion is one); they are marked as such in the notes.
+- The models have not been compared with a real card yet, and real cards
+  differ from each other and with temperature.
 
 The cost of that approach is the high CPU use noted at the top.
 
@@ -329,5 +331,4 @@ with **JUCE**.
 
 Shambika is released under the **GNU General Public License, version 3**
 (see [LICENSE](LICENSE)), like the Ambika firmware. The Ambika hardware
-designs are cc-by-sa 3.0. Modified 2026 by Phaos: the Windows port, the
-interfaces, the filter-card models and the EXTRAS.
+designs are cc-by-sa 3.0. Modified 2026 by Phaos: the interfaces, the filter-card models and the EXTRAS.

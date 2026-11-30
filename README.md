@@ -72,7 +72,7 @@ It comes as VST3 and as a standalone app.
 ## Installing (Windows)
 
 1. Download the Windows zip from
-   [Releases](https://github.com/Phaos2000/eureka-vst/releases/latest) and
+   [Releases](https://github.com/Phaos2000/shambika/releases/latest) and
    unzip it.
 2. Copy the `Shambika.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 3. Rescan plug-ins in your DAW. Shambika appears under
@@ -270,8 +270,8 @@ with earlier builds are no longer played: record them again.
 Requires Visual Studio 2022 or newer (Desktop C++ workload) and CMake 3.22+.
 
 ```sh
-git clone --recursive https://github.com/Phaos2000/eureka-vst.git
-cd eureka-vst
+git clone --recursive https://github.com/Phaos2000/shambika.git
+cd shambika
 cmake -S plugin -B plugin/build/win -G "Visual Studio 18 2026" -A x64
 cmake --build plugin/build/win --config Release --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone -- -m:1
 ```
@@ -286,8 +286,8 @@ to `C:\Program Files\Common Files\VST3\`.
 You need the Xcode command line tools and CMake 3.22 or newer.
 
 ```sh
-git clone --recursive https://github.com/Phaos2000/eureka-vst.git
-cd eureka-vst
+git clone --recursive https://github.com/Phaos2000/shambika.git
+cd shambika
 cmake -S plugin -B plugin/build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build plugin/build/release -j8
 ```

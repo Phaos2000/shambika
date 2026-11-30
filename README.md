@@ -28,8 +28,8 @@ panning.
 >   analog filter and VCA models run at a high internal rate and have not
 >   been optimised or profiled yet. Until that is fixed, use fewer voices,
 >   avoid large unison, or freeze/bounce tracks.
-> - **The 4P filter card is unfinished.** It will be hidden in the next
->   build; use the SVF or SMR4 card for now.
+> - **The 4P filter card is unfinished.** It is hidden for now; use the SVF
+>   or SMR4 card.
 > - **Interface and layout fixes are still under way.**
 
 It is a modified fork of eureka! by Tootable Instruments
@@ -62,16 +62,6 @@ It comes as VST3 and as a standalone app.
   <br>
   <img src="docs/images/screenshot-pixel-presets.png" alt="Preset page" width="470">
   <br><i>The Mod, Multi and Preset pages.</i>
-</p>
-
-## Demo
-
-<p align="center">
-  <a href="https://youtu.be/OeMAyKnqreM">
-    <img src="https://img.youtube.com/vi/OeMAyKnqreM/maxresdefault.jpg" alt="Watch the eureka! demo on YouTube" width="640">
-  </a>
-  <br>▶ <a href="https://youtu.be/OeMAyKnqreM"><b>Watch a short demo of eureka! on YouTube</b></a>
-  <br><i>The demo shows the original interface; the sound engine is the same.</i>
 </p>
 
 ---

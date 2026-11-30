@@ -1906,22 +1906,24 @@ namespace ambika_plugin
     // it. A click outside, the key again or Escape closes it.
     void PixelFaceplateView::drawExtrasPage()
     {
-        // Sized to its content (M96-M98): two columns of one toggle per line
-        // (an LED, lit = on, and the name), a third column with the SET ALL
-        // keys, all of one width, under the EXTRAS key; the help for the row
-        // under focus below, wrapped to the panel. On is the LED; the row under
-        // focus is a lighter bar, so the two never read alike.
-        constexpr int in = layout::kInset, perColumn = 6, ledW = 4, y = kPopY;
+        // Sized to its content (M96-M98): two columns of extras keys and a
+        // third of SET ALL keys, all of one width, under the EXTRAS key; the
+        // help for the key under focus below, wrapped to the panel.
+        // Every control here is a key of one width on the popup's key grid
+        // (kPopRowH down, 4 px apart across, as equalRow); lit = on. Red LEDs
+        // belong only over the PART and PAGE keys, so none here.
+        constexpr int in = layout::kInset, perColumn = 6, keyGap = 4, y = kPopY;
         const auto& rows = page_model::extrasRows();
         const juce::StringArray keys { page_model::kHardwareButton, page_model::kAllOnButton,
                                        page_model::kBypassAllButton, page_model::kSaveDefaultButton };
-        int nameW = 0, keyW = 0;
+        int keyW = 0;
         for (const auto& row : rows)
-            nameW = juce::jmax (nameW, Canvas::width5 (lower (row.label)));
+            if (row.id != AdditionId::Count)
+                keyW = juce::jmax (keyW, Canvas::width7 (row.label) + 2 * in + 2);
         for (const auto& s : keys)
             keyW = juce::jmax (keyW, Canvas::width7 (s) + 2 * in + 2);
-        const int colW = in + ledW + in + nameW + in;
-        const int w = in + colW + in + colW + kGap + keyW + in;
+        const int colW = keyW;
+        const int w = in + colW + keyGap + colW + kGap + keyW + in;
         const int keyX = extrasKeyArea.isEmpty() ? kRight : extrasKeyArea.getX();
         const int x0 = juce::jmin (keyX, kRight - w);
         constexpr int descY = popRowY (perColumn), descLines = 4, descH = descLines * 9 + 8;
@@ -1946,7 +1948,7 @@ namespace ambika_plugin
                 continue;
             const bool isMaster = false;
             const bool on = audioProcessor.extraSwitch (row.id);
-            const int column = slot / perColumn, x = x0 + in + column * (colW + in);
+            const int column = slot / perColumn, x = x0 + in + column * (colW + keyGap);
             const int ry = popRowY (slot % perColumn);
             ++slot;
             const juce::String section = column == 0 ? "extras" : "extras 2";
@@ -1960,7 +1962,7 @@ namespace ambika_plugin
             k.control = Control::Toggle;  // a click flips it; no drag, no wheel
             knobs.push_back (k);
             Hit hit;
-            hit.area = { x, ry, colW, Canvas::buttonHeight };
+            hit.area = { x - 1, ry - 1, colW + 2, Canvas::buttonHeight + 2 };
             hit.knob = (int) knobs.size() - 1;
             hit.onClick = [this, isMaster, id = row.id, on]
             {
@@ -1972,26 +1974,21 @@ namespace ambika_plugin
             };
             hits.push_back (std::move (hit));
 
-            const bool focused = focus.param == p;
-            if (focused)
-            {
+            // The key under focus is named in the help below; while bypassed
+            // every key shows off (each keeps its switch, the help says so).
+            if (focus.param == p)
                 described = &row;
-                canvas.fill (x, ry, colW, Canvas::buttonHeight, D3);
-            }
-            const bool dim = ! isMaster && ! master;
-            const int ink = focused ? WH : dim ? MID : on ? VHALO : MID;
-            canvas.led (x + in, ry + (Canvas::buttonHeight - 3) / 2, on && ! dim);
-            canvas.text5 (lower (row.label), x + in + ledW + in, ry + (Canvas::buttonHeight - 7) / 2, ink);
-            layoutItem (LayoutItem::button, { x, ry, colW, Canvas::buttonHeight }, row.hostId, "extras-toggles");
-            layoutItems.back().content = { x + in, ry + (Canvas::buttonHeight - 7) / 2,
-                                           ledW + in + Canvas::width5 (lower (row.label)), 7 };
+            canvas.button (x, ry, colW, row.label, on && master, false);
+            const int tw = Canvas::width7 (row.label);
+            layoutItem (LayoutItem::button, { x, ry, colW, Canvas::buttonHeight }, row.hostId, "extras-toggles",
+                        { x + (colW >> 1) - (tw >> 1), ry + 5, tw, 7 });
             layoutItems.back().onGrid = false;
         }
 
-        // SET ALL: three keys of one width, stacked under the EXTRAS key.
+        // SET ALL: four keys, a group of their own (kGap) right of the extras,
+        // from the same first row.
         {
             const int kx = x0 + w - in - keyW;
-            canvas.text5 ("set all", kx + in, popRowY (0) + (Canvas::buttonHeight - 7) / 2, VHALO);
             const std::function<void()> actions[] = {
                 [this]
                 {
@@ -2026,7 +2023,7 @@ namespace ambika_plugin
             }
             const bool lit[] = { ! anyOn, master && allOn, ! master, false };
             for (int i = 0; i < 4; ++i)
-                button (kx, popRowY (i + 1), keyW, keys[i], lit[i], actions[i], false);
+                button (kx, popRowY (i), keyW, keys[i], lit[i], actions[i], false);
         }
 
         // What the row under focus does, and what off means; with none, BYPASS ALL.

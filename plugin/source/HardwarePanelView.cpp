@@ -2371,7 +2371,7 @@ namespace ambika_plugin
         // SEARCH: names, tags and authors, under the tags; click, type, Return or Escape (UA-034).
         {
             const int sy = t.top + 9 * kLine;
-            const Col label { e1 (0) + 2, 58, false }, value { e1 (1), 178, false };
+            const Col label { e1 (0) + 2, 58, false }, value { e1 (1), 176, false };  // ends 1 px inside the frame
             text (gr, "SEARCH", label.x + 6, sy + 8, kLegend);
             const auto shown = librarySearch.isEmpty() && ! searchActive ? juce::String ("NAME TAG AUTHOR")
                                                                           : upper (librarySearch) + (searchActive ? "_" : "");
@@ -2395,7 +2395,7 @@ namespace ambika_plugin
             const int current = audioProcessor.presetSortOrder();
             for (int o = 0; o < preset_sort::kNumOrders; ++o)
             {
-                const Col cell { e1 (1) + o * 45, 44, false };
+                const Col cell { e1 (1) + o * 44, 43, false };  // last cell ends inside the frame
                 const auto order = (preset_sort::Order) o;
                 const auto name = juce::String (preset_sort::longLabel (order)).toLowerCase();
                 cellText (gr, cell, sy, preset_sort::shortLabel (order), isCursor (sc (cell.x, sy, cell.w, kLine)),

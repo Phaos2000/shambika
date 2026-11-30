@@ -48,7 +48,8 @@ It comes as VST3 and as a standalone app.
 - 6 parts, each with its own patch, and 6 voices you can share between them
 - The Ambika's oscillators and wavetables, plus 3 envelopes, 4 LFOs and a
   14-slot modulation matrix
-- A model of the Ambika SVF filter card
+- Models of the Ambika analog filter cards (SVF, SMR4) and the VCA, built
+  from the card schematics (see [How the filters are modelled](#how-the-filters-are-modelled))
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
 - Preset library with search and tags, the 128 Ambika factory programs built
   in, and import of Ambika `.PAT` / `.PRO` / `.MUL` / `.syx` files
@@ -247,6 +248,26 @@ that are playing.
 | **Output gain** | The **OUT** master output level | 0 dB |
 | **4P modes** | The 4-Pole Mission modes (pole mix, flavour) on 4P cards | The 4P card is a plain 4-pole low-pass |
 | **Tuned whistle** | The 4P and SMR4 self-oscillation follows the keyboard in tune (off by default) | It whistles at the pitch the circuit gives |
+
+### How the filters are modelled
+
+The filter and VCA models are not generic filters. They follow the actual
+analog voice cards:
+
+- Each card's schematic was read part by part: resistor and capacitor
+  values, the cutoff and resonance control-voltage stages, the SSM2164 /
+  V2164 cells, the mode switches and the output limiter.
+- The circuit behaviour comes from Emilie Gillet's published analyses of the
+  Shruthi SVF and 4-Pole Mission circuits, which the Ambika cards share, and
+  from the voicecard firmware in this repository (how it drives the card).
+- From those, each card's cutoff range, resonance curve, self-oscillation
+  point, gain and limiting are worked out as numbers, and the model runs
+  the circuit's equations at a high internal rate so the self-oscillation
+  and resonance behave like the hardware.
+- The numbers are derived from the documents and schematics rather than
+  tuned by ear.
+
+The cost of that approach is the high CPU use noted at the top.
 
 The display and LED colours (**OPTIONS > colours > CHOOSE**: a colour wheel
 and four random palettes; **SHUFFLE** deals new ones and **RESET** restores

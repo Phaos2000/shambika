@@ -9,10 +9,7 @@ Mutable Instruments Ambika.</b></p>
   <img src="docs/images/screenshot-panel-synth.png" alt="Shambika Synth page on the hardware panel" width="960">
   <br><i>Hardware panel theme.</i>
   <br><br>
-  <img src="docs/images/screenshot-pixel-synth.png" alt="Shambika Synth page on the pixel faceplate" width="960">
-  <br><i>Pixel faceplate theme.</i>
-</p>
-
+ 
 Shambika runs the original Ambika voicecard firmware natively on your
 computer, with eureka!'s stereo panning and extras. New in Shambika:
 filter models built from the analog filter card schematics.
@@ -68,15 +65,6 @@ It comes as VST3 and as a standalone app.
   <br>
   <img src="docs/images/screenshot-panel-seq.png" alt="Seq page, hardware panel theme" width="470">
   <img src="docs/images/screenshot-panel-presets.png" alt="Library page, hardware panel theme" width="470">
-</p>
-
-<p align="center"><b>Pixel faceplate theme: Mod, Multi, Seq and Preset pages</b></p>
-<p align="center">
-  <img src="docs/images/screenshot-pixel-mod-1-8.png" alt="Mod page, pixel faceplate theme" width="470">
-  <img src="docs/images/screenshot-pixel-multi.png" alt="Multi page, pixel faceplate theme" width="470">
-  <br>
-  <img src="docs/images/screenshot-pixel-seq.png" alt="Seq page, pixel faceplate theme" width="470">
-  <img src="docs/images/screenshot-pixel-presets.png" alt="Preset page, pixel faceplate theme" width="470">
 </p>
 
 ---

@@ -28,8 +28,10 @@ filter models built from the analog filter card schematics.
 >   analog filter and VCA models run at a high internal rate and have not
 >   been optimised or profiled yet. Until that is fixed, use fewer voices,
 >   avoid large unison, or freeze/bounce tracks.
-> - **The 4P filter card is unfinished.** It is hidden for now; use the SVF
->   or SMR4 card.
+> - **The 4P filter card is unfinished.** 4P is an Ambika voice card (it is
+>   in the Ambika hardware files) whose filter comes from the Shruthi-1
+>   synth's 4-Pole Mission board. It is hidden for now; use the SVF or SMR4
+>   card.
 > - **Interface and layout fixes are still under way.**
 
 It is a modified fork of eureka! by Tootable Instruments

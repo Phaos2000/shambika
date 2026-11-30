@@ -357,6 +357,7 @@ namespace ambika_plugin
         // highlight it last kept in view, and its window and bar (base pixels).
         int listScroll = -1, listScrollMax = 0, listKeptHighlight = -1;
         juce::Rectangle<int> listArea, listBar;
+        juce::Rectangle<int> listOpener;  // the cell that opened the list: a click on it closes the list (M116)
         int listThumbH = 0;   // the bar's thumb, 1x
         bool listBarDrag = false;
         // A list with headed groups cascades (M82/M83): level 1 shows the

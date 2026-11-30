@@ -1031,7 +1031,7 @@ namespace ambika_plugin
         c.note = note;
         c.nav = true;
         if (p != nullptr)
-            c.onClick = [this, id = engineIdOf (p)] { openListFor (id); };
+            c.onClick = [this, id = engineIdOf (p), area = c.area] { openListFor (id); listOpener = area; };
         controls.push_back (c);
         drawText (gr, label, g.q (cx), g.CY (row) + 2 * g.U, ink[p != nullptr ? kLegend : kGrey], true);
     }
@@ -1108,7 +1108,7 @@ namespace ambika_plugin
         arrow (gr, col.x + col.w - 11, ty + 10, kGrey);
         record (LayoutItem::listCell, "drop-cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (! locked)
-            c.onClick = [this, id = engineIdOf (p)] { openListFor (id); };
+            c.onClick = [this, id = engineIdOf (p), area = c.area] { openListFor (id); listOpener = area; };
         controls.push_back (c);
     }
 
@@ -1687,8 +1687,10 @@ namespace ambika_plugin
             const float value = amount != nullptr ? amount->convertFrom0to1 (amount->getValue()) : 0.0f;
             const int rowInk = juce::roundToInt (value) == 0 ? kGrey : kLegend;
             const int slotNumber = s + 1;
-            stepCell (gr, cols[0], ty, [n] { return n; }, rowInk,
-                      [this, slotNumber] (int delta) { modSlot = juce::jlimit (1, 14, modSlot + delta); }, n, sec);
+            // The slot number is a plain cell: a click picks that slot (no step arrows,
+            // which moved the selection relative to the current slot).
+            stepCell (gr, cols[0], ty, [n] { return n; }, rowInk, nullptr, n, sec);
+            controls.back().onClick = [this, slotNumber] { modSlot = slotNumber; repaint(); };
             // Drop-downs: a click opens the list, the wheel and DATA step them.
             dropCell (gr, cols[1], ty, source, "SOURCE", sec, "click: the list", rowInk);
             dropCell (gr, cols[2], ty, dest, "DEST", sec, "click: the list", rowInk);
@@ -2902,6 +2904,7 @@ namespace ambika_plugin
     {
         // The one way a list closes (A05-8): the focus stays on the cell that opened it.
         listId = {};
+        listOpener = {};
         listHighlight = -1;
         listKeptHighlight = -1;
         listBarDrag = false;
@@ -2959,10 +2962,17 @@ namespace ambika_plugin
             scrollListTo (toBase (e.getPosition()).y);
             return;
         }
+        if (listOpen() && ! listOpener.isEmpty() && listOpener.contains (toBase (e.getPosition())))
+        {
+            // A click on the cell that opened the list closes it, even where the
+            // floating list overlaps that cell (M116).
+            closeList();
+            return;
+        }
         const auto* c = controlAt (toBase (e.getPosition()));
         if (c == nullptr)
             return;
-        onBackdrop = c->area == juce::Rectangle<int> (0, 0, g.W, g.H);  // the layer that closes a list or panel
+        onBackdrop =c->area == juce::Rectangle<int> (0, 0, g.W, g.H);  // the layer that closes a list or panel
         lastDragPoint = e.position;
         dragAccum = 0.0f;
         dragMoved = false;

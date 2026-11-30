@@ -311,10 +311,9 @@ hardware does:
   in a DAW.
 - The internal clock has the firmware's **GROOVE** templates (swing, shuffle,
   push, lag, human, monkey) and **AMOUNT**. Host and MIDI clock stay straight.
-- Synced LFOs lock to the clock, as the firmware does. On a start, a loop or a
-  jump each one takes the step it would have reached at that song position.
-  The firmware only restarts them at zero on a start; following the song
-  position is Shambika's addition.
+- Synced LFOs follow the song position: on a start, a loop or a jump each one
+  takes the step it would have reached at that position. (Locking them to the
+  clock was already in the firmware and eureka!.)
 - **RAGA** (Seq page) sets a tuning for the part: equal temperament, or one
   of 31 alternate tunings from the firmware's own tables (just, Pythagorean,
   quarter-tone and Indian raga scales). Some scales leave notes out, and

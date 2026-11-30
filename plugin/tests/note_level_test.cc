@@ -347,6 +347,44 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (argc > 5 && std::strcmp(argv[1], "render") == 0) {
+    // render <setting name> <file> <seconds> <note> [note ...]: the full
+    // preset, each note on a fresh engine, held; raw mono float32, notes
+    // one after another.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      FILE* f = std::fopen(argv[3], "wb");
+      const int len = static_cast<int>(kRate * std::atof(argv[4]));
+      for (int a = 5; a < argc; ++a) {
+        avrlib::Random::Seed(0x21);
+        static Engine engine;
+        engine.SetOversampling(Oversampling());
+        engine.Init(kRate);
+        engine.SetAdditions(ambika::plugin::kDefaultExtras);
+        for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+          engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
+          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                        static_cast<uint8_t>(s.flavour));
+        }
+        ambika::Patch patch = PresetPatch(engine);
+        patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+        patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+        if (const char* c = std::getenv("RENDER_CUTOFF"))
+          patch.filter[0].cutoff = static_cast<uint8_t>(std::atoi(c));
+        engine.part(0).SetPatch(patch);
+        engine.NoteOn(0, static_cast<uint8_t>(std::atoi(argv[a])), 100);
+        std::vector<float> left(256), right(256), mono(256);
+        for (int i = 0; i < len; i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), std::min(256, len - i), f);
+        }
+      }
+      std::fclose(f);
+    }
+    return 0;
+  }
+
   if (argc > 1 && std::strcmp(argv[1], "peaks") == 0) {
     // peaks <setting name> <note> [balance]: the strongest off-harmonic lines.
     g_print_peaks = true;

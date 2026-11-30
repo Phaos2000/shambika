@@ -51,8 +51,10 @@ It comes as VST3 and as a standalone app.
 - Models of the Ambika analog filter cards (SVF, SMR4) and the VCA, built
   from the card schematics (see [How the filters are modelled](#how-the-filters-are-modelled))
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
-- Preset library with search and tags, the 128 Ambika factory programs built
-  in, and import of Ambika `.PAT` / `.PRO` / `.MUL` / `.syx` files
+- Preset library with tags, the 128 Ambika factory programs built in, and
+  import of Ambika `.PAT` / `.PRO` / `.MUL` / `.SEQ` / `.syx` files (all from
+  eureka!). New here: search by name, tag or author, and sorting by name,
+  tags or file type
 - Pixel faceplate at 1x / 1.5x / 2x / 3x; the last size you pick is
   remembered for every song and new instance
 

@@ -72,12 +72,12 @@ namespace ambika_plugin
             return true;
         const auto& displays = juce::Desktop::getInstance().getDisplays();
         const auto* display = isShowing() ? displays.getDisplayForRect (getScreenBounds())
-                                          : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+                                          : displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
         if (display == nullptr)
             display = displays.getPrimaryDisplay();
         if (display == nullptr)
             return true;
-        const auto area = display->userArea;
+        const auto area = display->userBounds;  // the screen less the taskbar
         return size.x + kFrameWidth <= area.getWidth() && size.y + kFrameHeight <= area.getHeight();
     }
 

@@ -39,7 +39,10 @@ namespace ambika_plugin
         // the editor is on (or, before it is shown, the one under the mouse),
         // leaving kFrameWidth x kFrameHeight for the host window around it.
         bool sizeFitsScreen (juce::Point<int> size) const;
-        static constexpr int kFrameWidth = 16, kFrameHeight = 80;
+        // A host's plug-in window adds a title bar and a thin border (about 30-40 px
+        // in Reaper, Bitwig, Ableton and FL); 48 lets 1.5x (972 high) fit a 1080p
+        // screen with a taskbar (about 1040 usable), as 80 did not (UA-037).
+        static constexpr int kFrameWidth = 16, kFrameHeight = 48;
 
     private:
         void timerCallback() override;

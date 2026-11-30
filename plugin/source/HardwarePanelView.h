@@ -45,6 +45,9 @@ namespace ambika_plugin
         void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         bool keyPressed (const juce::KeyPress&) override;
+        // A held arrow stops when the panel loses the keyboard or is hidden (A06-1).
+        void focusLost (FocusChangeType) override { stopHold(); }
+        void visibilityChanged() override { if (! isVisible()) stopHold(); }
 
         // Pages: page_model::Page, plus kOptionsPage.
         static constexpr int kOptionsPage = 6;
@@ -69,6 +72,7 @@ namespace ambika_plugin
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
         bool listOpen() const { return listId.isNotEmpty(); }
+        void closeList();
         void openSave();                  // the SAVE key: the name, tags and file in the panel
         bool isSaving() const { return saving; }
         // The panel as painted at the current size.
@@ -160,7 +164,7 @@ namespace ambika_plugin
                        bool selected = false);  // selected: the library's chosen line, inverted
         // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's 7 x 9 up/down mark.
         void arrow (juce::Graphics&, int x, int y, int inkIndex) const;
-        void upDown (juce::Graphics&, int x, int y, int inkIndex) const;
+        void upDown (juce::Graphics&, int x, int w, int split, int inkIndex) const;
         void strike (juce::Graphics&, int x, int y, int w, int inkIndex) const;  // a 1 px line struck through
         // A 1x chip with its text; lit = inverted; inert = struck through.
         void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, bool inert = false, bool dim = false) const;
@@ -312,6 +316,15 @@ namespace ambika_plugin
         juce::String libraryTag;
         int libraryTop = 0;
         int librarySelected = -1;
+        // Search by name (UA-034): typed while active, Return or Escape ends it.
+        juce::String librarySearch;
+        bool searchActive = false;
+        // DELETE asks for a second press on the same preset (UA-035).
+        int deleteArmed = -1;
+        juce::String libraryMessage;  // the result of the last library action
+        std::unique_ptr<juce::FileChooser> chooser;
+        void importFiles();
+        void deleteSelected();
 
         // The source or destination list: the engine id of the slot's parameter, or empty.
         juce::String listId;
@@ -335,6 +348,7 @@ namespace ambika_plugin
         int holdStep = 0, holdRepeats = 0;
         double holdNextMs = 0.0;
         juce::Point<float> holdFrom;
+        juce::Rectangle<int> holdArea;  // the pressed half (base pixels)
         void stopHold();
 
         // The cursor: the cell clicked or moved to last (base pixels), and how
@@ -349,6 +363,12 @@ namespace ambika_plugin
 
         // SAVE: the name as 16 letter cells, the tags, in the panel.
         bool saving = false;
+        // What SAVE writes: the edited part's patch, the whole multi, or a new
+        // name for the library's selected preset (UA-035).
+        enum class SaveMode { Part, Multi, Rename };
+        SaveMode saveMode = SaveMode::Part;
+        juce::File renameFile;
+        void openSaveAs (SaveMode);
         juce::String saveName;
         int saveCursor = 0;
         int savePart = 0;  // the part the open save page writes

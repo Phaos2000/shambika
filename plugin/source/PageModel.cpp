@@ -127,4 +127,44 @@ namespace ambika_plugin::page_model
                 ids.add (row.hostId);
         return ids;
     }
+
+    juce::String fitValue (const juce::String& text, int room)
+    {
+        room = juce::jmax (1, room);
+        auto s = text.trim().toLowerCase();
+        if (s.length() <= room)
+            return s.toUpperCase();
+        if (s.containsOnly ("x. "))
+            return s.substring (0, room).toUpperCase();  // an arp rhythm: its first beats
+        static const std::pair<const char*, const char*> declared[] = {
+            { "arpeggio", "ARP" }, { "pattern", "PATT" }, { "per part", "PART" }, { "cyclic", "CYCL" },
+            { "2x unison", "2XUNI" }, { "main", "MIX" }, { "own output", "OWN" }, { "triangle", "TRI" },
+            { "square", "SQR" }, { "ztriangle", "ZTRI" }, { "female", "FEMAL" }, { "metallic", "METAL" },
+            { "wavquence", "WAVQ" }, { "tampura", "TAMPR" }, { "digital", "DIGIT" }, { "velocity", "VELO" },
+            { "pythagorean", "PYTHG" }, { "aftertouch", "AFTRT" },
+        };
+        for (const auto& d : declared)
+            if (s == d.first && juce::String (d.second).length() <= room)
+                return d.second;
+        if (s.startsWith ("part ") && s.substring (5).containsOnly ("0123456789") && room >= 5)
+            return "PART" + s.substring (5);  // a voice's part: PART1
+        if (s.contains ("~") && room >= 5)  // env~lfo, lfo~env
+            return (s.substring (0, 1) + "~" + s.fromFirstOccurrenceOf ("~", false, false).substring (0, room - 2)).toUpperCase();
+        juce::String prefix;
+        if (s.startsWith ("yam_"))
+        {
+            prefix = "y";
+            s = s.substring (4);
+        }
+        const int left = juce::jmax (1, room - prefix.length());
+        s = s.replace ("_", " ");
+        // Too long: drop vowels from the end (never a word's first letter), then spaces.
+        for (int i = s.length() - 1; i > 0 && s.removeCharacters (" ").length() > left; --i)
+            if (juce::String ("aeiou").containsChar (s[i]) && s[i - 1] != ' ')
+                s = s.substring (0, i) + s.substring (i + 1);
+        s = s.removeCharacters (" ");
+        if (s.length() > left)
+            s = s.substring (0, juce::jmax (1, left - 1)) + ".";  // the visible cut mark
+        return (prefix + s).toUpperCase();
+    }
 }

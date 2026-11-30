@@ -123,4 +123,11 @@ namespace ambika_plugin::page_model
     // (the multi page and the EXTRAS page; the synth, mod and seq pages show
     // the edited part's engine parameters).
     juce::StringArray pageParameterIds (int page);
+
+    // A value shown in `room` characters, upper case, the same in both themes
+    // (UA-014): whole when it fits, else a declared abbreviation, else vowels
+    // dropped from the end (never the first letter) and spaces removed, and
+    // only then cut, with a '.' as the visible cut mark. The full text stays
+    // for the LCD and the list.
+    juce::String fitValue (const juce::String& text, int room);
 }

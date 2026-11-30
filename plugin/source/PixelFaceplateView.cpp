@@ -45,7 +45,9 @@ namespace ambika_plugin
         // caption column at x + 8 and the choices from x + 64 to x + w - 8.
         constexpr int kPopX = 370, kPopY = 106, kPopW = 216, kPopRowH = 22;
         constexpr int kPopCaptionX = kPopX + 8, kPopButtonX = kPopX + 64, kPopButtonW = kPopW - 72;
-        constexpr int popRowY (int row) { return kPopY + 7 + row * kPopRowH; }
+        // Every popup opens with its title band (A20-5); the rows start a gutter under it.
+        constexpr int kPopBandH = Canvas::bandHeight;
+        constexpr int popRowY (int row) { return kPopY + 7 + kPopBandH + row * kPopRowH; }
         // Colour wheel: a hue / saturation disc at one brightness, filling rows 1 to 3.
         constexpr int kWheelR = 30, kWheelX = kPopButtonX + kWheelR, kWheelY = popRowY (1) + kWheelR;
         constexpr float kWheelBrightness = 0.94f;  // the default display green's
@@ -527,11 +529,39 @@ namespace ambika_plugin
             canvas.text7 (right, x + w - 4 - Canvas::width7 (right), y + 2, rightInks[headerStyle]);
     }
 
+    void PixelFaceplateView::popupPanel (int x, int y, int w, int h, const juce::String& title, const juce::String& right)
+    {
+        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x, y, w, h);
+        canvas.fill (x + 1, y + 1, w - 2, h - 2, D1);  // keys read as keys on it (A14-8)
+        sectionBand (x + 1, y + 1, w - 2, title, right);
+    }
+
     void PixelFaceplateView::sectionFrame (int x, int y, int w, int h)
     {
         static const int inks[] = { -1, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, D3, D3, LED_OFF, LED_OFF };
         if (inks[headerStyle] >= 0)
             canvas.frame (x - 1, y - 1, w + 1, h + 1, inks[headerStyle]);  // inside x + w, like the bottom
+    }
+
+    // An EXTRA off: the hardware ranges. The YAM shapes and the pan target
+    // sit at the end of their lists, so a control stops before them (a value
+    // already there can still be turned back). -1: no limit. One rule for the
+    // dial, the wheel and the list (A17-1).
+    int PixelFaceplateView::hardwareMaxOf (const juce::RangedAudioParameter* p) const
+    {
+        if (p == nullptr)
+            return -1;
+        const auto engineId = engineIdOf (p->paramID);
+        int hardwareMax = -1;
+        if ((engineId == "osc1_shape" || engineId == "osc2_shape") && ! audioProcessor.extraOn (AdditionId::Yam))
+            hardwareMax = ambika::WAVEFORM_LAST - 1;
+        else if (engineId.startsWith ("mod") && engineId.endsWith ("_destination")
+                 && ! audioProcessor.extraOn (AdditionId::PanMod))
+            hardwareMax = ambika::MOD_DST_LAST - 1;
+        if (hardwareMax < 0)
+            return -1;
+        return juce::jmax (hardwareMax, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
     }
 
     void PixelFaceplateView::knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p,
@@ -550,21 +580,8 @@ namespace ambika_plugin
         enabled = k.enabled;
         k.maxIndex = maxIndex;
         k.fixedValue = fixedValue;
-        // An EXTRA off: the hardware ranges. The YAM shapes and the pan
-        // target sit at the end of their lists, so the knob stops before
-        // them (a value already there can still be turned back).
         if (k.maxIndex < 0)
-        {
-            const auto engineId = engineIdOf (p->paramID);
-            int hardwareMax = -1;
-            if ((engineId == "osc1_shape" || engineId == "osc2_shape") && ! audioProcessor.extraOn (AdditionId::Yam))
-                hardwareMax = ambika::WAVEFORM_LAST - 1;
-            else if (engineId.startsWith ("mod") && engineId.endsWith ("_destination")
-                     && ! audioProcessor.extraOn (AdditionId::PanMod))
-                hardwareMax = ambika::MOD_DST_LAST - 1;
-            if (hardwareMax >= 0)
-                k.maxIndex = juce::jmax (hardwareMax, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
-        }
+            k.maxIndex = hardwareMaxOf (p);
         if (const auto* info = findParameterInfo (engineIdOf (p->paramID)))
             k.longName = lower (juce::String (info->name));
         else
@@ -606,6 +623,8 @@ namespace ambika_plugin
             return Control::Dial;
         if (k.card >= 0)
             return Control::Buttons;
+        if (engineIdOf (k.param->paramID) == "part_raga")
+            return Control::DropDown;  // many named scales: a list, as the hardware theme (UA-112)
         if (dynamic_cast<juce::AudioParameterBool*> (k.param) != nullptr)
             return Control::Toggle;
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (k.param))
@@ -622,34 +641,7 @@ namespace ambika_plugin
 
     juce::String PixelFaceplateView::shortValue (const juce::String& text)
     {
-        auto s = text.trim().toLowerCase();
-        if (s.isNotEmpty() && s.containsOnly ("x. "))
-            return s.substring (0, 4).toUpperCase();  // an arp rhythm: its first beat
-        static const std::pair<const char*, const char*> declared[] = {
-            { "arpeggio", "ARP" }, { "pattern", "PATT" }, { "per part", "PART" }, { "cyclic", "CYCL" },
-            { "2x unison", "2XUNI" }, { "main", "MIX" }, { "own output", "OWN" }, { "triangle", "TRI" },
-            { "square", "SQR" }, { "ztriangle", "ZTRI" }, { "female", "FEMAL" }, { "metallic", "METAL" },
-            { "wavquence", "WAVQ" }, { "tampura", "TAMPR" }, { "digital", "DIGIT" },
-        };
-        for (const auto& d : declared)
-            if (s == d.first)
-                return d.second;
-        if (s.startsWith ("part ") && s.substring (5).containsOnly ("0123456789"))
-            return "PART" + s.substring (5);  // a voice's part: PART1
-        if (s.contains ("~"))  // env~lfo, lfo~env
-            return (s.substring (0, 1) + "~" + s.fromFirstOccurrenceOf ("~", false, false).substring (0, 3)).toUpperCase();
-        juce::String prefix;
-        if (s.startsWith ("yam_"))
-        {
-            prefix = "Y";
-            s = s.substring (4);
-        }
-        const int room = 5 - prefix.length();
-        // Too long: drop vowels from the end (never the first letter), then cut.
-        for (int i = s.length() - 1; i > 0 && s.length() > room; --i)
-            if (juce::String ("aeiou").containsChar (s[i]))
-                s = s.substring (0, i) + s.substring (i + 1);
-        return (prefix + s.removeCharacters (" ").substring (0, room)).toUpperCase();
+        return page_model::fitValue (text, 5);  // a well holds 5 characters (UA-014)
     }
 
     void PixelFaceplateView::drawWell (const Knob& k, int knobIndex, int cx, int cy)
@@ -956,15 +948,24 @@ namespace ambika_plugin
                     name = name.substring (0, 1).toUpperCase() + name.substring (1);
                     focusLine = i / 4;
                 }
-                auto value = group[(size_t) i]->fixedValue.isNotEmpty() ? group[(size_t) i]->fixedValue
-                                                                         : valueText (group[(size_t) i]->param);
+                const auto* cellParam = group[(size_t) i]->param;
+                const bool fixed = group[(size_t) i]->fixedValue.isNotEmpty();
+                auto value = fixed ? group[(size_t) i]->fixedValue : plainValueText (cellParam);
                 // An LFO rate: the cell shows the rate itself ("1/16" synced has a
                 // slash, a free rate is a number); the detail line keeps the prefix.
                 if (value.startsWith ("sync ") || value.startsWith ("free "))
                     value = value.substring (5);
-                if (value.length() > 4)
-                    value = value.replace ("part ", "p").replace ("yam_", "y").replace ("smr4 2-pole", "sm2p").removeCharacters (" ");
-                cell << name.paddedRight (' ', 4) << ' ' << value.substring (0, 4).paddedLeft (' ', 4);
+                value = value.replace ("smr4 2-pole", "sm2p");
+                // A value an EXTRA that is off ignores: three characters and a '*'
+                // (the detail line spells out "(off)"); else the shared fit (UA-096).
+                const bool off = ! fixed && valueIsOff (cellParam);
+                const bool lowerCase = value == value.toLowerCase();
+                value = page_model::fitValue (value, off ? 3 : 4);
+                if (lowerCase)
+                    value = value.toLowerCase();
+                if (off)
+                    value << '*';
+                cell << name.paddedRight (' ', 4) << ' ' << value.paddedLeft (' ', 4);
             }
             else
                 cell = cell.paddedRight (' ', 10);
@@ -974,7 +975,8 @@ namespace ambika_plugin
         if (lastEditTime != 0 && juce::Time::getMillisecondCounter() - lastEditTime < kDetailMs)
         {
             juce::String detail;
-            const auto value = (focus.fixedValue.isNotEmpty() ? focus.fixedValue : valueText (focus.param)).substring (0, 20);
+            // The name gives way first; the value keeps all but a long tail (UA-093).
+            const auto value = (focus.fixedValue.isNotEmpty() ? focus.fixedValue : valueText (focus.param)).substring (0, 32);
             const int nameW = 38 - value.length();
             detail << ' ' << focus.longName.substring (0, nameW).paddedRight (' ', nameW) << kDelimiter << value;
             lines[focusLine] = detail;
@@ -1057,8 +1059,9 @@ namespace ambika_plugin
         row (kLeft + 5 * kPitch + kGap, 1, "VOICE LFO", "voice lfo",
              { { "voice_lfo_shape", "SHAPE", "shap" }, { "voice_lfo_rate", "RATE", "rate" } }, {}, {}, {}, kVoiceLfoPitch);
 
-        // Maker's print: the right column, centred over rows 1 and 2 (off under the OPTIONS popup).
-        if (dialog != Dialog::Options && dialog != Dialog::Colours)
+        // Maker's print: the right column, centred over rows 1 and 2 (off under
+        // the OPTIONS, COLOURS and EXTRAS panels, which would cut it, A15-5).
+        if (dialog != Dialog::Options && dialog != Dialog::Colours && page != page_model::kExtras)
         {
             constexpr int mid = (kRowY[1] + kRowY[2] + kRowH) / 2;
             canvas.text7c ("6 PART", 592, mid - 20, MID);
@@ -1151,8 +1154,9 @@ namespace ambika_plugin
             if (selected)
                 canvas.fill (17, y - 3, 606, 13, VON);
             canvas.text5 (n.paddedLeft ('0', 2), 22, y, ink);
-            canvas.text5 (valueText (source).toUpperCase().substring (0, 14), 42, y, ink);
-            canvas.text5 (valueText (destination).toUpperCase().substring (0, 14), 134, y, ink);
+            // 13 characters, then the drop-down mark at the cell's right end.
+            canvas.text5 (page_model::fitValue (valueText (source), 13), 42, y, ink);
+            canvas.text5 (page_model::fitValue (valueText (destination), 13), 134, y, ink);
             const auto amountText = valueText (amount).toUpperCase();
             canvas.text5 (amountText, 243 - Canvas::width5 (amountText), y, ink);
 
@@ -1170,67 +1174,80 @@ namespace ambika_plugin
                 canvas.fill (barC - 9 - s * segPitch, y, segW, 7, left ? ink : off);
             }
             if (slot == 13)
-                canvas.text5 ("X MOD WHEEL", 552, y, ink);
+                canvas.text5 ("x WHEEL", 552, y, ink);  // scaled by the mod wheel; not cross-mod (UA-179)
 
-            // Click selects the slot; dragging the row sets its amount.
+            // The row is the slot: a click anywhere selects it and focuses its
+            // amount; only the amount (its number and bar) drags (UA-055).
+            const juce::String section = "slot " + n;
             Knob k;
             k.param = amount;
+            k.label = "AMOUNT";
             k.shortName = "amt";
             k.longName = "mod " + n + " amount";
+            k.section = section;
             k.horizontal = true;
             knobs.push_back (k);
-            Hit h;
-            h.area = { 15, y - 3, 610, 14 };
-            h.knob = (int) knobs.size() - 1;
-            h.onClick = [this, slot, amount]
+            const int amountKnob = (int) knobs.size() - 1;
             {
-                selectedSlot = slot;
-                focus.param = amount;
-                focus.section = "slot " + juce::String (slot + 1);
-                focus.shortName = "amt";
-                focus.longName = "mod " + juce::String (slot + 1) + " amount";
-            };
-            hits.push_back (std::move (h));
-            // The source and destination are drop-downs: a click opens the list
-            // under the cell, the wheel steps the value.
+                Hit row;
+                row.area = { 15, y - 3, 610, 14 };
+                row.onClick = [this, slot, k] { selectedSlot = slot; focus = k; };
+                hits.push_back (std::move (row));
+            }
+            {
+                Hit h;
+                h.area = { 222, y - 3, 544 - 222, 14 };  // amount text 222..243, bar 252..542
+                h.knob = amountKnob;
+                h.onClick = [this, slot] { selectedSlot = slot; };
+                hits.push_back (std::move (h));
+            }
+            // The source and destination are drop-downs: a click opens the
+            // list under the cell, the wheel steps the value (within the
+            // EXTRAS range, A17-1); the mark is the MULTI cells' (A20-1).
             for (const auto& [id, cx] : { std::pair<juce::String, int> { "mod" + n + "_source", 40 },
                                           std::pair<juce::String, int> { "mod" + n + "_destination", 132 } })
             {
+                auto* p = partParameter (id);
+                const bool isSource = id.endsWith ("_source");
+                Knob dk;
+                dk.control = Control::DropDown;
+                dk.param = p;
+                dk.label = isSource ? "SOURCE" : "DEST";
+                dk.shortName = isSource ? "src" : "dst";
+                dk.longName = "mod " + n + (isSource ? " source" : " destination");
+                dk.section = section;
+                dk.maxIndex = hardwareMaxOf (p);
+                knobs.push_back (dk);
                 Hit cell;
                 cell.area = { cx, y - 3, 90, 14 };
-                cell.onClick = [this, slot, id] { selectedSlot = slot; openList (id); };
-                cell.onWheel = [this, slot, id] (int direction)
-                {
-                    selectedSlot = slot;
-                    Knob dk;
-                    dk.control = Control::DropDown;
-                    dk.param = partParameter (id);
-                    if (dk.param != nullptr)
-                        stepDropDown (dk, direction);
-                };
-                listAnchors[partParameter (id)] = cell.area;
+                cell.knob = (int) knobs.size() - 1;
+                cell.onClick = [this, slot, dk] { selectedSlot = slot; openList (dk); };
+                listAnchors[p] = cell.area;
                 hits.push_back (std::move (cell));
+                for (int row = 0; row < 3; ++row)  // 5 x 3, as on the MULTI channel cells
+                    canvas.fill (cx + 83 + row, y + 2 + row, 5 - 2 * row, 1, selected ? BLK : MID);
             }
         }
 
         sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
 
-        // Matrix page buttons.
+        // Matrix page buttons: the PAGE box is three pitches wide (A09-1).
+        constexpr int kModPageW = 3 * kPitch;
         {
             const int y = kRowY[2];
-            sectionBand (kLeft, y, 76, "PAGE");
-            canvas.band (kLeft, y + kLabelDy, 76);
-            const auto xs = buttonRow (kLeft, 76, { "1-8", "9-14" });
+            sectionBand (kLeft, y, kModPageW, "PAGE");
+            canvas.band (kLeft, y + kLabelDy, kModPageW);
+            const auto xs = buttonRow (kLeft, kModPageW, { "1-8", "9-14" });
             button (xs[0].getStart(), y + 26, xs[0].getLength(), "1-8", matrixPage == 0, [this] { showMatrixPage (0); });
             button (xs[1].getStart(), y + 26, xs[1].getLength(), "9-14", matrixPage == 1, [this] { showMatrixPage (1); });
-            sectionFrame (kLeft, y, 76, kRowH);
+            sectionFrame (kLeft, y, kModPageW, kRowH);
         }
 
         // Each slot is edited in its matrix row only (M72: no separate SLOT box).
         const juce::String n (selectedSlot + 1);
 
         // Notes.
-        const int notesX = kLeft + 76 + kGap, notesW = kRight - notesX;
+        const int notesX = kLeft + kModPageW + kGap, notesW = kRight - notesX;
         sectionBand (notesX, kRowY[2], notesW, "NOTES");
         canvas.well (notesX, kRowY[2] + 12, notesW, kRowH - 13);
         canvas.fill (notesX + 2, kRowY[2] + 14, notesW - 4, kRowH - 17, BLK);
@@ -1251,7 +1268,8 @@ namespace ambika_plugin
             note1 = selectedSlot == 13 ? "slot 14 is scaled by the mod wheel, as on the hardware."
                                        : "click a name for its list; drag a row to set its amount.";
         }
-        canvas.vfd (notesX + (notesW - 383) / 2, kRowY[2] + 29, note0, note1, 64);
+        // Left-aligned at the well's inset, as the notes on the other pages (A09-2, A20-8).
+        canvas.vfd (notesX + 6, kRowY[2] + 29, note0, note1, (notesW - 12) / 6);
         sectionFrame (notesX, kRowY[2], notesW, kRowH);
 
         // Modifiers.
@@ -1381,7 +1399,7 @@ namespace ambika_plugin
         // Allocation.
         const int mode = rawInt (kVoiceModeId);
         const int unison = rawInt (kUnisonId);
-        constexpr int y2 = cardY + cardH + kRowGap, bottom = kRowY[3] + kRowH, allocW = 4 * kPitch;
+        constexpr int y2 = cardY + cardH + kRowGap, allocW = 4 * kPitch;
         sectionBand (kLeft, y2, allocW, "VOICE ALLOCATION");
         canvas.band (kLeft, y2 + kLabelDy, 2 * kPitch);
         knob (kLeft + kPitch / 2, y2 + kKnobDy, kKnobR, y2 + kLabelDy, parameter (kVoiceModeId), "MODE", "mode", "allocation");
@@ -1391,36 +1409,45 @@ namespace ambika_plugin
         // With EXTRAS > VOICE MODES off the stored mode is kept but every part
         // uses its own voicing: the box says so on its own line.
         const bool modesOff = valueIsOff (parameter (kVoiceModeId));
-        canvas.vfd (kLeft + 84, y2 + 24, plainValueText (parameter (kVoiceModeId)).substring (0, 9),
+        canvas.vfd (kLeft + 84, y2 + 24, page_model::fitValue (plainValueText (parameter (kVoiceModeId)), 9).toLowerCase(),
                     modesOff ? juce::String ("(off)")
                              : mode == 0 ? juce::String ("unison -") : "unison " + juce::String (unison), 9);
 
+        // Three lines under the knobs: the CLOCK box takes the row below (UA-033).
+        constexpr int allocH = kRowY[3] - kRowGap - y2;
         juce::String description;
         if (modesOff)
-            description = "EXTRAS > VOICING is off: every part plays with its own Voicing from the Synth page, "
-                          "as on the hardware. The stored mode returns when it is turned on.";
+            description = "EXTRAS > VOICING is off: each part uses its own Voicing (Synth page), as the hardware.";
         else if (mode == 0)
-            description = "Every part plays every note on its own cards, using its Voicing (poly, mono, 2x unison, cyclic) "
-                          "from the Synth page. Parts that own cards layer. Unison applies to Cyclic and Poly.";
+            description = "Each part plays its own cards with its Voicing from the Synth page.";
         else
-        {
-            description = mode == 1 ? "Notes step through the voice cards in order, 1, 2, 3 ... 6, whatever part each card "
-                                      "plays, so successive notes can cycle through different patches."
-                                    : "Each note takes the free card that has rested longest; when all are busy the "
-                                      "oldest note is stolen.";
-            description << (unison > 1 ? " Unison " + juce::String (unison) + ": each note plays " + juce::String (unison)
-                                             + " cards at once (detuned by each part's Spread)."
-                                       : juce::String (" Raise Unison to play 2-6 cards per note."));
-        }
-        canvas.well (kLeft, y2 + 66, allocW, bottom - 1 - (y2 + 66));
-        canvas.fill (kLeft + 2, y2 + 68, allocW - 4, bottom - 5 - (y2 + 68), BLK);
+            description = (mode == 1 ? juce::String ("Notes step through cards 1 to 6, whatever part each plays.")
+                                     : juce::String ("Each note takes the card resting longest; else the oldest."))
+                          + (unison > 1 ? " Unison " + juce::String (unison) + "." : juce::String());
+        canvas.well (kLeft, y2 + 66, allocW, allocH - 66);
+        canvas.fill (kLeft + 2, y2 + 68, allocW - 4, allocH - 70, BLK);
         auto lines = wrap (lower (description), 24);
-        lines.removeRange (10, lines.size());
+        lines.removeRange (3, lines.size());
         canvas.vfd (kLeft + 5, y2 + 70, lines, 24);
-        sectionFrame (kLeft, y2, allocW, bottom - y2);
+        sectionFrame (kLeft, y2, allocW, allocH);
+
+        // The internal clock, as the hardware's multi page: tempo, groove
+        // template and amount, and how long the clock runs on after the
+        // last note (UA-033).
+        {
+            const int y = kRowY[3];
+            sectionBand (kLeft, y, allocW, "CLOCK");
+            canvas.band (kLeft, y + kLabelDy, allocW);
+            const auto at = [] (int i) { return kLeft + kPitch / 2 + i * kPitch; };
+            knob (at (0), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kTempoId), "BPM", "bpm", "clock");
+            knob (at (1), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kGrooveTemplateId), "GROOVE", "grov", "clock");
+            knob (at (2), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kGrooveAmountId), "AMNT", "amnt", "clock");  // six letters overrun the 38 px pitch
+            knob (at (3), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kClockReleaseId), "LATCH", "ltch", "clock");
+            sectionFrame (kLeft, y, allocW, kRowH);
+        }
 
         // Key ranges.
-        constexpr int keysX = kLeft + allocW + kGap, keysW = kRight - keysX, keysH = kRowY[3] - kRowGap - y2;
+        constexpr int keysX = kLeft + allocW + kGap, keysW = kRight - keysX, keysH = allocH;
         sectionBand (keysX, y2, keysW, "MIDI CHANNELS AND KEY RANGES");
         canvas.well (keysX, y2 + 12, keysW, keysH - 13);
         canvas.fill (keysX + 2, y2 + 14, keysW - 4, keysH - 17, BLK);
@@ -1448,7 +1475,7 @@ namespace ambika_plugin
                 k.control = Control::DropDown;
                 knobs.push_back (k);
                 Hit h;
-                h.area = { keysX + 22, y - 2, 36, 11 };
+                h.area = { keysX + 22, y - 2, 36, 12 };  // rows 12 apart: the cells touch, no dead line (UA-056)
                 h.knob = (int) knobs.size() - 1;
                 listAnchors[k.param] = h.area;
                 h.onClick = [this, k] { openList (k); };
@@ -1612,7 +1639,7 @@ namespace ambika_plugin
                 canvas.led (cx - 2, y + 12, lit[2][i]);
                 // Velocity: a thin bar right of the knob, full height = 127. It
                 // is a knob drawn as a bar: drag it up and down, or wheel it,
-                // anywhere in the step column beside the note knob.
+                // on the bar (the note knob keeps its rim).
                 const int barH = 26, filled = (velocity * barH + 63) / 127;
                 const auto* velocityParam = partParameter ("pattern_velocity" + step);
                 const bool barFocus = velocityParam != nullptr && focus.param == velocityParam;
@@ -1629,7 +1656,9 @@ namespace ambika_plugin
                     k.control = Control::Dial;
                     knobs.push_back (k);
                     Hit bar;
-                    bar.area = { cx + 13, y + 12, 6, kLabelDy - 12 };
+                    // From 1 px left of the drawn bar to the gap before the next
+                    // step's knob: off the note knob's rim (A17-2), 7 px wide (UA-056).
+                    bar.area = { cx + 14, y + kKnobDy - 14, 7, barH + 2 };
                     bar.knob = (int) knobs.size() - 1;
                     hits.push_back (std::move (bar));
                 }
@@ -1665,9 +1694,9 @@ namespace ambika_plugin
 
     // The EXTRAS panel, under its key like OPTIONS (right edge on the SETUP
     // box): one ON/OFF row per feature eureka adds to the hardware, the
-    // master first. Each row is a toggle: a click on its name flips it, the
-    // ON and OFF buttons set it. A click outside, the key again or Escape
-    // closes it.
+    // master first. Each row is one toggle: its chip reads ON or OFF, and a
+    // click on the name or the chip flips it. A click outside, the key again
+    // or Escape closes it.
     void PixelFaceplateView::drawExtrasPage()
     {
         constexpr int perColumn = 6, colW = 156, w = 8 + 2 * colW + kGap + 2, x0 = kPopX + kPopW - w, y = kPopY;
@@ -1677,8 +1706,7 @@ namespace ambika_plugin
         const auto summary = page_model::extrasSummary (master, audioProcessor.extrasMask());
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { toggleExtras(); });
         addHit ({ x0 - 1, y - 1, w + 2, h + 2 }, [] {});
-        canvas.fill (x0 - 1, y - 1, w + 2, h + 2, BLK);
-        canvas.well (x0, y, w, h);
+        popupPanel (x0, y, w, h, "EXTRAS", summary);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
                                                    "rout", "outs", "gain", "4p", "whis" };
@@ -1704,8 +1732,10 @@ namespace ambika_plugin
             k.section = section;
             k.control = Control::Toggle;  // a click on the name flips it; no drag, no wheel
             knobs.push_back (k);
+            // One toggle per row, as the hardware theme: the name and its chip,
+            // which reads ON (lit) or OFF (unlit); a click on either flips it (UA-032, A13-1).
             Hit hit;
-            hit.area = { x + 4, ry - 1, 66, Canvas::buttonHeight + 2 };
+            hit.area = { x + 4, ry - 1, colW - 4, Canvas::buttonHeight + 2 };
             hit.knob = (int) knobs.size() - 1;
             hit.onClick = [this, isMaster, id = row.id, on]
             {
@@ -1723,21 +1753,7 @@ namespace ambika_plugin
             const int ink = focused ? VON : (! isMaster && ! master ? D3 : VHALO);
             canvas.text5 (lower (row.label), x + 8, ry + (Canvas::buttonHeight - 7) / 2, ink);
 
-            const auto xs = equalRow (x + 72, colW - 76, 2);
-            for (int b = 0; b < 2; ++b)
-            {
-                const bool value = b == 0;
-                button (xs[(size_t) b].getStart(), ry, xs[(size_t) b].getLength(), value ? "ON" : "OFF", on == value,
-                        [this, k, isMaster, id = row.id, value]
-                        {
-                            focus = k;
-                            edited();
-                            if (isMaster)
-                                audioProcessor.setExtrasMaster (value);
-                            else
-                                audioProcessor.setExtra (id, value);
-                        }, false);
-            }
+            canvas.button (x + 72, ry, colW - 76, on ? "ON" : "OFF", on, false);
         }
 
         // What the row under focus does, and what off means.
@@ -1792,7 +1808,7 @@ namespace ambika_plugin
         canvas.well (kLeft, top + 12, leftW, 20);
         canvas.fill (kLeft + 2, top + 14, leftW - 4, 16, BLK);
         canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search) + "_" }, 62);
-        addHit ({ kLeft, top + 12, leftW, 20 }, [this] { search.clear(); applyFilter(); });
+        addHit ({ kLeft, top + 12, leftW, 20 }, [] {});  // typing goes here anyway; Escape clears (A01-1)
         sectionFrame (kLeft, top, leftW, 33);
 
         // Library.
@@ -1829,12 +1845,32 @@ namespace ambika_plugin
             const int barY = trackY + (track - barH) * scrollRow / juce::jmax (1, rows - kLibraryRows);
             canvas.fill (barX, trackY, 2, track, D1);
             canvas.fill (barX, barY, 2, barH, MID);
+            // The bar drags like the drop-down's (A17-4).
+            libraryBarArea = { barX - 3, trackY, 8, track };
+            libraryThumbH = barH;
+            libraryThumbY = barY;
         }
+        else
+            libraryBarArea = {};
         {
             Hit h;  // wheel anywhere on the list
             h.area = { kLeft, libY + 12, leftW, libH - 13 };
             h.onWheel = [this] (int d) { scrollRow -= d * 3; };
             hits.insert (hits.end() - juce::jmin ((int) hits.size(), juce::jmin (kLibraryRows, juce::jmax (0, rows - scrollRow))), h);
+        }
+        if (! libraryBarArea.isEmpty())
+        {
+            Hit bar;
+            bar.area = libraryBarArea;
+            bar.onClick = [this]
+            {
+                const int at = clickPoint.y - libraryThumbY;
+                libraryGrabOffset = at >= 0 && at < libraryThumbH ? at : -1;
+                libraryBarDragging = true;
+                dragLibraryBar (clickPoint.y);
+            };
+            bar.onWheel = [this] (int d) { scrollRow -= d * 3; };
+            hits.push_back (std::move (bar));
         }
 
         sectionFrame (kLeft, libY, leftW, libH);
@@ -2045,6 +2081,8 @@ namespace ambika_plugin
         const bool mod = engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination"));
         k.section = mod ? "slot " + juce::String (engineId.substring (3).getIntValue()) : juce::String();
         k.label = mod ? juce::String (engineId.endsWith ("_destination") ? "DEST" : "SOURCE") : engineId.replaceCharacter ('_', ' ').toUpperCase();
+        k.control = Control::DropDown;
+        k.maxIndex = hardwareMaxOf (k.param);  // the EXTRAS range, as the dial and the wheel (A01-2)
         openList (k);
     }
 
@@ -2073,9 +2111,8 @@ namespace ambika_plugin
         const int target = juce::jlimit (0, stepCount (k) - 1, indexOf (k) + direction);
         if (target == indexOf (k))
             return;
-        k.param->beginChangeGesture();
+        wheelBurst.touch (k.param, juce::Time::getMillisecondCounterHiRes());  // a burst is one undo step (UA-045)
         setIndex (k, target);
-        k.param->endChangeGesture();
         edited();
     }
 
@@ -2138,7 +2175,20 @@ namespace ambika_plugin
         const int range = listBarArea.getHeight() - listThumbH, lines = listLineCount - listVisible;
         if (range <= 0 || lines <= 0)
             return;
-        listScroll = juce::jlimit (0, lines, juce::roundToInt ((y - listBarArea.getY() - listThumbH / 2) * (double) lines / range));
+        // The thumb keeps the point it was grabbed at; a press on the track
+        // outside it centres it there (A17-5).
+        const int grab = listGrabOffset >= 0 ? listGrabOffset : listThumbH / 2;
+        listScroll = juce::jlimit (0, lines, juce::roundToInt ((y - listBarArea.getY() - grab) * (double) lines / range));
+    }
+
+    void PixelFaceplateView::dragLibraryBar (int y)
+    {
+        const int rows = (int) filtered.size(), lines = rows - kLibraryRows;
+        const int range = libraryBarArea.getHeight() - libraryThumbH;
+        if (range <= 0 || lines <= 0)
+            return;
+        const int grab = libraryGrabOffset >= 0 ? libraryGrabOffset : libraryThumbH / 2;
+        scrollRow = juce::jlimit (0, lines, juce::roundToInt ((y - libraryBarArea.getY() - grab) * (double) lines / range));
     }
 
     // The open drop-down at its cell (the hardware theme's rule, M71): one
@@ -2162,12 +2212,18 @@ namespace ambika_plugin
         const bool below = heightOf (visible) <= roomBelow || (heightOf (visible) > roomAbove && roomBelow >= roomAbove);
         visible = std::min (visible, std::max (1, ((below ? roomBelow : roomAbove) - 2 * pad) / pitch));
         const bool scrolls = n > visible;
-        const int w = std::min (kRight - kLeft, std::max (anchor.getWidth(), 10 + longest * 6 + 10 + (scrolls ? barW + 2 : 0)));
+        // Text starts 16 px in (4 inset, 12 for the tick); the same padding
+        // after the longest line, as the hardware list (A19-7).
+        const int w = std::min (kRight - kLeft, std::max (anchor.getWidth(), 16 + longest * 6 + 8 + (scrolls ? barW + 2 : 0)));
         const int x = juce::jlimit (kLeft, kRight - w, anchor.getX());
         const int h = heightOf (visible);
         const int y = below ? anchor.getBottom() + 1 : anchor.getY() - 1 - h;
         listLineCount = n;
         listVisible = visible;
+        listOffered.clear();
+        for (const auto& l : lines)
+            if (! l.head && l.index >= 0)
+                listOffered.emplace_back (l.index, l.pick);
 
         // Scroll: the current value in the middle on opening; the keyboard's
         // line kept in view as it moves.
@@ -2199,9 +2255,12 @@ namespace ambika_plugin
         }
         listScroll = juce::jlimit (0, std::max (0, n - visible), listScroll);
 
-        // Hits: outside closes; the panel and its lines scroll with the wheel.
+        // Hits: outside closes; over the panel and its lines the wheel moves
+        // the highlight (the list scrolls to keep it in view), and Return or
+        // a click picks it (UA-040). The bar scrolls.
         addHit ({ 0, 0, canvasWidth, canvasHeight }, close);
-        const auto scrollBy = [this] (int direction)
+        const auto scrollBy = [this] (int direction) { stepListHighlight (-direction); };
+        const auto scrollBar = [this] (int direction)
         {
             listScroll = juce::jlimit (0, std::max (0, listLineCount - listVisible), listScroll - direction);
         };
@@ -2244,9 +2303,13 @@ namespace ambika_plugin
                 canvas.fill (lx + lw - 1, ly - 3, 1, 13, VHALO);
             }
             canvas.text5 (text, lx + 12, ly, ink);
+            // Press highlights, release picks: press-drag-release works (UA-040).
             Hit line;
             line.area = { lx, ly - 3, lw, pitch };
-            line.onClick = l.pick;
+            const int index = l.index;
+            line.onClick = [this, index] { listHighlight = index; listPressArmed = true; };
+            line.onHover = [this, index] { listHighlight = index; };
+            line.onRelease = l.pick;
             line.onWheel = scrollBy;
             hits.push_back (std::move (line));
         }
@@ -2261,9 +2324,32 @@ namespace ambika_plugin
             Hit bar;
             bar.area = listBarArea;
             bar.onClick = [] {};
-            bar.onWheel = scrollBy;
+            bar.onWheel = scrollBar;
             hits.push_back (std::move (bar));
         }
+    }
+
+    void PixelFaceplateView::stepListHighlight (int direction)
+    {
+        if (listOffered.empty() || direction == 0)
+            return;
+        int at = -1;
+        for (int i = 0; i < (int) listOffered.size(); ++i)
+            if (listOffered[(size_t) i].first == listHighlight)
+                at = i;
+        at = at < 0 ? (direction > 0 ? 0 : (int) listOffered.size() - 1)
+                    : juce::jlimit (0, (int) listOffered.size() - 1, at + direction);
+        listHighlight = listOffered[(size_t) at].first;
+    }
+
+    void PixelFaceplateView::pickListHighlight()
+    {
+        for (const auto& offered : listOffered)
+            if (offered.first == listHighlight && offered.second)
+            {
+                const auto pick = offered.second;
+                return pick();
+            }
     }
 
     // A voice card's settings in the list panel: the 4P card's POLE MIX and
@@ -2281,11 +2367,13 @@ namespace ambika_plugin
             return;
         }
         std::vector<ListLine> lines;
+        int entries = 0;  // the lines' own numbering, for the keys (A12-1)
         const auto entry = [&] (const juce::String& text, bool on, std::function<void()> pick)
         {
             ListLine l;
             l.text = text.toUpperCase();
             l.on = on;
+            l.index = entries++;
             l.pick = [this, pick] { pick(); dialog = Dialog::None; cardSettingsVoice = -1; };
             lines.push_back (std::move (l));
         };
@@ -2352,9 +2440,9 @@ namespace ambika_plugin
     void PixelFaceplateView::drawInitPopup()
     {
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
-        constexpr int w = 168, x = 326 + 154 - w, y = kPopY, h = 12 + 2 * kPopRowH - 2;
-        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
-        canvas.well (x, y, w, h);
+        constexpr int w = 168, x = 326 + 154 - w, y = kPopY, h = 12 + kPopBandH + 2 * kPopRowH - 2;
+        addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});  // a click on the panel keeps it open (A15-6, A17-3)
+        popupPanel (x, y, w, h, "INIT");
         const int part = audioProcessor.editedPart();
         button (x + 8, popRowY (0), w - 16, "INIT PART " + juce::String (part + 1), false, [this, part]
         {
@@ -2373,11 +2461,10 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void PixelFaceplateView::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 7, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 7, h = 12 + kPopBandH + rows * kPopRowH;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
-        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
-        canvas.well (x, y, w, h);
+        popupPanel (x, y, w, h, "OPTIONS");
         constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
         auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
                         std::function<void (int)> pick)
@@ -2554,13 +2641,12 @@ namespace ambika_plugin
     // SHUFFLE and RESET.
     void PixelFaceplateView::drawColoursPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 9, h = 12 + rows * kPopRowH;
+        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 9, h = 12 + kPopBandH + rows * kPopRowH;
         constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
         constexpr int textDy = (Canvas::buttonHeight - 7) / 2;
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
-        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
-        canvas.well (x, y, w, h);
+        popupPanel (x, y, w, h, "COLOURS");
         overlay1x = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
         overlayOrigin = { x, y };
         const auto overlayPut = [this] (int px, int py, juce::uint32 rgb)
@@ -2619,6 +2705,10 @@ namespace ambika_plugin
         }
         addHit ({ kWheelX - kWheelR, kWheelY - kWheelR, 2 * kWheelR + 1, 2 * kWheelR + 1 }, [this]
         {
+            // Only a press on the drawn disc picks; a drag from it keeps to the rim (A17-6).
+            const int dx = clickPoint.x - kWheelX, dy = clickPoint.y - kWheelY;
+            if (dx * dx + dy * dy > (kWheelR + 1) * (kWheelR + 1))
+                return;
             wheelDragging = true;
             pickWheel (clickPoint);
         });
@@ -2646,8 +2736,8 @@ namespace ambika_plugin
             const bool on = audioProcessor.displayColour() == display && audioProcessor.ledColour() == led;
             button (bx, ry, bw, {}, on, [this, display = display, led = led] { setColours (display, led); }, false);
             constexpr int inner = kPopButtonW - 9, dw = inner * 2 / 3;
-            overlayFill (bx + 3, ry + 3 + (on ? 1 : 0), dw, Canvas::buttonHeight - 6, display);
-            overlayFill (bx + 6 + dw, ry + 3 + (on ? 1 : 0), inner - dw, Canvas::buttonHeight - 6, led);
+            overlayFill (bx + 3, ry + 3, dw, Canvas::buttonHeight - 6, display);  // no sink when chosen (A14-7)
+            overlayFill (bx + 6 + dw, ry + 3, inner - dw, Canvas::buttonHeight - 6, led);
         }
 
         // Row 8: new palettes, or back to the defaults.
@@ -2807,9 +2897,14 @@ namespace ambika_plugin
         const Hit h = *hit;
         clickPoint = toCanvas (e.getPosition());
         const juce::ScopeGuard closeCheck { closedOverlay };
+        listPressArmed = false;
         if (dialog == Dialog::List && listBarArea.contains (clickPoint))
         {
             listBarDragging = true;
+            const int thumbY = listBarArea.getY() + (listBarArea.getHeight() - listThumbH) * listScroll
+                                                    / std::max (1, listLineCount - listVisible);
+            const int at = clickPoint.y - thumbY;
+            listGrabOffset = at >= 0 && at < listThumbH ? at : -1;
             dragListBar (clickPoint.y);
             refresh();
             return;
@@ -2850,6 +2945,23 @@ namespace ambika_plugin
             triggerAsyncUpdate();
             return;
         }
+        if (libraryBarDragging)
+        {
+            dragLibraryBar (toCanvas (e.getPosition()).y);
+            triggerAsyncUpdate();
+            return;
+        }
+        if (listPressArmed)
+        {
+            // Press-drag-release in an open list: the line under the pointer lights.
+            if (const auto* hit = hitAt (toCanvas (e.getPosition())); hit != nullptr && hit->onHover)
+            {
+                const auto hover = hit->onHover;
+                hover();
+                triggerAsyncUpdate();
+            }
+            return;
+        }
         if (wheelDragging)
         {
             pickWheel (toCanvas (e.getPosition()));
@@ -2875,6 +2987,21 @@ namespace ambika_plugin
     void PixelFaceplateView::mouseUp (const juce::MouseEvent& e)
     {
         listBarDragging = false;
+        listGrabOffset = -1;
+        libraryBarDragging = false;
+        libraryGrabOffset = -1;
+        if (std::exchange (listPressArmed, false) && dialog == Dialog::List)
+        {
+            // A release on a line picks it; released elsewhere the list stays open.
+            if (const auto* hit = hitAt (toCanvas (e.getPosition())); hit != nullptr && hit->onRelease)
+            {
+                const auto release = hit->onRelease;
+                release();
+                if (dialog == Dialog::None)  // the list closed: a double-click's second press ends here
+                    swallowUntilMs = juce::Time::getMillisecondCounterHiRes() + juce::MouseEvent::getDoubleClickTimeout();
+            }
+            refresh();
+        }
         if (wheelDragging)
         {
             wheelDragging = false;
@@ -2999,31 +3126,31 @@ namespace ambika_plugin
             }
             else if (dialog == Dialog::List && (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey))
             {
-                listHighlight = juce::jlimit (0, std::max (0, listCount() - 1),
-                                              listHighlight + (key == juce::KeyPress::downKey ? 1 : -1));
+                // The keys walk the lines the list offers, so they skip a
+                // value the list hides (A17-1) and work for card settings (A12-1).
+                stepListHighlight (key == juce::KeyPress::downKey ? 1 : -1);
                 handled = true;
             }
             else if (dialog == Dialog::List && key == juce::KeyPress::returnKey)
             {
-                pickListValue (listHighlight);
+                pickListHighlight();
                 handled = true;
             }
         }
         else if (dialog != Dialog::None)
         {
             const int fields = dialog == Dialog::Rename ? 1 : 4;
+            handled = true;
             if (key == juce::KeyPress::escapeKey)
                 closeDialog();
             else if (key == juce::KeyPress::returnKey)
                 confirmDialog();
             else if (key.getKeyCode() == juce::KeyPress::tabKey)
                 focusedField = (focusedField + (key.getModifiers().isShiftDown() ? fields - 1 : 1)) % fields;
-            else
-            {
+            else if (editText (fieldText[focusedField], key, focusedField == 3 ? 400 : 120))
                 dialogError.clear();
-                editText (fieldText[focusedField], key, focusedField == 3 ? 400 : 120);
-            }
-            handled = true;
+            else
+                handled = false;  // host shortcuts pass through (UA-061)
         }
         else if (page == page_model::kExtras && key == juce::KeyPress::escapeKey)
         {

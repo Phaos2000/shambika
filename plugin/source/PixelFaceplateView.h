@@ -128,6 +128,8 @@ namespace ambika_plugin
             std::function<void()> onClick;
             std::function<void()> onDoubleClick;
             std::function<void (int)> onWheel;
+            std::function<void()> onRelease;  // an open list's line: picks on mouse-up
+            std::function<void()> onHover;    // an open list's line: a drag over it highlights it
         };
 
         using Dialog = page_model::Dialog;
@@ -210,6 +212,20 @@ namespace ambika_plugin
         bool pressSwallowed = false;
         juce::Rectangle<int> listBarArea;  // the scroll bar's track
         int listThumbH = 0;
+        int listGrabOffset = -1;  // where the thumb was grabbed (A17-5); -1 centres it
+        // The open list's offered values in line order, with their picks: the
+        // keys walk these (A12-1, A17-1), and a release picks the line under it.
+        std::vector<std::pair<int, std::function<void()>>> listOffered;
+        bool listPressArmed = false;  // a press inside the open list picks on release (UA-040)
+        void stepListHighlight (int direction);
+        void pickListHighlight();
+        // The PRESET library's scroll bar (A17-4).
+        juce::Rectangle<int> libraryBarArea;
+        int libraryThumbH = 0, libraryThumbY = 0, libraryGrabOffset = -1;
+        bool libraryBarDragging = false;
+        void dragLibraryBar (int y);
+        // The EXTRAS limit on a value's range (YAM shapes, pan target); -1 none.
+        int hardwareMaxOf (const juce::RangedAudioParameter* p) const;
         static Control controlOf (const Knob& k);
         static juce::String shortValue (const juce::String& text);  // 5 characters for a well
         // Draws a non-dial control in its 36 x 36 well and adds its click areas.
@@ -247,6 +263,8 @@ namespace ambika_plugin
         juce::String plainValueText (const juce::RangedAudioParameter* p) const;
         void drawScope (int x, int y, int w, int h, juce::String& caption);
         void sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right = {});
+        // A popup's ground: a black rim, a well one step darker than a key face, its title band.
+        void popupPanel (int x, int y, int w, int h, const juce::String& title, const juce::String& right = {});
         // Faint outline in the header colour around a section occupying rows y to y + h - 1.
         // It runs one pixel outside the section at the top and sides and replaces the
         // section's last row (the black line under its bottom band), so call it after the bands.

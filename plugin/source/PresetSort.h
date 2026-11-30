@@ -30,6 +30,26 @@ namespace ambika_plugin::preset_sort
         }
     }
 
+    // The list's column headings sort too: PRESET toggles NAME A-Z / Z-A
+    // (A-Z first when another order was on), TAGS and FILE pick theirs.
+    enum class Column { Name, Tags, File };
+
+    inline Order headerClick (Order current, Column column)
+    {
+        switch (column)
+        {
+            case Column::Tags: return Order::Tags;
+            case Column::File: return Order::Type;
+            default: return current == Order::NameAZ ? Order::NameZA : Order::NameAZ;
+        }
+    }
+
+    // The column whose heading shows the order as active.
+    inline Column columnOf (Order o)
+    {
+        return o == Order::Tags ? Column::Tags : o == Order::Type ? Column::File : Column::Name;
+    }
+
     inline const char* longLabel (Order o)
     {
         switch (o)

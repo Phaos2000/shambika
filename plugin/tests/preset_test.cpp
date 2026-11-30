@@ -1194,6 +1194,18 @@ int main()
                    && typeOf (all[5]) == Type::Factory, "typeOf: part, multi, imported, factory");
         check (orderFromInt (-1) == Order::NameAZ && orderFromInt (4) == Order::NameAZ && orderFromInt (3) == Order::Type,
                "orderFromInt clamps to NAME A-Z");
+        // Column headings: PRESET toggles A-Z / Z-A (A-Z from any other order), TAGS and FILE pick theirs.
+        check (headerClick (Order::NameAZ, Column::Name) == Order::NameZA
+                   && headerClick (Order::NameZA, Column::Name) == Order::NameAZ
+                   && headerClick (Order::Tags, Column::Name) == Order::NameAZ
+                   && headerClick (Order::Type, Column::Name) == Order::NameAZ,
+               "PRESET heading toggles NAME A-Z / Z-A");
+        check (headerClick (Order::NameZA, Column::Tags) == Order::Tags && headerClick (Order::Tags, Column::Tags) == Order::Tags
+                   && headerClick (Order::NameAZ, Column::File) == Order::Type,
+               "TAGS and FILE headings pick their orders");
+        check (columnOf (Order::NameAZ) == Column::Name && columnOf (Order::NameZA) == Column::Name
+                   && columnOf (Order::Tags) == Column::Tags && columnOf (Order::Type) == Column::File,
+               "each order lights its heading");
 
         check (presetMatches (all[2], {}) && presetMatches (all[2], "  "), "an empty search matches all");
         check (presetMatches (all[0], "BASS") && ! presetMatches (all[2], "bass"), "search matches names, case ignored");

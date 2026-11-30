@@ -2417,7 +2417,44 @@ namespace ambika_plugin
                   t.x + 6, t.top + 11 * kLine + 8, kGrey);
 
         // The list: number, name, tags and where it lives.
-        const auto b = box (gr, { { "#", 4 }, { "PRESET", 5 }, { "TAGS", 9 }, { "FILE", 12 } }, 4, 9, 1, 3);
+        // Headings PRESET, TAGS and FILE sort the list (same setting as the SORT
+        // keys); the active heading is inverted, PRESET carrying its direction.
+        const auto order = preset_sort::orderFromInt (audioProcessor.presetSortOrder());
+        const juce::String presetHead = order == preset_sort::Order::NameZA ? "PRESET Z-A"
+                                      : order == preset_sort::Order::NameAZ ? "PRESET A-Z" : "PRESET";
+        const auto b = box (gr, { { "#", 4 }, { presetHead, 5 }, { "TAGS", 9 }, { "FILE", 12 } }, 4, 9, 1, 3);
+        {
+            const auto active = preset_sort::columnOf (order);
+            const std::pair<preset_sort::Column, std::pair<juce::String, int>> heads[] {
+                { preset_sort::Column::Name, { presetHead, 5 } },
+                { preset_sort::Column::Tags, { "TAGS", 9 } },
+                { preset_sort::Column::File, { "FILE", 12 } } };
+            for (const auto& [column, head] : heads)
+            {
+                const int hx = e1 (head.second) + 2, tx = hx + 6;
+                if (column == active)
+                {
+                    fill (gr, kLegend, tx - 4, b.y + 2, width1 (head.first) + 8, 13);
+                    text (gr, head.first, tx, b.y + 5, kPlate);
+                }
+                Control c;
+                c.area = sc (hx, b.y + 1, head.second == 5 ? 238 : head.second == 9 ? 178 : 56, 15);
+                c.label = "sort by " + head.first.toLowerCase();
+                c.section = "library";
+                c.nav = true;
+                c.note = column == preset_sort::Column::Name ? "sort by name; click again to reverse"
+                                                              : "sort the list by this column";
+                c.onClick = [this, column = column]
+                {
+                    const auto now = preset_sort::orderFromInt (audioProcessor.presetSortOrder());
+                    audioProcessor.setPresetSortOrder ((int) preset_sort::headerClick (now, column));
+                    rescan();
+                    dirty = true;
+                    repaint();
+                };
+                controls.push_back (c);
+            }
+        }
         const std::vector<Col> lc { { e1 (4) + 2, 58, true }, { e1 (5), 240, false }, { e1 (9), 180, false }, { e1 (12), 58, false } };
         field (gr, b, lc, b.top, 14, librarySelected >= libraryTop && librarySelected < libraryTop + 14 ? librarySelected - libraryTop : -1, false);
         for (int i = 0; i < 14; ++i)

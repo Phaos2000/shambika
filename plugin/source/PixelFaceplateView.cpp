@@ -1968,7 +1968,8 @@ namespace ambika_plugin
         popupPanel (x0, y, w, h, "EXTRAS", summary);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
-                                                   "rout", "outs", "gain", "4p", "whis" };
+                                                   "rout", "outs", "gain", "4p", "whis", "lvl" };
+        static_assert (std::size (shortNames) == 1 + kNumAdditions, "one short name per extras row");
         // The master switch is the BYPASS ALL key now, not a line; with no line
         // under focus the help shows what BYPASS ALL does.
         const page_model::ExtrasRow* described = nullptr;

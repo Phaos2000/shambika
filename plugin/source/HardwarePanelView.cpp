@@ -25,17 +25,25 @@ namespace ambika_plugin
         // The theme's inks (index 0 is transparent); the roles come from the
         // shared palette table (ThemePalette.h).
         constexpr const palette::Theme& kTheme = palette::kHardware;
-        constexpr juce::uint32 kInks[21] = {
+        constexpr juce::uint32 kInks[23] = {
             0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, kTheme.neutralStrip, kTheme.dimLegend,
             0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, kTheme.accent, kTheme.warning,
             kTheme.accentDim, kTheme.activity, kTheme.tintWarm, kTheme.tintCool, kTheme.tintSlate,
+            0xff463f56, 0xff553c3d,  // the SEQ and MULTI pages' heads: a violet and a wine, as dark as the others
         };
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
                    kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
-                   kTintWarm = 18, kTintCool = 19, kTintSlate = 20 };
+                   kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22 };
 
         int stripInk (const juce::String& title)
         {
+            // The SEQ and MULTI pages: a tint each (this theme only; the pixel
+            // theme keeps the shared families).
+            if (title == "NOTES" || title == "VELOCITY" || title == "GATE" || title == "ARPEGGIATOR" || title == "LENGTH"
+                || title.startsWith ("SEQUENCE "))
+                return kTintSeq;
+            if (title == "VOICES" || title == "PARTS" || title == "KEY RANGES")
+                return kTintMulti;
             switch (palette::sectionOf (title))
             {
                 case palette::Section::warm:  return kTintWarm;
@@ -2103,19 +2111,14 @@ namespace ambika_plugin
         std::vector<Col> pc { { e1 (8) + 2, 118, false } };
         for (int i = 0; i < kNumParts; ++i)
             pc.push_back ({ e1 (10 + i), i == kNumParts - 1 ? 58 : 60, true });
-        // Nine lines, as the VOICES table beside it: every setting has its own
-        // line with its label in the label column (UA-030). The per-part lines
-        // have a value per part column; the multi-wide settings sit in the first
-        // part column, each cell inside one column. (The voice count per part
-        // is the VOICES table's PART line, so it is not repeated here.)
-        field (gr, p, pc, p.top, 9, -1, true);
+        // The per-part settings, one cell per part column. The voice count per
+        // part is the VOICES table's PART line, so it is not repeated here.
+        field (gr, p, pc, p.top, 4, -1, true);
         for (int i = 0; i < kNumParts; ++i)
             cellText (gr, pc[(size_t) i + 1], p.top, juce::String (i + 1), false, kLegend);
-        const char* prows[8] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH", "ALLOCATION", "UNISON", "GROOVE", "AMOUNT", "LATCH" };
-        for (int r = 0; r < 8; ++r)
+        const char* prows[3] = { "MIDI CHANNEL", "KEY LOW", "KEY HIGH" };
+        for (int r = 0; r < 3; ++r)
             cellText (gr, pc[0], p.top + (r + 1) * kLine, prows[r], false, kLegend);
-        // The multi-wide lines: a rule above them, as the FILTER section's.
-        fill (gr, kGrey, p.x + 1, p.top + 4 * kLine, p.w - 2, 1);
         for (int i = 0; i < kNumParts; ++i)
         {
             const auto& col = pc[(size_t) i + 1];
@@ -2124,21 +2127,26 @@ namespace ambika_plugin
             paramCell (gr, col, p.top + 2 * kLine, parameter (partKeyLowId (i)), "KEY LOW", sec);
             paramCell (gr, col, p.top + 3 * kLine, parameter (partKeyHighId (i)), "KEY HIGH", sec);
         }
-        // Allocation: one chip per mode, one mode per part column (the card chips' width).
-        auto* modeP = parameter (kVoiceModeId);
-        const auto modeNames = chipNamesOf (modeP);
-        if (! modeNames.empty())
-            for (int k = 0; k < (int) modeNames.size() && k < kNumParts; ++k)
-                chipCell (gr, pc[(size_t) k + 1], p.top + 4 * kLine, modeP, "ALLOCATION", "voices", modeNames, {}, true, k);
-        else
-            paramCell (gr, pc[1], p.top + 4 * kLine, modeP, "ALLOCATION", "voices");
-        paramCell (gr, pc[1], p.top + 5 * kLine, parameter (kUnisonId), "UNISON", "voices");
-        // Multi bytes 25-27: the internal clock's groove, its amount and its latch
-        // (beats without a key before the internal clock stops).
-        dropCell (gr, { pc[1].x, pc[1].w, false }, p.top + 6 * kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
+        // The multi-wide settings: one value for all parts, so a table of their
+        // own below, on the same columns: ALLOCATION over the label column,
+        // GROOVE and LATCH two columns each. Multi bytes 25-27 are the internal
+        // clock's groove, its amount and its latch (beats without a key before
+        // the internal clock stops).
+        text (gr, "ALL PARTS: VOICE ALLOCATION AND INTERNAL CLOCK", p.x + 6, p.top + 4 * kLine + 9, kGrey);
+        const int my = p.top + 5 * kLine;
+        const std::vector<Col> mc { { e1 (8) + 2, 118, true }, { e1 (10), 60, true }, { e1 (11), 120, true },
+                                    { e1 (13), 60, true }, { e1 (14), 118, true } };
+        field (gr, p, mc, my, 2, -1, true);
+        const char* mheads[5] = { "ALLOCATION", "UNISON", "GROOVE", "AMOUNT", "LATCH" };
+        for (int i = 0; i < 5; ++i)
+            cellText (gr, mc[(size_t) i], my, mheads[i], false, kLegend);
+        dropCell (gr, { mc[0].x, mc[0].w, false }, my + kLine, parameter (kVoiceModeId), "ALLOCATION", "voices",
+                  "how the voices are shared between the parts");
+        paramCell (gr, mc[1], my + kLine, parameter (kUnisonId), "UNISON", "voices");
+        dropCell (gr, { mc[2].x, mc[2].w, false }, my + kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
                   "internal clock only; host or midi clock play straight");
-        paramCell (gr, pc[1], p.top + 7 * kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
-        paramCell (gr, pc[1], p.top + 8 * kLine, parameter (kClockReleaseId), "LATCH", "clock",
+        paramCell (gr, mc[3], my + kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
+        paramCell (gr, mc[4], my + kLine, parameter (kClockReleaseId), "LATCH", "clock",
                    "beats without a key before the internal clock stops");
 
         // KEY RANGES: a keyboard of 128 notes, one bar per part with voices.
@@ -2235,7 +2243,8 @@ namespace ambika_plugin
             l.description = row.description;
             l.dim = ! master;
             l.choices = { { on ? "ON" : "OFF", on } };  // one switch per line (M97)
-                l.toggle = true;
+            l.toggle = true;
+            l.packed = true;  // two to a row, so all of them fit above the key
             l.actions = { toggle (p, ! on) };
             lines.push_back (l);
         }
@@ -2567,7 +2576,20 @@ namespace ambika_plugin
         const bool flipped = x0 + pw > e1 (16) - 2;
         if (flipped)
             x0 = e1 (juce::jmax (0, anchorColumn + 1 - columns)) + 2;
-        const int n = juce::jmin (17, (int) lines.size());
+        // Rows: one line each, except packed toggles, two to a row. The first
+        // one's name sits in the label column and its key under the row above's
+        // 2nd key; the second one's name under the 3rd key, its key under the 4th.
+        std::vector<std::vector<size_t>> rows;
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            const bool packed = lines[i].packed && lines[i].toggle;
+            if (packed && ! rows.empty() && rows.back().size() == 1 && lines[rows.back()[0]].packed)
+                rows.back().push_back (i);
+            else
+                rows.push_back ({ i });
+        }
+        const int half = (maxButtons + 1) / 2;
+        const int n = juce::jmin (17, (int) rows.size());
         // Anchored at its key: the panel ends one inset above the key's LED, so
         // its last row (the rows nearest the key) sits right over the key; when
         // flipped, each row's buttons end at the right edge, over the key.
@@ -2613,23 +2635,29 @@ namespace ambika_plugin
             record (LayoutItem::text, sectionName + "-hint", hint, sc (x0 + 1, top, pw - 2, kLine),
                     sc (x0 + nameX, top + 9, width1 (hint), 7), {}, false);
         }
+        const int rowStart = flipped ? x0 + pw - 2 * in - buttonsW : x0 + buttonsX;
         for (int i = 0; i < n; ++i)
+        for (size_t slot = 0; slot < rows[(size_t) i].size(); ++slot)
         {
-            const auto& l = lines[(size_t) i];
+            const auto& l = lines[rows[(size_t) i][slot]];
             const int ty = top + (i + 1) * kLine;
+            const bool packed = l.packed && l.toggle;
+            const int lx = packed && slot == 1 ? rowStart + half * (buttonW + in) - x0 : nameX;  // the name, from x0
+            const int lw = packed && slot == 1 ? width1 (l.name) : nameW;
             if (l.group.isNotEmpty())
             {
                 fill (gr, kField, x0 + 1, ty + 1, pw - 2, kLine - 1);
                 text (gr, page_model::fitValue (l.group, (pw - 2 * nameX + 1) / 6), x0 + nameX, ty + 9, kGrey);
                 continue;
             }
-            text (gr, l.name, x0 + nameX, ty + 9, l.dim ? kGrey : kLegend);
-            record (LayoutItem::text, sectionName + "-names", l.name, sc (x0 + 1, ty, buttonsX - in, kLine),
-                    sc (x0 + nameX, ty + 9, width1 (l.name), 7), {}, false);
+            text (gr, l.name, x0 + lx, ty + 9, l.dim ? kGrey : kLegend);
+            record (LayoutItem::text, sectionName + "-names", l.name,
+                    packed && slot == 1 ? sc (x0 + lx, ty, buttonW, kLine) : sc (x0 + 1, ty, buttonsX - in, kLine),
+                    sc (x0 + lx, ty + 9, width1 (l.name), 7), {}, false);
             const auto lineSection = sectionName + " " + l.name.toLowerCase();
             {
                 Control nc;  // the name: a click shows its note in the foot
-                nc.area = sc (x0 + nameX - 2, ty + 2, nameW + 4, 20);
+                nc.area = sc (x0 + lx - 2, ty + 2, lw + 4, 20);
                 nc.label = l.name.toLowerCase();
                 nc.section = lineSection;
                 nc.note = l.note;
@@ -2638,7 +2666,8 @@ namespace ambika_plugin
                 controls.push_back (nc);
             }
             const int rowButtons = l.toggle ? 1 : (int) l.choices.size();
-            int x = flipped ? x0 + pw - 2 * in - (rowButtons * buttonW + (rowButtons - 1) * in) : x0 + buttonsX;
+            int x = packed ? rowStart + ((int) slot * half + half - 1) * (buttonW + in)
+                  : flipped ? x0 + pw - 2 * in - (rowButtons * buttonW + (rowButtons - 1) * in) : x0 + buttonsX;
             for (size_t c = 0; c < l.choices.size(); ++c)
             {
                 const auto& [label, on] = l.choices[c];

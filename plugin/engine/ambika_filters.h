@@ -327,6 +327,19 @@ class VoiceFilter {
     return y;
   }
 
+  // True when the VCA is shut and settled and the output has died away:
+  // Process() would hand back (next to) exact silence. The caller may then
+  // skip Process() and keep the state as it is (see AnalogVoice::Process).
+  bool Silent() const {
+    const float kQuiet = 1e-9f;
+    if (vca_level_ != 0.0f || vca_gain_ != 0.0f) return false;
+    if (std::fabs(out_lp_) > kQuiet) return false;
+    for (int i = 0; i < kDecimatorSections; ++i) {
+      if (std::fabs(dec_[i].z1) > kQuiet || std::fabs(dec_[i].z2) > kQuiet) return false;
+    }
+    return true;
+  }
+
   // Cutoff after smoothing, hertz (before the solver ceiling).
   float cutoff_hz() const { return hz_; }
 

@@ -8,6 +8,7 @@
 //   ambika_filter_bench fold     (ctest ambika_filter_fold)
 //   ambika_filter_bench whistle
 //   ambika_filter_bench whistle-table > ../engine/ambika_whistle_table.h
+//   ambika_filter_bench idle
 //
 // Part 1 times AnalogVoice, the real per-voice path (DAC, filter, VCA, DC
 // blocker), at 1x, 2x and 4x the firmware's 39.2 kHz. Part 2 runs the filter
@@ -38,8 +39,12 @@
 #include <cstring>
 #include <vector>
 
+#include <pmmintrin.h>
+#include <xmmintrin.h>
+
 #include "ambika_filters.h"
 #include "analog.h"
+#include "engine.h"
 
 namespace af = ambika_filters;
 using ambika::plugin::AnalogVoice;
@@ -636,6 +641,44 @@ int FoldCheck() {
   return failures == 0 ? 0 : 1;
 }
 
+// "idle": the whole engine at 48 kHz in 512-sample blocks with no note
+// sounding, as a host sees it: percent of one core per real-time second.
+// Measured from a fresh engine and again after a chord has been played and
+// released, with all six voices on each card type, and with the chord held.
+int IdleBench() {
+  // As in the plugin (juce::ScopedNoDenormals): denormals flushed to zero.
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+  const double rate = 48000.0;
+  const int block = 512;
+  std::vector<float> left(block), right(block);
+  auto run = [&](ambika::plugin::Engine& engine, double seconds) {
+    const int blocks = static_cast<int>(seconds * rate / block);
+    const auto start = std::chrono::steady_clock::now();
+    for (int b = 0; b < blocks; ++b) engine.Render(left.data(), right.data(), block);
+    const auto end = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(end - start).count() / seconds * 100.0;
+  };
+  std::printf("%-5s %14s %14s %14s\n", "card", "fresh idle %", "after notes %", "playing %");
+  for (int card = 0; card < af::CARD_COUNT; ++card) {
+    double fresh = 1e9, after = 1e9, playing = 1e9;
+    for (int repeat = 0; repeat < 3; ++repeat) {
+      static ambika::plugin::Engine engine;
+      engine.Init(rate);
+      for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) engine.SetVoiceCard(v, card, false);
+      run(engine, 0.5);
+      fresh = std::min(fresh, run(engine, 5.0));
+      for (uint8_t n : { 48, 52, 55, 60, 64, 67 }) engine.NoteOn(0, n, 100);
+      playing = std::min(playing, run(engine, 2.0));
+      for (uint8_t n : { 48, 52, 55, 60, 64, 67 }) engine.NoteOff(0, n);
+      run(engine, 3.0);
+      after = std::min(after, run(engine, 5.0));
+    }
+    std::printf("%-5s %14.3f %14.3f %14.3f\n", kCardNames[card], fresh, after, playing);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -643,6 +686,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return Audit();
   if (argc > 1 && std::strcmp(argv[1], "whistle") == 0) return WhistleCheck();
   if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0) return WhistleHeader();
+  if (argc > 1 && std::strcmp(argv[1], "idle") == 0) return IdleBench();
   std::printf("Per voice, whole analog path (AnalogVoice, %d solver steps for 4P and SMR4)\n",
               AnalogVoice::kSolverSteps);
   std::printf("%-5s %-5s %14s %12s\n", "card", "rate", "us per second", "% of a core");

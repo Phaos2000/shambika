@@ -31,8 +31,9 @@ class AnalogVoice {
   void Init(double sample_rate, int oversampling);
 
   // Converts one control block of 8-bit voicecard samples into
-  // num_samples * oversampling analog samples, added to out.
-  void Process(const uint8_t* samples, int num_samples,
+  // num_samples * oversampling analog samples, added to out. Returns false
+  // when the voice is silent and nothing was added (out is unchanged).
+  bool Process(const uint8_t* samples, int num_samples,
                uint8_t cutoff, uint8_t resonance, uint8_t mode,
                uint8_t vca, uint8_t crush, float* out);
 
@@ -67,6 +68,11 @@ class AnalogVoice {
   uint8_t crush_counter_ = 0;
 
   ambika_filters::VoiceFilter filter_;
+
+  // Native samples the voice has been silent for (VCA shut, output gone).
+  // After kSilentHold the filter model is no longer run until the VCA opens.
+  static constexpr int kSilentHold = 7840;   // 0.2 s at 39.2 kHz
+  int silent_samples_ = 0;
 
   // DC blocker on the output (the hardware is AC-coupled).
 };

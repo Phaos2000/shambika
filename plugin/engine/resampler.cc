@@ -61,17 +61,20 @@ void Resampler::Reset() {
   // output is centred half_width_ samples in the past.
   written_ = 2 * half_width_;
   position_ = static_cast<double>(half_width_);
+  last_sound_ = kNoSound;
 }
 
 void Resampler::SyncTo(const Resampler& other) {
   std::fill(buffer_.begin(), buffer_.end(), 0.0f);
   written_ = other.written_;
   position_ = other.position_;
+  last_sound_ = kNoSound;
 }
 
 void Resampler::Push(const float* samples, int count) {
   for (int i = 0; i < count; ++i) {
     buffer_[static_cast<size_t>(written_ & (kBufferSize - 1))] = samples[i];
+    if (samples[i] != 0.0f) last_sound_ = written_;
     ++written_;
   }
 }
@@ -94,6 +97,10 @@ float Resampler::Kernel(double t) const {
 
 float Resampler::Pop() {
   const int64_t base = static_cast<int64_t>(std::floor(position_));
+  if (Quiet(base)) {
+    Advance();
+    return 0.0f;
+  }
   const double frac = position_ - static_cast<double>(base);
   float sum = 0.0f;
   for (int k = -half_width_ + 1; k <= half_width_; ++k) {
@@ -107,6 +114,14 @@ float Resampler::Pop() {
 
 void Resampler::PopStereo(Resampler& other, float* out, float* other_out) {
   const int64_t base = static_cast<int64_t>(std::floor(position_));
+  if (Quiet(base) && other.Quiet(base)) {
+    // Every input under the kernel is +0 or -0: both sums would be +0.
+    Advance();
+    other.Advance();
+    *out = 0.0f;
+    *other_out = 0.0f;
+    return;
+  }
   const double frac = position_ - static_cast<double>(base);
   float sum = 0.0f;
   float other_sum = 0.0f;
@@ -131,6 +146,7 @@ void Resampler::Advance() {
         ~static_cast<int64_t>(kBufferSize - 1);
     position_ -= static_cast<double>(shift);
     written_ -= shift;
+    last_sound_ -= shift;
   }
 }
 

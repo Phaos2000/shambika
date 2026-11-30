@@ -50,6 +50,12 @@ class Resampler {
   double step_ = 1.0;     // Input samples per output sample.
   double position_ = 0.0;  // Absolute input position of the next output.
   int64_t written_ = 0;    // Input samples written so far.
+  // Absolute input position of the newest non-zero sample. An output whose
+  // kernel lies wholly after it is exact zero and is not computed, so
+  // silence costs next to nothing.
+  static constexpr int64_t kNoSound = INT64_MIN / 4;
+  int64_t last_sound_ = kNoSound;
+  bool Quiet(int64_t base) const { return base - half_width_ + 1 > last_sound_; }
   int half_width_ = 16;    // Kernel half width in input samples.
   double cutoff_ = 1.0;    // Relative to the input Nyquist frequency.
   std::vector<float> table_;

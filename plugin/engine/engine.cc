@@ -669,9 +669,9 @@ void Engine::RenderControlBlock() {
     }
     voice.ProcessBlock();
     memset(voice_block_, 0, sizeof(voice_block_));
-    analog_[i].Process(voice.output(), kAudioBlockSize,
-                       voice.cutoff(), voice.resonance(), voice.filter_mode(),
-                       voice.vca(), voice.crush(), voice_block_);
+    const bool sounding = analog_[i].Process(
+        voice.output(), kAudioBlockSize, voice.cutoff(), voice.resonance(),
+        voice.filter_mode(), voice.vca(), voice.crush(), voice_block_);
     // Constant-power pan, smoothed (the pan CV updates once per block).
     // 128 is exactly centre; 0 and 255 are hard left and right. With both
     // pan EXTRAS off the voice card holds it at 128: the hardware's centre.
@@ -682,6 +682,8 @@ void Engine::RenderControlBlock() {
       pan += (pan_coefficient_ * 8.0f) * (target - pan);
       if (pan < 0.0f) pan = 0.0f;
       if (pan > 1.0f) pan = 1.0f;
+      // A silent voice adds nothing; only its pan smoothing moves on.
+      if (!sounding) continue;
       const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
       const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
       for (int k = s; k < s + 8 && k < n; ++k) {

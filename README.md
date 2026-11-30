@@ -2,8 +2,6 @@
   <img src="plugin/resources/hardware/logo_1x.png" alt="Shambika logo" width="168">
 </p>
 
-<h1 align="center">Shambika</h1>
-
 <p align="center"><b>A six-part hybrid polysynth plug-in by Phaos, built on the
 Mutable Instruments Ambika.</b></p>
 

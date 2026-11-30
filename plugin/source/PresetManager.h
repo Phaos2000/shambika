@@ -15,7 +15,9 @@
 namespace ambika_plugin
 {
     // A preset is the sound of one part: every patch and part parameter
-    // (oscillators, mixer, filter, envelopes, LFOs, matrix, voicing, glide...).
+    // (oscillators, mixer, filter, envelopes, LFOs, matrix, voicing, glide...),
+    // plus the filter hardware of the voices playing the part: each voice's
+    // filter card (with the SMR4's 2-pole jumper), 4-pole mode and flavour.
     // The multi setup (channels, key ranges, voice assignment) is not part of a
     // preset; it is saved with the host project.
     //
@@ -164,6 +166,10 @@ namespace ambika_plugin
             juce::String author;
             juce::String comment;
             std::vector<int> snapshot;  // Engine values when loaded/saved.
+            // Per voice: on this part (1/0), card, 4-pole mode, flavour, when
+            // loaded/saved. A voice on the part then and now counts towards
+            // "modified"; moving voices between parts does not.
+            std::array<std::array<int, 4>, kNumVoices> filterSnapshot {};
         };
         struct CurrentMulti
         {
@@ -175,9 +181,21 @@ namespace ambika_plugin
         };
 
         std::vector<int> captureValues (int part) const;
+        // The filter settings of the voices on a part.
+        int rawChoice (const juce::String& id) const;
+        bool voiceOnPart (int voice, int part) const;
+        // The preset's "filter" list: one {voice, card, mode, flavour} per
+        // voice on the part, in voice order; void when no voice is on it.
+        juce::var captureFilter (int part) const;
+        // Voice k of the part takes entry k (wrapping round). Anything but a
+        // non-empty list leaves the cards as they are.
+        void applyFilter (int part, const juce::var& filter);
+        std::array<std::array<int, 4>, kNumVoices> captureFilterSnapshot (int part) const;
+        bool filterChanged (int part) const;
+        void takeSnapshot (int part);  // values and filter
         juce::Result writePresetFile (const juce::File& file, const juce::String& name, const juce::StringArray& tags,
                                       const juce::String& author, const juce::String& comment,
-                                      const std::vector<int>& values) const;
+                                      const std::vector<int>& values, const juce::var& filter = {}) const;
         void setParameter (const juce::String& id, float denormalisedValue);
         // patchOnly: set the patch parameters and leave the part settings.
         void applyValues (int part, const std::vector<int>& values, bool patchOnly = false);

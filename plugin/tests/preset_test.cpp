@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 
@@ -566,17 +567,18 @@ int main()
         check (presets.save (0, "Multi Lead", { "Lead" }, "me", {}, true).wasOk(), "save a preset for part 1");
         set (processor, "filter_resonance", 33.0f);  // Part 1 now differs from "Multi Lead".
         set (processor, partParameterId (1, juce::String ("filter_resonance")), 44.0f);
-        check (presets.save (1, "Multi Pad", { "Pad" }, {}, {}, true).wasOk(), "save a preset for part 2");
-        set (processor, voicePartId (0), 2.0f);
-        set (processor, voicePartId (5), 6.0f);
-        set (processor, voiceOutputId (3), 1.0f);
         // Filter cards: voice 2 an SMR4, voice 5 an SMR4 with the 2-pole
-        // jumper, voice 3 a 4P in a 4-Pole Mission mode and flavour.
+        // jumper, voice 3 a 4P in a 4-Pole Mission mode and flavour. Set
+        // before "Multi Pad" is saved: they are part of part 2's sound.
         set (processor, voiceCardId (1), 2.0f);
         set (processor, voiceCardId (4), 3.0f);
         set (processor, voiceCardId (2), 1.0f);
         set (processor, voicePoleMixId (2), 7.0f);
         set (processor, voiceFlavourId (2), 2.0f);
+        check (presets.save (1, "Multi Pad", { "Pad" }, {}, {}, true).wasOk(), "save a preset for part 2");
+        set (processor, voicePartId (0), 2.0f);
+        set (processor, voicePartId (5), 6.0f);
+        set (processor, voiceOutputId (3), 1.0f);
         set (processor, partKeyHighId (0), 59.0f);
         set (processor, partKeyLowId (1), 60.0f);
         set (processor, kVoiceModeId, 1.0f);
@@ -1144,6 +1146,109 @@ int main()
         check (shortened.length() <= 20 && shortened.startsWith ("...") && shortened.endsWith ("Presets"),
                "shortPath keeps the end of a long path: " + shortened);
         check (PresetManager::shortPath (docs, 1000) == docs.getFullPathName(), "shortPath leaves a short path whole");
+    }
+
+    // A part preset carries the filter hardware of the voices on the part:
+    // card (with the SMR4 jumper), 4-pole mode and flavour.
+    {
+        presets.setDirectory (dir);
+        constexpr int part = 5;  // part 6
+        auto filterOf = [&] (int v)
+        {
+            return std::array<float, 3> { get (processor, voiceCardId (v)), get (processor, voicePoleMixId (v)),
+                                          get (processor, voiceFlavourId (v)) };
+        };
+        auto setFilter = [&] (int v, float card, float mode, float flavour)
+        {
+            set (processor, voiceCardId (v), card);
+            set (processor, voicePoleMixId (v), mode);
+            set (processor, voiceFlavourId (v), flavour);
+        };
+        auto same = [] (std::array<float, 3> a, std::array<float, 3> b) { return a == b; };
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            set (processor, voicePartId (v), 1.0f);  // all on part 1
+            setFilter (v, 0.0f, 0.0f, 0.0f);
+        }
+
+        // One voice: voice 2, an SMR4 with the 2-pole jumper, 4P mode 5, flavour 2.
+        set (processor, voicePartId (1), (float) (part + 1));
+        setFilter (1, 3.0f, 5.0f, 2.0f);
+        check (presets.save (part, "Filter Solo", {}, {}, {}, true).wasOk(), "save a one-voice part");
+        const auto solo = dir.getChildFile ("Filter Solo.eurekapreset");
+        const auto soloJson = juce::JSON::parse (solo);
+        const auto* soloList = soloJson.getProperty ("filter", {}).getArray();
+        check (soloList != nullptr && soloList->size() == 1 && (int) soloList->getReference (0).getProperty ("voice", 0) == 2
+                   && (int) soloList->getReference (0).getProperty ("card", 0) == 3,
+               "the preset file holds a \"filter\" list with the part's voice");
+        check (! presets.isModified (part), "after save the part is unmodified");
+        set (processor, voiceCardId (1), 0.0f);
+        check (presets.isModified (part), "changing the card of a voice on the part marks it modified");
+        set (processor, voiceCardId (0), 1.0f);  // a voice on part 1
+        setFilter (1, 0.0f, 0.0f, 0.0f);
+        check (presets.load (part, solo).wasOk() && same (filterOf (1), { 3.0f, 5.0f, 2.0f }) && ! presets.isModified (part),
+               "loading restores the card, jumper, 4P mode and flavour");
+        check (same (filterOf (0), { 1.0f, 0.0f, 0.0f }) && same (filterOf (2), { 0.0f, 0.0f, 0.0f }),
+               "voices on other parts keep their filters");
+
+        // Several voices with mixed cards.
+        set (processor, voicePartId (1), 1.0f);
+        for (int v : { 2, 3, 4 })
+            set (processor, voicePartId (v), (float) (part + 1));
+        setFilter (2, 0.0f, 1.0f, 0.0f);
+        setFilter (3, 1.0f, 2.0f, 1.0f);
+        setFilter (4, 2.0f, 3.0f, 2.0f);
+        check (presets.save (part, "Filter Mix", {}, {}, {}, true).wasOk(), "save a three-voice part");
+        const auto mix = dir.getChildFile ("Filter Mix.eurekapreset");
+        for (int v : { 2, 3, 4 })
+            setFilter (v, 3.0f, 0.0f, 0.0f);
+        check (presets.load (part, mix).wasOk() && same (filterOf (2), { 0.0f, 1.0f, 0.0f })
+                   && same (filterOf (3), { 1.0f, 2.0f, 1.0f }) && same (filterOf (4), { 2.0f, 3.0f, 2.0f }),
+               "each voice of the part gets its own card back, in voice order");
+
+        // Moving a voice onto the part is not a change to the sound's settings.
+        set (processor, voicePartId (5), (float) (part + 1));
+        setFilter (5, 3.0f, 4.0f, 1.0f);
+        check (! presets.isModified (part), "moving a voice onto the part does not mark it modified");
+        // More voices than entries: wraps round.
+        check (presets.load (part, mix).wasOk() && same (filterOf (5), { 0.0f, 1.0f, 0.0f }),
+               "a fourth voice takes the first entry again");
+        check (presets.load (part, solo).wasOk() && same (filterOf (2), { 3.0f, 5.0f, 2.0f })
+                   && same (filterOf (5), { 3.0f, 5.0f, 2.0f }),
+               "a one-voice preset sets every voice on the part");
+
+        // A preset from before the filter was stored leaves the cards alone.
+        auto oldJson = juce::JSON::parse (mix);
+        oldJson.getDynamicObject()->removeProperty ("filter");
+        const auto old = dir.getChildFile ("Filter Old.eurekapreset");
+        old.replaceWithText (juce::JSON::toString (oldJson));
+        for (int v : { 2, 3, 4, 5 })
+            setFilter (v, 1.0f, 6.0f, 1.0f);
+        check (presets.load (part, old).wasOk() && same (filterOf (2), { 1.0f, 6.0f, 1.0f })
+                   && same (filterOf (5), { 1.0f, 6.0f, 1.0f }),
+               "an old preset without \"filter\" leaves the cards as they are");
+        check (presets.load (part, PresetManager::factoryPresets()[3].file).wasOk() && same (filterOf (3), { 1.0f, 6.0f, 1.0f }),
+               "a factory program leaves the cards as they are");
+
+        // A part with no voices writes no "filter".
+        for (int v = 0; v < kNumVoices; ++v)
+            set (processor, voicePartId (v), 1.0f);
+        check (presets.save (part, "Filter None", {}, {}, {}, true).wasOk()
+                   && ! juce::JSON::parse (dir.getChildFile ("Filter None.eurekapreset")).hasProperty ("filter"),
+               "a part without voices saves no filter list");
+        check (presets.load (part, dir.getChildFile ("Filter None.eurekapreset")).wasOk()
+                   && same (filterOf (3), { 1.0f, 6.0f, 1.0f }),
+               "... and loading it changes no card");
+
+        // A multi keeps its own cards: the part presets it names do not override them.
+        set (processor, voicePartId (2), (float) (part + 1));
+        check (presets.load (part, mix).wasOk(), "(part 6 holds Filter Mix)");
+        setFilter (2, 2.0f, 9.0f, 3.0f);
+        check (presets.saveMulti ("Filter Multi", {}, {}, {}, true).wasOk(), "save a multi with a changed card");
+        setFilter (2, 0.0f, 0.0f, 0.0f);
+        check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
+                   && same (filterOf (2), { 2.0f, 9.0f, 3.0f }) && ! presets.isModified (part),
+               "loading a multi gives exactly its saved cards");
     }
 
     PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);

@@ -114,6 +114,27 @@ namespace ambika_plugin::page_model
     inline int cardOf (int stored) { return stored < kSmr4Card ? stored : kSmr4Card; }
     inline bool jumperOf (int stored) { return stored > kSmr4Card; }
     inline int storedCard (int card, bool jumper) { return card == kSmr4Card && jumper ? kSmr4Card + 1 : card; }
+    // The 4P card is hidden for now (its whistle is still rough): no card
+    // choice offers it, and the 4P MODES extra and the POLE MIX and FLAVOUR
+    // controls are not shown. The engine and the parameters keep it, so
+    // presets and songs that use it still load and play. false shows it again.
+    inline constexpr bool k4PHidden = true;
+    inline constexpr int kOfferedCards = k4PHidden ? 2 : 3;
+    inline bool cardOffered (int card) { return ! (k4PHidden && card == k4PCard); }
+    inline bool storedCardOffered (int stored) { return cardOffered (cardOf (stored)); }
+    inline bool extraOffered (AdditionId id) { return ! (k4PHidden && id == AdditionId::FourPoleModes); }
+    // A card's place among the offered cards (-1: not offered), and back.
+    inline int cardPosition (int card) { return ! k4PHidden || card < k4PCard ? card : card == k4PCard ? -1 : card - 1; }
+    inline int offeredCard (int position) { return k4PHidden && position >= k4PCard ? position + 1 : position; }
+    // The stored choice one step (delta +-1) from `stored` among `count`,
+    // past a card not offered; `stored` itself when there is none that way.
+    inline int stepStoredCard (int stored, int delta, int count)
+    {
+        for (int next = stored + delta; next >= 0 && next < count; next += delta)
+            if (storedCardOffered (next))
+                return next;
+        return stored;
+    }
     inline constexpr const char* kJumperNote = "Hardware jumper on the SMR4 card: 2-POLE takes the output after the second "
                                                "stage (12 dB/oct) instead of the fourth (24 dB/oct).";
     inline constexpr const char* kSmr4ModeNote = "The SMR4 card is low-pass only; the mode setting has no effect on it, "

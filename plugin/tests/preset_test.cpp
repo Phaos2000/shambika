@@ -13,6 +13,7 @@
 
 #include "PluginProcessor.h"
 #include "PresetSort.h"
+#include "PageModel.h"
 
 using namespace ambika_plugin;
 
@@ -945,6 +946,39 @@ int main()
                    "turning " + juce::String (additionInfo (id).label).toLowerCase() + " off releases the notes");
         check (tail (true, AdditionId::Pan) > 0.01f, "turning pan off keeps the notes");
         check (tail (true, AdditionId::VoiceRouting) > 0.01f, "turning voice routing off keeps the notes (it only sets the INIT ALL layout)");
+    }
+
+    // The 4P card is hidden (page_model::k4PHidden): no card choice offers it,
+    // but a project that uses it still loads and plays through it.
+    {
+        namespace pm = ambika_plugin::page_model;
+        check (! pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 2 && pm::offeredCard (1) == pm::kSmr4Card
+                   && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::kSmr4Card && pm::stepStoredCard (2, -1, kNumVoiceCards) == 0
+                   && ! pm::extraOffered (AdditionId::FourPoleModes),
+               "no card choice offers the hidden 4P card, nor its 4P MODES extra");
+        AmbikaAudioProcessor a;
+        for (int v = 0; v < kNumVoices; ++v)
+            set (a, voiceCardId (v), (float) pm::k4PCard);
+        juce::MemoryBlock project;
+        a.getStateInformation (project);
+        AmbikaAudioProcessor b;
+        b.setStateInformation (project.getData(), (int) project.getSize());
+        bool all4P = true;
+        for (int v = 0; v < kNumVoices; ++v)
+            all4P = all4P && get (b, voiceCardId (v)) == (float) pm::k4PCard;
+        b.prepareToPlay (48000.0, 256);
+        juce::AudioBuffer<float> buffer (2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        float peak = 0.0f;
+        for (int block = 0; block < 40; ++block)
+        {
+            buffer.clear();
+            b.processBlock (buffer, midi);
+            midi.clear();
+            peak = juce::jmax (peak, buffer.getMagnitude (0, 256));
+        }
+        check (all4P && peak > 0.01f, "a project with every voice on the hidden 4P card still loads and plays");
     }
 
     // The internal rate of the filter cards: 2x, or 4x as the quality

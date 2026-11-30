@@ -35,6 +35,7 @@ namespace ambika_plugin
         constexpr int kTableChip = 48;  // halves of 22 with a 4 px gap (A08-2)
         constexpr int e1 (int k) { return 24 + 60 * k; }
         constexpr int rt1 (int r) { return 24 + 120 * r; }
+        constexpr int kKeyPlate = 48;  // every key's label plate, 1x pixels: the chip width (M85)
         constexpr int cx1 (int c) { return 54 + 60 * c; }
         constexpr int cy1 (int r) { return 84 + 120 * r; }
         inline int width1 (const juce::String& s) { return s.length() * 6 - 1; }
@@ -376,6 +377,28 @@ namespace ambika_plugin
         sprites.knob = get ("knob");
         sprites.knobData = get ("knobdata");
         sprites.key = get ("key");
+        {
+            // The key face (M84): a moulded cap, not a lit top line. It fades from
+            // a little lighter at the top to a little darker at the bottom, with
+            // a faint top edge and a dark bottom edge; the outline and the drop
+            // shadow stay as drawn. At 1.5x each step is 2 px tall, so 0.75x (the
+            // 1.5x drawing halved) keeps one colour per row: no banding.
+            sprites.key = sprites.key.convertedToFormat (juce::Image::ARGB);
+            juce::Graphics kg (sprites.key);
+            const int t = g.T, w = sprites.key.getWidth(), steps = (g.KH - 2 * t) / t;
+            const juce::Colour top (0x30, 0x33, 0x38), bottom (0x22, 0x24, 0x28);
+            for (int step = 0; step < steps; ++step)
+            {
+                const float f = steps > 1 ? (float) step / (float) (steps - 1) : 0.0f;
+                auto c = top.interpolatedWith (bottom, f);
+                if (step == 0)
+                    c = juce::Colour (0x37, 0x3a, 0x3f);
+                else if (step == steps - 1)
+                    c = juce::Colour (0x17, 0x18, 0x1b);
+                kg.setColour (c);
+                kg.fillRect (t, t + step * t, w - 2 * t, t);
+            }
+        }
         sprites.keyDown = get ("keydown");
         sprites.ledOff = get ("ledoff");
         sprites.ledGreen = get ("ledgreen");
@@ -688,12 +711,15 @@ namespace ambika_plugin
         drawText (gr, title, x0, y - g.q (3) - g.FH, ink[kLegend], false);
     }
 
-    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y, bool active) const
+    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y, bool active, int width) const
     {
-        const int tw = textWidth (s), x0 = cx - (tw >> 1) - g.PAD;
+        // One width for every plate of a group (M85), the text centred on it.
+        const int tw = textWidth (s), pw = juce::jmax (width, tw + 2 * g.PAD), x0 = cx - pw / 2;
         gr.setColour (ink[active ? kLegend : kGrey]);
-        gr.fillRect (x0, y - g.PAD, tw + 2 * g.PAD, g.FH + 2 * g.PAD);
-        drawText (gr, s, x0 + g.PAD, y, ink[kPlate], false);
+        gr.fillRect (x0, y - g.PAD, pw, g.FH + 2 * g.PAD);
+        drawText (gr, s, cx - (tw >> 1), y, ink[kPlate], false);
+        record (LayoutItem::plate, "plates", s, { x0, y - g.PAD, pw, g.FH + 2 * g.PAD },
+                { cx - (tw >> 1), y, tw, g.FH }, {}, false);
     }
     void HardwarePanelView::fill (juce::Graphics& gr, int inkIndex, int x, int y, int w, int h) const
     {
@@ -719,13 +745,23 @@ namespace ambika_plugin
         const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
         const bool fixed = fixedValue.isNotEmpty() || extraOff;
         const int cx = g.CX (col) + g.q (shift), cy = g.CY (row);
-        const float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
+        float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
+        if (! fixed && isSyncRate (p))
+        {
+            // A SYNC rate knob turns over its mode's range only (M91).
+            const auto range = modeRange (p);
+            v = range.second > range.first ? (float) (indexOf (p) - range.first) / (float) (range.second - range.first) : 0.0f;
+        }
         const int frameIndex = juce::jlimit (0, kFrames - 1, juce::roundToInt (v * (kFrames - 1)));
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
+        record (LayoutItem::knob, "knobs-" + sectionName, p != nullptr ? engineIdOf (p) : label, { cx - g.HK, cy - g.HK, g.KN, g.KN });
         Control c;
         c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD };
         if (isCursor (c.area))
+        {
             plateLabel (gr, label, cx, cy + 2 * g.U);
+            drawn.back().group = "knob-cursor-plate";
+        }
         else
             drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
         c.param = p;
@@ -796,10 +832,16 @@ namespace ambika_plugin
         // its LED (or the page it opened) says it is on (M78).
         juce::ignoreUnused (down);
         gr.drawImageAt (sprites.key, cx - g.KW / 2, y);
+        record (LayoutItem::button, "keys", label, { cx - g.KW / 2, y, sprites.key.getWidth(), sprites.key.getHeight() }, {}, {}, false);
+        if (led != Led::None)
+            record (LayoutItem::led, "leds", label, { cx - g.LD / 2, y - g.U, sprite (led).getWidth(), sprite (led).getHeight() }, {}, {}, false);
         if (label.isNotEmpty())
-            plateLabel (gr, label, cx, y + 2 * g.U, active);
+        {
+            plateLabel (gr, label, cx, y + 2 * g.U, active, g.q (kKeyPlate));
+            drawn.back().group = "key-plates";
+        }
         Control c;
-        const int w = juce::jmax (g.KW, textWidth (label) + 2 * g.PAD);
+        const int w = juce::jmax (g.KW, juce::jmax (g.q (kKeyPlate), textWidth (label) + 2 * g.PAD));
         c.area = { cx - w / 2, y - g.U, w, 3 * g.U + g.FH + g.PAD };
         if (isCursor (c.area))
         {
@@ -831,6 +873,9 @@ namespace ambika_plugin
         Box b { e1 (c0) + 2, rt1 (r0) + 2, 60 * n - 4, 120 * m - 4, 0 };
         frame (gr, kGrey, b.x, b.y, b.w, b.h);
         fill (gr, kLit, b.x + 1, b.y + 1, b.w - 2, 15);
+        const juce::String boxId = titles.size() > 0 ? titles.begin()->first : juce::String();
+        record (LayoutItem::frame, "frames", boxId, sc (b.x, b.y, b.w, b.h), sc (b.x + 1, b.y + 17, b.w - 2, b.h - 18));
+        record (LayoutItem::frameHead, "frame-heads", boxId, sc (b.x + 1, b.y + 1, b.w - 2, 15), {}, {}, false);
         for (const auto& [title, c] : titles)
             text (gr, title, juce::jmax (b.x, e1 (c) + 2) + 6, b.y + 5, kLegend);
         b.top = b.y + 17;
@@ -848,10 +893,13 @@ namespace ambika_plugin
         // The selected line: a clearly lighter band than the field (UA-023).
         if (selectedLine >= 0 && selectedLine < lines)
             fill (gr, kLit, x0, y + selectedLine * kLine, x1 - x0, kLine);
-        for (int i = 1; i < lines; ++i)
+        // Every line ruled, the last one closed by a bottom rule (M87 / M92).
+        for (int i = 1; i <= lines; ++i)
             fill (gr, kLit, x0, y + i * kLine, x1 - x0, 1);
         for (size_t c = 1; c < cols.size(); ++c)
             fill (gr, kLit, cols[c].x, y, 1, lines * kLine);
+        record (LayoutItem::table, "tables", juce::String (y), sc (x0, y, x1 - x0, lines * kLine + 1), {}, {}, false);
+        drawn.back().hasClosingLine = true;
     }
 
     void HardwarePanelView::cellText (juce::Graphics& gr, const Col& col, int ty, const juce::String& s, bool atCursor,
@@ -865,6 +913,8 @@ namespace ambika_plugin
         if (atCursor)
             frame (gr, kLegend, col.x + 2, ty + 3, col.w - 4, 18);
         text (gr, shown, col.centred ? col.x + col.w / 2 : col.x + 6, ty + 9, selected ? kPlate : inkIndex, col.centred);
+        const int tw = width1 (shown), tx = col.centred ? col.x + col.w / 2 - tw / 2 : col.x + 6;
+        record (LayoutItem::text, "cell-text", shown, sc (col.x, ty, col.w, kLine), sc (tx, ty + 9, tw, 7), {}, false);
     }
 
     namespace
@@ -914,6 +964,7 @@ namespace ambika_plugin
                                   bool dim) const
     {
         fill (gr, lit ? kLegend : kBody, x, y, w, 16);
+        record (LayoutItem::button, "chips-" + juce::String (w), s, sc (x, y, w, 16), {}, {}, false);
         if (! lit)
             frame (gr, kLit, x, y, w, 16);  // an unlit chip keeps its edge on a dark field (UA-023)
         const auto shown = page_model::fitValue (s, (w + 1) / 6);
@@ -962,6 +1013,7 @@ namespace ambika_plugin
         const int cx = un (g.CX (col)) + shift, cy = un (g.CY (row));
         const int x = cx - 24, y = cy - 8;
         fill (gr, kBody, x, y, 48, 16);
+        record (LayoutItem::listCell, "drop-knobs", p != nullptr ? engineIdOf (p) : label, sc (x, y, 48, 16), {}, {}, false);
         {
             // Five characters fit before the arrow: the shared abbreviation,
             // cut only with a mark (UA-014); the LCD shows the whole value.
@@ -1054,6 +1106,7 @@ namespace ambika_plugin
         if (isCursor (c.area))
             frame (gr, kLegend, col.x + 2, ty + 3, col.w - 4, 18);
         arrow (gr, col.x + col.w - 11, ty + 10, kGrey);
+        record (LayoutItem::listCell, "drop-cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (! locked)
             c.onClick = [this, id = engineIdOf (p)] { openListFor (id); };
         controls.push_back (c);
@@ -1077,6 +1130,7 @@ namespace ambika_plugin
         c.fixedValue = extraOff ? juce::String ("EXTRA off") : juce::String();
         const auto value = shown.isNotEmpty() ? shown : upper (valueText (p));
         const int inkUsed = extraOff ? kGrey : inkIndex;
+        record (LayoutItem::cell, "cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (kind == Kind::Number && p != nullptr)
         {
             // The number and a grey up/down mark at the cell's right.
@@ -1375,6 +1429,7 @@ namespace ambika_plugin
             focusPart = part;
         }
         controls.clear();
+        drawn.clear();
         juce::Graphics gr (canvas);
         gr.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         drawStatic (gr);
@@ -1399,6 +1454,7 @@ namespace ambika_plugin
             // A click leaves no outline; only the arrow keys' cursor draws one.
             gr.drawImageAt (sprites.key, g.q (x + 12), g.q (y));
             plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6));
+            drawn.back().group = "part-plates";
             Control c;
             c.area = sc (x, y, 72, 16);
             if (isCursor (c.area))
@@ -1588,19 +1644,29 @@ namespace ambika_plugin
         for (int n = 1; n <= 3; ++n)
         {
             const juce::String e = "env" + juce::String (n), l = "lfo" + juce::String (n);
-            box (gr, { { "ENV " + juce::String (n), 8 }, { "LFO " + juce::String (n), 13 } }, 8, 8, n);
+            // ENV and LFO in frames of their own, four columns each, every
+            // control on its column centre (M86).
+            box (gr, { { "ENV " + juce::String (n), 8 } }, 8, 4, n);
+            box (gr, { { "LFO " + juce::String (n), 12 } }, 12, 4, n);
             const juce::String sec = "env " + juce::String (n), lsec = "lfo " + juce::String (n);
             knob (gr, 8, n, partParameter (e + "_attack"), "ATTACK", sec);
             knob (gr, 9, n, partParameter (e + "_decay"), "DECAY", sec);
             knob (gr, 10, n, partParameter (e + "_sustain"), "SUSTAIN", sec);
             knob (gr, 11, n, partParameter (e + "_release"), "RELEASE", sec);
-            dropKnob (gr, 13, n, partParameter (l + "_shape"), "SHAPE", lsec);
-            knob (gr, 14, n, partParameter (l + "_rate"), "RATE", lsec);
+            dropKnob (gr, 12, n, partParameter (l + "_shape"), "SHAPE", lsec);
+            // RATE and its SYNC key (M91, after SRN-8): lit, the knob steps the
+            // note lengths and reads SYNC RATE; out, it turns the speeds.
+            auto* rate = partParameter (l + "_rate");
+            const bool synced = isSyncRate (rate) && indexOf (rate) < knob_feel::kLfoSynced;
+            knob (gr, 13, n, rate, synced ? "SYNC RATE" : "RATE", lsec);
+            if (isSyncRate (rate))
+                key (gr, g.CX (14), g.CY (n), "SYNC", synced, synced ? Led::Green : Led::Off,
+                     [this, rate, synced] { setSync (rate, ! synced); }, lsec,
+                     synced ? "sync: the rate steps note lengths" : "sync out: the rate turns a speed");
             if (const auto names = chipNames (partParameter (l + "_sync")); ! names.empty())
                 chipStack (gr, 15, n, partParameter (l + "_sync"), "TRIG", lsec, names);
             else
                 knob (gr, 15, n, partParameter (l + "_sync"), "TRIG", lsec);
-            fill (gr, kLit, e1 (12) + 30, rt1 (n) + 24, 1, 84);
         }
     }
 
@@ -2002,7 +2068,8 @@ namespace ambika_plugin
                 l.name = "MASTER";
                 l.note = "OFF = BEHAVES EXACTLY LIKE AMBIKA";
                 l.description = row.description;
-                l.choices = { { on ? "ON" : "OFF", on } };  // one toggle per value (UA-032)
+                l.choices = { { on ? "ON" : "OFF", on } };  // one switch per line (M97)
+                l.toggle = true;
                 l.actions = { toggle (p, ! on) };
                 lines.push_back (l);
             }
@@ -2033,7 +2100,8 @@ namespace ambika_plugin
             l.note = upper (row.lcdNote);
             l.description = row.description;
             l.dim = ! master;
-            l.choices = { { on ? "ON" : "OFF", on } };  // one toggle per value (UA-032)
+            l.choices = { { on ? "ON" : "OFF", on } };  // one switch per line (M97)
+                l.toggle = true;
             l.actions = { toggle (p, ! on) };
             lines.push_back (l);
         }
@@ -2240,38 +2308,47 @@ namespace ambika_plugin
     void HardwarePanelView::listPage (juce::Graphics& gr, const juce::String& title, const std::vector<ListLine>& allLines,
                                       const juce::String& sectionName, int anchorColumn)
     {
-        // A compact panel standing on its own key (M74): its right edge is the
-        // right edge of the key's column, its foot sits on row 4 and a tab joins
-        // it to the key, so it reads as opened from there, never mid-window.
-        // The notes are not a column (that made it 600 px wide): the foot line
-        // shows the note of the line touched last. A click outside, Escape or
-        // the key again closes it.
+        // A compact panel opened from its own key (M89 / M96-M98): the label
+        // column as wide as the longest label, every button the same width,
+        // the help one line in the foot for the line under the mouse (else the
+        // line touched last). Its left edge is the key's column, flipped to end
+        // at the key's column only when it would leave the panel; its foot sits
+        // just above row 4, over its own key. A click outside, Escape or the
+        // key again closes it. Everything keeps the one inset (M95).
+        constexpr int in = layout::kInset;
         std::vector<ListLine> lines;
         for (const auto& l : allLines)
             if (l.group.isNotEmpty() || l.name.isNotEmpty())
                 lines.push_back (l);
-        int nameW = 0, chipsW = 0, noteW = 0;
+        int nameW = 0, buttonW = 48, maxButtons = 1;
         for (const auto& l : lines)
         {
             if (l.name.isEmpty())
                 continue;
             nameW = juce::jmax (nameW, width1 (l.name));
-            int w = 0;
+            maxButtons = juce::jmax (maxButtons, l.toggle ? 1 : (int) l.choices.size());
             for (const auto& choice : l.choices)
-                w += juce::jmax (48, width1 (choice.first) + 12) + 4;
-            chipsW = juce::jmax (chipsW, w);
-            noteW = juce::jmax (noteW, width1 (l.note));
-            for (const auto& cn : l.choiceNotes)
-                noteW = juce::jmax (noteW, width1 (cn));
+                buttonW = juce::jmax (buttonW, width1 (choice.first) + 4 * in);
         }
-        const int nameX = 8, chipsX = nameX + nameW + 16;
-        const int needed = juce::jmax (chipsX + chipsW + 4, width1 (title) + 14, noteW + 16);
-        const int columns = juce::jlimit (1, anchorColumn + 1, (needed + 4 + 59) / 60);
-        const int x0 = e1 (anchorColumn + 1 - columns) + 2, pw = 60 * columns - 4;
+        const int nameX = 2 * in, buttonsX = nameX + nameW + 3 * in;
+        const int buttonsW = maxButtons * buttonW + (maxButtons - 1) * in;
+        const int needed = juce::jmax (buttonsX + buttonsW + 2 * in, width1 (title) + 4 * in);
+        const int columns = juce::jlimit (1, 16, (needed + 4 + 59) / 60);
+        const int pw = 60 * columns - 4;
+        int x0 = e1 (anchorColumn) + 2;
+        const bool flipped = x0 + pw > e1 (16) - 2;
+        if (flipped)
+            x0 = e1 (juce::jmax (0, anchorColumn + 1 - columns)) + 2;
         const int n = juce::jmin (17, (int) lines.size());
-        const int h = 17 + (n + 1) * kLine + 1, y0 = rt1 (4) - 4 - h;
+        // Anchored at its key: the panel ends one inset above the key's LED, so
+        // its last row (the rows nearest the key) sits right over the key; when
+        // flipped, each row's buttons end at the right edge, over the key.
+        const int keyLedTop = 84 + 120 * 4 - 8;
+        const int h = 17 + (n + 1) * kLine + 1;
+        const int y0 = juce::jmax (kLine, keyLedTop - in - 1 - h);
 
-        // The note shown in the foot: the line touched last, else the first line's.
+        // The hint in the foot: the line under the mouse, else the line touched
+        // last, else the first line's note.
         juce::String footNote;
         for (const auto& l : lines)
             if (l.name.isNotEmpty() && footNote.isEmpty())
@@ -2279,20 +2356,15 @@ namespace ambika_plugin
         for (const auto& l : lines)
             if (l.name.isNotEmpty() && focusSection == sectionName + " " + l.name.toLowerCase() && focusNote.isNotEmpty())
                 footNote = focusNote;
+        if (hoverNote.isNotEmpty() && hoverSection.startsWith (sectionName))
+            footNote = hoverNote;
 
         frame (gr, kOutline, x0 - 1, y0 - 1, pw + 2, h + 2);
         fill (gr, kHeld, x0, y0, pw, h);
         frame (gr, kLegend, x0, y0, pw, h);
         fill (gr, kLit, x0 + 1, y0 + 1, pw - 2, 15);
-        text (gr, title, x0 + 7, y0 + 5, kLegend);
-        {
-            // The tab: the panel's colour carried down over the gutter to the
-            // top of its key's column, the width of that column.
-            const int tx = e1 (anchorColumn) + 2;
-            fill (gr, kHeld, tx, y0 + h - 1, 56, rt1 (4) - (y0 + h - 1));
-            fill (gr, kLegend, tx - 1, y0 + h - 1, 1, rt1 (4) - (y0 + h - 1));
-            fill (gr, kLegend, tx + 56, y0 + h - 1, 1, rt1 (4) - (y0 + h - 1));
-        }
+        text (gr, title, x0 + 2 * in, y0 + 5, kLegend);
+        const int tx = e1 (anchorColumn) + 2;
         {
             Control c;  // the panel itself swallows clicks
             c.area = sc (x0, y0, pw, h);
@@ -2301,76 +2373,106 @@ namespace ambika_plugin
             controls.push_back (c);
         }
         const int top = y0 + 17;
-        const Box b { x0, y0, pw, h, top };
+        record (LayoutItem::popup, sectionName, sectionName, sc (x0, y0, pw, h),
+                flipped ? sc (x0 + nameX - in, top + kLine, pw - 2 * nameX + 2 * in, n * kLine)
+                        : sc (x0 + nameX - in, top + kLine, buttonsX + buttonsW + in - (nameX - in), n * kLine),
+                sc (tx, keyLedTop, 56, 116 - (keyLedTop - rt1 (4) - 2)));
         for (int i = 1; i <= n; ++i)
-            fill (gr, kLit, b.x + 1, top + i * kLine, b.w - 2, 1);
-        text (gr, upper (footNote), x0 + nameX, top + n * kLine + 9, kGrey);
+            fill (gr, kLit, x0 + 1, top + i * kLine, pw - 2, 1);
+        {
+            const auto hint = page_model::fitValue (upper (footNote), (pw - 2 * nameX + 1) / 6);
+            text (gr, hint, x0 + nameX, top + 9, kGrey);
+            record (LayoutItem::text, sectionName + "-hint", hint, sc (x0 + 1, top, pw - 2, kLine),
+                    sc (x0 + nameX, top + 9, width1 (hint), 7), {}, false);
+        }
         for (int i = 0; i < n; ++i)
         {
             const auto& l = lines[(size_t) i];
-            const int ty = top + i * kLine;
+            const int ty = top + (i + 1) * kLine;
             if (l.group.isNotEmpty())
             {
-                fill (gr, kField, b.x + 1, ty + (i > 0 ? 1 : 0), b.w - 2, kLine - (i > 0 ? 1 : 0));
+                fill (gr, kField, x0 + 1, ty + 1, pw - 2, kLine - 1);
                 text (gr, l.group, x0 + nameX, ty + 9, kGrey);
                 continue;
             }
             text (gr, l.name, x0 + nameX, ty + 9, l.dim ? kGrey : kLegend);
+            record (LayoutItem::text, sectionName + "-names", l.name, sc (x0 + 1, ty, buttonsX - in, kLine),
+                    sc (x0 + nameX, ty + 9, width1 (l.name), 7), {}, false);
+            const auto lineSection = sectionName + " " + l.name.toLowerCase();
             {
                 Control nc;  // the name: a click shows its note in the foot
                 nc.area = sc (x0 + nameX - 2, ty + 2, nameW + 4, 20);
                 nc.label = l.name.toLowerCase();
-                nc.section = sectionName + " " + l.name.toLowerCase();
+                nc.section = lineSection;
                 nc.note = l.note;
                 nc.description = l.description;
                 nc.onClick = [this] { dirty = true; repaint(); };
                 controls.push_back (nc);
             }
-            int x = x0 + chipsX;
+            const int rowButtons = l.toggle ? 1 : (int) l.choices.size();
+            int x = flipped ? x0 + pw - 2 * in - (rowButtons * buttonW + (rowButtons - 1) * in) : x0 + buttonsX;
             for (size_t c = 0; c < l.choices.size(); ++c)
             {
                 const auto& [label, on] = l.choices[c];
                 const bool inert = c < l.inert.size() && l.inert[c];
-                const int w = juce::jmax (48, width1 (label) + 12);
-                fill (gr, on ? kLegend : kBody, x, ty + 4, w, 16);
-                if (! on)
+                const int w = buttonW;
+                const bool filled = on && ! l.toggle;
+                fill (gr, filled ? kLegend : kBody, x, ty + 4, w, 16);
+                if (! filled)
                     frame (gr, kLit, x, ty + 4, w, 16);
-                text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || l.dim) ? kGrey : kLegend, true);
+                if (l.toggle)
+                {
+                    // One switch per line: its LED says on; the white outline is
+                    // only ever the cursor (M97).
+                    gr.drawImageAt (sprite (on ? Led::Green : Led::Off), g.q (x + 2 * in), g.q (ty + 8));
+                    record (LayoutItem::led, sectionName + "-leds", l.name, { g.q (x + 2 * in), g.q (ty + 8), g.LD, g.LD }, {}, {}, false);
+                    text (gr, on ? "ON" : "OFF", x + w / 2 + in, ty + 9, on && ! l.dim ? kLegend : kGrey, true);
+                }
+                else
+                    text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || l.dim) ? kGrey : kLegend, true);
                 if (inert)
-                    strike (gr, x + 4, ty + 11, w - 8, kGrey);  // a size too large: struck through
+                    strike (gr, x + in, ty + 11, w - 2 * in, kGrey);  // a size too large: struck through
+                record (LayoutItem::button, sectionName + "-buttons", lineSection + " " + label.toLowerCase(),
+                        sc (x, ty + 4, w, 16), {}, {}, false);
                 Control ctl;
                 ctl.area = sc (x, ty + 2, w, 20);
                 if (isCursor (ctl.area))
                     frame (gr, kLegend, x - 1, ty + 3, w + 2, 18);
-                ctl.label = label.toLowerCase();
-                ctl.section = sectionName + " " + l.name.toLowerCase();
+                ctl.label = l.toggle ? l.name.toLowerCase() : label.toLowerCase();
+                ctl.section = lineSection;
                 ctl.note = c < l.choiceNotes.size() && l.choiceNotes[c].isNotEmpty() ? l.choiceNotes[c] : l.note.toLowerCase();
                 ctl.description = l.description;
                 ctl.nav = true;
+                if (l.toggle)
+                    ctl.fixedValue = on ? "on" : "off";
                 if (c < l.actions.size())
                 {
                     auto action = l.actions[c];
                     ctl.onClick = [this, action] { if (action) action(); dirty = true; repaint(); };
                 }
                 controls.push_back (ctl);
-                x += w + 4;
+                x += w + in;
             }
         }
+    }
+
+    void HardwarePanelView::refresh()
+    {
+        if (! dirty && ! canvas.isNull())
+            return;
+        render();
+        if (quarters == 8)
+            doubleInto (canvas, scaledCanvas);
+        else if (quarters == 3)
+            halveInto (canvas, scaledCanvas);
+        else
+            scaledCanvas = {};
     }
 
     void HardwarePanelView::paint (juce::Graphics& gr)
     {
         gr.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-        if (dirty || canvas.isNull())
-        {
-            render();
-            if (quarters == 8)
-                doubleInto (canvas, scaledCanvas);
-            else if (quarters == 3)
-                halveInto (canvas, scaledCanvas);
-            else
-                scaledCanvas = {};
-        }
+        refresh();
         gr.drawImageAt (scaledCanvas.isValid() ? scaledCanvas : canvas, 0, 0);
     }
 
@@ -2492,12 +2594,63 @@ namespace ambika_plugin
     {
         if (p == nullptr || delta == 0)
             return;
+        if (isSyncRate (p))
+        {
+            setIndex (p, inMode (p, indexOf (p) + delta));  // DATA and + / - stay inside the SYNC mode (M91)
+            return;
+        }
         const auto& range = p->getNormalisableRange();
         const float step = range.interval > 0.0f ? range.interval : (range.end - range.start) / 100.0f;
         const float now = p->convertFrom0to1 (p->getValue());
         p->beginChangeGesture();
         setNormalised (p, p->convertTo0to1 (range.snapToLegalValue (juce::jlimit (range.start, range.end, now + (float) delta * step))));
         p->endChangeGesture();
+    }
+
+    // M91: an LFO rate is one value, its low range the synced note lengths
+    // (0-14), its upper range a free speed. The SYNC key shows which range it is
+    // in (derived from the value, nothing new in the patch); the knob, wheel and
+    // DATA stay inside that range, and the last value of each range is kept.
+    bool HardwarePanelView::isSyncRate (const juce::RangedAudioParameter* p) const
+    {
+        return p != nullptr && knob_feel::kindOf (engineIdOf (p), valueCount (p)) == knob_feel::Kind::LfoRate;
+    }
+
+    std::pair<int, int> HardwarePanelView::modeRange (const juce::RangedAudioParameter* p) const
+    {
+        const int last = juce::jmax (0, valueCount (p) - 1);
+        if (! isSyncRate (p))
+            return { 0, last };
+        return indexOf (p) < knob_feel::kLfoSynced ? std::pair { 0, knob_feel::kLfoSynced - 1 }
+                                                   : std::pair { knob_feel::kLfoSynced, last };
+    }
+
+    int HardwarePanelView::inMode (const juce::RangedAudioParameter* p, int index) const
+    {
+        const auto range = modeRange (p);
+        return juce::jlimit (range.first, range.second, index);
+    }
+
+    int HardwarePanelView::syncDefault (const juce::RangedAudioParameter* p, bool sync) const
+    {
+        if (p != nullptr)
+            if (const auto it = rateMemory.find (p->paramID); it != rateMemory.end() && it->second[sync ? 0 : 1] >= 0)
+                return it->second[sync ? 0 : 1];
+        // First switch: 1/4 for the note lengths, the middle of the speeds.
+        return sync ? kSyncQuarter : knob_feel::kLfoSynced + (valueCount (p) - knob_feel::kLfoSynced) / 2;
+    }
+
+    void HardwarePanelView::setSync (juce::RangedAudioParameter* p, bool sync)
+    {
+        if (p == nullptr || ! isSyncRate (p))
+            return;
+        const int now = indexOf (p);
+        const bool isSync = now < knob_feel::kLfoSynced;
+        if (isSync == sync)
+            return;
+        auto& memory = rateMemory.try_emplace (p->paramID, std::array<int, 2> { -1, -1 }).first->second;
+        memory[isSync ? 0 : 1] = now;
+        setIndex (p, syncDefault (p, sync));
     }
 
     std::vector<juce::String> HardwarePanelView::chipNamesOf (const juce::RangedAudioParameter* p) const
@@ -2583,10 +2736,149 @@ namespace ambika_plugin
         if (p == nullptr)
             return;
         const auto groups = listGroups (p);
-        const int n = groups.empty() ? 1 : groups.back().first + groups.back().count;
-        listHighlight = juce::jlimit (0, n - 1, (listHighlight < 0 ? indexOf (p) : listHighlight) + delta);
+        if (listLevel == 1)
+        {
+            // The categories: the highlight moves among them.
+            listCatHighlight = juce::jlimit (0, juce::jmax (0, (int) groups.size() - 1),
+                                             (listCatHighlight < 0 ? groupOfIndex (groups, indexOf (p)) : listCatHighlight) + delta);
+        }
+        else if (listLevel == 2 && listCategory >= 0 && listCategory < (int) groups.size())
+        {
+            // Inside the opened category only.
+            const auto& group = groups[(size_t) listCategory];
+            listHighlight = juce::jlimit (group.first, group.first + group.count - 1,
+                                          (listHighlight < 0 ? group.first : listHighlight) + delta);
+        }
+        else
+        {
+            const int n = groups.empty() ? 1 : groups.back().first + groups.back().count;
+            listHighlight = juce::jlimit (0, n - 1, (listHighlight < 0 ? indexOf (p) : listHighlight) + delta);
+        }
         dirty = true;
         repaint();
+    }
+
+    void HardwarePanelView::record (LayoutItem::Kind kind, const juce::String& group, const juce::String& id,
+                                    juce::Rectangle<int> box, juce::Rectangle<int> content, juce::Rectangle<int> anchor,
+                                    bool onGrid) const
+    {
+        LayoutItem item;
+        item.kind = kind;
+        item.group = group;
+        item.id = id;
+        item.box = box;
+        item.content = content;
+        item.anchor = anchor;
+        item.onGrid = onGrid;
+        drawn.push_back (item);
+    }
+
+    void HardwarePanelView::collectLayout (std::vector<LayoutItem>& out) const
+    {
+        // The items of the drawing now shown, in window pixels: 2x doubles the
+        // 1x drawing, 0.75x halves the 1.5x one.
+        const_cast<HardwarePanelView*> (this)->refresh();
+        const auto toWindow = [this] (juce::Rectangle<int> r)
+        {
+            if (r.isEmpty() && r.getPosition() == juce::Point<int>())
+                return r;
+            const auto a = fromBase (r.getTopLeft()), b = fromBase (r.getBottomRight());
+            return juce::Rectangle<int>::leftTopRightBottom (a.x, a.y, b.x, b.y);
+        };
+        for (auto item : drawn)
+        {
+            item.box = toWindow (item.box);
+            item.content = toWindow (item.content);
+            item.anchor = toWindow (item.anchor);
+            out.push_back (item);
+        }
+    }
+
+    juce::String HardwarePanelView::debugState() const
+    {
+        // One line of what a click can open, close or pick: the open list, its
+        // level (0 a flat list, 1 the categories, 2 a category's entries), the
+        // category, the highlight; the panel; the page; the cursor; saving.
+        juce::String s;
+        if (listOpen())
+        {
+            juce::String cat ("-");
+            int sel = listHighlight;
+            if (auto* p = listParameter(); p != nullptr && listLevel > 0)
+            {
+                const auto groups = listGroups (p);
+                const int gi = listLevel == 1 ? listCatHighlight : listCategory;
+                if (gi >= 0 && gi < (int) groups.size())
+                    cat = juce::String (groups[(size_t) gi].title);
+                if (listLevel == 1)
+                    sel = gi;
+            }
+            s << "list=" << listId << " level=" << listLevel << " cat=" << cat << " sel=" << sel;
+        }
+        else
+            s << "list=none";
+        s << "; panel=" << (page == kOptionsPage ? "options" : page == page_model::kExtras ? "extras" : "none");
+        s << "; page=" << page << "." << subPage;
+        s << "; cursor=" << cursorArea.getX() << "," << cursorArea.getY();
+        s << "; part=" << audioProcessor.editedPart();
+        if (saving)
+            s << "; saving";
+        if (viewOn)
+            s << "; view";
+        return s;
+    }
+
+    juce::Point<int> HardwarePanelView::gridOrigin() const
+    {
+        // Column line 0 at x 24 and the first 24 px line at y 24, at 1x.
+        return { 24 * quarters / 4, 24 * quarters / 4 };
+    }
+
+    juce::Point<int> HardwarePanelView::gridStep() const
+    {
+        // Columns of 60 px, lines of 24 px, at 1x; scaled with the window.
+        return { 60 * quarters / 4, 24 * quarters / 4 };
+    }
+
+    void HardwarePanelView::mouseMove (const juce::MouseEvent& e)
+    {
+        // An open list follows the pointer: over a category its entries open
+        // beside it; over an entry the highlight moves there.
+        if (! listOpen())
+        {
+            // OPTIONS / EXTRAS: the foot shows the help of the line under the mouse.
+            if (page != kOptionsPage && page != page_model::kExtras)
+                return;
+            refresh();
+            const auto* c = controlAt (toBase (e.getPosition()));
+            const auto note = c != nullptr && c->section.contains (" ") ? c->note : juce::String();
+            const auto section = c != nullptr ? c->section : juce::String();
+            if (note != hoverNote || section != hoverSection)
+            {
+                hoverNote = note;
+                hoverSection = section;
+                dirty = true;
+                repaint();
+            }
+            return;
+        }
+        refresh();
+        const auto* c = controlAt (toBase (e.getPosition()));
+        if (c == nullptr)
+            return;
+        if (c->listGroup >= 0)
+        {
+            const int gi = c->listGroup;
+            openListCategory (gi);
+            return;
+        }
+        if (c->listEntry >= 0 && c->listEntry != listHighlight)
+        {
+            listHighlight = c->listEntry;
+            listKeptHighlight = listHighlight;  // the pointer never scrolls the list
+            dirty = true;
+            repaint();
+        }
     }
 
     void HardwarePanelView::pickList (int index)
@@ -2613,6 +2905,9 @@ namespace ambika_plugin
         listHighlight = -1;
         listKeptHighlight = -1;
         listBarDrag = false;
+        listLevel = 0;
+        listCategory = -1;
+        listCatHighlight = -1;
         dirty = true;
         repaint();
     }
@@ -2627,17 +2922,35 @@ namespace ambika_plugin
         grabKeyboardFocus();
         wheelBurst.end();  // anything touched ends a wheel gesture
         stopHold();
-        const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        pressSwallowed = nowMs < swallowUntilMs;
-        swallowUntilMs = 0.0;
-        if (pressSwallowed)
-            return;  // the second press after a list closed: nothing underneath acts
-        const auto overlayOpen = [this] { return listOpen() || page == page_model::kExtras || page == kOptionsPage; };
-        const bool overlayBefore = overlayOpen();
-        const juce::ScopeGuard closeCheck { [this, overlayBefore, overlayOpen, nowMs]
+        refresh();  // act on what is shown now, never on controls from before the last change
+        // The second press of a double-click whose first press opened a list or
+        // panel, or closed one from inside, is dropped: the double-click acted once.
+        const bool secondOfDouble = e.getNumberOfClicks() >= 2;
+        const bool afterOpen = std::exchange (pressOpenedOverlay, false);
+        const bool afterInside = std::exchange (pressClosedInside, false);
+        const bool afterClose = std::exchange (pressClosedOverlay, false);
+        doubleBlocked = secondOfDouble && (afterOpen || afterClose);
+        if (secondOfDouble && (afterOpen || afterInside))
+            return;
+        const auto overlayState = [this]
         {
-            if (overlayBefore && ! overlayOpen())
-                swallowUntilMs = nowMs + juce::MouseEvent::getDoubleClickTimeout();
+            return listId + "|" + juce::String (page == page_model::kExtras || page == kOptionsPage ? page : -1);
+        };
+        const auto overlayOpen = [this] { return listOpen() || page == page_model::kExtras || page == kOptionsPage; };
+        const auto stateBefore = overlayState();
+        const bool overlayBefore = overlayOpen();
+        bool onBackdrop = false;
+        const juce::ScopeGuard overlayCheck { [this, &onBackdrop, stateBefore, overlayBefore, overlayState, overlayOpen]
+        {
+            if (overlayState() == stateBefore)
+                return;
+            if (overlayOpen())
+                pressOpenedOverlay = true;
+            else if (overlayBefore)
+            {
+                pressClosedOverlay = true;
+                pressClosedInside = ! onBackdrop;
+            }
         } };
         if (listOpen() && listBar.contains (toBase (e.getPosition())))
         {
@@ -2649,6 +2962,7 @@ namespace ambika_plugin
         const auto* c = controlAt (toBase (e.getPosition()));
         if (c == nullptr)
             return;
+        onBackdrop = c->area == juce::Rectangle<int> (0, 0, g.W, g.H);  // the layer that closes a list or panel
         lastDragPoint = e.position;
         dragAccum = 0.0f;
         dragMoved = false;
@@ -2710,11 +3024,17 @@ namespace ambika_plugin
             dragging = c->param;
             dragKind = c->kind;
             const int values = valueCount (dragging);
-            const auto kind = dragKind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (dragging), values);
-            drag.begin (kind, values, indexOf (dragging));
+            auto kind = dragKind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (dragging), values);
+            // A SYNC rate knob drags inside its mode only (M91): the note
+            // lengths step, the speeds turn smoothly.
+            const auto range = modeRange (dragging);
+            dragOffset = range.first;
+            if (isSyncRate (dragging))
+                kind = range.first == 0 ? knob_feel::Kind::Slow : knob_feel::Kind::Smooth;
+            drag.begin (kind, range.second - range.first + 1, indexOf (dragging) - dragOffset);
             dragKnobCentre = e.getPosition();  // the pointer comes back where it was pressed (UA-015)
             dragging->beginChangeGesture();
-            if (dragKind != Kind::Bar && e.source.isMouse() && e.source.canDoUnboundedMovement())
+            if (! testNoCursorWarp && dragKind != Kind::Bar && e.source.isMouse() && e.source.canDoUnboundedMovement())
                 e.source.enableUnboundedMouseMovement (true);
         }
     }
@@ -2746,9 +3066,10 @@ namespace ambika_plugin
             dragging = p;
             dragKind = Kind::Number;
             const int values = valueCount (p);
+            dragOffset = 0;
             drag.begin (knob_feel::kindOf (engineIdOf (p), values), values, indexOf (p));
             lastDragPoint = e.position;
-            if (e.source.isMouse() && e.source.canDoUnboundedMovement())
+            if (! testNoCursorWarp && e.source.isMouse() && e.source.canDoUnboundedMovement())
                 e.source.enableUnboundedMouseMovement (true);
             return;
         }
@@ -2760,7 +3081,7 @@ namespace ambika_plugin
                 if (focusStep)
                     focusStep (steps - dataSteps);
                 else if (focused != nullptr && ! focusLocked)
-                    setIndex (focused, indexOf (focused) + steps - dataSteps, false);
+                    setIndex (focused, inMode (focused, indexOf (focused) + steps - dataSteps), false);
                 dataTurns += steps - dataSteps;
                 dataSteps = steps;
                 now();
@@ -2796,7 +3117,7 @@ namespace ambika_plugin
         if (pixels == 0.0f)
             return;
         dragMoved = true;
-        const int index = drag.move (pixels, e.mods.isShiftDown());
+        const int index = drag.move (pixels, e.mods.isShiftDown()) + dragOffset;
         if (index != indexOf (dragging))
             setIndex (dragging, index, false);
         now();
@@ -2816,7 +3137,7 @@ namespace ambika_plugin
         if (dragging != nullptr)
         {
             dragging->endChangeGesture();
-            if (dragKind != Kind::Bar && e.source.isMouse() && e.source.isUnboundedMouseMovementEnabled())
+            if (! testNoCursorWarp && dragKind != Kind::Bar && e.source.isMouse() && e.source.isUnboundedMouseMovementEnabled())
             {
                 // The pointer comes back where it was pressed: a plain click never moves it.
                 e.source.enableUnboundedMouseMovement (false);
@@ -2838,8 +3159,9 @@ namespace ambika_plugin
 
     void HardwarePanelView::mouseDoubleClick (const juce::MouseEvent& e)
     {
-        if (std::exchange (pressSwallowed, false))
-            return;
+        if (std::exchange (doubleBlocked, false))
+            return;  // the first press opened or closed a list or panel: nothing more
+        refresh();
         const auto* c = controlAt (toBase (e.getPosition()));
         if (c == nullptr)
             return;
@@ -2849,19 +3171,34 @@ namespace ambika_plugin
             audioProcessor.presets().load (audioProcessor.editedPart(), library[(size_t) librarySelected].file);
             return;
         }
-        // Only a knob goes back to its default.
-        if (c->kind == Kind::Knob && c->param != nullptr && ! c->fixedText)
+        // A value control (knob, bar, number cell) goes back to its default in
+        // one undoable gesture (M80). Arrow halves, chips, drop-downs, keys and
+        // text keep their single-click action and do nothing more.
+        const bool valueControl = c->kind == Kind::Knob || c->kind == Kind::Bar || c->kind == Kind::Number;
+        if (valueControl && c->arrowStep == 0 && c->param != nullptr && ! c->fixedText)
         {
-            c->param->beginChangeGesture();
-            setNormalised (c->param, c->param->getDefaultValue());
-            c->param->endChangeGesture();
-            if (dragging == c->param)
-                drag.restart (indexOf (dragging));  // jitter after the reset never writes the old value back (UA-016)
+            auto* p = c->param;
+            const auto range = modeRange (p);
+            p->beginChangeGesture();
+            setNormalised (p, p->getDefaultValue());
+            if (range.first > 0 || range.second < valueCount (p) - 1)
+            {
+                // A SYNC knob resets inside its mode (M91): the default when it is
+                // in that mode, else the mode's first-switch value.
+                const int i = indexOf (p);
+                if (i < range.first || i > range.second)
+                    setIndex (p, syncDefault (p, range.first == 0), false);
+            }
+            p->endChangeGesture();
+            if (dragging == p)
+                drag.restart (indexOf (dragging) - dragOffset);  // jitter after the reset never writes the old value back (UA-016)
+            touch (*c);
         }
     }
 
     void HardwarePanelView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
+        refresh();
         const auto* c = controlAt (toBase (e.getPosition()));
         const int wheelStep = page_model::wheelSteps (wheelRest, wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
         if (wheelStep == 0)
@@ -2914,10 +3251,17 @@ namespace ambika_plugin
             lastNotchMs = 0.0;
         }
         const int values = valueCount (p), index = indexOf (p);
-        const int target = c->kind == Kind::DropDown
-                               ? juce::jlimit (0, values - 1, index + wheelStep)
-                               : knob_feel::wheelTarget (c->kind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (p), values),
-                                                         values, index, wheelStep, e.mods.isShiftDown(), nowMs, lastNotchMs);
+        const auto range = modeRange (p);
+        int target;
+        if (c->kind == Kind::DropDown)
+            target = juce::jlimit (0, values - 1, index - wheelStep);  // wheel up: the entry above, as in the open list (M88)
+        else if (isSyncRate (p))
+            target = range.first + knob_feel::wheelTarget (range.first == 0 ? knob_feel::Kind::Slow : knob_feel::Kind::Smooth,
+                                                           range.second - range.first + 1, index - range.first, wheelStep,
+                                                           e.mods.isShiftDown(), nowMs, lastNotchMs);  // inside its mode (M91)
+        else
+            target = knob_feel::wheelTarget (c->kind == Kind::Bar ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (p), values),
+                                             values, index, wheelStep, e.mods.isShiftDown(), nowMs, lastNotchMs);
         touch (*c);
         wheelBurst.touch (p, nowMs);  // one host gesture for the whole burst
         if (target != index)
@@ -2995,6 +3339,22 @@ namespace ambika_plugin
         if (listOpen() && (k == juce::KeyPress::pageUpKey || k == juce::KeyPress::pageDownKey))
         {
             moveListHighlight (k == juce::KeyPress::pageUpKey ? -8 : 8);
+            return true;
+        }
+        if (listOpen() && listLevel == 1 && (k == juce::KeyPress::rightKey || k == juce::KeyPress::returnKey))
+        {
+            openListCategory (listCatHighlight);  // the categories: Right or Return opens one
+            return true;
+        }
+        if (listOpen() && listLevel == 2 && k == juce::KeyPress::leftKey)
+        {
+            // Back to the categories, on the one just left.
+            listLevel = 1;
+            listCatHighlight = listCategory;
+            listCategory = -1;
+            listScroll = 0;
+            dirty = true;
+            repaint();
             return true;
         }
         if (listOpen() && k == juce::KeyPress::returnKey)
@@ -3103,6 +3463,20 @@ namespace ambika_plugin
             listHighlight = indexOf (p);  // Return at once picks the ticked value (A05-5)
         listScroll = -1;  // placed when drawn: the current value in view
         listKeptHighlight = -1;
+        // A list of headed groups opens on its categories, the current one
+        // highlighted (M82); drawList settles a flat list at level 0.
+        listLevel = 0;
+        listCategory = -1;
+        listCatHighlight = -1;
+        if (auto* p = listParameter())
+        {
+            const auto groups = listGroups (p);
+            if (listCascades (groups))
+            {
+                listLevel = 1;
+                listCatHighlight = groupOfIndex (groups, indexOf (p));
+            }
+        }
         dirty = true;
         repaint();
     }
@@ -3155,12 +3529,59 @@ namespace ambika_plugin
         return groups;
     }
 
+    bool HardwarePanelView::listCascades (const std::vector<page_model::ListGroup>& groups) const
+    {
+        // Every group headed, and more than one: the list opens on its categories.
+        if (groups.size() < 2)
+            return false;
+        for (const auto& group : groups)
+            if (juce::String (group.title).isEmpty())
+                return false;
+        return true;
+    }
+
+    int HardwarePanelView::groupOfIndex (const std::vector<page_model::ListGroup>& groups, int index) const
+    {
+        for (size_t i = 0; i < groups.size(); ++i)
+            if (index >= groups[i].first && index < groups[i].first + groups[i].count)
+                return (int) i;
+        return groups.empty() ? -1 : 0;
+    }
+
+    void HardwarePanelView::openListCategory (int group)
+    {
+        // Level 2: the category's entries beside its line, the highlight on the
+        // current value when it is there, else on the category's first entry.
+        auto* p = listParameter();
+        if (p == nullptr)
+            return;
+        const auto groups = listGroups (p);
+        if (! listCascades (groups) || group < 0 || group >= (int) groups.size())
+            return;
+        if (listLevel == 2 && listCategory == group)
+            return;
+        listLevel = 2;
+        listCategory = group;
+        listCatHighlight = group;
+        const int current = indexOf (p);
+        listHighlight = groupOfIndex (groups, current) == group ? current : groups[(size_t) group].first;
+        listScroll = -1;
+        listKeptHighlight = -1;
+        dirty = true;
+        repaint();
+    }
+
     void HardwarePanelView::drawList (juce::Graphics& gr)
     {
-        // A drop-down at its cell: one column, a group's head a line of its own,
-        // at most 12 lines shown and the rest scrolled (wheel, bar, keys). Not on
-        // the hardware, which only turns a knob. Up/Down move the highlight,
-        // Return or a click picks, Escape or a click outside closes.
+        // A drop-down's list as one floating layer over the page (M79): its own
+        // fill, a dark outer line and a grey border, a shadow, and no rules
+        // between entries; the highlight a lit band with a white bar at its left
+        // (unlike a table cell's white plate or the cursor's outline), the
+        // current value ticked. A list of headed groups cascades (M82/M83): the
+        // first layer holds its categories, the opened category's entries stand
+        // in a second layer beside its line. Other lists show every value, 12
+        // lines at most and the rest scrolled (wheel, bar, keys). Not on the
+        // hardware, which only turns a knob.
         auto* p = listParameter();
         if (p == nullptr)
         {
@@ -3168,6 +3589,8 @@ namespace ambika_plugin
             return;
         }
         const auto groups = listGroups (p);
+        if (groups.empty())
+            return;
         const int current = indexOf (p);
         const auto engineId = engineParameterId (p->paramID);
         const bool modList = engineId.startsWith ("mod") && (engineId.endsWith ("_source") || engineId.endsWith ("_destination"));
@@ -3178,6 +3601,8 @@ namespace ambika_plugin
         {
             listId = {};
             listHighlight = -1;
+            listLevel = 0;
+            listCategory = -1;
             focusLabel = openerLabel;
             focusSection = openerSection;
         };
@@ -3189,8 +3614,6 @@ namespace ambika_plugin
             c.onClick = close;
             controls.push_back (c);
         }
-        // The values as lines, a headed group's head first; the lines run in
-        // balanced columns of at most a panel's height, a head never last in one.
         const auto nameOf = [&] (int index)
         {
             juce::String name;
@@ -3207,30 +3630,62 @@ namespace ambika_plugin
                 name = upper (p->getText (p->convertTo0to1 ((float) index), 32));
             return name;
         };
-        struct Line { int group, index; };  // index -1: the group's head
-        std::vector<Line> lines;
-        bool headed = false;
-        int longest = 0;
-        for (size_t gi = 0; gi < groups.size(); ++gi)
+
+        const bool cascade = listCascades (groups);
+        const int currentGroup = groupOfIndex (groups, current);
+        if (! cascade)
+            listLevel = 0;
+        else if (listLevel == 0)
         {
-            if (juce::String (groups[gi].title).isNotEmpty())
-            {
-                lines.push_back ({ (int) gi, -1 });
-                headed = true;
-                longest = juce::jmax (longest, width1 (groups[gi].title) - 10);
-            }
-            for (int i = 0; i < groups[gi].count; ++i)
-            {
-                lines.push_back ({ (int) gi, groups[gi].first + i });
-                longest = juce::jmax (longest, width1 (nameOf (groups[gi].first + i)));
-            }
+            listLevel = 1;
+            listCatHighlight = currentGroup;
         }
-        if (lines.empty())
-            return;
+        if (listLevel == 2 && (listCategory < 0 || listCategory >= (int) groups.size()))
+            listLevel = 1;
+        listCatHighlight = juce::jlimit (0, (int) groups.size() - 1, listCatHighlight < 0 ? currentGroup : listCatHighlight);
+
         constexpr int panelL = 24, panelT = 24, panelR = 984, panelB = 624;
-        constexpr int kMaxRows = 12;  // longer lists scroll
-        const int total = (int) lines.size();
-        juce::ignoreUnused (headed);
+        constexpr int kMaxRows = 12, kMaxSubRows = 16;  // longer lists scroll
+        constexpr int kBarW = 8, kShadow = 3, kGap = 4;
+        const int in = layout::kInset;
+        // A layer's width: whole columns from where it starts, so its edges
+        // fall on the panel's column lines (A08-1); `offset` is its start past
+        // the column line before it.
+        const auto snapWidth = [] (int offset, int need) { return (offset + need + 4 + 59) / 60 * 60 - 4 - offset; };
+        const auto columnOffset = [] (int x) { return x - (24 + juce::jmax (0, (x - 24) / 60) * 60); };
+        // One layer: the shadow, the dark outer line, its fill and grey border;
+        // a click on it does nothing (only its entries act).
+        const auto layer = [&] (int x0, int y0, int w, int h, juce::Rectangle<int> anchor)
+        {
+            fill (gr, kOutline, x0 + kShadow, y0 + kShadow, w, h);
+            frame (gr, kOutline, x0 - 1, y0 - 1, w + 2, h + 2);
+            fill (gr, kBody, x0, y0, w, h);
+            frame (gr, kGrey, x0, y0, w, h);
+            Control c;
+            c.area = sc (x0, y0, w, h);
+            c.label = openerLabel;
+            c.section = openerSection;
+            c.note = page_model::kListNote;
+            c.onClick = [] {};
+            controls.push_back (c);
+            record (LayoutItem::popup, "list", listId, c.area, sc (x0 + 1, y0 + 1, w - 2, h - 2), anchor);
+        };
+        // One entry line.
+        const auto entry = [&] (int gx, int ty, int lineW, const juce::String& name, bool ticked, bool lit, bool opens)
+        {
+            if (lit)
+            {
+                fill (gr, kLit, gx + 1, ty + 2, lineW - 2, kLine - 4);
+                fill (gr, kLegend, gx + 1, ty + 2, 2, kLine - 4);
+            }
+            if (ticked)
+                tick (gr, g.q (gx + 5), g.q (ty + 7), ink[kLegend]);
+            text (gr, name, gx + 16, ty + 9, kLegend);
+            if (opens)
+                text (gr, ">", gx + lineW - in - 5, ty + 9, lit ? kLegend : kGrey);
+            record (LayoutItem::popupEntry, "list-entries", name, sc (gx, ty, lineW, kLine),
+                    sc (gx + 16, ty + 9, width1 (name), 7));
+        };
 
         // The anchor, the cell it opened from (this frame's drop-down of the
         // parameter, the one under the cursor if more than one shows it), at 1x.
@@ -3243,107 +3698,82 @@ namespace ambika_plugin
         const int ax = anchored ? un (listAnchor.getX()) : kWidth / 2, ay = anchored ? un (listAnchor.getY()) : kHeight / 2;
         const int aw = anchored ? un (listAnchor.getRight()) - ax : 0, ah = anchored ? un (listAnchor.getBottom()) - ay : 0;
 
+        // The first layer's lines: the categories, or every value with a
+        // headed group's head first (a small grey label and a rule).
+        struct Line { int group, index; };  // index -1: a category or a head
+        std::vector<Line> lines;
+        int longest = 0;
+        for (size_t gi = 0; gi < groups.size(); ++gi)
+        {
+            const juce::String title (groups[gi].title);
+            if (cascade)
+            {
+                lines.push_back ({ (int) gi, -1 });
+                longest = juce::jmax (longest, width1 (title) + 4 + 5);  // and the > mark
+                continue;
+            }
+            if (title.isNotEmpty())
+            {
+                lines.push_back ({ (int) gi, -1 });
+                longest = juce::jmax (longest, width1 (title) - 10 + 14);  // the head and a rule of 8 at least
+            }
+            for (int i = 0; i < groups[gi].count; ++i)
+            {
+                lines.push_back ({ (int) gi, groups[gi].first + i });
+                longest = juce::jmax (longest, width1 (nameOf (groups[gi].first + i)));
+            }
+        }
+        const int total = (int) lines.size();
+
         // Where: under the cell; over it when there is no room below; else on
         // the side with more room, with fewer lines shown. Never off the panel.
-        const int want = juce::jmin (total, kMaxRows);
+        const int want = cascade ? total : juce::jmin (total, kMaxRows);
         const int roomBelow = (panelB - (ay + ah) - 2) / kLine, roomAbove = (ay - panelT - 2) / kLine;
         const bool below = roomBelow >= want || (roomAbove < want && roomBelow >= roomAbove);
         const int rows = juce::jmax (1, juce::jmin (want, below ? roomBelow : roomAbove));
-        const bool scrolls = total > rows;
-        constexpr int kBarW = 8;
-        // Wide enough for the tick, the longest line and 8 px after it (and the
-        // bar), never narrower than the cell.
-        // The width snaps to whole columns from the cell's own column, so its
-        // edges fall on the panel's column lines like a panel's do (A08-1).
-        const int need = juce::jmax (aw, 48, 16 + longest + 8 + (scrolls ? kBarW + 2 : 0));
-        const int colL = panelL + juce::jmax (0, (ax - panelL) / 60) * 60;
-        const int snapped = ((ax - colL) + need + 4 + 59) / 60 * 60 - 4 - (ax - colL);
-        const int w = juce::jmin (panelR - panelL, snapped);
+        const bool scrolls = ! cascade && total > rows;
+        // Wide enough for the tick, the longest line, the inset after it (and
+        // the bar), never narrower than the cell.
+        const int need = juce::jmax (aw, 48, 16 + longest + in + 4 + (scrolls ? kBarW + 2 : 0));
+        const int w = juce::jmin (panelR - panelL, snapWidth (columnOffset (ax), need));
         const int h = 2 + rows * kLine;
         const int x0 = juce::jlimit (panelL, panelR - w, ax);
-        // Its line rules continue the table's (A08-5): it starts on the cell's last line.
+        // The lines keep the table's: the first starts on the cell's last line.
         const int y0 = juce::jlimit (panelT, panelB - h, below ? ay + ah - 1 : ay - h + 1);
 
         // The lines shown: on opening the current value sits mid-window; then
         // the keyboard's highlight is kept in view; the wheel and the bar move it.
-        const auto lineOf = [&] (int index)
+        const auto keepInView = [&] (const std::vector<Line>& shownLines, int shownRows)
         {
-            for (int i = 0; i < total; ++i)
-                if (lines[(size_t) i].index == index)
-                    return i;
-            return 0;
+            const int n = (int) shownLines.size();
+            const auto lineOf = [&] (int index)
+            {
+                for (int i = 0; i < n; ++i)
+                    if (shownLines[(size_t) i].index == index)
+                        return i;
+                return 0;
+            };
+            listScrollMax = juce::jmax (0, n - shownRows);
+            if (listScroll < 0)
+                listScroll = lineOf (current) - shownRows / 2;
+            if (listHighlight >= 0 && listHighlight != listKeptHighlight)
+            {
+                const int at = lineOf (listHighlight);
+                if (at < listScroll)
+                    listScroll = at > 0 && shownLines[(size_t) at - 1].index < 0 ? at - 1 : at;  // its group's head with it
+                else if (at >= listScroll + shownRows)
+                    listScroll = at - shownRows + 1;
+            }
+            listKeptHighlight = listHighlight;
+            listScroll = juce::jlimit (0, listScrollMax, listScroll);
         };
-        listScrollMax = juce::jmax (0, total - rows);
-        if (listScroll < 0)
-            listScroll = lineOf (current) - rows / 2;
-        if (listHighlight >= 0 && listHighlight != listKeptHighlight)
+        // A scrolled layer's bar: the track the layer's height, the thumb as
+        // long as the share of lines shown, where they are. A click or drag moves it.
+        const auto scrollBar = [&] (int lx, int lw, int top, int shownRows, int n)
         {
-            const int at = lineOf (listHighlight);
-            if (at < listScroll)
-                listScroll = at > 0 && lines[(size_t) at - 1].index < 0 ? at - 1 : at;  // its group's head with it
-            else if (at >= listScroll + rows)
-                listScroll = at - rows + 1;
-        }
-        listKeptHighlight = listHighlight;
-        listScroll = juce::jlimit (0, listScrollMax, listScroll);
-
-        frame (gr, kOutline, x0 - 1, y0 - 1, w + 2, h + 2);
-        fill (gr, kHeld, x0, y0, w, h);
-        frame (gr, kLegend, x0, y0, w, h);
-        listArea = sc (x0, y0, w, h);
-        {
-            Control c;  // the window itself swallows clicks
-            c.area = listArea;
-            c.label = openerLabel;
-            c.section = openerSection;
-            c.note = page_model::kListNote;
-            c.onClick = [] {};
-            controls.push_back (c);
-        }
-        const int top = y0 + 1, gx = x0 + 1;
-        const int lineW = w - 2 - (scrolls ? kBarW + 1 : 0);
-        for (int r = 0; r < rows && listScroll + r < total; ++r)
-        {
-            const auto& line = lines[(size_t) (listScroll + r)];
-            const int ty = top + r * kLine;
-            if (r > 0)
-                fill (gr, kLit, gx, ty, lineW, 1);
-            if (line.index < 0)
-            {
-                // A group's head: a line of its own, not a choice.
-                fill (gr, kField, gx, ty + (r > 0 ? 1 : 0), lineW, kLine - (r > 0 ? 1 : 0));
-                text (gr, juce::String (groups[(size_t) line.group].title).substring (0, (lineW - 12) / 6), gx + 6, ty + 9, kGrey);
-                continue;
-            }
-            const int index = line.index;
-            const bool on = index == current;
-            // Room from x + 16 to 4 px short of the right edge: the width above
-            // always holds the longest name whole (A05-1).
-            const auto shown = page_model::fitValue (nameOf (index), (lineW - 19) / 6);
-            if (on)
-            {
-                fill (gr, kLegend, gx + 2, ty + 4, lineW - 4, 16);
-                tick (gr, g.q (gx + 4), g.q (ty + 7), ink[kPlate]);
-            }
-            if (index == listHighlight)
-                frame (gr, kLegend, gx + 1, ty + 3, lineW - 2, 18);
-            text (gr, shown, gx + 16, ty + 9, on ? kPlate : kLegend);
-            Control c;
-            c.area = sc (gx, ty, lineW, kLine);
-            c.label = shown.toLowerCase();
-            c.section = sectionName;
-            c.onClick = [this, index] { pickList (index); };
-            controls.push_back (c);
-        }
-        listBar = {};
-        if (scrolls)
-        {
-            // The bar: the track the window's height, the thumb as long as the
-            // share of lines shown, where they are. A click or drag moves it.
-            const int bx = x0 + w - 1 - kBarW, trackH = rows * kLine;
-            listThumbH = juce::jmax (16, trackH * rows / total);
+            const int bx = lx + lw - 1 - kBarW, trackH = shownRows * kLine;
+            listThumbH = juce::jmax (16, trackH * shownRows / n);
             const int thumbY = top + (trackH - listThumbH) * listScroll / juce::jmax (1, listScrollMax);
-            fill (gr, kLit, bx - 1, top, 1, trackH);
             fill (gr, kField, bx, top, kBarW, trackH);
             fill (gr, listBarDrag ? kLegend : kGrey, bx + 1, thumbY + 1, kBarW - 2, listThumbH - 2);
             listBar = sc (bx, top, kBarW, trackH);
@@ -3353,7 +3783,116 @@ namespace ambika_plugin
             c.section = openerSection;
             c.note = page_model::kListNote;
             controls.push_back (c);
+        };
+        const auto entryControl = [&] (int gx, int ty, int lineW, const juce::String& shown, int index)
+        {
+            Control c;
+            c.area = sc (gx, ty, lineW, kLine);
+            c.label = shown.toLowerCase();
+            c.section = sectionName;
+            c.listEntry = index;
+            c.onClick = [this, index] { pickList (index); };
+            controls.push_back (c);
+        };
+
+        listBar = {};
+        if (! cascade)
+            keepInView (lines, rows);
+        else
+        {
+            listScrollMax = 0;
+            if (listLevel == 1)
+                listScroll = 0;
         }
+        layer (x0, y0, w, h, listAnchor);
+        listArea = sc (x0, y0, w, h);
+        const int top = y0 + 1, gx = x0 + 1;
+        const int lineW = w - 2 - (scrolls ? kBarW + 1 : 0);
+        const int firstLine = cascade ? 0 : listScroll;
+        for (int r = 0; r < rows && firstLine + r < total; ++r)
+        {
+            const auto& line = lines[(size_t) (firstLine + r)];
+            const int ty = top + r * kLine;
+            const juce::String title (groups[(size_t) line.group].title);
+            if (cascade)
+            {
+                // A category: ticked when it holds the current value; > opens it.
+                const bool lit = listLevel == 2 ? line.group == listCategory : line.group == listCatHighlight;
+                const auto shown = page_model::fitValue (title, (lineW - 16 - in - 9) / 6);
+                entry (gx, ty, lineW, shown, line.group == currentGroup, lit, true);
+                Control c;
+                c.area = sc (gx, ty, lineW, kLine);
+                c.label = shown.toLowerCase();
+                c.section = sectionName;
+                c.note = "a category: its values open beside it";
+                c.listGroup = line.group;
+                c.onClick = [this, gi = line.group] { openListCategory (gi); };
+                controls.push_back (c);
+                continue;
+            }
+            if (line.index < 0)
+            {
+                // A group's head: a small grey label and a rule, not a choice.
+                const auto shown = title.substring (0, (lineW - 12 - 8) / 6);
+                text (gr, shown, gx + 6, ty + 9, kGrey);
+                const int ruleX = gx + 6 + width1 (shown) + 6;
+                if (ruleX < gx + lineW - in)
+                    fill (gr, kLit, ruleX, ty + 12, gx + lineW - in - ruleX, 1);
+                record (LayoutItem::text, "list-heads", shown, sc (gx, ty, lineW, kLine), sc (gx + 6, ty + 9, width1 (shown), 7));
+                continue;
+            }
+            const int index = line.index;
+            // Room from x + 16 to the inset short of the right edge: the width
+            // above always holds the longest name whole (A05-1).
+            const auto shown = page_model::fitValue (nameOf (index), (lineW - 16 - in) / 6);
+            entry (gx, ty, lineW, shown, index == current, index == listHighlight, false);
+            entryControl (gx, ty, lineW, shown, index);
+        }
+        if (scrolls)
+            scrollBar (x0, w, top, rows, total);
+
+        if (! cascade || listLevel != 2)
+            return;
+        // Level 2: the opened category's entries beside its line, on the side
+        // with room, kept inside the panel; a long category scrolls.
+        const auto& group = groups[(size_t) listCategory];
+        std::vector<Line> sub;
+        int subLongest = 0;
+        for (int i = 0; i < group.count; ++i)
+        {
+            sub.push_back ({ listCategory, group.first + i });
+            subLongest = juce::jmax (subLongest, width1 (nameOf (group.first + i)));
+        }
+        const int subTotal = (int) sub.size();
+        const int subRows = juce::jmax (1, std::min ({ subTotal, (int) kMaxSubRows, (panelB - panelT - 2) / kLine }));
+        const bool subScrolls = subTotal > subRows;
+        const int subNeed = juce::jmax (48, 16 + subLongest + in + 4 + (subScrolls ? kBarW + 2 : 0));
+        int sx = x0 + w + kGap;
+        int sw = juce::jmin (panelR - panelL, snapWidth (columnOffset (sx), subNeed));
+        if (sx + sw > panelR)
+        {
+            sw = juce::jmin (panelR - panelL, snapWidth (0, subNeed));
+            sx = x0 - kGap - sw;
+        }
+        sx = juce::jlimit (panelL, panelR - sw, sx);
+        const int sh = 2 + subRows * kLine;
+        const int catTop = top + listCategory * kLine;
+        const int sy = juce::jlimit (panelT, panelB - sh, catTop - 1);
+        keepInView (sub, subRows);
+        layer (sx, sy, sw, sh, sc (gx, catTop, lineW, kLine));
+        listArea = sc (sx, sy, sw, sh);
+        const int stop = sy + 1, sgx = sx + 1;
+        const int subLineW = sw - 2 - (subScrolls ? kBarW + 1 : 0);
+        for (int r = 0; r < subRows && listScroll + r < subTotal; ++r)
+        {
+            const int index = sub[(size_t) (listScroll + r)].index;
+            const int ty = stop + r * kLine;
+            const auto shown = page_model::fitValue (nameOf (index), (subLineW - 16 - in) / 6);
+            entry (sgx, ty, subLineW, shown, index == current, index == listHighlight, false);
+            entryControl (sgx, ty, subLineW, shown, index);
+        }
+        if (subScrolls)
+            scrollBar (sx, sw, stop, subRows, subTotal);
     }
 
     juce::Rectangle<int> HardwarePanelView::saveCell (int i) const

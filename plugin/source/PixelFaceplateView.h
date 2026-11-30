@@ -47,6 +47,7 @@ namespace ambika_plugin
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         bool keyPressed (const juce::KeyPress&) override;
 
@@ -60,6 +61,13 @@ namespace ambika_plugin
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() override { dialog = Dialog::Options; refresh(); }
         void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // a part parameter's list
+        // A cascading list's category opened (its entries beside it), as a click on its row.
+        void showListCategory (int category) { render(); openListCategory (category); refresh(); }
+        // Tests (ThemeView): see ThemeView.h.
+        void collectLayout (std::vector<LayoutItem>&) const override;
+        juce::String debugState() const override;
+        juce::Point<int> gridOrigin() const override;
+        juce::Point<int> gridStep() const override;
         void showCardSettings (int voice)
         {
             wheelBurst.end();
@@ -114,6 +122,7 @@ namespace ambika_plugin
             juce::RangedAudioParameter* param = nullptr;
             juce::String label, shortName, longName, section;
             int maxIndex = -1;  // limits the range (filter variants)
+            int minIndex = 0;   // the first value it reaches: an LFO rate with SYNC off starts at the free rates (M91)
             bool enabled = true;
             bool horizontal = false;  // drags sideways (modulation matrix rows)
             int card = -1;  // a voice's filter card: three positions, the SMR4 jumper kept
@@ -130,6 +139,10 @@ namespace ambika_plugin
             std::function<void (int)> onWheel;
             std::function<void()> onRelease;  // an open list's line: picks on mouse-up
             std::function<void()> onHover;    // an open list's line: a drag over it highlights it
+            // An overlay's ground (list, OPTIONS, COLOURS, INIT, EXTRAS): a press on it
+            // closes the overlay and then acts on what lies under it (M81, M94).
+            bool backdrop = false;
+            bool hoverAlways = false;  // onHover runs on a plain mouse move too (a cascading list's rows)
         };
 
         using Dialog = page_model::Dialog;
@@ -145,6 +158,11 @@ namespace ambika_plugin
         const Hit* hitAt (juce::Point<int> p) const;
         juce::Point<int> toCanvas (juce::Point<int> p) const { return { p.x * 2 / zoomHalves, p.y * 2 / zoomHalves }; }
         void addHit (juce::Rectangle<int> area, std::function<void()> onClick);
+        void addBackdrop (std::function<void()> close);
+        // The key or cell the open overlay was opened from: a press on it only closes it.
+        juce::Rectangle<int> overlayTrigger() const;
+        bool overlayOpen() const { return dialog != Dialog::None || page == page_model::kExtras; }
+        juce::Rectangle<int> initKeyArea, optionsKeyArea, extrasKeyArea;  // this frame's INIT and SETUP keys
         void button (int x, int y, int w, const juce::String& label, bool on, std::function<void()> onClick, bool withLed = true);
 
         // Parameters.
@@ -168,6 +186,12 @@ namespace ambika_plugin
             return ledLit[(size_t) v];
         }
         std::array<bool, kNumVoices> jumperMemory {};  // the SMR4 jumper stays on the card while another card is chosen
+        // M91: the last LFO rate used with SYNC lit and with it off, by parameter id;
+        // the first switch goes to 1/4 or to a mid speed.
+        std::map<juce::String, int> lfoSyncMemory, lfoUnsyncedMemory;
+        void toggleLfoSync (juce::RangedAudioParameter* rate);
+        static bool isLfoRate (const juce::RangedAudioParameter* p);
+        static knob_feel::Kind feelOf (const Knob& k, int values);
         juce::String valueText (const juce::RangedAudioParameter* p) const;
         static juce::String engineIdOf (const juce::String& parameterId);
         void edited();
@@ -206,10 +230,14 @@ namespace ambika_plugin
         juce::Rectangle<int> listAnchor;   // the cell the open list was opened from
         int listScroll = 0, listLineCount = 0, listVisible = 0, listKeptHighlight = -2;
         bool listScrollSet = false, listBarDragging = false;
-        // A press that closes a list or panel ends there: the second press of a
-        // double-click must not reach the control underneath (UA-011).
+        // A release that picks a list line ends there: the second press of a
+        // double-click at that point must not reach the control underneath (UA-011).
         double swallowUntilMs = 0.0;
+        juce::Point<int> swallowPoint;
         bool pressSwallowed = false;
+        // The area of the last press that opened or closed an overlay: the second
+        // press of a double-click there does nothing more (M80).
+        juce::Rectangle<int> lastOverlayPress;
         juce::Rectangle<int> listBarArea;  // the scroll bar's track
         int listThumbH = 0;
         int listGrabOffset = -1;  // where the thumb was grabbed (A17-5); -1 centres it
@@ -219,6 +247,21 @@ namespace ambika_plugin
         bool listPressArmed = false;  // a press inside the open list picks on release (UA-040)
         void stepListHighlight (int direction);
         void pickListHighlight();
+        // Cascading lists (M82, M83): a list with two or more groups opens on
+        // its categories (level 0); a category opens its entries beside its
+        // row (level 1). listGroups are the open list's groups this frame.
+        std::vector<page_model::ListGroup> listGroups;
+        int listLevel = 0, listCategory = -1, listCatHighlight = -1;
+        bool listCascades() const { return listGroups.size() >= 2 && cardSettingsVoice < 0; }
+        void openListCategory (int category);
+        void drawCascade (const std::vector<std::vector<ListLine>>& entries, juce::Rectangle<int> anchor);
+        // The floating layer of an open list (M79): its own face, a light rim and a drop shadow.
+        void listLayer (int x, int y, int w, int h);
+        void listEntry (const ListLine& l, int x, int y, int w, bool highlighted);
+        // What this frame drew, for collectLayout (canvas pixels).
+        mutable std::vector<LayoutItem> layoutItems;
+        void layoutItem (LayoutItem::Kind kind, juce::Rectangle<int> box, const juce::String& id = {},
+                         const juce::String& group = {}, juce::Rectangle<int> content = {});
         // The PRESET library's scroll bar (A17-4).
         juce::Rectangle<int> libraryBarArea;
         int libraryThumbH = 0, libraryThumbY = 0, libraryGrabOffset = -1;

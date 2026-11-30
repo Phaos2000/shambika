@@ -5,6 +5,57 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <vector>
+
+namespace ambika_plugin
+{
+    namespace layout
+    {
+        // M95 padding rule, shared by both themes: the least distance between
+        // any border (frame, table cell, button plate, drop-down layer, panel)
+        // and its content, in base pixels at 1x (one sixth of the 24 px grid
+        // line). Scale it with the window size through inset().
+        constexpr int kInset = 4;
+        inline int inset (float scale) { return juce::roundToInt ((float) kInset * scale); }
+    }
+
+    // One drawn element as the layout and click tests see it (M90). A view
+    // lists what it draws, in window pixels at its current size.
+    struct LayoutItem
+    {
+        enum Kind
+        {
+            frame,      // a framed group; children inside must keep the inset
+            frameHead,  // a frame's title strip
+            table,      // a table; hasClosingLine says whether its bottom rule is drawn
+            cell,       // one table cell
+            button,     // key / button / chip / toggle (clickable)
+            plate,      // a label plate under a button
+            knob,       // knob / encoder (value control)
+            bar,        // amount bar / slider / number field (value control)
+            listCell,   // a closed drop-down (clickable, opens a list)
+            led,
+            text,       // a text run; box is where it is drawn, content its needed size
+            popup,      // an open list / panel layer
+            popupEntry  // one entry of an open popup
+        };
+
+        Kind kind;
+        juce::String group;               // same-kind elements in one group must match in size
+        juce::String id;                  // parameter id or control name (unique per page)
+        juce::Rectangle<int> box;         // drawn bounds
+        juce::Rectangle<int> content;     // for frames/popups/plates/text: the bounds of what is inside
+        juce::Rectangle<int> anchor;      // for popups: the trigger it opened from
+        bool hasClosingLine = true;       // tables only
+        bool onGrid = true;               // false: deliberately exempt from the column-grid check
+    };
+
+    class ThemeView;
+
+    // Tests set this true: views then never move the system cursor (no
+    // setScreenPosition / setMousePosition warps during knob drags).
+    inline bool testNoCursorWarp = false;
+}
 
 namespace ambika_plugin
 {
@@ -30,6 +81,16 @@ namespace ambika_plugin
         // Opens the options (the theme choice lives there); the shell calls it
         // after a theme change so the options stay open in the new view.
         virtual void showOptions() {}
+
+        // Tests only (M90 / M81). collectLayout lists what the view draws now,
+        // including any open popup. debugState is a short text of the view's
+        // transient state (open list / panel and its level, selection, focus)
+        // so a test can tell whether a click acted once. gridOrigin / gridStep
+        // describe the column grid the view lays out on, in window pixels.
+        virtual void collectLayout (std::vector<LayoutItem>&) const {}
+        virtual juce::String debugState() const { return {}; }
+        virtual juce::Point<int> gridOrigin() const { return {}; }
+        virtual juce::Point<int> gridStep() const { return {}; }
 
         std::function<void()> onPreferredSizeChanged;
         std::function<void (const juce::String&)> onThemeRequest;

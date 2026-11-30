@@ -7,6 +7,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -43,6 +44,13 @@ namespace ambika_plugin
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;  // an open list's hover: a category opens, an entry highlights
+
+        // Tests (M90 / M81): what is drawn, the transient state, the grid.
+        void collectLayout (std::vector<LayoutItem>&) const override;
+        juce::String debugState() const override;
+        juce::Point<int> gridOrigin() const override;
+        juce::Point<int> gridStep() const override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         bool keyPressed (const juce::KeyPress&) override;
         // A held arrow stops when the panel loses the keyboard or is hidden (A06-1).
@@ -125,6 +133,8 @@ namespace ambika_plugin
             int keyStrip = -1;  // a key-range bar: the part whose range a drag moves
             int arrowStep = 0;  // a number cell's arrow face: +1 the upper half, -1 the lower
             bool keyFace = false;  // a key: a click leaves no cursor outline
+            int listGroup = -1;    // an open cascading list's category line: the group it opens
+            int listEntry = -1;    // an open list's entry line: the value it picks
         };
         struct Box { int x, y, w, h, top; };       // a module frame; top: below the title band
         struct Col { int x, w; bool centred; };     // a table column
@@ -149,7 +159,7 @@ namespace ambika_plugin
         // The 1x number of a scaled base coordinate (to go back from E, CX and the like).
         int un (int v) const { return g.big ? juce::roundToInt (v / 1.5) : v; }
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
-        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true) const;
+        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true, int width = 0) const;  // width: canvas px, 0 = the text's
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {},
                    int shift = 0);  // shift: base pixels right of the column centre
@@ -196,6 +206,7 @@ namespace ambika_plugin
             std::vector<std::function<void()>> actions;
             std::vector<juce::String> choiceNotes;  // on the display when a choice is touched
             bool dim = false;
+            bool toggle = false;  // one switch with an LED, its choice the current state (M97)
             std::vector<bool> inert;  // a choice that does nothing here (a size too large)
         };
         void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section,
@@ -238,6 +249,18 @@ namespace ambika_plugin
         int indexOf (const juce::RangedAudioParameter*) const;
         void setIndex (juce::RangedAudioParameter*, int index, bool gesture = true);  // gesture false: inside a drag or wheel burst
         juce::String engineIdOf (const juce::RangedAudioParameter*) const;
+        // M91, the LFO rate's SYNC key: whether a parameter is a synced/free
+        // rate, the index range of its current mode (the whole range for any
+        // other), an index held inside it, a mode's remembered (or first) value,
+        // and switching the mode.
+        bool isSyncRate (const juce::RangedAudioParameter*) const;
+        std::pair<int, int> modeRange (const juce::RangedAudioParameter*) const;
+        int inMode (const juce::RangedAudioParameter*, int index) const;
+        int syncDefault (const juce::RangedAudioParameter*, bool sync) const;
+        void setSync (juce::RangedAudioParameter*, bool sync);
+        static constexpr int kSyncQuarter = 6;  // 1/4 among the synced note lengths
+        std::map<juce::String, std::array<int, 2>> rateMemory;  // host id: last synced, last free index (-1: none)
+        int dragOffset = 0;  // a drag inside a mode: the mode's first index
         juce::RangedAudioParameter* listParameter() const;
         std::vector<page_model::ListGroup> listGroups (const juce::RangedAudioParameter*) const;
         void moveListHighlight (int delta);
@@ -336,10 +359,32 @@ namespace ambika_plugin
         juce::Rectangle<int> listArea, listBar;
         int listThumbH = 0;   // the bar's thumb, 1x
         bool listBarDrag = false;
-        // A press that closes a list or panel ends there: the second press of a
-        // double-click must not reach the control underneath (UA-011).
-        double swallowUntilMs = 0.0;
-        bool pressSwallowed = false;
+        // A list with headed groups cascades (M82/M83): level 1 shows the
+        // categories, level 2 the opened category's entries beside its line.
+        // 0: a flat list. listCatHighlight: level 1's highlighted category.
+        int listLevel = 0, listCategory = -1, listCatHighlight = -1;
+        juce::String hoverNote, hoverSection;  // the OPTIONS / EXTRAS line under the mouse (M89)
+        bool listCascades (const std::vector<page_model::ListGroup>&) const;
+        void openListCategory (int group);
+        int groupOfIndex (const std::vector<page_model::ListGroup>&, int index) const;
+        // M90: what the last render drew, in canvas pixels (collectLayout
+        // scales them to the window).
+        mutable std::vector<LayoutItem> drawn;
+        void record (LayoutItem::Kind, const juce::String& group, const juce::String& id, juce::Rectangle<int> box,
+                     juce::Rectangle<int> content = {}, juce::Rectangle<int> anchor = {}, bool onGrid = true) const;
+        // One click acts once (M81): a press that opens or closes a list or
+        // panel acts there, and only the second press of that same double-click
+        // is dropped, so it never reaches the control underneath (UA-011) and a
+        // double-click never resets what the first press opened or closed.
+        // A separate click, however soon, always acts.
+        bool pressOpenedOverlay = false;   // the last press opened a list or panel
+        bool pressClosedInside = false;    // the last press closed one from inside it (an entry, its key)
+        bool pressClosedOverlay = false;   // the last press closed one in any way
+        bool doubleBlocked = false;        // the coming mouseDoubleClick does nothing
+        // The controls are rebuilt only when drawn: bring them up to date before
+        // a press, a wheel notch or a key reads them (a click before the repaint
+        // must not hit what was there before).
+        void refresh();
         void scrollListTo (int baseY);
 
         // A number cell's arrow held down: one step at once, then repeats after

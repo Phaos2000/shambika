@@ -171,6 +171,18 @@ namespace
             panel->showPage (0, 0);
             panel->openListFor ("osc1_shape");
             writePng (panel->renderImage(), dir.getChildFile (juce::String ("osc-shape-list-") + sizes[si] + ".png"));
+            panel->showPage (0, 0);
+            panel->openListFor ("lfo1_shape");
+            writePng (panel->renderImage(), dir.getChildFile (juce::String ("lfo-shape-list-") + sizes[si] + ".png"));
+            // A grouped list opens its categories; Right opens the lit one beside it (M82 / M83).
+            for (const char* list : { "source", "destination" })
+            {
+                panel->showPage (1, 0);
+                panel->openListFor (juce::String ("mod1_") + list);
+                panel->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+                writePng (panel->renderImage(), dir.getChildFile (juce::String ("mod-sublist-") + list + "-" + sizes[si] + ".png"));
+            }
+            panel->openListFor ({});
             // The multi page's short lists: under their cells.
             const std::pair<juce::String, const char*> multiLists[] = {
                 { juce::String ("#") + ambika_plugin::kGrooveTemplateId, "groove-list-" },
@@ -284,6 +296,7 @@ namespace
 int main (int argc, char** argv)
 {
     Shell::checkScreen = false;  // sizes in this test do not depend on the screen it runs on
+    ambika_plugin::testNoCursorWarp = true;  // the drags here never move the real cursor
     if (argc < 2)
     {
         std::printf ("usage: %s <output directory>\n", argv[0]);
@@ -361,13 +374,25 @@ int main (int argc, char** argv)
     snapshot (*editor, dir, "mod-1-8");
     editor->selectSlot (13);
     snapshot (*editor, dir, "mod-9-16");
+    // Each cascading list: its first level, then one group opened beside it.
     editor->showList ("mod14_source");
     snapshot (*editor, dir, "mod-list-source");
+    editor->showListCategory (1);
+    snapshot (*editor, dir, "mod-list-source-group");
     editor->showList ("mod14_destination");
     snapshot (*editor, dir, "mod-list-destination");
+    editor->showListCategory (2);
+    snapshot (*editor, dir, "mod-list-destination-group");
     editor->showPage (0);
     editor->showList ("osc1_shape");
     snapshot (*editor, dir, "osc-shape-list");
+    editor->showListCategory (1);
+    snapshot (*editor, dir, "osc-shape-list-group");
+    editor->showList ("lfo1_shape");
+    snapshot (*editor, dir, "lfo-shape-list");
+    editor->showListCategory (1);
+    snapshot (*editor, dir, "lfo-shape-list-group");
+    editor->showPage (0);
     if (auto* card = processor.parameters().getParameter (ambika_plugin::voiceCardId (0)))
     {
         // Voice 1 on an SMR4 card: its settings list (the jumper).

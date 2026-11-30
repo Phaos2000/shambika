@@ -58,14 +58,15 @@ namespace ambika_plugin
         // four-way choices in one column share their edges.
         std::vector<juce::Range<int>> equalRow (int x, int w, int n)
         {
-            const int cell = (w - 4 - 4 * (n - 1)) / n;
+            // Strictly equal (M85): the pixels left over go to the two outer
+            // margins, not to the last button.
+            const int room = w - 4 - 4 * (n - 1), cell = room / n;
             std::vector<juce::Range<int>> out;
-            int bx = x + 2;
+            int bx = x + 2 + (room - cell * n) / 2;
             for (int i = 0; i < n; ++i)
             {
-                const int bw = i == n - 1 ? x + w - 2 - bx : cell;
-                out.push_back ({ bx, bx + bw });
-                bx += bw + 4;
+                out.push_back ({ bx, bx + cell });
+                bx += cell + 4;
             }
             return out;
         }
@@ -298,6 +299,7 @@ namespace ambika_plugin
         hits.clear();
         knobs.clear();
         listAnchors.clear();
+        layoutItems.clear();
         cardAnchors = {};
         listBarArea = {};
         overlay1x = {};
@@ -421,7 +423,7 @@ namespace ambika_plugin
         if (k.card >= 0)
             return page_model::kSmr4Card + 1;
         if (k.maxIndex >= 0)
-            return k.maxIndex + 1;
+            return k.maxIndex + 1 - k.minIndex;
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (k.param))
             return choice->choices.size();
         const auto& range = k.param->getNormalisableRange();
@@ -437,7 +439,7 @@ namespace ambika_plugin
         const float raw = k.param->convertFrom0to1 (k.param->getValue());
         if (k.card >= 0)
             return page_model::cardOf (juce::roundToInt (raw));
-        return juce::jlimit (0, stepCount (k) - 1, juce::roundToInt ((raw - range.start) / step));
+        return juce::jlimit (0, stepCount (k) - 1, juce::roundToInt ((raw - range.start) / step) - k.minIndex);
     }
 
     void PixelFaceplateView::setIndex (const Knob& k, int index)
@@ -454,7 +456,7 @@ namespace ambika_plugin
             k.param->setValueNotifyingHost (k.param->convertTo0to1 ((float) page_model::storedCard (index, jumper)));
             return;
         }
-        k.param->setValueNotifyingHost (k.param->convertTo0to1 (range.start + (float) index * step));
+        k.param->setValueNotifyingHost (k.param->convertTo0to1 (range.start + (float) (index + k.minIndex) * step));
     }
 
     void PixelFaceplateView::setJumper (int voice, bool on)
@@ -489,7 +491,7 @@ namespace ambika_plugin
         auto text = lower (p->getCurrentValueAsText());
         if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (p);
             choice != nullptr && knob_feel::kindOf (engineIdOf (id), choice->choices.size()) == knob_feel::Kind::LfoRate)
-            return (raw < knob_feel::kLfoSynced ? "sync " : "free ") + text;
+            return raw < knob_feel::kLfoSynced ? "sync " + text : text;  // M91: a free rate is just its number
         if (dynamic_cast<const juce::AudioParameterInt*> (p) != nullptr && p->getNormalisableRange().start < 0
             && raw > 0 && ! text.startsWithChar ('+'))
             text = "+" + text;
@@ -512,12 +514,117 @@ namespace ambika_plugin
         hits.push_back (std::move (h));
     }
 
+    void PixelFaceplateView::addBackdrop (std::function<void()> close)
+    {
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, std::move (close));
+        hits.back().backdrop = true;
+    }
+
+    juce::Rectangle<int> PixelFaceplateView::overlayTrigger() const
+    {
+        switch (dialog)
+        {
+            case Dialog::List: return listAnchor;
+            case Dialog::Options:
+            case Dialog::Colours: return optionsKeyArea;
+            case Dialog::Init: return initKeyArea;
+            default: break;
+        }
+        return page == page_model::kExtras ? extrasKeyArea : juce::Rectangle<int> {};
+    }
+
     void PixelFaceplateView::button (int x, int y, int w, const juce::String& label, bool on,
                                              std::function<void()> onClick, bool withLed)
     {
         canvas.button (x, y, w, label, on, withLed);
         addHit ({ x - 1, y - 1, w + 2, Canvas::buttonHeight + 2 }, std::move (onClick));
+        const int tw = Canvas::width7 (label);
+        layoutItem (LayoutItem::button, { x, y, w, Canvas::buttonHeight }, label, {},
+                    { x + (w >> 1) - (tw >> 1), y + 5, tw, 7 });
+        layoutItems.back().onGrid = false;
+        if (withLed)
+        {
+            layoutItem (LayoutItem::led, { x + (w >> 1) - 2, y - 8, 4, 3 }, label, "button-leds");
+            layoutItems.back().onGrid = false;
+        }
     }
+
+    void PixelFaceplateView::layoutItem (LayoutItem::Kind kind, juce::Rectangle<int> box, const juce::String& id,
+                                         const juce::String& group, juce::Rectangle<int> content)
+    {
+        LayoutItem item;
+        item.kind = kind;
+        item.box = box;
+        item.id = id;
+        item.group = group;
+        item.content = content;
+        layoutItems.push_back (std::move (item));
+    }
+
+    void PixelFaceplateView::collectLayout (std::vector<LayoutItem>& out) const
+    {
+        // A frame lists what lies inside it as its content (the M86 centring check).
+        std::vector<LayoutItem> items = layoutItems;
+        for (auto& f : items)
+        {
+            if (f.kind != LayoutItem::frame || ! f.content.isEmpty())
+                continue;
+            for (const auto& c : items)
+                if ((c.kind == LayoutItem::knob || c.kind == LayoutItem::button || c.kind == LayoutItem::listCell
+                     || c.kind == LayoutItem::bar)
+                    && f.box.contains (c.box))
+                    f.content = f.content.isEmpty() ? c.box : f.content.getUnion (c.box);
+        }
+        const auto toWindow = [this] (juce::Rectangle<int> r)
+        {
+            if (r.isEmpty())
+                return r;
+            const int x0 = scaled (r.getX()), y0 = scaled (r.getY());
+            return juce::Rectangle<int> (x0, y0, scaled (r.getRight()) - x0, scaled (r.getBottom()) - y0);
+        };
+        for (auto item : items)
+        {
+            item.box = toWindow (item.box);
+            item.content = toWindow (item.content);
+            item.anchor = toWindow (item.anchor);
+            out.push_back (std::move (item));
+        }
+    }
+
+    juce::String PixelFaceplateView::debugState() const
+    {
+        juce::String s ("page=");
+        s << page << "; list=";
+        if (dialog == Dialog::List)
+        {
+            if (cardSettingsVoice >= 0)
+                s << "card" << cardSettingsVoice;
+            else
+                s << (listKnob.param != nullptr ? engineIdOf (listKnob.param->paramID) : juce::String ("?"));
+            const bool cascades = listCascades();
+            s << " level=" << (cascades ? listLevel : 0) << " cat="
+              << (cascades && listCatHighlight >= 0 && listCatHighlight < (int) listGroups.size()
+                      ? juce::String (listGroups[(size_t) listCatHighlight].title) : juce::String ("-"))
+              << " sel=" << listHighlight;
+        }
+        else
+            s << "none";
+        s << "; panel=";
+        switch (dialog)
+        {
+            case Dialog::Options: s << "options"; break;
+            case Dialog::Colours: s << "colours"; break;
+            case Dialog::Init: s << "init"; break;
+            case Dialog::List: s << "list"; break;
+            default: s << (page == page_model::kExtras ? "extras" : (dialog == Dialog::None ? "none" : "dialog")); break;
+        }
+        s << "; focus=" << (focus.param != nullptr ? focus.param->paramID : juce::String ("-"))
+          << "; part=" << audioProcessor.editedPart();
+        return s;
+    }
+
+    juce::Point<int> PixelFaceplateView::gridOrigin() const { return { scaled (kLeft), scaled (kRowY[0]) }; }
+    juce::Point<int> PixelFaceplateView::gridStep() const { return { scaled (kPitch), 0 }; /* rows differ per page: columns only */ }
 
     void PixelFaceplateView::sectionBand (int x, int y, int w, const juce::String& title, const juce::String& right)
     {
@@ -527,6 +634,9 @@ namespace ambika_plugin
         canvas.text7 (title, x + 4, y + 2, titleInks[headerStyle]);
         if (right.isNotEmpty())
             canvas.text7 (right, x + w - 4 - Canvas::width7 (right), y + 2, rightInks[headerStyle]);
+        layoutItem (LayoutItem::frameHead, { x, y, w, Canvas::bandHeight }, title, {},
+                    { x + 4, y + 2, Canvas::width7 (title), 7 });
+        layoutItems.back().onGrid = false;
     }
 
     void PixelFaceplateView::popupPanel (int x, int y, int w, int h, const juce::String& title, const juce::String& right)
@@ -535,6 +645,8 @@ namespace ambika_plugin
         canvas.well (x, y, w, h);
         canvas.fill (x + 1, y + 1, w - 2, h - 2, D1);  // keys read as keys on it (A14-8)
         sectionBand (x + 1, y + 1, w - 2, title, right);
+        layoutItem (LayoutItem::popup, { x - 1, y - 1, w + 2, h + 2 }, title, "panels");
+        layoutItems.back().onGrid = false;
     }
 
     void PixelFaceplateView::sectionFrame (int x, int y, int w, int h)
@@ -542,6 +654,8 @@ namespace ambika_plugin
         static const int inks[] = { -1, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, D3, D3, LED_OFF, LED_OFF };
         if (inks[headerStyle] >= 0)
             canvas.frame (x - 1, y - 1, w + 1, h + 1, inks[headerStyle]);  // inside x + w, like the bottom
+        layoutItem (LayoutItem::frame, { x - 1, y - 1, w + 1, h + 1 });
+        layoutItems.back().onGrid = false;  // the knobs inside carry the grid
     }
 
     // An EXTRA off: the hardware ranges. The YAM shapes and the pan target
@@ -564,6 +678,45 @@ namespace ambika_plugin
         return juce::jmax (hardwareMax, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
     }
 
+    bool PixelFaceplateView::isLfoRate (const juce::RangedAudioParameter* p)
+    {
+        const auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (p);
+        return choice != nullptr
+               && knob_feel::kindOf (engineIdOf (choice->paramID), choice->choices.size()) == knob_feel::Kind::LfoRate;
+    }
+
+    // How a knob answers a drag and the wheel. An LFO rate covers one mode
+    // only (M91), so it feels as a plain knob of that many values.
+    knob_feel::Kind PixelFaceplateView::feelOf (const Knob& k, int values)
+    {
+        if (k.horizontal)
+            return knob_feel::Kind::Smooth;
+        if (k.param != nullptr && isLfoRate (k.param) && k.maxIndex >= 0)
+            return values <= knob_feel::kSlowMaxValues ? knob_feel::Kind::Slow : knob_feel::Kind::Smooth;
+        return knob_feel::kindOf (engineIdOf (k.param->paramID), values);
+    }
+
+    // The SYNC key: the rate moves to the other mode, to the value last used
+    // there (first time: 1/4, or a mid speed). One undoable gesture.
+    void PixelFaceplateView::toggleLfoSync (juce::RangedAudioParameter* rate)
+    {
+        if (rate == nullptr)
+            return;
+        const auto& range = rate->getNormalisableRange();
+        const int all = juce::roundToInt (range.end - range.start) + 1;
+        const int now = juce::roundToInt (rate->convertFrom0to1 (rate->getValue()) - range.start);
+        const bool synced = now < knob_feel::kLfoSynced;
+        (synced ? lfoSyncMemory : lfoUnsyncedMemory)[rate->paramID] = now;
+        const auto& other = synced ? lfoUnsyncedMemory : lfoSyncMemory;
+        const auto it = other.find (rate->paramID);
+        constexpr int kQuarter = 6;  // "1/4" in the synced divisions
+        const int target = it != other.end() ? it->second
+                           : synced ? knob_feel::kLfoSynced + (all - knob_feel::kLfoSynced) / 2 : kQuarter;
+        rate->beginChangeGesture();
+        rate->setValueNotifyingHost (rate->convertTo0to1 (range.start + (float) target));
+        rate->endChangeGesture();
+    }
+
     void PixelFaceplateView::knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p,
                                            const juce::String& label, const juce::String& shortName,
                                            const juce::String& section, bool enabled, int maxIndex,
@@ -582,6 +735,16 @@ namespace ambika_plugin
         k.fixedValue = fixedValue;
         if (k.maxIndex < 0)
             k.maxIndex = hardwareMaxOf (p);
+        if (isLfoRate (p))
+        {
+            // M91: SYNC lit, the knob covers the synced divisions; off, the free rates.
+            const int all = dynamic_cast<juce::AudioParameterChoice*> (p)->choices.size();
+            const bool synced = juce::roundToInt (p->convertFrom0to1 (p->getValue())) < knob_feel::kLfoSynced;
+            k.minIndex = synced ? 0 : knob_feel::kLfoSynced;
+            k.maxIndex = synced ? knob_feel::kLfoSynced - 1 : all - 1;
+            if (synced)
+                k.label = "SYNC";  // SYNC RATE does not fit the 38 px band
+        }
         if (const auto* info = findParameterInfo (engineIdOf (p->paramID)))
             k.longName = lower (juce::String (info->name));
         else
@@ -594,7 +757,19 @@ namespace ambika_plugin
         if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
         k.control = controlOf (k);
-        canvas.bandLabel (label, cx, labelBandY, focus.param == p, enabled);
+        canvas.bandLabel (k.label, cx, labelBandY, focus.param == p, enabled);
+        {
+            const int tw = Canvas::width7 (k.label);
+            layoutItem (LayoutItem::text, { cx - kPitch / 2 + 1, labelBandY, kPitch - 2, Canvas::bandHeight },
+                        p->paramID + "-label", {}, { cx - tw / 2, labelBandY + 2, tw, 7 });
+            layoutItems.back().onGrid = false;
+            if (k.control == Control::Dial)
+                layoutItem (LayoutItem::knob, { cx - r, cy - r, 2 * r + 1, 2 * r + 1 }, p->paramID,
+                            "knob-r" + juce::String (r));
+            else
+                layoutItem (k.control == Control::DropDown ? LayoutItem::listCell : LayoutItem::button,
+                            { cx - 18, cy - 18, 36, 36 }, p->paramID, "wells");
+        }
         knobs.push_back (k);
         Hit h;
         h.area = { cx - r - 4, cy - r - 4, 2 * r + 9, labelBandY + Canvas::bandHeight - (cy - r - 4) };
@@ -607,7 +782,7 @@ namespace ambika_plugin
             return;
         }
         canvas.knob (cx, cy, r, value, enabled);
-        if (knob_feel::kindOf (engineIdOf (p->paramID), steps) == knob_feel::Kind::LfoRate)
+        if (feelOf (k, steps) == knob_feel::Kind::LfoRate)
         {
             // The border between the synced divisions and the free rates.
             const double a = (-135.0 + 270.0 * (knob_feel::kLfoSynced - 0.5) / (steps - 1)) * juce::MathConstants<double>::pi / 180.0;
@@ -888,6 +1063,7 @@ namespace ambika_plugin
             button (at (2), by, wd (2), "SAVE", false, [this] { quickSave(); }, false);
             button (at (3), by, wd (3), "SAVE...", false, [this] { showSaveDialog(); }, false);
             button (at (4), by, wd (4), "INIT", dialog == Dialog::Init, [this] { dialog = Dialog::Init; }, false);
+            initKeyArea = hits.back().area;
         }
         sectionBand (326, bandY, 154, "PROGRAM");
         sectionFrame (326, boxY, 154, boxH);
@@ -898,8 +1074,10 @@ namespace ambika_plugin
             const bool open = dialog == Dialog::Options || dialog == Dialog::Colours;
             button (xs[0].getStart(), by, xs[0].getLength(), page_model::kOptionsKey, open,
                     [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, false);
+            optionsKeyArea = hits.back().area;
             button (xs[1].getStart(), by, xs[1].getLength(), page_model::kExtrasKey, page == page_model::kExtras,
                     [this] { dialog = Dialog::None; toggleExtras(); }, false);
+            extrasKeyArea = hits.back().area;
         }
         sectionBand (486, bandY, 100, "SETUP");
         sectionFrame (486, boxY, 100, boxH);
@@ -953,7 +1131,7 @@ namespace ambika_plugin
                 auto value = fixed ? group[(size_t) i]->fixedValue : plainValueText (cellParam);
                 // An LFO rate: the cell shows the rate itself ("1/16" synced has a
                 // slash, a free rate is a number); the detail line keeps the prefix.
-                if (value.startsWith ("sync ") || value.startsWith ("free "))
+                if (value.startsWith ("sync "))
                     value = value.substring (5);
                 value = value.replace ("smr4 2-pole", "sm2p");
                 // A value an EXTRA that is off ignores: three characters and a '*'
@@ -1052,6 +1230,21 @@ namespace ambika_plugin
                    { ids[2].toRawUTF8(), "SUS", "sus" }, { ids[3].toRawUTF8(), "REL", "rel" },
                    { ids[4].toRawUTF8(), "SHAPE", "shap" }, { ids[5].toRawUTF8(), "RATE", "rate" },
                    { ids[6].toRawUTF8(), "TRIG", "trig" } });
+            // M91: the SYNC key over RATE, in the head strip: its LED lit while
+            // the rate is a synced division.
+            if (auto* rate = partParameter (ids[5]); isLfoRate (rate))
+            {
+                const int kx = x + 5 * kPitch + layout::kInset, ky = kRowY[r], kw = kPitch - 2 * layout::kInset;
+                const bool synced = juce::roundToInt (rate->convertFrom0to1 (rate->getValue())) < knob_feel::kLfoSynced;
+                const int tw = Canvas::width5 ("SYNC"), lx = kx + (kw - (4 + 2 + tw)) / 2;
+                canvas.fill (kx, ky, kw, Canvas::bandHeight, synced ? D3 : BLK);
+                canvas.led (lx, ky + 4, synced);
+                canvas.text5 ("SYNC", lx + 6, ky + 2, synced ? WH : MID);
+                addHit ({ kx, ky, kw, Canvas::bandHeight }, [this, rate] { toggleLfoSync (rate); });
+                layoutItem (LayoutItem::button, { kx, ky, kw, Canvas::bandHeight }, rate->paramID + "-sync",
+                            "lfo-sync-keys", { lx, ky + 2, 6 + tw, 7 });
+                layoutItems.back().onGrid = false;
+            }
         }
         // VOICE LFO follows FILTER, as on the hardware: its two knobs sit on a
         // 35 pixel pitch so it fills the 70 pixels up to ENVELOPE 1's column.
@@ -1229,6 +1422,8 @@ namespace ambika_plugin
             }
         }
 
+        layoutItem (LayoutItem::table, { kLeft, matrixY + 12, kRight - kLeft, matrixH - 13 }, "mod-matrix");
+        layoutItems.back().onGrid = false;  // a text table: its columns follow the text, not the knob pitch
         sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
 
         // Matrix page buttons: the PAGE box is three pitches wide (A09-1).
@@ -1490,6 +1685,8 @@ namespace ambika_plugin
             }
             canvas.text5 (lower (presets.presetName (p)).substring (0, 15), keysX + 360, y, ink);
         }
+        layoutItem (LayoutItem::table, { keysX, y2 + 12, keysW, keysH - 13 }, "part-channels");
+        layoutItems.back().onGrid = false;
         sectionFrame (keysX, y2, keysW, keysH);
         for (int p = 0; p < kNumParts; ++p)
         {
@@ -1692,25 +1889,39 @@ namespace ambika_plugin
         return tags;
     }
 
-    // The EXTRAS panel, under its key like OPTIONS (right edge on the SETUP
-    // box): one ON/OFF row per feature eureka adds to the hardware, the
-    // master first. Each row is one toggle: its chip reads ON or OFF, and a
-    // click on the name or the chip flips it. A click outside, the key again
-    // or Escape closes it.
+    // The EXTRAS panel, under its key like OPTIONS: one toggle per feature
+    // eureka adds to the hardware, the master first. A click on a line flips
+    // it. A click outside, the key again or Escape closes it.
     void PixelFaceplateView::drawExtrasPage()
     {
-        constexpr int perColumn = 6, colW = 156, w = 8 + 2 * colW + kGap + 2, x0 = kPopX + kPopW - w, y = kPopY;
-        constexpr int descY = popRowY (perColumn), descLines = 5, descH = descLines * 9 + 8;
-        constexpr int buttonsY = descY + descH + 4, h = buttonsY + Canvas::buttonHeight + 6 - y;
+        // Sized to its content (M96-M98): two columns of one toggle per line
+        // (an LED, lit = on, and the name), a third column with the SET ALL
+        // keys, all of one width, under the EXTRAS key; the help for the row
+        // under focus below, wrapped to the panel. On is the LED; the row under
+        // focus is a lighter bar, so the two never read alike.
+        constexpr int in = layout::kInset, perColumn = 6, ledW = 4, y = kPopY;
+        const auto& rows = page_model::extrasRows();
+        const juce::StringArray keys { page_model::kHardwareButton, page_model::kAllOnButton,
+                                       page_model::kSaveDefaultButton };
+        int nameW = 0, keyW = 0;
+        for (const auto& row : rows)
+            nameW = juce::jmax (nameW, Canvas::width5 (lower (row.label)));
+        for (const auto& s : keys)
+            keyW = juce::jmax (keyW, Canvas::width7 (s) + 2 * in + 2);
+        const int colW = in + ledW + in + nameW + in;
+        const int w = in + colW + in + colW + kGap + keyW + in;
+        const int keyX = extrasKeyArea.isEmpty() ? kRight : extrasKeyArea.getX();
+        const int x0 = juce::jmin (keyX, kRight - w);
+        constexpr int descY = popRowY (perColumn), descLines = 4, descH = descLines * 9 + 8;
+        constexpr int h = descY + descH + in + 2 - y;
         const bool master = audioProcessor.extrasMasterOn();
         const auto summary = page_model::extrasSummary (master, audioProcessor.extrasMask());
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { toggleExtras(); });
+        addBackdrop ([this] { toggleExtras(); });
         addHit ({ x0 - 1, y - 1, w + 2, h + 2 }, [] {});
         popupPanel (x0, y, w, h, "EXTRAS", summary);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
                                                    "rout", "outs", "gain", "4p", "whis" };
-        const auto& rows = page_model::extrasRows();
         const page_model::ExtrasRow* described = &rows.front();
         for (size_t i = 0; i < rows.size(); ++i)
         {
@@ -1720,7 +1931,7 @@ namespace ambika_plugin
                 continue;
             const bool isMaster = row.id == AdditionId::Count;
             const bool on = isMaster ? master : audioProcessor.extraSwitch (row.id);
-            const int column = (int) i / perColumn, x = x0 + 4 + column * (colW + kGap);
+            const int column = (int) i / perColumn, x = x0 + in + column * (colW + in);
             const int ry = popRowY ((int) i % perColumn);
             const juce::String section = column == 0 ? "extras" : "extras 2";
 
@@ -1730,12 +1941,10 @@ namespace ambika_plugin
             k.shortName = shortNames[i];
             k.longName = lower ("extras " + row.label);
             k.section = section;
-            k.control = Control::Toggle;  // a click on the name flips it; no drag, no wheel
+            k.control = Control::Toggle;  // a click flips it; no drag, no wheel
             knobs.push_back (k);
-            // One toggle per row, as the hardware theme: the name and its chip,
-            // which reads ON (lit) or OFF (unlit); a click on either flips it (UA-032, A13-1).
             Hit hit;
-            hit.area = { x + 4, ry - 1, colW - 4, Canvas::buttonHeight + 2 };
+            hit.area = { x, ry, colW, Canvas::buttonHeight };
             hit.knob = (int) knobs.size() - 1;
             hit.onClick = [this, isMaster, id = row.id, on]
             {
@@ -1749,11 +1958,42 @@ namespace ambika_plugin
 
             const bool focused = focus.param == p;
             if (focused)
+            {
                 described = &row;
-            const int ink = focused ? VON : (! isMaster && ! master ? D3 : VHALO);
-            canvas.text5 (lower (row.label), x + 8, ry + (Canvas::buttonHeight - 7) / 2, ink);
+                canvas.fill (x, ry, colW, Canvas::buttonHeight, D3);
+            }
+            const bool dim = ! isMaster && ! master;
+            const int ink = focused ? WH : dim ? MID : on ? VHALO : MID;
+            canvas.led (x + in, ry + (Canvas::buttonHeight - 3) / 2, on && ! dim);
+            canvas.text5 (lower (row.label), x + in + ledW + in, ry + (Canvas::buttonHeight - 7) / 2, ink);
+            layoutItem (LayoutItem::button, { x, ry, colW, Canvas::buttonHeight }, row.hostId, "extras-toggles");
+            layoutItems.back().content = { x + in, ry + (Canvas::buttonHeight - 7) / 2,
+                                           ledW + in + Canvas::width5 (lower (row.label)), 7 };
+            layoutItems.back().onGrid = false;
+        }
 
-            canvas.button (x + 72, ry, colW - 76, on ? "ON" : "OFF", on, false);
+        // SET ALL: three keys of one width, stacked under the EXTRAS key.
+        {
+            const int kx = x0 + w - in - keyW;
+            canvas.text5 ("set all", kx + in, popRowY (0) + (Canvas::buttonHeight - 7) / 2, VHALO);
+            const std::function<void()> actions[] = {
+                [this]
+                {
+                    audioProcessor.setAllExtras (false);
+                    notify ("EXTRAS off: the plug-in behaves as the hardware");
+                },
+                [this]
+                {
+                    audioProcessor.setAllExtras (true);
+                    notify ("Every EXTRA on");
+                },
+                [this]
+                {
+                    audioProcessor.saveExtrasAsDefault();
+                    notify ("These EXTRAS are now the default for new instances and INIT ALL");
+                } };
+            for (int i = 0; i < 3; ++i)
+                button (kx, popRowY (i + 1), keyW, keys[i], i < 2 && summary == keys[i], actions[i], false);
         }
 
         // What the row under focus does, and what off means.
@@ -1761,41 +2001,15 @@ namespace ambika_plugin
             const bool isMaster = described->id == AdditionId::Count;
             const bool on = isMaster ? master : audioProcessor.extraSwitch (described->id);
             juce::StringArray text;
-            constexpr int chars = (w - 20) / 6;
+            const int chars = (w - 2 * in - 12) / 6;
             text.add (lower (described->label) + ": " + (on ? "on" : "off")
-                      + (! isMaster && on && ! master ? " (extras off)" : "")
-                      + (summary != page_model::kHardwareButton && summary != page_model::kAllOnButton
-                             ? ", " + lower (summary) + " on" : juce::String()));
+                      + (! isMaster && on && ! master ? " (extras off)" : ""));
             text.addArray (wrap (lower (described->description), chars));
             while (text.size() > descLines)
                 text.remove (text.size() - 1);
-            canvas.well (x0 + 4, descY, w - 8, descH);
-            canvas.fill (x0 + 6, descY + 2, w - 12, descH - 4, BLK);
-            canvas.vfd (x0 + 10, descY + 4, text, chars);
-        }
-
-        {
-            const juce::StringArray labels { page_model::kHardwareButton, page_model::kAllOnButton,
-                                             page_model::kSaveDefaultButton };
-            const auto xs = buttonRow (x0 + 4, w - 8, labels);
-            button (xs[0].getStart(), buttonsY, xs[0].getLength(), labels[0], summary == page_model::kHardwareButton,
-                    [this]
-                    {
-                        audioProcessor.setAllExtras (false);
-                        notify ("EXTRAS off: the plug-in behaves as the hardware");
-                    }, false);
-            button (xs[1].getStart(), buttonsY, xs[1].getLength(), labels[1], summary == page_model::kAllOnButton,
-                    [this]
-                    {
-                        audioProcessor.setAllExtras (true);
-                        notify ("Every EXTRA on");
-                    }, false);
-            button (xs[2].getStart(), buttonsY, xs[2].getLength(), labels[2], false,
-                    [this]
-                    {
-                        audioProcessor.saveExtrasAsDefault();
-                        notify ("These EXTRAS are now the default for new instances and INIT ALL");
-                    }, false);
+            canvas.well (x0 + in, descY, w - 2 * in, descH);
+            canvas.fill (x0 + in + 2, descY + 2, w - 2 * in - 4, descH - 4, BLK);
+            canvas.vfd (x0 + in + 6, descY + 4, text, chars);
         }
     }
 
@@ -2096,8 +2310,22 @@ namespace ambika_plugin
         listHighlight = indexOf (k);
         listAnchor = clickedArea;
         resetListScroll();
+        listLevel = 0;
+        listCategory = listCatHighlight = -1;  // the current value's category, once drawn
+        listGroups.clear();
         dialog = Dialog::List;
         focus = k;
+    }
+
+    void PixelFaceplateView::openListCategory (int category)
+    {
+        if (category < 0 || category >= (int) listGroups.size())
+            return;
+        const auto& g = listGroups[(size_t) category];
+        listLevel = 1;
+        listCategory = listCatHighlight = category;
+        const int current = indexOf (listKnob);
+        listHighlight = current >= g.first && current < g.first + g.count ? current : g.first;
     }
 
     int PixelFaceplateView::listCount() const
@@ -2107,8 +2335,9 @@ namespace ambika_plugin
 
     void PixelFaceplateView::stepDropDown (const Knob& k, int direction)
     {
-        // A closed drop-down steps one choice a notch, and stops at the ends.
-        const int target = juce::jlimit (0, stepCount (k) - 1, indexOf (k) + direction);
+        // A closed drop-down steps one choice a notch, and stops at the ends:
+        // wheel up (direction > 0) gives the entry above, as in the open list (M88).
+        const int target = juce::jlimit (0, stepCount (k) - 1, indexOf (k) - direction);
         if (target == indexOf (k))
             return;
         wheelBurst.touch (k.param, juce::Time::getMillisecondCounterHiRes());  // a burst is one undo step (UA-045)
@@ -2154,10 +2383,32 @@ namespace ambika_plugin
             l.pick = [this, index] { pickListValue (index); };
             lines.push_back (std::move (l));
         };
-        if (groups.empty())
+        // Only the values the list offers (the EXTRAS range); a group with none left goes.
+        listGroups.clear();
+        for (auto g : groups)
+        {
+            g.count = std::min (g.count, count - g.first);
+            if (g.count > 0)
+                listGroups.push_back (g);
+        }
+        auto anchor = listAnchors.count (p) > 0 ? listAnchors[p] : listAnchor;
+        if (listCascades())
+        {
+            std::vector<std::vector<ListLine>> entries;
+            for (const auto& g : listGroups)
+            {
+                lines.clear();
+                for (int i = 0; i < g.count; ++i)
+                    value (g.first + i);
+                entries.push_back (std::move (lines));
+            }
+            lines.clear();
+            return drawCascade (entries, anchor);
+        }
+        if (listGroups.empty())
             for (int i = 0; i < count; ++i)
                 value (i);
-        for (const auto& g : groups)
+        for (const auto& g : listGroups)
         {
             ListLine h;
             h.text = g.title;
@@ -2166,8 +2417,149 @@ namespace ambika_plugin
             for (int i = 0; i < g.count; ++i)
                 value (g.first + i);
         }
-        auto anchor = listAnchors.count (p) > 0 ? listAnchors[p] : listAnchor;
         drawDropDown (lines, anchor, [this] { dialog = Dialog::None; });
+    }
+
+    // M79: an open list floats over the page: a key-grey face (the tables and
+    // fields below are black), a light rim, a black shadow 2 px right and down.
+    void PixelFaceplateView::listLayer (int x, int y, int w, int h)
+    {
+        canvas.fill (x + 2, y + 2, w, h, BLK);
+        canvas.fill (x, y, w, h, LT);
+        canvas.fill (x + 1, y + 1, w - 2, h - 2, D2);
+    }
+
+    // One entry: its 13 px row starts at the layer's inset; the current value
+    // has a tick and white text, the keyboard's or pointer's line a grey bar
+    // (neither is the table's lit cell nor the edit cursor).
+    void PixelFaceplateView::listEntry (const ListLine& l, int x, int y, int w, bool highlighted)
+    {
+        if (highlighted)
+            canvas.fill (x, y, w, 13, D3);
+        if (l.on)
+        {
+            static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
+            for (const auto& d : dots)
+                canvas.fill (x + 2 + d[0], y + 3 + d[1], 1, 2, VON);
+        }
+        canvas.text5 (l.text, x + 12, y + 3, l.on ? WH : LT);
+        layoutItem (LayoutItem::popupEntry, { x, y, w, 13 }, l.text, "list-entries",
+                    { x + 12, y + 3, Canvas::width5 (l.text), 7 });
+    }
+
+    // M82 / M83: the categories under the cell, the open one's entries beside
+    // its row, both inside the window; no scrolling (the longest group is 18).
+    void PixelFaceplateView::drawCascade (const std::vector<std::vector<ListLine>>& entries, juce::Rectangle<int> anchor)
+    {
+        constexpr int pitch = 14, in = layout::kInset, top = 2, bottom = canvasHeight - 4, right = canvasWidth - 4;
+        if (anchor.isEmpty())
+            anchor = { kLeft, kRowY[0], 90, 14 };
+        const int n = (int) listGroups.size();
+        const int current = indexOf (listKnob);
+        int currentCat = 0;
+        for (int c = 0; c < n; ++c)
+            if (current >= listGroups[(size_t) c].first && current < listGroups[(size_t) c].first + listGroups[(size_t) c].count)
+                currentCat = c;
+        if (listCatHighlight < 0 || listCatHighlight >= n)
+            listCatHighlight = currentCat;
+        if (listCategory >= n)
+            listLevel = 0, listCategory = -1;
+        listLineCount = listVisible = 0;
+        listBarArea = {};
+        listOffered.clear();
+
+        // Level 0: tick column, title, the arrow, the inset each side.
+        int longest = 0;
+        for (const auto& g : listGroups)
+            longest = std::max (longest, Canvas::width5 (g.title));
+        const int w0 = std::max (anchor.getWidth(), in + 12 + longest + 8 + 3 + in);
+        const int h0 = n * pitch + 2 * in - 1;
+        const bool below = anchor.getBottom() + 1 + h0 <= bottom || anchor.getY() - 1 - h0 < top;
+        const int x0 = juce::jlimit (top, right - w0, anchor.getX());
+        const int y0 = juce::jlimit (top, bottom - h0, below ? anchor.getBottom() + 1 : anchor.getY() - 1 - h0);
+
+        addBackdrop ([this] { dialog = Dialog::None; });
+        const auto catWheel = [this, n] (int direction)
+        {
+            listCatHighlight = juce::jlimit (0, n - 1, listCatHighlight - direction);
+            if (listLevel == 1)
+                openListCategory (listCatHighlight);
+        };
+        {
+            Hit panel;
+            panel.area = { x0 - 1, y0 - 1, w0 + 2, h0 + 2 };
+            panel.onClick = [] {};
+            panel.onWheel = catWheel;
+            hits.push_back (std::move (panel));
+        }
+        listLayer (x0, y0, w0, h0);
+        layoutItem (LayoutItem::popup, { x0, y0, w0, h0 }, engineIdOf (listKnob.param->paramID), "list-level0",
+                    { x0 + in, y0 + in, w0 - 2 * in, h0 - 2 * in });
+        layoutItems.back().anchor = anchor;
+        int openRowY = y0 + in;
+        for (int c = 0; c < n; ++c)
+        {
+            const int ry = y0 + in + c * pitch, rx = x0 + in, rw = w0 - 2 * in;
+            if (c == listCategory)
+                openRowY = ry;
+            ListLine l;
+            l.text = listGroups[(size_t) c].title;
+            l.on = c == currentCat;
+            listEntry (l, rx, ry, rw, c == listCatHighlight);
+            for (int i = 0; i < 3; ++i)  // the opening arrow, 3 x 5
+                canvas.fill (rx + rw - 3 + i, ry + 4 + i, 1, 5 - 2 * i, c == listCategory ? WH : MID);
+            Hit row;
+            row.area = { rx, ry, rw, pitch };
+            row.onClick = [this, c] { openListCategory (c); listPressArmed = true; };
+            row.onHover = [this, c] { if (listCategory != c) openListCategory (c); };
+            row.hoverAlways = true;
+            row.onWheel = catWheel;
+            hits.push_back (std::move (row));
+        }
+        if (listLevel != 1 || listCategory < 0)
+            return;
+
+        // Level 1: the category's entries, the first one level with its row,
+        // on the right of the categories (on the left when there is no room).
+        const auto& lines = entries[(size_t) listCategory];
+        int longestEntry = 0;
+        for (const auto& l : lines)
+            longestEntry = std::max (longestEntry, Canvas::width5 (l.text));
+        const int w1 = in + 12 + longestEntry + in + 4;
+        const int h1 = (int) lines.size() * pitch + 2 * in - 1;
+        int x1 = x0 + w0 + 1;
+        if (x1 + w1 > right)
+            x1 = std::max (top, x0 - w1 - 1);
+        const int y1 = juce::jlimit (top, bottom - h1, openRowY - in);
+        for (const auto& l : lines)
+            listOffered.emplace_back (l.index, l.pick);
+        const auto entryWheel = [this] (int direction) { stepListHighlight (-direction); };
+        {
+            Hit panel;
+            panel.area = { x1 - 1, y1 - 1, w1 + 2, h1 + 2 };
+            panel.onClick = [] {};
+            panel.onWheel = entryWheel;
+            hits.push_back (std::move (panel));
+        }
+        listLayer (x1, y1, w1, h1);
+        layoutItem (LayoutItem::popup, { x1, y1, w1, h1 }, listGroups[(size_t) listCategory].title, "list-level1",
+                    { x1 + in, y1 + in, w1 - 2 * in, h1 - 2 * in });
+        layoutItems.back().anchor = { x0 + in, openRowY, w0 - 2 * in, pitch };
+        for (int i = 0; i < (int) lines.size(); ++i)
+        {
+            const auto& l = lines[(size_t) i];
+            const int ry = y1 + in + i * pitch, rx = x1 + in, rw = w1 - 2 * in;
+            listEntry (l, rx, ry, rw, l.index == listHighlight);
+            Hit line;
+            line.area = { rx, ry, rw, pitch };
+            const int index = l.index;
+            line.onClick = [this, index] { listHighlight = index; listPressArmed = true; };
+            line.onHover = [this, index] { listHighlight = index; };
+            line.hoverAlways = true;
+            line.onRelease = l.pick;
+            line.onWheel = entryWheel;
+            hits.push_back (std::move (line));
+        }
     }
 
     void PixelFaceplateView::dragListBar (int y)
@@ -2199,7 +2591,7 @@ namespace ambika_plugin
     void PixelFaceplateView::drawDropDown (const std::vector<ListLine>& lines, juce::Rectangle<int> anchor,
                                            std::function<void()> close)
     {
-        constexpr int pitch = 14, maxLines = 12, pad = 3, barW = 6, top = 2, bottom = canvasHeight - 2;
+        constexpr int pitch = 14, maxLines = 12, pad = layout::kInset, barW = 6, top = 2, bottom = canvasHeight - 4;
         if (anchor.isEmpty())
             anchor = { kLeft, kRowY[0], 90, 14 };
         const int n = (int) lines.size();
@@ -2258,7 +2650,7 @@ namespace ambika_plugin
         // Hits: outside closes; over the panel and its lines the wheel moves
         // the highlight (the list scrolls to keep it in view), and Return or
         // a click picks it (UA-040). The bar scrolls.
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, close);
+        addBackdrop (close);
         const auto scrollBy = [this] (int direction) { stepListHighlight (-direction); };
         const auto scrollBar = [this] (int direction)
         {
@@ -2271,41 +2663,32 @@ namespace ambika_plugin
             panel.onWheel = scrollBy;
             hits.push_back (std::move (panel));
         }
-        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
-        canvas.well (x, y, w, h);
-        canvas.fill (x + 2, y + 2, w - 4, h - 4, BLK);
+        listLayer (x, y, w, h);
+        layoutItem (LayoutItem::popup, { x, y, w, h }, listKnob.param != nullptr ? engineIdOf (listKnob.param->paramID) : "card",
+                    "list", { x + pad, y + pad, w - 2 * pad, h - 2 * pad });
+        layoutItems.back().anchor = anchor;
         const int textW = w - (scrolls ? barW + 2 : 0);
         const int maxChars = (textW - 20) / 6;
         for (int i = 0; i < visible; ++i)
         {
             const auto& l = lines[(size_t) (listScroll + i)];
-            const int lx = x + 4, ly = y + pad + i * pitch + 3, lw = textW - 8;
-            auto text = l.text.length() > maxChars ? l.text.substring (0, maxChars) : l.text;
+            const int lx = x + pad, ly = y + pad + i * pitch, lw = textW - 2 * pad;
+            auto shown = l;
+            shown.text = l.text.length() > maxChars ? l.text.substring (0, maxChars) : l.text;
             if (l.head)
             {
-                canvas.text5 (text, lx + 2, ly, VHALO);
-                canvas.fill (lx + 2, ly + 9, lw - 4, 1, VHALO);
+                // A group head is a small label on a rule, not a row (M79).
+                canvas.text5 (shown.text, lx + 2, ly + 3, MID);
+                const int rx = lx + 2 + Canvas::width5 (shown.text) + 4;
+                if (rx < lx + lw)
+                    canvas.fill (rx, ly + 6, lx + lw - rx, 1, D3);
                 continue;
             }
-            const int ink = l.on ? BLK : VON;
-            if (l.on)
-            {
-                canvas.fill (lx, ly - 3, lw, 13, VON);
-                static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
-                for (const auto& d : dots)
-                    canvas.fill (lx + 2 + d[0], ly + d[1], 1, 2, ink);
-            }
-            else if (l.index >= 0 && l.index == listHighlight)  // the keyboard's line: an outline
-            {
-                canvas.fill (lx, ly - 3, lw, 1, VHALO);
-                canvas.fill (lx, ly + 9, lw, 1, VHALO);
-                canvas.fill (lx, ly - 3, 1, 13, VHALO);
-                canvas.fill (lx + lw - 1, ly - 3, 1, 13, VHALO);
-            }
-            canvas.text5 (text, lx + 12, ly, ink);
+            listEntry (shown, lx, ly, lw, l.index >= 0 && l.index == listHighlight);
             // Press highlights, release picks: press-drag-release works (UA-040).
             Hit line;
-            line.area = { lx, ly - 3, lw, pitch };
+            line.area = { lx, ly, lw, pitch };
+            line.hoverAlways = true;
             const int index = l.index;
             line.onClick = [this, index] { listHighlight = index; listPressArmed = true; };
             line.onHover = [this, index] { listHighlight = index; };
@@ -2315,7 +2698,7 @@ namespace ambika_plugin
         }
         if (scrolls)
         {
-            const int bx = x + w - barW - 3, by = y + 3, bh = h - 6;
+            const int bx = x + w - barW - pad, by = y + pad, bh = h - 2 * pad;
             listThumbH = std::max (8, bh * visible / n);
             const int thumbY = by + (bh - listThumbH) * listScroll / std::max (1, n - visible);
             canvas.fill (bx, by, barW, bh, D1);
@@ -2439,7 +2822,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::drawInitPopup()
     {
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addBackdrop ([this] { dialog = Dialog::None; });
         constexpr int w = 168, x = 326 + 154 - w, y = kPopY, h = 12 + kPopBandH + 2 * kPopRowH - 2;
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});  // a click on the panel keeps it open (A15-6, A17-3)
         popupPanel (x, y, w, h, "INIT");
@@ -2461,14 +2844,38 @@ namespace ambika_plugin
     // Options popup, under the SETUP box: a caption column, then the choices.
     void PixelFaceplateView::drawOptionsPopup()
     {
-        constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 7, h = 12 + kPopBandH + rows * kPopRowH;
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        // Sized to its content (M89): the caption column as wide as the longest
+        // caption, one button area as wide as the widest row needs (each row's
+        // buttons equal, as wide as its longest label plus the inset), and its
+        // top-left corner at the OPTIONS key, moved left only as far as the
+        // window needs.
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours" };
+        static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
+                                                       { "SPLIT 1/2", "ALL ON 1" }, { "SVF", "4P", "SMR4" },
+                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" } };
+        constexpr int rows = 7, y = kPopY, h = 12 + kPopBandH + rows * kPopRowH;
+        int captionW = 0, bw = 0;
+        for (int r = 0; r < rows; ++r)
+        {
+            captionW = juce::jmax (captionW, Canvas::width5 (captions[r]));
+            int widest = 0;
+            for (const auto& s : rowLabels[r])
+                widest = juce::jmax (widest, Canvas::width7 (s) + 2 * layout::kInset + 2);
+            const int n = rowLabels[r].size();
+            bw = juce::jmax (bw, n * widest + 4 * (n - 1) + 4);
+        }
+        bw = (bw + 11) / 12 * 12;  // a multiple of 2, 3 and 4: every row's buttons then share both outer edges
+        const int w = 2 * layout::kInset + captionW + layout::kInset + bw + layout::kInset;
+        const int keyX = optionsKeyArea.isEmpty() ? kRight : optionsKeyArea.getX();
+        const int x = juce::jmin (keyX, kRight - w);
+        addBackdrop ([this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         popupPanel (x, y, w, h, "OPTIONS");
-        constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
+        const int cx = x + 2 * layout::kInset, bx = cx + captionW + layout::kInset;
         auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
                         std::function<void (int)> pick)
         {
+            jassert (caption == captions[r] && labels == rowLabels[r]);
             const int ry = popRowY (r);
             canvas.text5 (caption, cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
             const auto xs = equalRow (bx, bw, labels.size());
@@ -2644,7 +3051,7 @@ namespace ambika_plugin
         constexpr int x = kPopX, y = kPopY, w = kPopW, rows = 9, h = 12 + kPopBandH + rows * kPopRowH;
         constexpr int cx = kPopCaptionX, bx = kPopButtonX, bw = kPopButtonW;
         constexpr int textDy = (Canvas::buttonHeight - 7) / 2;
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
+        addBackdrop ([this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
         popupPanel (x, y, w, h, "COLOURS");
         overlay1x = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
@@ -2876,35 +3283,61 @@ namespace ambika_plugin
     {
         grabKeyboardFocus();
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        pressSwallowed = nowMs < swallowUntilMs;
+        const auto at = toCanvas (e.getPosition());
+        // M80 / UA-011: the second press of a double-click where a list line was
+        // just picked, or on the key that just opened or closed an overlay,
+        // does nothing (and its double-click does nothing either).
+        pressSwallowed = (nowMs < swallowUntilMs && at.getDistanceFrom (swallowPoint) <= 4)
+                         || (e.getNumberOfClicks() > 1 && lastOverlayPress.contains (at));
         swallowUntilMs = 0.0;
+        lastOverlayPress = {};
         if (pressSwallowed)
-            return;  // the second press after a list closed: nothing underneath acts
-        const bool overlayBefore = dialog != Dialog::None || page == page_model::kExtras;
-        const auto closedOverlay = [this, overlayBefore, nowMs]
-        {
-            if (overlayBefore && dialog == Dialog::None && page != page_model::kExtras)
-                swallowUntilMs = nowMs + juce::MouseEvent::getDoubleClickTimeout();
-        };
+            return;
         armedAtClick = deleteArmed;
         deleteArmed = false;
-        const auto* hit = hitAt (toCanvas (e.getPosition()));
+        listPressArmed = false;
+        const auto* hit = hitAt (at);
+        // M81 / M94: a press outside an open overlay closes it and, unless it
+        // is on the overlay's own key or cell, acts on what lies under it, so
+        // one click does one thing (no second click to reach the control).
+        if (hit != nullptr && hit->backdrop)
+        {
+            const auto trigger = overlayTrigger();
+            const auto close = hit->onClick;
+            wheelBurst.end();
+            if (close)
+                close();
+            render();  // the hits of the page under it
+            hit = trigger.contains (at) ? nullptr : hitAt (at);
+            if (hit != nullptr && hit->backdrop)
+                hit = nullptr;  // another overlay under it: one press closes one layer
+            if (hit == nullptr)
+            {
+                lastOverlayPress = trigger.contains (at) ? trigger : juce::Rectangle<int> {};
+                refresh();
+                return;
+            }
+        }
         if (hit == nullptr)
         {
             refresh();
             return;
         }
         const Hit h = *hit;
-        clickPoint = toCanvas (e.getPosition());
-        const juce::ScopeGuard closeCheck { closedOverlay };
-        listPressArmed = false;
+        clickPoint = at;
+        const auto overlayBefore = std::make_pair (dialog, page);
+        const juce::ScopeGuard overlayCheck { [this, overlayBefore, area = h.area]
+        {
+            if (std::make_pair (dialog, page) != overlayBefore)
+                lastOverlayPress = area;
+        } };
         if (dialog == Dialog::List && listBarArea.contains (clickPoint))
         {
             listBarDragging = true;
             const int thumbY = listBarArea.getY() + (listBarArea.getHeight() - listThumbH) * listScroll
                                                     / std::max (1, listLineCount - listVisible);
-            const int at = clickPoint.y - thumbY;
-            listGrabOffset = at >= 0 && at < listThumbH ? at : -1;
+            const int grab = clickPoint.y - thumbY;
+            listGrabOffset = grab >= 0 && grab < listThumbH ? grab : -1;
             dragListBar (clickPoint.y);
             refresh();
             return;
@@ -2922,11 +3355,11 @@ namespace ambika_plugin
                 dragParam = k.param;
                 dragStartIndex = indexOf (k);
                 const int values = stepCount (k);
-                drag.begin (k.horizontal ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (k.param->paramID), values),
+                drag.begin (feelOf (k, values),
                             values, dragStartIndex);
                 lastDragPoint = e.position;
                 dragKnobCentre = e.getPosition();
-                if (e.source.isMouse())
+                if (e.source.isMouse() && ! ambika_plugin::testNoCursorWarp)  // a test never moves the real cursor
                     e.source.enableUnboundedMouseMovement (true);  // hidden pointer, endless travel
                 dragParam->beginChangeGesture();
             }
@@ -2997,8 +3430,11 @@ namespace ambika_plugin
             {
                 const auto release = hit->onRelease;
                 release();
-                if (dialog == Dialog::None)  // the list closed: a double-click's second press ends here
+                if (dialog == Dialog::None)  // the list closed: a double-click's second press here ends there
+                {
                     swallowUntilMs = juce::Time::getMillisecondCounterHiRes() + juce::MouseEvent::getDoubleClickTimeout();
+                    swallowPoint = toCanvas (e.getPosition());
+                }
             }
             refresh();
         }
@@ -3011,12 +3447,25 @@ namespace ambika_plugin
         {
             dragParam->endChangeGesture();
             dragParam = nullptr;
-            if (e.source.isMouse())
+            if (e.source.isMouse() && ! ambika_plugin::testNoCursorWarp)  // a test never moves the real cursor
             {
                 auto source = e.source;
                 source.enableUnboundedMouseMovement (false);
                 source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());  // back on the knob
             }
+        }
+    }
+
+    void PixelFaceplateView::mouseMove (const juce::MouseEvent& e)
+    {
+        // An open list's rows follow the pointer: a category opens its entries (M82).
+        if (dialog != Dialog::List)
+            return;
+        if (const auto* hit = hitAt (toCanvas (e.getPosition())); hit != nullptr && hit->hoverAlways && hit->onHover)
+        {
+            const auto hover = hit->onHover;
+            hover();
+            refresh();
         }
     }
 
@@ -3074,7 +3523,7 @@ namespace ambika_plugin
             if (k.enabled && k.control == Control::Dial)
             {
                 const int values = stepCount (k);
-                const auto kind = k.horizontal ? knob_feel::Kind::Smooth : knob_feel::kindOf (engineIdOf (k.param->paramID), values);
+                const auto kind = feelOf (k, values);
                 const int target = knob_feel::wheelTarget (kind, values, indexOf (k), direction, e.mods.isShiftDown(), now, lastNotchMs);
                 wheelBurst.touch (k.param, now);
                 if (target != indexOf (k))
@@ -3122,6 +3571,22 @@ namespace ambika_plugin
             if (key == juce::KeyPress::escapeKey)
             {
                 dialog = Dialog::None;
+                handled = true;
+            }
+            else if (dialog == Dialog::List && listCascades() && listLevel == 0)
+            {
+                // Categories: Up / Down move, Right or Return opens one (M83).
+                const int n = (int) listGroups.size();
+                if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+                    listCatHighlight = juce::jlimit (0, n - 1, listCatHighlight + (key == juce::KeyPress::downKey ? 1 : -1));
+                else if (key == juce::KeyPress::rightKey || key == juce::KeyPress::returnKey)
+                    openListCategory (listCatHighlight);
+                handled = true;
+            }
+            else if (dialog == Dialog::List && listCascades() && key == juce::KeyPress::leftKey)
+            {
+                listLevel = 0;  // back to the categories, the one left still highlighted
+                listCategory = -1;
                 handled = true;
             }
             else if (dialog == Dialog::List && (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey))

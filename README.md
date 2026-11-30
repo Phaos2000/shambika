@@ -8,7 +8,11 @@
 Mutable Instruments Ambika.</b></p>
 
 <p align="center">
+  <img src="docs/images/screenshot-panel-synth.png" alt="Shambika Synth page on the hardware panel" width="960">
+  <br><i>Hardware panel theme.</i>
+  <br><br>
   <img src="docs/images/screenshot-pixel-synth.png" alt="Shambika Synth page on the pixel faceplate" width="960">
+  <br><i>Pixel faceplate theme.</i>
 </p>
 
 Shambika runs the original Ambika voicecard firmware natively on your

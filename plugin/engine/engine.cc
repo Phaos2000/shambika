@@ -258,6 +258,7 @@ void Engine::ApplyVoiceCard(uint8_t voice) {
   analog.SetFourPoleExtras(extra(kExtraFourPoleModes), voice_pole_mix_[voice],
                            voice_flavour_[voice]);
   analog.SetTunedWhistle(extra(kExtraTunedWhistle));
+  analog.SetLevelMatch(extra(kExtraLevelMatch));
 }
 
 void Engine::SetDirectOutputs(uint8_t mask) {

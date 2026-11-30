@@ -221,6 +221,7 @@ class VoiceFilter {
     two_pole_ = false;
     extras_ = false;
     tuned_whistle_ = false;
+    level_match_ = false;
     pole_mix_ = PM_LP4;
     flavour_ = FLAVOUR_LIQUID;
     UpdateSmoothing();
@@ -255,7 +256,11 @@ class VoiceFilter {
   Card card() const { return card_; }
 
   // SMR4 hardware jumper: take the output after stage 2.
-  void SetTwoPole(bool on) { two_pole_ = on; }
+  void SetTwoPole(bool on) {
+    if (on == two_pole_) return;
+    two_pole_ = on;
+    UpdateCoefficients();
+  }
   bool two_pole() const { return two_pole_; }
 
   // The 4-Pole Mission additions. FourPoleExtrasEnabled() below is the one
@@ -278,6 +283,19 @@ class VoiceFilter {
   void SetTunedWhistle(bool on) {
     if (on == tuned_whistle_) return;
     tuned_whistle_ = on;
+    UpdateCoefficients();
+  }
+
+  // Addition: self-oscillation at one level on every card. The cards whistle
+  // at very different levels (at resonance 63, notes 36..84 of a plain saw
+  // patch: SVF -16.7 dB RMS, 4P liquid -24.1, wobbly -26.7, ms and whacky
+  // -36.9, SMR4 -31.0, SMR4 2-pole -26.9). A gain after the VCA brings each
+  // to the SVF's level, faded in from resonance 40 to 63 so the filter
+  // sounds as the circuit below the whistle. The SVF is the reference and
+  // keeps its own level. Pole mix and flavour have their own gains (below).
+  void SetLevelMatch(bool on) {
+    if (on == level_match_) return;
+    level_match_ = on;
     UpdateCoefficients();
   }
 
@@ -320,11 +338,11 @@ class VoiceFilter {
     // (220 nF straight from the DAC), so it takes the raw input.
     in_hp_low_ += in_hp_coeff_ * (in - in_hp_low_);
     const float coupled = in - static_cast<float>(in_hp_low_);
-    if (inner_ == 1) return ProcessCore(coupled, in);
+    if (inner_ == 1) return ProcessCore(coupled, in) * level_gain_;
     // The input is the held DAC level, constant over the core samples.
     float y = 0.0f;
     for (int i = 0; i < inner_; ++i) y = Decimate(ProcessCore(coupled, in));
-    return y;
+    return y * level_gain_;
   }
 
   // True when the VCA is shut and settled and the output has died away:
@@ -478,8 +496,49 @@ class VoiceFilter {
     return static_cast<float>(1.0 - std::exp(-2.0 * kPi * hz / control_rate_));
   }
 
+  // Level match (see SetLevelMatch): dB at full strength for each card,
+  // pole mix and flavour. Each brings the self-oscillation (mean RMS of notes
+  // 36 to 84, resonance 63) to the SVF's, capped so no note's peak passes
+  // 0.45 of full scale. Where the cap bites (the high-pass, notch and phaser
+  // mixes, several ms and whacky ones) the whistle stays below the SVF.
+  float LevelMatchDb() const {
+    static const float k4P[PM_COUNT][FLAVOUR_COUNT] = {
+      // liquid, ms, wobbly, whacky
+      { 7.3f, 20.2f, 9.8f, 20.2f },   // 0
+      { 17.5f, 17.5f, 17.5f, 17.5f },   // 1
+      { 2.1f, 16.9f, 4.6f, 17.0f },   // 2
+      { 11.5f, 11.5f, 11.5f, 11.5f },   // 3
+      { 8.5f, 8.5f, 8.5f, 8.5f },   // 4
+      { 9.0f, 9.0f, 9.0f, 9.0f },   // 5
+      { 10.1f, 10.1f, 10.1f, 10.1f },   // 6
+      { 2.0f, 18.3f, 4.8f, 18.4f },   // 7
+      { 7.0f, 24.1f, 9.6f, 23.5f },   // 8
+      { 9.5f, 9.5f, 9.5f, 9.5f },   // 9
+      { 10.8f, 10.8f, 10.8f, 10.8f },   // 10
+      { 4.2f, 19.1f, 5.4f, 17.5f },   // 11
+      { 6.4f, 19.1f, 8.5f, 16.2f },   // 12
+      { 16.2f, 19.1f, 17.2f, 19.1f },   // 13
+      { 2.5f, 18.9f, 4.2f, 16.2f },   // 14
+    };
+    switch (card_) {
+      case CARD_4P:
+        return FourPoleExtrasEnabled() ? k4P[pole_mix_][flavour_]
+                                       : k4P[PM_LP4][FLAVOUR_LIQUID];
+      case CARD_SMR4: return two_pole_ ? 10.1f : 14.0f;
+      default: return 0.0f;
+    }
+  }
+
   void UpdateCoefficients() {
     const float rate = static_cast<float>(core_rate_);
+    {
+      // Resonance 40 to 63 of 63 (firmware bytes 160..252 of 255).
+      float w = (reso_ - 160.0f / 255.0f) * (255.0f / 92.0f);
+      w = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
+      level_gain_ = level_match_ && w > 0.0f
+                        ? std::exp2(LevelMatchDb() * w * (1.0f / 6.0206f))
+                        : 1.0f;
+    }
     hz_ = ConstantsFor(card_).f0_hz * std::exp2(cutoff_ * (1.0f / 24.0f));
     switch (card_) {
       case CARD_SVF: {
@@ -646,6 +705,8 @@ class VoiceFilter {
   bool two_pole_;
   bool extras_;
   bool tuned_whistle_;
+  bool level_match_;
+  float level_gain_;                 // level match gain (1 when off)
   PoleMixMode pole_mix_;
   Flavour flavour_;
   uint8_t mode_;

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -24,7 +25,12 @@ using ambika::plugin::Engine;
 
 namespace {
 
-const double kRate = 48000.0;
+// Host rate; NOTE_LEVEL_RATE=44100 for the diagnostic modes.
+double HostRate() {
+  const char* e = std::getenv("NOTE_LEVEL_RATE");
+  return e && std::atoi(e) > 8000 ? std::atof(e) : 48000.0;
+}
+const double kRate = HostRate();
 // Filter oversampling (the plug-in's 2x / 4x setting); NOTE_LEVEL_OS=4.
 int Oversampling() {
   const char* e = std::getenv("NOTE_LEVEL_OS");
@@ -86,6 +92,9 @@ Measure PlayNote(const Setting& s, int note, bool extras) {
   engine.Init(kRate);
   uint32_t additions = ambika::plugin::kDefaultExtras;
   if (!extras) additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
+  // Diagnostics: NLT_NO_LEVEL_MATCH measures the cards at their own levels.
+  if (std::getenv("NLT_NO_LEVEL_MATCH"))
+    additions &= ~(1u << ambika::plugin::kExtraLevelMatch);
   engine.SetAdditions(additions);
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
     engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
@@ -145,6 +154,8 @@ void Fft(std::vector<double>& re, std::vector<double>& im) {
 }
 
 struct Artefact { double inharmonic_db; double worst_hz; double worst_db; };
+bool g_print_peaks = false;
+int g_balance_override = -1;
 
 // Plays one note of the preset with only oscillator 1 (a saw) and no
 // vibrato, so the clean output holds harmonics of the note and nothing
@@ -166,7 +177,7 @@ Artefact Inharmonic(const Setting& s, int note, int balance = 0,
   ambika::Patch patch = PresetPatch(engine);
   patch.filter[0].mode = static_cast<uint8_t>(s.mode);
   patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
-  patch.mix_balance = static_cast<uint8_t>(balance);
+  patch.mix_balance = static_cast<uint8_t>(g_balance_override >= 0 ? g_balance_override : balance);
   patch.modulation[13].amount = 0;   // LFO 4 vibrato
   if (cutoff >= 0) {
     patch.filter[0].cutoff = static_cast<uint8_t>(cutoff);
@@ -208,6 +219,20 @@ Artefact Inharmonic(const Setting& s, int note, int balance = 0,
     if (b + 6 >= worst && b <= worst + 6) { peak += power[b]; continue; }
     rest += power[b];
   }
+  if (g_print_peaks) {
+    // Local maxima off the harmonics, strongest first.
+    std::vector<std::pair<double, size_t>> pk;
+    for (size_t b = 3; b + 3 < n / 2; ++b)
+      if (!harmonic[b] && power[b] >= power[b - 1] && power[b] >= power[b + 1] &&
+          power[b] >= power[b - 2] && power[b] >= power[b + 2])
+        pk.push_back({ power[b], b });
+    std::sort(pk.rbegin(), pk.rend());
+    for (size_t i = 0; i < pk.size() && i < 10; ++i) {
+      const double fr = pk[i].second * bin;
+      std::printf("    %8.1f Hz  %6.1f dB  (%.3f x f0)\n", fr,
+                  10.0 * std::log10(pk[i].first / (total > 0 ? total : 1e-30)), fr / f0);
+    }
+  }
   const double t = total > 0.0 ? total : 1e-30;
   return { 10.0 * std::log10(rest / t + 1e-15), worst * bin,
            10.0 * std::log10(peak / t + 1e-15) };
@@ -221,7 +246,12 @@ int main(int argc, char** argv) {
   const int step = argc > 3 ? std::atoi(argv[3]) : 12;
   const char* kFlavours[] = { "liquid", "ms", "wobbly", "whacky" };
   std::vector<Setting> settings;
-  for (int reso : { 0, 63 }) {
+  // The ctest check runs at resonance 0 and 63; the diagnostic modes can
+  // also name 32, 40, 48 and 56.
+  const bool diag = argc > 1 && std::strcmp(argv[1], "table") != 0;
+  std::vector<int> resos = { 0, 63 };
+  if (diag) resos = { 0, 32, 40, 48, 56, 63 };
+  for (int reso : resos) {
     for (int mode = 0; mode < 4; ++mode)
       settings.push_back({ 0, false, mode, 0, 0, reso, "SVF mode " + std::to_string(mode) });
     for (int pm = 0; pm < 15; ++pm)
@@ -278,6 +308,186 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (argc > 4 && std::strcmp(argv[1], "dump") == 0) {
+    // dump <setting name> <file> <note> [note ...]: the full preset, each
+    // note held 0.45 s (legato order, one engine), raw mono float32.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      avrlib::Random::Seed(0x21);
+      static Engine engine;
+      engine.SetOversampling(Oversampling());
+      engine.Init(kRate);
+      // DUMP_PLAIN_4P=1: the 4-pole additions (pole mix, flavour) off;
+      // DUMP_TWO_POLE=1: the card's 2-pole switch on.
+      uint32_t additions = ambika::plugin::kDefaultExtras;
+      if (std::getenv("DUMP_PLAIN_4P"))
+        additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
+      engine.SetAdditions(additions);
+      for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+        engine.SetVoiceCard(v, static_cast<uint8_t>(s.card),
+                            s.two_pole || std::getenv("DUMP_TWO_POLE") != nullptr);
+        engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                      static_cast<uint8_t>(s.flavour));
+      }
+      ambika::Patch patch = PresetPatch(engine);
+      patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+      patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+      engine.part(0).SetPatch(patch);
+      FILE* f = std::fopen(argv[3], "wb");
+      std::vector<float> left(256), right(256), mono(256);
+      for (int a = 4; a < argc; ++a) {
+        const uint8_t note = static_cast<uint8_t>(std::atoi(argv[a]));
+        engine.NoteOn(0, note, 100);
+        for (int i = 0; i < static_cast<int>(kRate * 0.45); i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), 256, f);
+        }
+        engine.NoteOff(0, note);
+        for (int i = 0; i < static_cast<int>(kRate * 0.05); i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), 256, f);
+        }
+      }
+      std::fclose(f);
+    }
+    return 0;
+  }
+
+  if (argc > 5 && std::strcmp(argv[1], "render") == 0) {
+    // render <setting name> <file> <seconds> <note> [note ...]: the full
+    // preset, each note on a fresh engine, held; raw mono float32, notes
+    // one after another.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      FILE* f = std::fopen(argv[3], "wb");
+      const int len = static_cast<int>(kRate * std::atof(argv[4]));
+      for (int a = 5; a < argc; ++a) {
+        avrlib::Random::Seed(0x21);
+        static Engine engine;
+        engine.SetOversampling(Oversampling());
+        engine.Init(kRate);
+        engine.SetAdditions(ambika::plugin::kDefaultExtras);
+        for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+          engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
+          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                        static_cast<uint8_t>(s.flavour));
+        }
+        ambika::Patch patch = PresetPatch(engine);
+        patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+        patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+        if (const char* c = std::getenv("RENDER_CUTOFF"))
+          patch.filter[0].cutoff = static_cast<uint8_t>(std::atoi(c));
+        engine.part(0).SetPatch(patch);
+        engine.NoteOn(0, static_cast<uint8_t>(std::atoi(argv[a])), 100);
+        std::vector<float> left(256), right(256), mono(256);
+        for (int i = 0; i < len; i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), std::min(256, len - i), f);
+        }
+      }
+      std::fclose(f);
+    }
+    return 0;
+  }
+
+  if (argc > 7 && std::strcmp(argv[1], "play") == 0) {
+    // play <setting name> <file> <hold s> <gap s> <svf notes> <note> ...:
+    // one engine, notes one after another as a host plays them (note on,
+    // hold, note off, gap). The first <svf notes> play on the SVF card, then
+    // every voice switches to the setting's card, as when the card is
+    // changed while playing. Raw mono float32, hold + gap per note.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      FILE* f = std::fopen(argv[3], "wb");
+      const int hold = static_cast<int>(kRate * std::atof(argv[4]));
+      const int gap = static_cast<int>(kRate * std::atof(argv[5]));
+      const int svf_notes = std::atoi(argv[6]);
+      avrlib::Random::Seed(0x21);
+      static Engine engine;
+      engine.SetOversampling(Oversampling());
+      engine.Init(kRate);
+      // PLAY_EXTRAS: the EXTRAS mask as a number (default: a new engine's).
+      const char* px = std::getenv("PLAY_EXTRAS");
+      engine.SetAdditions(px ? static_cast<uint32_t>(std::strtoul(px, nullptr, 0))
+                             : ambika::plugin::kDefaultExtras);
+      auto set_card = [&](bool svf) {
+        for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+          engine.SetVoiceCard(v, static_cast<uint8_t>(svf ? 0 : s.card), !svf && s.two_pole);
+          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                        static_cast<uint8_t>(s.flavour));
+        }
+      };
+      set_card(svf_notes > 0);
+      ambika::Patch patch = PresetPatch(engine);
+      patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+      patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+      engine.part(0).SetPatch(patch);
+      std::vector<float> left(256), right(256), mono(256);
+      auto run = [&](int len) {
+        for (int i = 0; i < len; i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k) mono[k] = 0.5f * (left[k] + right[k]);
+          std::fwrite(mono.data(), sizeof(float), std::min(256, len - i), f);
+        }
+      };
+      // PLAY_OVERLAP (seconds): legato playing; each key goes down that long
+      // before the previous key is released (hold and gap then mean the
+      // time between key-downs, gap unused).
+      const char* po = std::getenv("PLAY_OVERLAP");
+      const int overlap = po ? static_cast<int>(kRate * std::atof(po)) : 0;
+      int prev = -1;
+      for (int a = 7; a < argc; ++a) {
+        if (a - 7 == svf_notes && svf_notes > 0) set_card(false);
+        const uint8_t note = static_cast<uint8_t>(std::atoi(argv[a]));
+        engine.NoteOn(0, note, 100);
+        if (overlap > 0) {
+          if (prev >= 0) { run(overlap); engine.NoteOff(0, static_cast<uint8_t>(prev)); }
+          run(hold - (prev >= 0 ? overlap : 0));
+          prev = note;
+          continue;
+        }
+        run(hold);
+        engine.NoteOff(0, note);
+        run(gap);
+      }
+      if (prev >= 0) { engine.NoteOff(0, static_cast<uint8_t>(prev)); run(gap); }
+      std::fclose(f);
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "peaks") == 0) {
+    // peaks <setting name> <note> [balance]: the strongest off-harmonic lines.
+    g_print_peaks = true;
+    if (argc > 4) g_balance_override = std::atoi(argv[4]);
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      const int note = std::atoi(argv[3]);
+      std::printf("%s note %d\n", s.name.c_str(), note);
+      Inharmonic(s, note, 0, -1, g_balance_override > 0 ? 0.5 : 1.0);
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "scan") == 0) {
+    // scan <setting name> <note> <cutoff from> <cutoff to>: off-harmonic
+    // energy as the patch cutoff moves under a fixed note.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      const int note = std::atoi(argv[3]);
+      for (int c = std::atoi(argv[4]); c <= std::atoi(argv[5]); ++c) {
+        const Artefact a = Inharmonic(s, note, 0, c);
+        std::printf("  note %d cutoff %3d  rest %6.1f dB  whistle %7.0f Hz (%.3f x f0) %6.1f dB\n",
+                    note, c, a.inharmonic_db, a.worst_hz,
+                    a.worst_hz / (440.0 * std::pow(2.0, (note - 69) / 12.0)), a.worst_db);
+      }
+    }
+    return 0;
+  }
+
   if (argc > 1 && std::strcmp(argv[1], "osc") == 0) {
     // Oscillators alone through the open SVF: osc 1, osc 2 (one octave
     // down, so the grid is half the note), then both.
@@ -325,9 +535,24 @@ int main(int argc, char** argv) {
     return passes_bass[s.pole_mix];
   };
 
+  // Level match (an EXTRA, on by default): at resonance 63 every card's
+  // self-oscillation sits within kCardLimit of the others (mean of notes 36
+  // to 84, plain 4-pole low-pass on the 4P, every flavour).
+  const double kCardLimit = 3.0;   // dB
+  auto card_checked = [](const Setting& s) {
+    if (s.resonance != 63) return false;
+    if (s.card == 0) return s.mode == 0;
+    if (s.card == 1) return s.pole_mix == 0;
+    return true;
+  };
+  double card_lo = 1e9, card_hi = -1e9;
+  std::string card_lo_name, card_hi_name;
+
   int failures = 0;
   for (const Setting& s : settings) {
     if (only && s.name.find(only) == std::string::npos) continue;
+    double card_sum = 0.0;
+    int card_count = 0;
     double lo = 1e9, hi = -1e9, max_peak = 0.0;
     int lo_note = 0, hi_note = 0;
     bool finite = true;
@@ -336,6 +561,7 @@ int main(int argc, char** argv) {
       const Measure m = PlayNote(s, note, true);
       finite = finite && m.finite;
       const double db = Db(m.rms);
+      if (note >= 36 && note <= 84) { card_sum += db; ++card_count; }
       if (note <= kSpreadTop) {
         if (db < lo) { lo = db; lo_note = note; }
         if (db > hi) { hi = db; hi_note = note; }
@@ -352,6 +578,18 @@ int main(int argc, char** argv) {
                 finite ? "" : " NOT FINITE", bad ? "  FAIL" : "");
     if (table) std::printf("   %s\n", row.c_str());
     if (bad) ++failures;
+    if (card_checked(s) && card_count > 0) {
+      const double mean = card_sum / card_count;
+      if (mean < card_lo) { card_lo = mean; card_lo_name = s.name; }
+      if (mean > card_hi) { card_hi = mean; card_hi_name = s.name; }
+    }
+  }
+  if (card_hi >= card_lo) {
+    const bool card_bad = card_hi - card_lo > kCardLimit;
+    std::printf("card levels at resonance 63: spread %.1f dB (low %.1f %s, high %.1f %s)%s\n",
+                card_hi - card_lo, card_lo, card_lo_name.c_str(), card_hi,
+                card_hi_name.c_str(), card_bad ? "  FAIL" : "");
+    if (card_bad) ++failures;
   }
   std::printf("%d failing setting(s)\n", failures);
   return failures ? 1 : 0;

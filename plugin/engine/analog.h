@@ -53,6 +53,9 @@ class AnalogVoice {
   // Self-oscillation of the 4P and SMR4 in tune with the cutoff (an addition).
   void SetTunedWhistle(bool on) { filter_.SetTunedWhistle(on); }
 
+  // Self-oscillation at the SVF card's level on every card (an addition).
+  void SetLevelMatch(bool on) { filter_.SetLevelMatch(on); }
+
   // Cutoff frequency for an 8-bit cutoff CV. 2 steps per semitone, so the
   // firmware's note tracking (pitch added to cutoff) tracks the keyboard.
   // This is the SVF card's law (CV 120 is 406 Hz); see ambika_filters.h for

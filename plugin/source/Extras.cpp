@@ -39,6 +39,9 @@ namespace ambika_plugin
                 { AdditionId::TunedWhistle, "tuned_whistle", "WHISTLE",
                   "4P / SMR4 whistle in tune. Off: it whistles as the circuit", false,
                   "Whistle in tune. Off: as the circuit" },
+                { AdditionId::LevelMatch, "level_match", "LEVEL MATCH",
+                  "Whistle at one level on every card. Off: as each circuit", true,
+                  "Whistle level matched. Off: per card" },
             } };
             return infos;
         }

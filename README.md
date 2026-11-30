@@ -103,8 +103,10 @@ only been tested on Windows.
 
 ## Quick start
 
-1. Load Shambika on a MIDI track and play: you hear part 1's **Init** sound,
-   with all six voices playing it polyphonically.
+1. Load Shambika on a MIDI track set to channel 1 and play: you hear part 1's
+   **Init** sound on voices 1, 3 and 5, the hardware's default layout (parts 1
+   and 2 each listen on their own MIDI channel). For all six voices on part 1,
+   use **OPTIONS > voices > ALL ON 1**.
 2. Click **PRESET**, then double-click a factory program to load it.
 3. Shape the sound on the **SYNTH** page, then save it with **SAVE...**.
 
@@ -164,11 +166,10 @@ Drag a knob up and down to change it.
 - **VOICE 1-6**: each voice chooses which part it plays, or off. **EDIT**
   jumps to that part's sound.
 - **VOICE ALLOCATION**: **MODE** decides how notes reach the voices:
-  - **Poly** (default): each note takes the free voice that has rested
-    longest.
+  - **Poly**: each note takes the free voice that has rested longest.
   - **Cyclic**: notes step through voices 1 → 6 in order. Give the voices
     different parts and every note plays the next patch.
-  - **Per part**: works like the original hardware. Each part plays every
+  - **Per part** (default): works like the original hardware. Each part plays every
     note on its own voices, using its own voicing setting, and parts layer.
 
   **UNISON** (Poly and Cyclic) plays 1-6 voices per note, detuned by each
@@ -271,7 +272,7 @@ analog voice cards:
   and resonance follow the circuit.
 - The numbers come from the documents and schematics. A few small terms
   have no source and were set by ear (the SMR4's even-order stage
-  distortion is one); they are marked as such in the notes.
+  distortion is one).
 - The models have not been compared with a real card yet, and real cards
   differ from each other and with temperature.
 
@@ -301,7 +302,8 @@ hardware does:
 - The arpeggio steps first after a start, so it begins on the second held
   note, as the firmware does.
 - Sequences and the note pattern can be 1 to 32 steps long. Steps 17 to 32
-  of each sequence read the other sequence's memory, as on the hardware.
+  of each sequence read the other sequence's memory, and steps 17 to 32 of the
+  note pattern read the modulation sequences, as on the hardware.
 - Without a host transport, the internal clock runs from the first key,
   keeps all parts on one grid and stops after the **LATCH** time (0 to 8
   beats) with no key held. **BPM** sets its tempo; MIDI clock, start, stop
@@ -309,8 +311,10 @@ hardware does:
   in a DAW.
 - The internal clock has the firmware's **GROOVE** templates (swing, shuffle,
   push, lag, human, monkey) and **AMOUNT**. Host and MIDI clock stay straight.
-- Synced LFOs follow the song position, so a loop or a jump restarts them in
-  place.
+- Synced LFOs lock to the clock, as the firmware does. On a start, a loop or a
+  jump each one takes the step it would have reached at that song position.
+  The firmware only restarts them at zero on a start; following the song
+  position is Shambika's addition.
 - **RAGA** (Seq page) sets a tuning for the part: equal temperament, or one
   of 31 alternate tunings from the firmware's own tables (just, Pythagorean,
   quarter-tone and Indian raga scales). Some scales leave notes out, and

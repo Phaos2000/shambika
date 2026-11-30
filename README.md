@@ -15,6 +15,17 @@ Shambika runs the original Ambika voicecard firmware natively on your
 computer. It adds models of the analog filter cards and the VCA, and stereo
 panning.
 
+> [!WARNING]
+> **Work in progress. Known issues in this build:**
+>
+> - **High CPU use.** Expect about 28% of one core while playing, with
+>   spikes to 50% or more on some patches. The analog filter and VCA
+>   models run at a high internal rate and have not been optimised yet.
+>   Until that is fixed, use fewer voices, or freeze/bounce tracks.
+> - **The 4P filter card is unfinished.** It will be hidden in the next
+>   build; use the SVF or SMR4 card for now.
+> - **Interface and layout fixes are still under way.**
+
 It is a modified fork of eureka! by Tootable Instruments
 ([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)). It
 adds Windows builds and two interfaces you can switch between in

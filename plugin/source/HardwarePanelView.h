@@ -291,6 +291,7 @@ namespace ambika_plugin
         int subPageBeforeExtras = 0;  // and which half of it
         bool viewOn = false;
         juce::uint32 viewPressTime = 0;  // when VIEW went down (0: not held)
+        juce::Rectangle<int> pressedKey;  // the key under the mouse while it is held (its plate sinks)
         static constexpr int kPeekMs = 400;
         bool dirty = true;
         juce::uint64 shownHash = 0;

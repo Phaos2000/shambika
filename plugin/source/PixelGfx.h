@@ -134,6 +134,11 @@ namespace ambika_plugin::pixel
         void logo (int x, int y, int k, int look = 0);
         static int logoWidth (int k = 1);
         static int logoHeight (int k = 1);
+        // The logo's square mark alone (logoHeight() square), and the name in
+        // the panel print (text7) blown up k times, both in a letter look.
+        void logoMark (int x, int y, int look = 0);
+        void logoWord (const juce::String& s, int x, int y, int k, int look = 0);
+        static int logoWordWidth (const juce::String& s, int k) { return width7 (s) * k; }
         void well (int x, int y, int width, int height);
         void band (int x, int y, int width);
         // Section header: style 0 grey, 1 solid navy, 2 navy under the title dithering into black.

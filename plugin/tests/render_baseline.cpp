@@ -23,6 +23,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 
@@ -157,6 +158,67 @@ namespace
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    // --play <program> <out.raw> <rate> <cards> <4p mode> <4p flavour> <hold s> <gap s> <note> ...
+    // Diagnostic: one processor as a host runs it; the program is loaded on
+    // part 1, then voice v gets card <cards>[v] (a digit 0-3 per voice) and
+    // the 4P mode and flavour; notes play on channel 1 one after another.
+    // Raw mono float32. Settings come from a copy (RB_SETTINGS) if given.
+    if (argc > 10 && std::strcmp (argv[1], "--play") == 0)
+    {
+        const auto settingsCopy = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                      .getChildFile ("eureka-render-play.settings");
+        settingsCopy.deleteFile();
+        if (const char* rs = std::getenv ("RB_SETTINGS"))
+            juce::File (rs).copyFileTo (settingsCopy);
+        AmbikaAudioProcessor::userSettingsFile() = settingsCopy;
+        const double rate = std::atof (argv[4]);
+        const int block = 512;
+        AmbikaAudioProcessor processor;
+        processor.presets().setDirectory (juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                              .getChildFile ("eureka-render-baseline"));
+        processor.setRateAndBufferSizeDetails (rate, block);
+        processor.prepareToPlay (rate, block);
+        const auto result = processor.presets().load (0, juce::File (argv[2]));
+        if (result.failed())
+            std::printf ("load failed: %s\n", result.getErrorMessage().toRawUTF8());
+        const juce::String cards (argv[5]);
+        for (int v = 0; v < cards.length(); ++v)
+        {
+            const juce::String n (v + 1);
+            setParameter (processor, ("multi_voice" + n + "_card").toRawUTF8(), cards[v] - '0');
+            setParameter (processor, ("multi_voice" + n + "_4p_mode").toRawUTF8(), std::atoi (argv[6]));
+            setParameter (processor, ("multi_voice" + n + "_4p_flavour").toRawUTF8(), std::atoi (argv[7]));
+        }
+        const int hold = (int) (rate * std::atof (argv[8])), gap = (int) (rate * std::atof (argv[9]));
+        std::vector<std::pair<int, juce::MidiMessage>> events;
+        int t = 0;
+        for (int a = 10; a < argc; ++a)
+        {
+            events.push_back ({ t, juce::MidiMessage::noteOn (1, std::atoi (argv[a]), (juce::uint8) 100) });
+            events.push_back ({ t + hold, juce::MidiMessage::noteOff (1, std::atoi (argv[a])) });
+            t += hold + gap;
+        }
+        FILE* f = std::fopen (argv[3], "wb");
+        juce::AudioBuffer<float> buffer (2, block);
+        std::vector<float> mono (block);
+        for (int start = 0; start < t; start += block)
+        {
+            const int n = juce::jmin (block, t - start);
+            buffer.setSize (2, n, false, false, true);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            for (const auto& e : events)
+                if (e.first >= start && e.first < start + n)
+                    midi.addEvent (e.second, e.first - start);
+            processor.processBlock (buffer, midi);
+            for (int i = 0; i < n; ++i)
+                mono[(size_t) i] = 0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i));
+            std::fwrite (mono.data(), sizeof (float), (size_t) n, f);
+        }
+        std::fclose (f);
+        settingsCopy.deleteFile();
+        return 0;
+    }
     if (argc < 2)
     {
         std::printf ("usage: ambika_render_baseline <out-dir> [<ref-dir>]\n");

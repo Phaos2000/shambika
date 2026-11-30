@@ -171,7 +171,7 @@ namespace ambika_plugin
         // A table cell of chips (one per value, or half chips for a pair) and a drop-down cell.
         void chipCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
                        const juce::String& section, const std::vector<juce::String>& names, const juce::String& note = {},
-                       bool active = true);
+                       bool active = true, int only = -1);
         void dropCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
                        const juce::String& section, const juce::String& note = {}, int inkIndex = 8,
                        bool active = true);
@@ -216,6 +216,7 @@ namespace ambika_plugin
         juce::RangedAudioParameter* partParameter (const juce::String& engineId) const;
         juce::uint64 stateHash() const;
         juce::String valueText (const juce::RangedAudioParameter*) const;
+        static bool isVoicePart (const juce::RangedAudioParameter*);
         const Control* controlAt (juce::Point<int> base) const;
         juce::Point<int> toBase (juce::Point<int> p) const;
         juce::Point<int> fromBase (juce::Point<int> p) const;

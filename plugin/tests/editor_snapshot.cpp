@@ -171,6 +171,19 @@ namespace
             panel->showPage (0, 0);
             panel->openListFor ("osc1_shape");
             writePng (panel->renderImage(), dir.getChildFile (juce::String ("osc-shape-list-") + sizes[si] + ".png"));
+            // The multi page's short lists: under their cells.
+            const std::pair<juce::String, const char*> multiLists[] = {
+                { juce::String ("#") + ambika_plugin::kGrooveTemplateId, "groove-list-" },
+                { "#" + ambika_plugin::voicePartId (0), "voice-part-list-" },
+                { "#" + ambika_plugin::partChannelId (0), "channel-list-" },
+                { "#" + ambika_plugin::voicePoleMixId (0), "pole-mix-list-" } };
+            for (const auto& [id, name] : multiLists)
+            {
+                panel->showPage (2, 0);
+                panel->renderImage();
+                panel->openListFor (id);
+                writePng (panel->renderImage(), dir.getChildFile (juce::String (name) + sizes[si] + ".png"));
+            }
             panel->openListFor ({});
             panel->showPage (0, 0);
             panel->openSave();

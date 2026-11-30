@@ -114,6 +114,93 @@ Measure PlayNote(const Setting& s, int note, bool extras) {
 
 double Db(double x) { return 20.0 * std::log10(x > 1e-9 ? x : 1e-9); }
 
+// ---- Artefacts: energy away from the note's harmonics ----------------------
+
+void Fft(std::vector<double>& re, std::vector<double>& im) {
+  const size_t n = re.size();
+  for (size_t i = 1, j = 0; i < n; ++i) {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    const double a = -2.0 * 3.14159265358979323846 / static_cast<double>(len);
+    for (size_t i = 0; i < n; i += len) {
+      for (size_t k = 0; k < len / 2; ++k) {
+        const double c = std::cos(a * k), s = std::sin(a * k);
+        const size_t p = i + k, q = p + len / 2;
+        const double tr = re[q] * c - im[q] * s, ti = re[q] * s + im[q] * c;
+        re[q] = re[p] - tr; im[q] = im[p] - ti;
+        re[p] += tr; im[p] += ti;
+      }
+    }
+  }
+}
+
+struct Artefact { double inharmonic_db; double worst_hz; double worst_db; };
+
+// Plays one note of the preset with only oscillator 1 (a saw) and no
+// vibrato, so the clean output holds harmonics of the note and nothing
+// else. Returns the share of energy more than 12 Hz from every harmonic
+// (and from the filter's whistle when it self-oscillates: the strongest
+// peak that is not a harmonic is reported separately and left out).
+Artefact Inharmonic(const Setting& s, int note) {
+  avrlib::Random::Seed(0x21);
+  static Engine engine;
+  engine.Init(kRate);
+  engine.SetAdditions(ambika::plugin::kDefaultExtras);
+  for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+    engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
+    engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                  static_cast<uint8_t>(s.flavour));
+  }
+  ambika::Patch patch = PresetPatch(engine);
+  patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+  patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+  patch.mix_balance = 0;
+  patch.modulation[13].amount = 0;   // LFO 4 vibrato
+  engine.part(0).SetPatch(patch);
+  engine.NoteOn(0, static_cast<uint8_t>(note), 100);
+  const size_t n = 16384;
+  const int skip = static_cast<int>(kRate * 0.25);
+  std::vector<float> left(256), right(256);
+  std::vector<double> re, im(n, 0.0);
+  for (int i = 0; re.size() < n; i += 256) {
+    engine.Render(left.data(), right.data(), 256);
+    for (int k = 0; k < 256 && re.size() < n; ++k)
+      if (i + k >= skip) re.push_back(0.5 * (left[k] + right[k]));
+  }
+  for (size_t i = 0; i < n; ++i)
+    re[i] *= 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * i / n);
+  Fft(re, im);
+  const double bin = kRate / n;
+  const double f0 = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+  std::vector<double> power(n / 2);
+  std::vector<bool> harmonic(n / 2, false);
+  double total = 0.0;
+  for (size_t b = 1; b < n / 2; ++b) {
+    power[b] = re[b] * re[b] + im[b] * im[b];
+    total += power[b];
+    const double f = b * bin;
+    const double h = std::floor(f / f0 + 0.5);
+    if (h >= 1.0 && std::fabs(f - h * f0) <= 12.0 + 0.003 * h * f0) harmonic[b] = true;
+  }
+  // Strongest non-harmonic peak, with its neighbourhood (the whistle).
+  size_t worst = 1;
+  for (size_t b = 2; b < n / 2; ++b)
+    if (!harmonic[b] && power[b] > power[worst]) worst = b;
+  double rest = 0.0, peak = 0.0;
+  for (size_t b = 1; b < n / 2; ++b) {
+    if (harmonic[b]) continue;
+    if (b + 6 >= worst && b <= worst + 6) { peak += power[b]; continue; }
+    rest += power[b];
+  }
+  const double t = total > 0.0 ? total : 1e-30;
+  return { 10.0 * std::log10(rest / t + 1e-15), worst * bin,
+           10.0 * std::log10(peak / t + 1e-15) };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -133,6 +220,63 @@ int main(int argc, char** argv) {
     settings.push_back({ 2, true, 0, 0, 0, reso, "SMR4 2-pole" });
   }
   for (Setting& s : settings) s.name += " reso " + std::to_string(s.resonance);
+
+  if (argc > 1 && std::strcmp(argv[1], "clicks") == 0) {
+    // Crackle: sparse spikes in the second difference of the full preset.
+    for (const Setting& s : settings) {
+      if (only && s.name.find(only) == std::string::npos) continue;
+      std::printf("%s\n", s.name.c_str());
+      for (int note = 24; note <= 96; note += step) {
+        avrlib::Random::Seed(0x21);
+        static Engine engine;
+        engine.Init(kRate);
+        engine.SetAdditions(ambika::plugin::kDefaultExtras);
+        for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
+          engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
+          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
+                                        static_cast<uint8_t>(s.flavour));
+        }
+        ambika::Patch patch = PresetPatch(engine);
+        patch.filter[0].mode = static_cast<uint8_t>(s.mode);
+        patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
+        engine.part(0).SetPatch(patch);
+        engine.NoteOn(0, static_cast<uint8_t>(note), 100);
+        std::vector<float> left(256), right(256);
+        std::vector<double> x;
+        for (int i = 0; i < static_cast<int>(kRate * 1.5); i += 256) {
+          engine.Render(left.data(), right.data(), 256);
+          for (int k = 0; k < 256; ++k)
+            if (i + k >= kRate * 0.2) x.push_back(0.5 * (left[k] + right[k]));
+        }
+        double sum = 0.0, mx = 0.0, sum4 = 0.0, xs = 0.0;
+        int at = 0;
+        for (size_t i = 2; i < x.size(); ++i) {
+          const double d = x[i] - 2.0 * x[i - 1] + x[i - 2];
+          sum += d * d; sum4 += d * d * d * d; xs += x[i] * x[i];
+          if (std::fabs(d) > mx) { mx = std::fabs(d); at = static_cast<int>(i); }
+        }
+        const double m = static_cast<double>(x.size() - 2);
+        const double rms = std::sqrt(sum / m);
+        std::printf("  note %2d  level %6.1f dB  d2 crest %5.1f  d2 kurtosis %7.1f  at %.3f s\n",
+                    note, Db(std::sqrt(xs / m)), mx / rms,
+                    (sum4 / m) / ((sum / m) * (sum / m)), 0.2 + at / kRate);
+      }
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "artefacts") == 0) {
+    for (const Setting& s : settings) {
+      if (only && s.name.find(only) == std::string::npos) continue;
+      std::printf("%s\n", s.name.c_str());
+      for (int note = 24; note <= 96; note += step) {
+        const Artefact a = Inharmonic(s, note);
+        std::printf("  note %2d  rest %6.1f dB   strongest off-harmonic %7.0f Hz %6.1f dB\n",
+                    note, a.inharmonic_db, a.worst_hz, a.worst_db);
+      }
+    }
+    return 0;
+  }
 
   // The level spread is checked from note 24 to note 84 on the settings that
   // pass the fundamental. The high-pass, notch and phaser responses lose

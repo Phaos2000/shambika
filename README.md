@@ -52,6 +52,10 @@ It comes as VST3 and as a standalone app.
   14-slot modulation matrix
 - Models of the Ambika analog filter cards (SVF, SMR4) and the VCA, built
   from the card schematics (see [How the filters are modelled](#how-the-filters-are-modelled))
+- Arpeggiator and step sequencers that follow the hardware's behaviour:
+  sequences up to 32 steps, the 32 ragas, an internal clock with groove
+  and latch, and synced LFOs that follow the song position (see
+  [Hardware behaviour](#hardware-behaviour))
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
 - Preset library with tags, the 128 Ambika factory programs built in, and
   import of Ambika `.PAT` / `.PRO` / `.MUL` / `.SEQ` / `.syx` files (all from
@@ -59,12 +63,22 @@ It comes as VST3 and as a standalone app.
 - Pixel faceplate at 1x / 1.5x / 2x / 3x; the last size you pick is
   remembered for every song and new instance
 
+<p align="center"><b>Hardware panel theme: Mod, Multi, Seq and Library pages</b></p>
 <p align="center">
-  <img src="docs/images/screenshot-pixel-mod-1-8.png" alt="Mod page" width="470">
-  <img src="docs/images/screenshot-pixel-multi.png" alt="Multi page" width="470">
+  <img src="docs/images/screenshot-panel-mod.png" alt="Mod page, hardware panel theme" width="470">
+  <img src="docs/images/screenshot-panel-multi.png" alt="Multi page, hardware panel theme" width="470">
   <br>
-  <img src="docs/images/screenshot-pixel-presets.png" alt="Preset page" width="470">
-  <br><i>The Mod, Multi and Preset pages.</i>
+  <img src="docs/images/screenshot-panel-seq.png" alt="Seq page, hardware panel theme" width="470">
+  <img src="docs/images/screenshot-panel-presets.png" alt="Library page, hardware panel theme" width="470">
+</p>
+
+<p align="center"><b>Pixel faceplate theme: Mod, Multi, Seq and Preset pages</b></p>
+<p align="center">
+  <img src="docs/images/screenshot-pixel-mod-1-8.png" alt="Mod page, pixel faceplate theme" width="470">
+  <img src="docs/images/screenshot-pixel-multi.png" alt="Multi page, pixel faceplate theme" width="470">
+  <br>
+  <img src="docs/images/screenshot-pixel-seq.png" alt="Seq page, pixel faceplate theme" width="470">
+  <img src="docs/images/screenshot-pixel-presets.png" alt="Preset page, pixel faceplate theme" width="470">
 </p>
 
 ---
@@ -280,9 +294,36 @@ Length, on every part). Projects and presets saved with earlier builds load
 with their values unchanged. Automation lanes recorded for these parameters
 with earlier builds are no longer played: record them again.
 
+## Hardware behaviour
+
+The arpeggiator and sequencers come from eureka!, and the Ambika firmware
+runs them. Shambika changed how they are driven so they behave as the
+hardware does:
+
+- The arpeggio steps first after a start, so it begins on the second held
+  note, as the firmware does.
+- Sequences and the note pattern can be 1 to 32 steps long. Steps 17 to 32
+  of each sequence read the other sequence's memory, as on the hardware.
+- Without a host transport, the internal clock runs from the first key,
+  keeps all parts on one grid and stops after the **LATCH** time (0 to 8
+  beats) with no key held. **BPM** sets its tempo; MIDI clock, start, stop
+  and song position are followed in the standalone app, and host tempo wins
+  in a DAW.
+- The internal clock has the firmware's **GROOVE** templates (swing, shuffle,
+  push, lag, human, monkey) and **AMOUNT**. Host and MIDI clock stay straight.
+- Synced LFOs follow the song position, so a loop or a jump restarts them in
+  place.
+- The 32 **RAGA** scales are on the Seq page.
+- New instances use the hardware's default layout: voices 1, 3, 5 on part 1
+  and voices 2, 4, 6 on part 2, each part on its own MIDI channel.
+
+The DAC stage (an 8-bit sample into a 12-bit DAC) and the PWM-smoothed cutoff
+and resonance controls were already modelled by eureka!. Shambika kept them
+and put the schematic-based filter and VCA models behind them.
+
 ## Not included (yet)
 
-- Ragas and microtuning, NRPN receive and the groove setting
+- NRPN receive
 
 ---
 

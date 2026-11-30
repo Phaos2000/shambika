@@ -25,6 +25,11 @@ using ambika::plugin::Engine;
 namespace {
 
 const double kRate = 48000.0;
+// Filter oversampling (the plug-in's 2x / 4x setting); NOTE_LEVEL_OS=4.
+int Oversampling() {
+  const char* e = std::getenv("NOTE_LEVEL_OS");
+  return e && std::atoi(e) >= 4 ? 4 : 2;
+}
 
 ambika::Patch PresetPatch(const Engine& engine) {
   ambika::Patch p = engine.part(0).patch();
@@ -77,6 +82,7 @@ struct Measure { double rms; double peak; bool finite; };
 Measure PlayNote(const Setting& s, int note, bool extras) {
   avrlib::Random::Seed(0x21);
   static Engine engine;   // large; keep it off the stack
+  engine.SetOversampling(Oversampling());
   engine.Init(kRate);
   uint32_t additions = ambika::plugin::kDefaultExtras;
   if (!extras) additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
@@ -145,9 +151,11 @@ struct Artefact { double inharmonic_db; double worst_hz; double worst_db; };
 // else. Returns the share of energy more than 12 Hz from every harmonic
 // (and from the filter's whistle when it self-oscillates: the strongest
 // peak that is not a harmonic is reported separately and left out).
-Artefact Inharmonic(const Setting& s, int note) {
+Artefact Inharmonic(const Setting& s, int note, int balance = 0,
+                     int cutoff = -1, double grid = 1.0) {
   avrlib::Random::Seed(0x21);
   static Engine engine;
+  engine.SetOversampling(Oversampling());
   engine.Init(kRate);
   engine.SetAdditions(ambika::plugin::kDefaultExtras);
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
@@ -158,8 +166,12 @@ Artefact Inharmonic(const Setting& s, int note) {
   ambika::Patch patch = PresetPatch(engine);
   patch.filter[0].mode = static_cast<uint8_t>(s.mode);
   patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
-  patch.mix_balance = 0;
+  patch.mix_balance = static_cast<uint8_t>(balance);
   patch.modulation[13].amount = 0;   // LFO 4 vibrato
+  if (cutoff >= 0) {
+    patch.filter[0].cutoff = static_cast<uint8_t>(cutoff);
+    patch.osc[1].detune = 0;
+  }
   engine.part(0).SetPatch(patch);
   engine.NoteOn(0, static_cast<uint8_t>(note), 100);
   const size_t n = 16384;
@@ -175,7 +187,7 @@ Artefact Inharmonic(const Setting& s, int note) {
     re[i] *= 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * i / n);
   Fft(re, im);
   const double bin = kRate / n;
-  const double f0 = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+  const double f0 = grid * 440.0 * std::pow(2.0, (note - 69) / 12.0);
   std::vector<double> power(n / 2);
   std::vector<bool> harmonic(n / 2, false);
   double total = 0.0;
@@ -229,7 +241,8 @@ int main(int argc, char** argv) {
       for (int note = 24; note <= 96; note += step) {
         avrlib::Random::Seed(0x21);
         static Engine engine;
-        engine.Init(kRate);
+        engine.SetOversampling(Oversampling());
+  engine.Init(kRate);
         engine.SetAdditions(ambika::plugin::kDefaultExtras);
         for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
           engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
@@ -261,6 +274,22 @@ int main(int argc, char** argv) {
                     note, Db(std::sqrt(xs / m)), mx / rms,
                     (sum4 / m) / ((sum / m) * (sum / m)), 0.2 + at / kRate);
       }
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "osc") == 0) {
+    // Oscillators alone through the open SVF: osc 1, osc 2 (one octave
+    // down, so the grid is half the note), then both.
+    const Setting open = { 0, false, 0, 0, 0, 0, "open" };
+    const int s2 = argc > 2 ? std::atoi(argv[2]) : 1;
+    for (int note = 24; note <= 108; note += s2) {
+      const Artefact a = Inharmonic(open, note, 0, 127, 1.0);
+      const Artefact b = Inharmonic(open, note, 63, 127, 0.5);
+      const Artefact c = Inharmonic(open, note, 32, 127, 0.5);
+      std::printf("  note %3d  osc1 %6.1f (%6.0f Hz %6.1f)  osc2 %6.1f (%6.0f Hz %6.1f)  both %6.1f\n",
+                  note, a.inharmonic_db, a.worst_hz, a.worst_db,
+                  b.inharmonic_db, b.worst_hz, b.worst_db, c.inharmonic_db);
     }
     return 0;
   }

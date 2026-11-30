@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -24,7 +25,12 @@ using ambika::plugin::Engine;
 
 namespace {
 
-const double kRate = 48000.0;
+// Host rate; NOTE_LEVEL_RATE=44100 for the diagnostic modes.
+double HostRate() {
+  const char* e = std::getenv("NOTE_LEVEL_RATE");
+  return e && std::atoi(e) > 8000 ? std::atof(e) : 48000.0;
+}
+const double kRate = HostRate();
 // Filter oversampling (the plug-in's 2x / 4x setting); NOTE_LEVEL_OS=4.
 int Oversampling() {
   const char* e = std::getenv("NOTE_LEVEL_OS");
@@ -145,6 +151,8 @@ void Fft(std::vector<double>& re, std::vector<double>& im) {
 }
 
 struct Artefact { double inharmonic_db; double worst_hz; double worst_db; };
+bool g_print_peaks = false;
+int g_balance_override = -1;
 
 // Plays one note of the preset with only oscillator 1 (a saw) and no
 // vibrato, so the clean output holds harmonics of the note and nothing
@@ -166,7 +174,7 @@ Artefact Inharmonic(const Setting& s, int note, int balance = 0,
   ambika::Patch patch = PresetPatch(engine);
   patch.filter[0].mode = static_cast<uint8_t>(s.mode);
   patch.filter[0].resonance = static_cast<uint8_t>(s.resonance);
-  patch.mix_balance = static_cast<uint8_t>(balance);
+  patch.mix_balance = static_cast<uint8_t>(g_balance_override >= 0 ? g_balance_override : balance);
   patch.modulation[13].amount = 0;   // LFO 4 vibrato
   if (cutoff >= 0) {
     patch.filter[0].cutoff = static_cast<uint8_t>(cutoff);
@@ -207,6 +215,20 @@ Artefact Inharmonic(const Setting& s, int note, int balance = 0,
     if (harmonic[b]) continue;
     if (b + 6 >= worst && b <= worst + 6) { peak += power[b]; continue; }
     rest += power[b];
+  }
+  if (g_print_peaks) {
+    // Local maxima off the harmonics, strongest first.
+    std::vector<std::pair<double, size_t>> pk;
+    for (size_t b = 3; b + 3 < n / 2; ++b)
+      if (!harmonic[b] && power[b] >= power[b - 1] && power[b] >= power[b + 1] &&
+          power[b] >= power[b - 2] && power[b] >= power[b + 2])
+        pk.push_back({ power[b], b });
+    std::sort(pk.rbegin(), pk.rend());
+    for (size_t i = 0; i < pk.size() && i < 10; ++i) {
+      const double fr = pk[i].second * bin;
+      std::printf("    %8.1f Hz  %6.1f dB  (%.3f x f0)\n", fr,
+                  10.0 * std::log10(pk[i].first / (total > 0 ? total : 1e-30)), fr / f0);
+    }
   }
   const double t = total > 0.0 ? total : 1e-30;
   return { 10.0 * std::log10(rest / t + 1e-15), worst * bin,
@@ -273,6 +295,35 @@ int main(int argc, char** argv) {
         std::printf("  note %2d  level %6.1f dB  d2 crest %5.1f  d2 kurtosis %7.1f  at %.3f s\n",
                     note, Db(std::sqrt(xs / m)), mx / rms,
                     (sum4 / m) / ((sum / m) * (sum / m)), 0.2 + at / kRate);
+      }
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "peaks") == 0) {
+    // peaks <setting name> <note> [balance]: the strongest off-harmonic lines.
+    g_print_peaks = true;
+    if (argc > 4) g_balance_override = std::atoi(argv[4]);
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      const int note = std::atoi(argv[3]);
+      std::printf("%s note %d\n", s.name.c_str(), note);
+      Inharmonic(s, note, 0, -1, g_balance_override > 0 ? 0.5 : 1.0);
+    }
+    return 0;
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "scan") == 0) {
+    // scan <setting name> <note> <cutoff from> <cutoff to>: off-harmonic
+    // energy as the patch cutoff moves under a fixed note.
+    for (const Setting& s : settings) {
+      if (s.name != argv[2]) continue;
+      const int note = std::atoi(argv[3]);
+      for (int c = std::atoi(argv[4]); c <= std::atoi(argv[5]); ++c) {
+        const Artefact a = Inharmonic(s, note, 0, c);
+        std::printf("  note %d cutoff %3d  rest %6.1f dB  whistle %7.0f Hz (%.3f x f0) %6.1f dB\n",
+                    note, c, a.inharmonic_db, a.worst_hz,
+                    a.worst_hz / (440.0 * std::pow(2.0, (note - 69) / 12.0)), a.worst_db);
       }
     }
     return 0;

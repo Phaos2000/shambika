@@ -2227,7 +2227,9 @@ namespace ambika_plugin
             l.name = "SIZE";
             l.note = "WINDOW SCALE; OPENS AT THE LARGEST THAT FITS";
             const char* sizes[kNumSizes] = { "0.75X", "1X", "1.5X", "2X" };
-            for (int i = 0; i < kNumSizes; ++i)
+            // 0.75x is only the automatic fallback when 1x does not fit the screen
+            // (fitToScreen), so the row starts at 1x.
+            for (int i = 1; i < kNumSizes; ++i)
             {
                 const int s = kSizes[i];
                 const bool fitsHere = fits (sizeAt (s));

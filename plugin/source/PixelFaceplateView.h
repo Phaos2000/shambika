@@ -311,7 +311,7 @@ namespace ambika_plugin
         // Faint outline in the header colour around a section occupying rows y to y + h - 1.
         // It runs one pixel outside the section at the top and sides and replaces the
         // section's last row (the black line under its bottom band), so call it after the bands.
-        void sectionFrame (int x, int y, int w, int h);
+        void sectionFrame (int x, int y, int w, int h, const juce::String& title = {});
         void knob (int cx, int cy, int r, int labelBandY, juce::RangedAudioParameter* p, const juce::String& label,
                    const juce::String& shortName, const juce::String& section, bool enabled = true, int maxIndex = -1,
                    const juce::String& fixedValue = {});

@@ -19,9 +19,11 @@ panning.
 > **Work in progress. Known issues in this build:**
 >
 > - **High CPU use.** Expect about 28% of one core while playing, with
->   spikes to 50% or more on some patches. The analog filter and VCA
->   models run at a high internal rate and have not been optimised yet.
->   Until that is fixed, use fewer voices, or freeze/bounce tracks.
+>   spikes to 50% or more on some patches. It is worst with 6-voice
+>   unison, but use is high and uneven across the whole plug-in. The
+>   analog filter and VCA models run at a high internal rate and have not
+>   been optimised or profiled yet. Until that is fixed, use fewer voices,
+>   avoid large unison, or freeze/bounce tracks.
 > - **The 4P filter card is unfinished.** It will be hidden in the next
 >   build; use the SVF or SMR4 card for now.
 > - **Interface and layout fixes are still under way.**

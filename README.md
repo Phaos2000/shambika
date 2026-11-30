@@ -51,7 +51,7 @@ It comes as VST3 and as a standalone app.
 - Models of the Ambika analog filter cards (SVF, SMR4) and the VCA, built
   from the card schematics (see [How the filters are modelled](#how-the-filters-are-modelled))
 - Arpeggiator and step sequencers that follow the hardware's behaviour:
-  sequences up to 32 steps, the 32 ragas, an internal clock with groove
+  sequences up to 32 steps, alternate tunings per part, an internal clock with groove
   and latch, and synced LFOs that follow the song position (see
   [Hardware behaviour](#hardware-behaviour))
 - Keyboard splits, cyclic and poly voice allocation, and unison up to 6 voices
@@ -311,7 +311,10 @@ hardware does:
   push, lag, human, monkey) and **AMOUNT**. Host and MIDI clock stay straight.
 - Synced LFOs follow the song position, so a loop or a jump restarts them in
   place.
-- The 32 **RAGA** scales are on the Seq page.
+- **RAGA** (Seq page) sets a tuning for the part: equal temperament, or one
+  of 31 alternate tunings from the firmware's own tables (just, Pythagorean,
+  quarter-tone and Indian raga scales). Some scales leave notes out, and
+  those keys are ignored.
 - New instances use the hardware's default layout: voices 1, 3, 5 on part 1
   and voices 2, 4, 6 on part 2, each part on its own MIDI channel.
 

@@ -101,7 +101,7 @@ namespace ambika_plugin
             int E (int k) const { return q (24 + 60 * k); }    // column line k
             int RT (int r) const { return q (24 + 120 * r); }  // row line r
             int CX (int c) const { return q (54 + 60 * c); }   // knob and key centres
-            int CY (int r) const { return q (84 + 120 * r); }
+            int CY (int r) const { return q (76 + 120 * r); }
         };
 
         struct Sprites

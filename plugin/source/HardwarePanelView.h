@@ -79,6 +79,7 @@ namespace ambika_plugin
         void showOptions() override { showPage (kOptionsPage, 0); }
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
+        void openPartCardList (int setting);  // the part's CARD, POLE MIX or FLAVOUR (its FILTER head cell)
         bool listOpen() const { return listId.isNotEmpty(); }
         void closeList();
         void openSave();                  // the SAVE key: the name, tags and file in the panel
@@ -356,6 +357,11 @@ namespace ambika_plugin
         // The source or destination list: the engine id of the slot's parameter, or empty.
         juce::String listId;
         int listHighlight = -1;  // the line Up and Down move to; Enter picks it
+        // The list sets the part's CARD, POLE MIX or FLAVOUR (page_model::PartCardSetting)
+        // on every voice of the edited part; -1: an ordinary list.
+        int listPartCard = -1;
+        page_model::PartCards partCards() const;
+        void setPartCard (int setting, int index);  // every voice on the edited part
         // The open list's scrolling: the first line shown (-1: not placed yet,
         // the current value is centred when it opens), how far it can go, the
         // highlight it last kept in view, and its window and bar (base pixels).

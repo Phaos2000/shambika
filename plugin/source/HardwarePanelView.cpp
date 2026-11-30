@@ -1732,7 +1732,51 @@ namespace ambika_plugin
                                 { "mix_amount", "AMOUNT" }, { "mix_sub_shape", "SUB" },
                                 { "mix_sub_level", "SUB LVL" }, { "mix_noise", "NOISE" },
                                 { "mix_fuzz", "FUZZ" }, { "mix_crush", "CRUSH" } });
-        box (gr, { { "FILTER", 0 } }, 0, 5, 3);
+        const auto filterBox = box (gr, { { "FILTER", 0 } }, 0, 5, 3);
+        {
+            // The part's CARD, POLE MIX and FLAVOUR: drop-down cells in the head
+            // strip over MODE, ENV 2 and LFO 2; a pick sets every voice on the
+            // part. The list is the first voice's; MIXED when the voices differ.
+            const auto cards = partCards();
+            const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
+            for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
+            {
+                const int x = e1 (2 + s) + 2, y = filterBox.y + 1, w = 55;
+                auto* p = cards.voices.empty() ? nullptr : parameter (page_model::partCardId (s, cards.voices.front()));
+                const bool on = p != nullptr && (s == page_model::kPartCard || (modes && cards.fourPole));
+                Control c;
+                c.kind = Kind::DropDown;
+                c.area = sc (x, y, w, 15);
+                c.param = p;
+                c.label = page_model::kPartCardLabels[s];
+                c.section = "filter";
+                c.note = on ? juce::String (page_model::kPartCardNote)
+                       : p == nullptr ? juce::String ("no voice plays this part")
+                       : ! modes ? juce::String ("EXTRAS > 4P MODES is off") : juce::String ("no voice on this part has the 4p card");
+                c.nav = true;
+                c.fixedText = ! on;
+                const auto shown = [this, s]
+                {
+                    const int v = partCards().value[s];
+                    const auto* q = parameter (page_model::partCardId (s, 0));
+                    return v < 0 || q == nullptr ? juce::String (page_model::kPartCardMixed) : upper (q->getAllValueStrings()[v]);
+                };
+                c.fixedValue = p == nullptr ? juce::String ("-") : shown();
+                c.valueOf = shown;
+                fill (gr, kField, x, y + 1, w, 13);
+                text (gr, page_model::fitValue (c.fixedValue, (w - 18) / 6), x + 6, y + 4, on ? kLegend : kGrey);
+                arrow (gr, x + w - 11, y + 5, kGrey);
+                if (isCursor (c.area))
+                    frame (gr, kLegend, x, y, w, 15);
+                record (LayoutItem::listCell, "part-card-cells", c.label, c.area, {}, {}, false);
+                if (on)
+                {
+                    c.onClick = [this, s, area = c.area] { openPartCardList (s); listOpener = area; };
+                    c.onStep = [this, s, p] (int delta) { setPartCard (s, juce::jlimit (0, valueCount (p) - 1, indexOf (p) - delta)); };
+                }
+                controls.push_back (c);
+            }
+        }
         knobs ("filter", 0, 3, { { "filter_cutoff", "CUTOFF" }, { "filter_resonance", "RESO" },
                                  { "filter_mode", "MODE" }, { "filter_env", "ENV 2" }, { "filter_lfo", "LFO 2" } });
         box (gr, { { "VOICE LFO", 5 } }, 5, 2, 3);
@@ -2962,6 +3006,8 @@ namespace ambika_plugin
                     sel = gi;
             }
             s << "list=" << listId << " level=" << listLevel << " cat=" << cat << " sel=" << sel;
+            if (listPartCard >= 0)
+                s << " partcard=" << listPartCard;
         }
         else
             s << "list=none";
@@ -3029,9 +3075,35 @@ namespace ambika_plugin
         }
     }
 
+    page_model::PartCards HardwarePanelView::partCards() const
+    {
+        return page_model::partCards (audioProcessor.editedPart(), [this] (const juce::String& id)
+        {
+            auto* p = parameter (id);
+            return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
+        });
+    }
+
+    void HardwarePanelView::openPartCardList (int setting)
+    {
+        const auto cards = partCards();
+        if (cards.voices.empty())
+            return;
+        openListFor (engineIdOf (parameter (page_model::partCardId (setting, cards.voices.front()))));
+        listPartCard = setting;
+    }
+
+    void HardwarePanelView::setPartCard (int setting, int index)
+    {
+        for (const int v : partCards().voices)
+            setIndex (parameter (page_model::partCardId (setting, v)), index);
+    }
+
     void HardwarePanelView::pickList (int index)
     {
-        if (auto* p = listParameter())
+        if (listPartCard >= 0)
+            setPartCard (listPartCard, index);
+        else if (auto* p = listParameter())
         {
             if (listId.startsWith ("mod") && (listId.endsWith ("_source") || listId.endsWith ("_destination")))
             {
@@ -3050,6 +3122,7 @@ namespace ambika_plugin
     {
         // The one way a list closes (A05-8): the focus stays on the cell that opened it.
         listId = {};
+        listPartCard = -1;
         listOpener = {};
         listHighlight = -1;
         listKeptHighlight = -1;
@@ -3627,6 +3700,7 @@ namespace ambika_plugin
     {
         stopHold();
         listId = engineId;
+        listPartCard = -1;  // the FILTER head cells set it after this
         listHighlight = -1;
         if (auto* p = listParameter())
             listHighlight = indexOf (p);  // Return at once picks the ticked value (A05-5)

@@ -255,6 +255,90 @@ namespace ambika_plugin
         }
     }
 
+    int PresetManager::rawChoice (const juce::String& id) const
+    {
+        const auto* raw = state.getRawParameterValue (id);
+        return raw == nullptr ? 0 : juce::roundToInt (raw->load());
+    }
+
+    bool PresetManager::voiceOnPart (int voice, int part) const
+    {
+        return rawChoice (voicePartId (voice)) == part + 1;  // 0 is "off"
+    }
+
+    juce::var PresetManager::captureFilter (int part) const
+    {
+        juce::Array<juce::var> list;
+        for (int voice = 0; voice < kNumVoices; ++voice)
+        {
+            if (! voiceOnPart (voice, part))
+                continue;
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty ("voice", voice + 1);
+            entry->setProperty ("card", rawChoice (voiceCardId (voice)));
+            entry->setProperty ("mode", rawChoice (voicePoleMixId (voice)));
+            entry->setProperty ("flavour", rawChoice (voiceFlavourId (voice)));
+            list.add (juce::var (entry));
+        }
+        return list.isEmpty() ? juce::var() : juce::var (list);
+    }
+
+    void PresetManager::applyFilter (int part, const juce::var& filter)
+    {
+        const auto* list = filter.getArray();
+        if (list == nullptr || list->isEmpty())
+            return;
+        auto setChoice = [this] (const juce::String& id, const juce::var& entry, const char* key)
+        {
+            auto* parameter = state.getParameter (id);
+            if (parameter == nullptr || ! entry.hasProperty (key))
+                return;
+            const int value = juce::jlimit (0, juce::jmax (0, parameter->getNumSteps() - 1), (int) entry.getProperty (key, 0));
+            const float normalised = parameter->convertTo0to1 ((float) value);
+            if (juce::exactlyEqual (parameter->getValue(), normalised))
+                return;
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (normalised);
+            parameter->endChangeGesture();
+        };
+        int k = 0;
+        for (int voice = 0; voice < kNumVoices; ++voice)
+        {
+            if (! voiceOnPart (voice, part))
+                continue;
+            const auto& entry = list->getReference (k++ % list->size());
+            setChoice (voiceCardId (voice), entry, "card");
+            setChoice (voicePoleMixId (voice), entry, "mode");
+            setChoice (voiceFlavourId (voice), entry, "flavour");
+        }
+    }
+
+    std::array<std::array<int, 4>, kNumVoices> PresetManager::captureFilterSnapshot (int part) const
+    {
+        std::array<std::array<int, 4>, kNumVoices> snapshot {};
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            snapshot[(size_t) voice] = { voiceOnPart (voice, part) ? 1 : 0, rawChoice (voiceCardId (voice)),
+                                         rawChoice (voicePoleMixId (voice)), rawChoice (voiceFlavourId (voice)) };
+        return snapshot;
+    }
+
+    bool PresetManager::filterChanged (int part) const
+    {
+        const auto now = captureFilterSnapshot (part);
+        const auto& then = current[(size_t) part].filterSnapshot;
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            if (now[(size_t) voice][0] == 1 && then[(size_t) voice][0] == 1 && now[(size_t) voice] != then[(size_t) voice])
+                return true;
+        return false;
+    }
+
+    void PresetManager::takeSnapshot (int part)
+    {
+        auto& c = current[(size_t) part];
+        c.snapshot = captureValues (part);
+        c.filterSnapshot = captureFilterSnapshot (part);
+    }
+
     juce::Result PresetManager::load (int part, const juce::File& file)
     {
         if (isEurekaMulti (file))
@@ -296,6 +380,9 @@ namespace ambika_plugin
                 values[(size_t) i] = before[(size_t) i];
         }
         applyValues (part, values);
+        // The filter hardware of the voices on the part. Presets without it
+        // (older ones, Ambika imports) leave the cards as they are.
+        applyFilter (part, json.getProperty ("filter", {}));
 
         const juce::ScopedLock infoGuard (infoLock);
         auto& c = current[(size_t) part];
@@ -306,7 +393,7 @@ namespace ambika_plugin
         c.tags = info.tags;
         c.author = info.author;
         c.comment = info.comment;
-        c.snapshot = captureValues (part);
+        takeSnapshot (part);
         return juce::Result::ok();
     }
 
@@ -323,7 +410,8 @@ namespace ambika_plugin
                                        + ": " + created.getErrorMessage());
 
         const auto values = captureValues (part);
-        if (const auto written = writePresetFile (file, name, tags, author, comment, values); written.failed())
+        if (const auto written = writePresetFile (file, name, tags, author, comment, values, captureFilter (part));
+            written.failed())
             return written;
 
         const juce::ScopedLock infoGuard (infoLock);
@@ -334,6 +422,7 @@ namespace ambika_plugin
         c.author = author.trim();
         c.comment = comment.trim();
         c.snapshot = values;
+        c.filterSnapshot = captureFilterSnapshot (part);
         return juce::Result::ok();
     }
 
@@ -343,7 +432,7 @@ namespace ambika_plugin
         applyValues (part, values);
         const juce::ScopedLock infoGuard (infoLock);
         current[(size_t) part] = Current();
-        current[(size_t) part].snapshot = captureValues (part);
+        takeSnapshot (part);
     }
 
     void PresetManager::initialiseAll()
@@ -427,7 +516,8 @@ namespace ambika_plugin
 
     juce::Result PresetManager::writePresetFile (const juce::File& file, const juce::String& name,
                                                  const juce::StringArray& tags, const juce::String& author,
-                                                 const juce::String& comment, const std::vector<int>& values) const
+                                                 const juce::String& comment, const std::vector<int>& values,
+                                                 const juce::var& filter) const
     {
         auto* parameters = new juce::DynamicObject();
         for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
@@ -441,6 +531,8 @@ namespace ambika_plugin
         root->setProperty ("author", author.trim());
         root->setProperty ("comment", comment.trim());
         root->setProperty ("parameters", juce::var (parameters));
+        if (filter.isArray())
+            root->setProperty ("filter", filter);
 
         if (! file.replaceWithText (juce::JSON::toString (juce::var (root), false)))
             return juce::Result::fail ("Could not write " + file.getFullPathName()
@@ -525,7 +617,7 @@ namespace ambika_plugin
                 parameters->setProperty (ambika::plugin::GetParameter (i).id, values[(size_t) i]);
             // A part changed since its preset was loaded is the multi's own
             // sound: it keeps the name but no longer points at that preset.
-            const bool modified = values != c.snapshot;
+            const bool modified = values != c.snapshot || filterChanged (part);
             auto* entry = new juce::DynamicObject();
             entry->setProperty ("name", c.name);
             entry->setProperty ("file", modified ? juce::String() : c.file.getFullPathName());
@@ -559,11 +651,10 @@ namespace ambika_plugin
         for (int part = 0; part < kNumParts; ++part)
         {
             auto& c = current[(size_t) part];
-            const auto values = captureValues (part);
-            if (values != c.snapshot)
+            if (captureValues (part) != c.snapshot || filterChanged (part))
             {
                 c.file = juce::File();
-                c.snapshot = values;  // Saved, as part of the multi.
+                takeSnapshot (part);  // Saved, as part of the multi.
             }
         }
         return juce::Result::ok();
@@ -594,7 +685,7 @@ namespace ambika_plugin
             c.tags = toStringArray (entry.getProperty ("tags", {}));
             c.author = entry.getProperty ("author", {}).toString();
             c.comment = entry.getProperty ("comment", {}).toString();
-            c.snapshot = captureValues (part);
+            c.snapshot = captureValues (part);  // filter snapshot below, after the routing
         }
         const auto multi = json.getProperty ("multi", {});
         const auto defaults = userExtrasDefaults();
@@ -615,6 +706,9 @@ namespace ambika_plugin
                 parameter->endChangeGesture();
             }
         }
+        // The multi's own voice cards and routing are the reference now.
+        for (int part = 0; part < kNumParts; ++part)
+            current[(size_t) part].filterSnapshot = captureFilterSnapshot (part);
 
         PresetInfo info;
         readInfo (file, info);
@@ -674,7 +768,7 @@ namespace ambika_plugin
             c.tags = factory ? juce::StringArray { "Factory" } : juce::StringArray { "Ambika" };
             c.author = factory ? "Mutable Instruments" : juce::String();
             c.comment = {};
-            c.snapshot = captureValues (p);
+            takeSnapshot (p);
         };
 
         if (bundle.isMulti())
@@ -728,6 +822,8 @@ namespace ambika_plugin
                 }
             }
             const juce::ScopedLock infoGuard (infoLock);
+            for (int p = 0; p < kNumParts; ++p)
+                current[(size_t) p].filterSnapshot = captureFilterSnapshot (p);  // after the routing
             currentMulti = { bundle.name, factory ? source : juce::File(),
                              factory ? juce::StringArray { "Factory" } : juce::StringArray { "Ambika" },
                              factory ? juce::String ("Mutable Instruments") : juce::String(), {} };
@@ -896,7 +992,7 @@ namespace ambika_plugin
 
     bool PresetManager::isModified (int part) const
     {
-        return captureValues (part) != current[(size_t) part].snapshot;
+        return captureValues (part) != current[(size_t) part].snapshot || filterChanged (part);
     }
 
     juce::File PresetManager::neighbour (int part, int direction) const
@@ -985,6 +1081,6 @@ namespace ambika_plugin
         // The project holds the sound as it was saved; that is the reference
         // for "modified" from now on.
         for (int part = 0; part < kNumParts; ++part)
-            current[(size_t) part].snapshot = captureValues (part);
+            takeSnapshot (part);
     }
 }

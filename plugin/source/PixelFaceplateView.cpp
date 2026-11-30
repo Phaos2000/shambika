@@ -607,6 +607,8 @@ namespace ambika_plugin
         {
             if (cardSettingsVoice >= 0)
                 s << "card" << cardSettingsVoice;
+            else if (partCardList >= 0)
+                s << "partcard" << partCardList;
             else
                 s << (listKnob.param != nullptr ? engineIdOf (listKnob.param->paramID) : juce::String ("?"));
             const bool cascades = listCascades();
@@ -1228,6 +1230,36 @@ namespace ambika_plugin
              { { "filter_cutoff", "CUTOFF", "cut" }, { "filter_resonance", "RESO", "res" }, { "filter_mode", "MODE", "mode" },
                { "filter_env", "ENV 2", "env2" }, { "filter_lfo", "LFO 2", "lfo2" } },
              {}, {}, [smr4] (const juce::String& id) { return smr4 && id == "filter_mode" ? juce::String ("lp") : juce::String(); });
+        // The part's CARD, POLE MIX and FLAVOUR: keys in the FILTER head strip
+        // over MODE, ENV 2 and LFO 2, as the SYNC key; a click lists the values
+        // and the pick sets every voice on the part. MIXED when they differ.
+        {
+            const auto cards = page_model::partCards (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
+            const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
+            const juce::StringArray names[] = { voiceCardNames(), poleMixNames(), flavourNames() };
+            for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
+            {
+                const int kx = kLeft + (2 + s) * kPitch + layout::kInset, ky = kRowY[1], kw = kPitch - 2 * layout::kInset;
+                const bool on = ! cards.voices.empty() && (s == page_model::kPartCard || (modes && cards.fourPole));
+                const int value = cards.value[s];
+                const auto text = page_model::fitValue (value < 0 ? juce::String (page_model::kPartCardMixed) : names[s][value], 5);
+                const int tw = Canvas::width5 (text), lx = kx + (kw - tw) / 2;
+                canvas.fill (kx, ky, kw, Canvas::bandHeight, on ? D2 : BLK);
+                canvas.text5 (text, lx, ky + 2, ! on ? D3 : value < 0 ? LT : WH);
+                const juce::String reason = cards.voices.empty() ? "No voice plays this part (the MULTI page)"
+                                          : ! modes ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
+                                                    : "No voice on this part has the 4P card";
+                addHit ({ kx, ky, kw, Canvas::bandHeight }, [this, s, on, reason]
+                {
+                    if (! on)
+                        return notify (reason, true);
+                    showPartCards (s);
+                });
+                layoutItem (LayoutItem::button, { kx, ky, kw, Canvas::bandHeight }, juce::String ("part-") + page_model::kPartCardLabels[s],
+                            "part-card-keys", { lx, ky + 2, tw, 7 });
+                layoutItems.back().onGrid = false;
+            }
+        }
 
         for (int e = 1; e <= 3; ++e)
         {
@@ -2354,7 +2386,7 @@ namespace ambika_plugin
         if (k.param == nullptr || ! k.enabled)
             return;
         wheelBurst.end();
-        cardSettingsVoice = -1;
+        cardSettingsVoice = partCardList = -1;
         listKnob = k;
         listHighlight = indexOf (k);
         listAnchor = clickedArea;
@@ -2402,6 +2434,8 @@ namespace ambika_plugin
     {
         if (cardSettingsVoice >= 0)
             return drawCardSettings();
+        if (partCardList >= 0)
+            return drawPartCards();
         auto* p = listKnob.param;
         const int count = listCount();
         if (p == nullptr || count <= 0)
@@ -2849,6 +2883,59 @@ namespace ambika_plugin
         }
         drawDropDown (lines, cardAnchors[(size_t) v].isEmpty() ? listAnchor : cardAnchors[(size_t) v],
                       [this] { dialog = Dialog::None; cardSettingsVoice = -1; });
+    }
+
+    void PixelFaceplateView::showPartCards (int setting)
+    {
+        wheelBurst.end();
+        listKnob = {};
+        listHighlight = -1;
+        listAnchor = clickedArea;
+        resetListScroll();
+        cardSettingsVoice = -1;
+        partCardList = setting;
+        dialog = Dialog::List;
+        refresh();
+    }
+
+    // The part's CARD, POLE MIX or FLAVOUR in the list panel: every value,
+    // ticked when all the part's voices have it; a pick sets them all.
+    void PixelFaceplateView::drawPartCards()
+    {
+        const int s = partCardList;
+        const auto cards = page_model::partCards (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
+        const auto close = [this] { dialog = Dialog::None; partCardList = -1; };
+        if (cards.voices.empty())
+            return close();
+        const auto names = s == page_model::kPartCard ? voiceCardNames() : s == page_model::kPartPoleMix ? poleMixNames() : flavourNames();
+        std::vector<ListLine> lines;
+        ListLine h;
+        h.text = page_model::kPartCardLabels[s];
+        h.head = true;
+        lines.push_back (std::move (h));
+        for (int i = 0; i < names.size(); ++i)
+        {
+            ListLine l;
+            l.text = names[i].toUpperCase();
+            l.on = i == cards.value[s];
+            l.index = i;
+            l.pick = [this, s, i, close, voices = cards.voices, name = names[i]]
+            {
+                for (const int v : voices)
+                    if (auto* p = parameter (page_model::partCardId (s, v)))
+                    {
+                        p->beginChangeGesture();
+                        p->setValueNotifyingHost (p->convertTo0to1 ((float) i));
+                        p->endChangeGesture();
+                    }
+                edited();
+                close();
+                notify (juce::String (page_model::kPartCardLabels[s]) + " " + name.toUpperCase() + " on "
+                        + (voices.size() == 1 ? juce::String ("the part's voice") : "all " + juce::String ((int) voices.size()) + " voices of the part"));
+            };
+            lines.push_back (std::move (l));
+        }
+        drawDropDown (lines, listAnchor, close);
     }
 
     void PixelFaceplateView::pickListValue (int index)

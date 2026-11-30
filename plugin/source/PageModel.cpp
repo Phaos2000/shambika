@@ -59,6 +59,32 @@ namespace ambika_plugin::page_model
         return any;
     }
 
+    juce::String partCardId (int setting, int voice)
+    {
+        return setting == kPartCard ? voiceCardId (voice) : setting == kPartPoleMix ? voicePoleMixId (voice) : voiceFlavourId (voice);
+    }
+
+    PartCards partCards (int part, const std::function<int (const juce::String&)>& raw)
+    {
+        PartCards cards;
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            if (raw (voicePartId (v)) != part + 1)
+                continue;
+            for (int s = 0; s < kNumPartCardSettings; ++s)
+            {
+                const int value = raw (partCardId (s, v));
+                if (cards.voices.empty())
+                    cards.value[s] = value;
+                else if (cards.value[s] != value)
+                    cards.value[s] = -1;
+            }
+            cards.fourPole = cards.fourPole || cardOf (raw (voiceCardId (v))) == k4PCard;
+            cards.voices.push_back (v);
+        }
+        return cards;
+    }
+
     const std::vector<ListGroup>& modSourceGroups()
     {
         // kModulationSources (engine/parameters.cc). The source range ends at
@@ -141,7 +167,7 @@ namespace ambika_plugin::page_model
             { "2x unison", "2XUNI" }, { "main", "MIX" }, { "own output", "OWN" }, { "triangle", "TRI" },
             { "square", "SQR" }, { "ztriangle", "ZTRI" }, { "female", "FEMAL" }, { "metallic", "METAL" },
             { "wavquence", "WAVQ" }, { "tampura", "TAMPR" }, { "digital", "DIGIT" }, { "velocity", "VELO" },
-            { "pythagorean", "PYTHG" }, { "aftertouch", "AFTRT" },
+            { "pythagorean", "PYTHG" }, { "aftertouch", "AFTRT" }, { "smr4 2-pole", "SMR2P" }, { "wobbly", "WOBLY" },
         };
         for (const auto& d : declared)
             if (s == d.first && juce::String (d.second).length() <= room)

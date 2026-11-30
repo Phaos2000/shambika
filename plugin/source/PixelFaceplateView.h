@@ -76,9 +76,12 @@ namespace ambika_plugin
             listAnchor = clickedArea;
             resetListScroll();
             cardSettingsVoice = voice;
+            partCardList = -1;
             dialog = Dialog::List;
             refresh();
         }
+        // The part's CARD, POLE MIX or FLAVOUR list (page_model::PartCardSetting), from its FILTER key.
+        void showPartCards (int setting);
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
@@ -210,6 +213,10 @@ namespace ambika_plugin
         Knob listKnob;          // the drop-down the list sets
         int listHighlight = -1; // the line Up and Down move to
         int cardSettingsVoice = -1;  // the list shows this voice's card settings instead
+        // The list sets this FILTER setting (page_model::PartCardSetting) on every
+        // voice of the edited part; -1: not open.
+        int partCardList = -1;
+        void drawPartCards();
         void drawCardSettings();
         // One line of an open drop-down: a group head, or a value to pick.
         struct ListLine
@@ -252,7 +259,7 @@ namespace ambika_plugin
         // row (level 1). listGroups are the open list's groups this frame.
         std::vector<page_model::ListGroup> listGroups;
         int listLevel = 0, listCategory = -1, listCatHighlight = -1;
-        bool listCascades() const { return listGroups.size() >= 2 && cardSettingsVoice < 0; }
+        bool listCascades() const { return listGroups.size() >= 2 && cardSettingsVoice < 0 && partCardList < 0; }
         void openListCategory (int category);
         void drawCascade (const std::vector<std::vector<ListLine>>& entries, juce::Rectangle<int> anchor);
         // The floating layer of an open list (M79): its own face, a light rim and a drop shadow.

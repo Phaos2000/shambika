@@ -121,6 +121,22 @@ namespace ambika_plugin
         openUserSettings()->setValue ("hardwareZoomQuarters", quarters);
     }
 
+    namespace
+    {
+        constexpr const char* kPresetSortKey = "presetSort";
+        int presetSortOf (const juce::PropertiesFile& settings) { return juce::jlimit (0, 3, settings.getIntValue (kPresetSortKey, 0)); }
+    }
+
+    void AmbikaAudioProcessor::setPresetSortOrder (int order)
+    {
+        order = juce::jlimit (0, 3, order);
+        if (presetSortSetting == order)
+            return;
+        presetSortSetting = order;
+        prepareUserSettings();
+        openUserSettings()->setValue (kPresetSortKey, order);
+    }
+
     void AmbikaAudioProcessor::setBoolParameter (const juce::String& id, bool on)
     {
         if (auto* parameter = state.getParameter (id))
@@ -244,6 +260,7 @@ namespace ambika_plugin
             hardwareZoomSetting = settings->containsKey ("hardwareZoomQuarters")
                                       ? hardwareQuarters (settings->getIntValue ("hardwareZoomQuarters", 4))
                                       : hardwareQuarters (2 * settings->getIntValue ("hardwareZoomHalves", 2));
+            presetSortSetting = presetSortOf (*settings);
             loadPresetFolderSetting (*settings);
         }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
@@ -625,6 +642,7 @@ namespace ambika_plugin
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
         themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        presetSortSetting = presetSortOf (*settings);
         loadPresetFolderSetting (*settings);
         return new AmbikaAudioProcessorEditor (*this);
     }

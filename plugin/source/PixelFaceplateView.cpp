@@ -2,6 +2,7 @@
 
 #include "PixelFaceplateView.h"
 
+#include "PresetSort.h"
 #include "Scope.h"
 #include "ThemePalette.h"
 
@@ -2057,11 +2058,23 @@ namespace ambika_plugin
         // Search.
         constexpr int leftW = 388, rightX = kLeft + leftW + kGap, rightW = kRight - rightX;
         constexpr int top = kRowY[0], libY = top + 40, actionY = kRowY[3] + 24, bottom = kRowY[3] + kRowH;
-        sectionBand (kLeft, top, leftW, "SEARCH", "TYPE TO SEARCH");
-        canvas.well (kLeft, top + 12, leftW, 20);
-        canvas.fill (kLeft + 2, top + 14, leftW - 4, 16, BLK);
-        canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search) + "_" }, 62);
-        addHit ({ kLeft, top + 12, leftW, 20 }, [] {});  // typing goes here anyway; Escape clears (A01-1)
+        // Search and sort share one section: the field (names, tags, authors),
+        // then the four sort keys, the active one lit and named in the band.
+        constexpr int sortKeyW = 36, sortW = 4 * sortKeyW + 3 * 4, searchW = leftW - sortW - 6;
+        const int currentSort = audioProcessor.presetSortOrder();
+        sectionBand (kLeft, top, leftW, "SEARCH",
+                     juce::String ("SORT ") + preset_sort::longLabel (preset_sort::orderFromInt (currentSort)));
+        canvas.well (kLeft, top + 12, searchW, 20);
+        canvas.fill (kLeft + 2, top + 14, searchW - 4, 16, BLK);
+        canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search).getLastCharacters (34) + "_" }, 36);
+        addHit ({ kLeft, top + 12, searchW, 20 }, [] {});  // typing goes here anyway; Escape clears (A01-1)
+        for (int o = 0; o < preset_sort::kNumOrders; ++o)
+            button (kLeft + searchW + 4 + o * (sortKeyW + 4), top + 13, sortKeyW,
+                    preset_sort::shortLabel ((preset_sort::Order) o), o == currentSort, [this, o]
+                    {
+                        audioProcessor.setPresetSortOrder (o);
+                        applyFilter();
+                    }, false);
         sectionFrame (kLeft, top, leftW, 33);
 
         // Library.
@@ -3767,12 +3780,12 @@ namespace ambika_plugin
             bool ok = true;
             for (const auto& tag : activeTags)
                 ok = ok && info.tags.contains (tag, true);
-            if (ok && search.isNotEmpty())
-                ok = info.name.containsIgnoreCase (search) || info.author.containsIgnoreCase (search)
-                     || info.comment.containsIgnoreCase (search) || info.tags.joinIntoString (" ").containsIgnoreCase (search);
+            if (ok && ! preset_sort::presetMatches (info, search))
+                ok = false;
             if (ok)
                 filtered.push_back (info);
         }
+        preset_sort::sortPresets (filtered, preset_sort::orderFromInt (audioProcessor.presetSortOrder()));
         selectedRow = -1;
         for (size_t i = 0; i < filtered.size(); ++i)
             if (previous != juce::File() && filtered[i].file == previous)

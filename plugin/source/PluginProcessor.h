@@ -85,6 +85,10 @@ namespace ambika_plugin
         void setTheme (const juce::String& id);
         int hardwareZoomQuarters() const { return hardwareZoomSetting; }
         void setHardwareZoomQuarters (int quarters);
+        // The preset lists' order (preset_sort::Order as a number, 0-3), shared
+        // by both themes: a per-user setting ("presetSort"). Message thread only.
+        int presetSortOrder() const { return presetSortSetting; }
+        void setPresetSortOrder (int order);
         // Voice layout INIT ALL gives (host parameter multi_all_voices_on_part1,
         // saved with the song): off = the hardware's (voices 1, 3, 5 on part 1
         // / channel 1, voices 2, 4, 6 on part 2 / channel 2), on = all six
@@ -171,6 +175,7 @@ namespace ambika_plugin
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         juce::String themeSetting { "pixel" };
         int hardwareZoomSetting = 4;
+        int presetSortSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};
         // Filter card per voice: card, 4P mode, 4P flavour.
         std::array<std::array<std::atomic<float>*, 3>, kNumVoices> rawVoiceCards {};

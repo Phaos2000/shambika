@@ -11,6 +11,7 @@
 #include <functional>
 
 #include "PluginProcessor.h"
+#include "PresetSort.h"
 
 using namespace ambika_plugin;
 
@@ -1144,6 +1145,70 @@ int main()
         check (shortened.length() <= 20 && shortened.startsWith ("...") && shortened.endsWith ("Presets"),
                "shortPath keeps the end of a long path: " + shortened);
         check (PresetManager::shortPath (docs, 1000) == docs.getFullPathName(), "shortPath leaves a short path whole");
+    }
+
+    // Search and sort of the preset lists (PresetSort.h), both themes.
+    {
+        using namespace preset_sort;
+        const auto make = [&] (const juce::String& name, const juce::String& tags, const juce::String& author,
+                               const juce::String& path, bool factory, bool multi)
+        {
+            PresetInfo i;
+            i.name = name;
+            i.tags.addTokens (tags, ",", "");
+            i.tags.removeEmptyStrings();
+            i.author = author;
+            i.file = dir.getChildFile (path);
+            i.factory = factory;
+            i.multi = multi;
+            return i;
+        };
+        const std::vector<PresetInfo> all {
+            make ("bass 2", "Bass", "ann", "bass 2.eurekapreset", false, false),
+            make ("Bass 10", "Bass", "ann", "Bass 10.eurekapreset", false, false),
+            make ("Choir", "", "bob", "Choir.eurekapreset", false, false),
+            make ("Arp Song", "Song", "bob", "Arp Song.eurekamulti", false, true),
+            make ("ZAP", "Ambika", "", "Imported/ZAP.eurekapreset", false, false),
+            make ("Pad", "Factory", "", {}, true, false),
+        };
+        const auto names = [] (const std::vector<PresetInfo>& v)
+        {
+            juce::StringArray s;
+            for (const auto& i : v)
+                s.add (i.name);
+            return s.joinIntoString ("|");
+        };
+        auto v = all;
+        sortPresets (v, Order::NameAZ);
+        check (names (v) == "Arp Song|bass 2|Bass 10|Choir|Pad|ZAP", "sort NAME A-Z (natural, case ignored): " + names (v));
+        sortPresets (v, Order::NameZA);
+        check (names (v) == "ZAP|Pad|Choir|Bass 10|bass 2|Arp Song", "sort NAME Z-A: " + names (v));
+        sortPresets (v, Order::Tags);
+        check (names (v) == "ZAP|bass 2|Bass 10|Pad|Arp Song|Choir", "sort TAGS (first tag, untagged last): " + names (v));
+        sortPresets (v, Order::Type);
+        check (names (v) == "bass 2|Bass 10|Choir|Arp Song|ZAP|Pad", "sort FILE TYPE (part, multi, Ambika, ROM): " + names (v));
+
+        check (typeOf (all[0]) == Type::Part && typeOf (all[3]) == Type::Multi && typeOf (all[4]) == Type::Imported
+                   && typeOf (all[5]) == Type::Factory, "typeOf: part, multi, imported, factory");
+        check (orderFromInt (-1) == Order::NameAZ && orderFromInt (4) == Order::NameAZ && orderFromInt (3) == Order::Type,
+               "orderFromInt clamps to NAME A-Z");
+
+        check (presetMatches (all[2], {}) && presetMatches (all[2], "  "), "an empty search matches all");
+        check (presetMatches (all[0], "BASS") && ! presetMatches (all[2], "bass"), "search matches names, case ignored");
+        check (presetMatches (all[3], "song") && presetMatches (all[4], "ambika"), "search matches tags");
+        check (presetMatches (all[2], "BOB") && ! presetMatches (all[0], "bob"), "search matches authors");
+        check (presetMatches (all[1], "ann 10") && ! presetMatches (all[1], "ann 2"), "every word of a search must match");
+
+        // The chosen order is a per-user setting.
+        check (processor.presetSortOrder() == 0, "the sort starts at NAME A-Z");
+        processor.setPresetSortOrder (2);
+        {
+            AmbikaAudioProcessor next;
+            check (next.presetSortOrder() == 2, "a new instance reads the saved sort order");
+            next.setPresetSortOrder (99);
+            check (next.presetSortOrder() == 3, "setPresetSortOrder clamps to 0-3");
+        }
+        processor.setPresetSortOrder (0);
     }
 
     PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);

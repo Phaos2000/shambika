@@ -14,6 +14,7 @@
 #include "parameters.h"
 #include "PageModel.h"
 #include "PluginParameters.h"
+#include "PresetSort.h"
 #include "Scope.h"
 #include "ShambikaHardware.h"
 
@@ -542,8 +543,9 @@ namespace ambika_plugin
                            library.end());
         if (librarySearch.isNotEmpty())
             library.erase (std::remove_if (library.begin(), library.end(),
-                                           [this] (const PresetInfo& i) { return ! i.name.containsIgnoreCase (librarySearch); }),
+                                           [this] (const PresetInfo& i) { return ! preset_sort::presetMatches (i, librarySearch); }),
                            library.end());
+        preset_sort::sortPresets (library, preset_sort::orderFromInt (audioProcessor.presetSortOrder()));
         libraryTop = 0;
         librarySelected = -1;
         deleteArmed = -1;
@@ -2320,12 +2322,12 @@ namespace ambika_plugin
             c.onClick = [this, tag] { libraryTag = libraryTag == tag ? juce::String() : tag; libraryTop = 0; rescan(); dirty = true; repaint(); };
             controls.push_back (c);
         }
-        // SEARCH: a name filter under the tags; click, type, Return or Escape (UA-034).
+        // SEARCH: names, tags and authors, under the tags; click, type, Return or Escape (UA-034).
         {
             const int sy = t.top + 9 * kLine;
             const Col label { e1 (0) + 2, 58, false }, value { e1 (1), 178, false };
             text (gr, "SEARCH", label.x + 6, sy + 8, kLegend);
-            const auto shown = librarySearch.isEmpty() && ! searchActive ? juce::String ("ANY NAME")
+            const auto shown = librarySearch.isEmpty() && ! searchActive ? juce::String ("NAME TAG AUTHOR")
                                                                           : upper (librarySearch) + (searchActive ? "_" : "");
             fill (gr, searchActive ? kHeld : kBody, value.x, sy + 2, value.w, kLine - 4);
             cellText (gr, value, sy, shown, isCursor (sc (value.x, sy, value.w, kLine)),
@@ -2335,9 +2337,32 @@ namespace ambika_plugin
             c.label = "search";
             c.section = "library";
             c.nav = true;
-            c.note = "type part of a name; return or escape ends";
+            c.note = "type part of a name, tag or author; return or escape ends";
             c.onClick = [this] { searchActive = ! searchActive; dirty = true; repaint(); };
             controls.push_back (c);
+        }
+        // SORT: the list's order, the active one of four cells lit; remembered per user.
+        {
+            const int sy = t.top + 10 * kLine;
+            const Col label { e1 (0) + 2, 58, false };
+            text (gr, "SORT", label.x + 6, sy + 8, kLegend);
+            const int current = audioProcessor.presetSortOrder();
+            for (int o = 0; o < preset_sort::kNumOrders; ++o)
+            {
+                const Col cell { e1 (1) + o * 45, 44, false };
+                const auto order = (preset_sort::Order) o;
+                const auto name = juce::String (preset_sort::longLabel (order)).toLowerCase();
+                cellText (gr, cell, sy, preset_sort::shortLabel (order), isCursor (sc (cell.x, sy, cell.w, kLine)),
+                          kLegend, o == current);
+                Control c;
+                c.area = sc (cell.x, sy, cell.w, kLine);
+                c.label = "sort " + name;
+                c.section = "library";
+                c.nav = true;
+                c.note = "sort the list: " + name;
+                c.onClick = [this, o] { audioProcessor.setPresetSortOrder (o); rescan(); dirty = true; repaint(); };
+                controls.push_back (c);
+            }
         }
         if (libraryMessage.isNotEmpty())
             text (gr, page_model::fitValue (libraryMessage, 38), t.x + 6, t.top + 11 * kLine + 8, kLegend);
@@ -2365,7 +2390,7 @@ namespace ambika_plugin
             cellText (gr, lc[0], ty, juce::String (index + 1), false, loaded ? kLegend : kGrey);
             cellText (gr, lc[1], ty, upper (info.name), false, info.factory ? kGrey : kLegend, sel);
             cellText (gr, lc[2], ty, upper (info.tags.joinIntoString (" ")), false, kGrey);
-            cellText (gr, lc[3], ty, info.factory ? "ROM" : "USER", false, kGrey);
+            cellText (gr, lc[3], ty, preset_sort::typeLabel (preset_sort::typeOf (info)), false, kGrey);
             Control c;
             c.area = sc (lc[0].x, ty, lc[3].x + lc[3].w - lc[0].x, kLine);
             c.label = info.name;

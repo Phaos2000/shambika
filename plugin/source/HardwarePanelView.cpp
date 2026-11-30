@@ -715,9 +715,38 @@ namespace ambika_plugin
     {
         // One width for every plate of a group (M85), the text centred on it.
         const int tw = textWidth (s), pw = juce::jmax (width, tw + 2 * g.PAD), x0 = cx - pw / 2;
-        gr.setColour (ink[active ? kLegend : kGrey]);
-        gr.fillRect (x0, y - g.PAD, pw, g.FH + 2 * g.PAD);
-        drawText (gr, s, cx - (tw >> 1), y, ink[kPlate], false);
+        const juce::Rectangle<int> r { x0, y - g.PAD, pw, g.FH + 2 * g.PAD };
+        const auto face = ink[active ? kLegend : kGrey];
+        gr.setColour (face);
+        gr.fillRect (r);
+        {
+            // A moulded keycap: a fine fixed grain a few percent either side of
+            // the face, like the rest of the panel, never a flat fill.
+            const int cell = juce::jmax (1, g.T);
+            const auto dark = face.darker (0.1f), light = face.brighter (0.08f);
+            for (int yy = r.getY(); yy < r.getBottom(); yy += cell)
+                for (int xx = r.getX(); xx < r.getRight(); xx += cell)
+                {
+                    const auto h = ((juce::uint32) (xx / cell) * 73856093u) ^ ((juce::uint32) (yy / cell) * 19349663u);
+                    const auto k = (h >> 9) % 7u;
+                    if (k > 1)
+                        continue;
+                    gr.setColour (k == 0 ? dark : light);
+                    gr.fillRect (xx, yy, cell, cell);
+                }
+        }
+        // Very slightly raised: lit along the top and left, shaded along the
+        // bottom and right. Held down it sinks: the edges swap and the legend
+        // drops one line, like a mechanical key.
+        const bool held = ! pressedKey.isEmpty() && pressedKey.intersects (r);
+        const auto lit = face.brighter (0.3f), shade = face.darker (0.35f);
+        gr.setColour (held ? shade : lit);
+        gr.fillRect (r.getX(), r.getY(), r.getWidth(), g.T);
+        gr.fillRect (r.getX(), r.getY(), g.T, r.getHeight());
+        gr.setColour (held ? lit : shade);
+        gr.fillRect (r.getX(), r.getBottom() - g.T, r.getWidth(), g.T);
+        gr.fillRect (r.getRight() - g.T, r.getY(), g.T, r.getHeight());
+        drawText (gr, s, cx - (tw >> 1), y + (held ? g.T : 0), ink[kPlate], false);
         record (LayoutItem::plate, "plates", s, { x0, y - g.PAD, pw, g.FH + 2 * g.PAD },
                 { cx - (tw >> 1), y, tw, g.FH }, {}, false);
     }
@@ -1537,6 +1566,12 @@ namespace ambika_plugin
         key (gr, g.CX (15), g.CY (4), "SAVE", saving, Led::None, [this] { if (saving) saveNow(); else openSave(); }, {},
              "save: name, tags, file");
 
+        // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
+        if (! saving && page == page_model::kExtras)
+            extrasPage (gr);
+        else if (! saving && page == kOptionsPage)
+            optionsPage (gr);
+
         // An open drop-down's list sits over everything else.
         if (listOpen() && ! saving)
             drawList (gr);
@@ -1574,9 +1609,9 @@ namespace ambika_plugin
             case page_model::kMod:     modPage (gr); break;
             case page_model::kSeq:     seqPage (gr); break;
             case page_model::kMulti:   multiPage (gr); break;
-            case page_model::kExtras:  extrasPage (gr); break;
             case page_model::kPresets: libraryPage (gr); break;
-            case kOptionsPage:         optionsPage (gr); break;
+            // EXTRAS and OPTIONS are panels: render() draws them after row 4,
+            // so no part of the panel paints over them.
             default: break;
         }
     }
@@ -2926,6 +2961,13 @@ namespace ambika_plugin
         wheelBurst.end();  // anything touched ends a wheel gesture
         stopHold();
         refresh();  // act on what is shown now, never on controls from before the last change
+        // A key held down shows pressed in until the mouse lets go.
+        if (const auto* hit = controlAt (toBase (e.getPosition())); hit != nullptr && hit->keyFace)
+        {
+            pressedKey = hit->area;
+            dirty = true;
+            repaint();
+        }
         // The second press of a double-click whose first press opened a list or
         // panel, or closed one from inside, is dropped: the double-click acted once.
         const bool secondOfDouble = e.getNumberOfClicks() >= 2;
@@ -3135,6 +3177,12 @@ namespace ambika_plugin
 
     void HardwarePanelView::mouseUp (const juce::MouseEvent& e)
     {
+        if (! pressedKey.isEmpty())
+        {
+            pressedKey = {};
+            dirty = true;
+            repaint();
+        }
         // VIEW held down longer than a tap only peeks: letting go turns it back.
         if (viewPressTime != 0 && juce::Time::getMillisecondCounter() - viewPressTime > (juce::uint32) kPeekMs)
             setView (! viewOn);

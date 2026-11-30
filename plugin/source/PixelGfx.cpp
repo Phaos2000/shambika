@@ -384,6 +384,49 @@ namespace ambika_plugin::pixel
         }
     }
 
+    void Canvas::logoMark (int x, int y, int look)
+    {
+        // The mark is the first kLogoH columns of the logo mask.
+        const auto& mask = logoMask();
+        for (int i = 0; i < kLogoH; ++i)
+            for (int j = 0; j < kLogoH; ++j)
+                if (mask.px[i][j] != 0)
+                {
+                    const double f = i / (double) (kLogoH - 1);
+                    const int ink = look == 1 ? (int) BLK
+                                  : look == 2 ? ramp ({ WH, WH, WH, LT }, f, j, i)
+                                  : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, j, i)
+                                              : ramp ({ WH, LT, LT, MID, D3 }, f, j, i);
+                    fill (x + j, y + i, 1, 1, ink);
+                }
+    }
+
+    void Canvas::logoWord (const juce::String& s, int x, int y, int k, int look)
+    {
+        // The panel print, each dot a k x k block, shaded top to bottom like the mark.
+        k = std::max (1, k);
+        const int wordH = 7 * k;
+        for (auto c : s)
+        {
+            const auto& g = glyph7 (c);
+            for (int i = 0; i < 7; ++i)
+                for (int b = 0; b < g.width; ++b)
+                    if ((g.rows[(size_t) i] >> b) & 1)
+                        for (int dy = 0; dy < k; ++dy)
+                            for (int dx = 0; dx < k; ++dx)
+                            {
+                                const int oy = i * k + dy, ox = x + b * k + dx;
+                                const double f = oy / (double) (wordH - 1);
+                                const int ink = look == 1 ? (int) BLK
+                                              : look == 2 ? ramp ({ WH, WH, WH, LT }, f, ox, oy)
+                                              : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, ox, oy)
+                                                          : ramp ({ WH, LT, LT, MID, D3 }, f, ox, oy);
+                                fill (ox, y + oy, 1, 1, ink);
+                            }
+            x += (g.width + 2) * k;
+        }
+    }
+
     void Canvas::text7 (const juce::String& s, int x, int y, int ink)
     {
         for (auto c : s)

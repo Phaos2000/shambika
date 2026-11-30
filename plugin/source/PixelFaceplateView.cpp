@@ -367,9 +367,15 @@ namespace ambika_plugin
                                 : headerStyle == 9 ? Canvas::ramp ({ LED_ON, LED_ON, LED_OFF }, f, xx, yy)
                                                    : Canvas::ramp ({ LED_OFF, LED_OFF, LED_OFF, BLK }, f, xx, yy));
                     }
-            // Centred in the box, on the canvas grid.
-            c.logo (kLeft + 2 + (100 - Canvas::logoWidth()) / 2, 10 + (38 - Canvas::logoHeight()) / 2, 1,
-                    logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0);
+            // The mark over the name, the name in the panel print at twice its
+            // size (94 of the box's 100 pixels, so the mark cannot sit beside
+            // it): stacked and centred in the box, on the canvas grid.
+            const int look = logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0;
+            const juce::String name ("SHAMBIKA");
+            const int markH = Canvas::logoHeight(), gap = 3, wordH = 7 * 2, wordW = Canvas::logoWordWidth (name, 2);
+            const int top = 10 + (38 - (markH + gap + wordH)) / 2;
+            c.logoMark (kLeft + 2 + (100 - markH) / 2, top, look);
+            c.logoWord (name, kLeft + 2 + (100 - wordW) / 2, top + markH + gap, 2, look);
         }
         c.well (122, 8, 256, 42);
         c.fill (126, 12, 248, 34, BLK);

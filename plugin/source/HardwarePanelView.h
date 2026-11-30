@@ -208,6 +208,7 @@ namespace ambika_plugin
             std::vector<juce::String> choiceNotes;  // on the display when a choice is touched
             bool dim = false;
             bool toggle = false;  // one switch with an LED, its choice the current state (M97)
+            bool packed = false;  // a toggle packed two to a row: its key under the 2nd or 4th key of the row above
             std::vector<bool> inert;  // a choice that does nothing here (a size too large)
             std::vector<bool> greyed;  // a key with nothing to do now (DEFAULT while it is the default)
         };
@@ -283,7 +284,7 @@ namespace ambika_plugin
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        static constexpr int kNumInks = 21;  // must match kInks in the .cpp
+        static constexpr int kNumInks = 23;  // must match kInks in the .cpp
         juce::Colour ink[kNumInks];
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;

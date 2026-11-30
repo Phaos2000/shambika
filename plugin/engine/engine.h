@@ -56,6 +56,7 @@ enum ExtraBit : uint8_t {
   kExtraOutputGain,      // output gain knob (caller)
   kExtraFourPoleModes,   // 4P card: Shruthi 4-Pole Mission modes and flavours
   kExtraTunedWhistle,    // 4P / SMR4 self-oscillation in tune with the cutoff
+  kExtraLevelMatch,      // self-oscillation at one level on every card
   kNumExtras
 };
 static constexpr uint32_t kAllExtras = (1u << kNumExtras) - 1;

@@ -28,6 +28,7 @@ namespace ambika_plugin
         OutputGain,
         FourPoleModes,
         TunedWhistle,
+        LevelMatch,
         Count
     };
 

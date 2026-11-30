@@ -106,6 +106,15 @@ namespace ambika_plugin
         openUserSettings()->setValue ("theme", t);
     }
 
+    void AmbikaAudioProcessor::setShowKnobValues (bool show)
+    {
+        if (showKnobValuesSetting == show)
+            return;
+        showKnobValuesSetting = show;
+        prepareUserSettings();
+        openUserSettings()->setValue ("showKnobValues", show);
+    }
+
     namespace
     {
         int hardwareQuarters (int q) { return q >= 8 ? 8 : q >= 6 ? 6 : q >= 4 ? 4 : 3; }
@@ -254,6 +263,7 @@ namespace ambika_plugin
         displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
         themeSetting = openUserSettings()->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        showKnobValuesSetting = openUserSettings()->getBoolValue ("showKnobValues", false);
         {
             // Older settings saved half steps (2, 3, 4) as "hardwareZoomHalves".
             const auto settings = openUserSettings();
@@ -642,6 +652,7 @@ namespace ambika_plugin
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
         themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        showKnobValuesSetting = settings->getBoolValue ("showKnobValues", false);
         presetSortSetting = presetSortOf (*settings);
         loadPresetFolderSetting (*settings);
         return new AmbikaAudioProcessorEditor (*this);

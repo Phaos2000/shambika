@@ -83,6 +83,8 @@ namespace ambika_plugin
         // like the zoom. Message thread only.
         juce::String theme() const { return themeSetting; }
         void setTheme (const juce::String& id);
+        bool showKnobValues() const { return showKnobValuesSetting; }
+        void setShowKnobValues (bool show);
         int hardwareZoomQuarters() const { return hardwareZoomSetting; }
         void setHardwareZoomQuarters (int quarters);
         // The preset lists' order (preset_sort::Order as a number, 0-3), shared
@@ -174,6 +176,7 @@ namespace ambika_plugin
         std::atomic<int> oversamplingSetting { 2 };
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         juce::String themeSetting { "pixel" };
+        bool showKnobValuesSetting = false;
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;
         std::array<int, kNumVoices> appliedVoiceParts {};

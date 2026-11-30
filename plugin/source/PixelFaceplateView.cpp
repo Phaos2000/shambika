@@ -771,6 +771,9 @@ namespace ambika_plugin
         if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
         k.control = controlOf (k);
+        const bool showValue = audioProcessor.showKnobValues() && k.control == Control::Dial;
+        if (showValue)
+            labelBandY -= 7;  // make room below the printed label for its value
         canvas.bandLabel (k.label, cx, labelBandY, focus.param == p, enabled);
         {
             const int tw = Canvas::width7 (k.label);
@@ -796,6 +799,18 @@ namespace ambika_plugin
             return;
         }
         canvas.knob (cx, cy, r, value, enabled);
+        if (showValue)
+        {
+            const auto shown = shortValue (valueText (p));
+            const int textWidth = Canvas::width5 (shown);
+            const int textX = cx - textWidth / 2;
+            const int textY = labelBandY + Canvas::bandHeight + 2;
+            canvas.text5 (shown, textX, textY, enabled ? VHALO : MID);
+            layoutItem (LayoutItem::text, { cx - kPitch / 2 + 1, textY, kPitch - 2, 7 },
+                        p->paramID + "-value", "knob-values", { textX, textY, textWidth, 7 });
+            layoutItems.back().onGrid = false;
+            h.area = h.area.withBottom (textY + 7);
+        }
         if (feelOf (k, steps) == knob_feel::Kind::LfoRate)
         {
             // The border between the synced divisions and the free rates.
@@ -3023,12 +3038,12 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets" };
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets", "knob values" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "SPLIT 1/2", "ALL ON 1" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
-                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" } };
-        constexpr int rows = 8, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
+                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" }, { "OFF", "ON" } };
+        constexpr int rows = 9, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
         int captionW = 0, bw = 0;
         for (int r = 0; r < rows; ++r)
         {
@@ -3184,6 +3199,8 @@ namespace ambika_plugin
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
         }
+        row (8, "knob values", { "OFF", "ON" }, audioProcessor.showKnobValues() ? 1 : 0,
+             [this] (int i) { audioProcessor.setShowKnobValues (i == 1); });
         {
             // The path, as much of its end as fits the key column.
             // The 5x7 font has no backslash: Windows paths show with /.

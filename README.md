@@ -127,6 +127,8 @@ only been tested on Windows.
 value. The right display shows the edited part's preset and its tags; a `*`
 means it has changed since it was loaded or saved.
 
+**Knob values**: turn on **OPTIONS > knob values** to show current values below rotary knobs in either theme; Pixel readouts are shortened to fit.
+
 Drag a knob up and down to change it.
 
 ### Synth page: the sound of the edited part

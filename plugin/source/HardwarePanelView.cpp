@@ -856,7 +856,8 @@ namespace ambika_plugin
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
         record (LayoutItem::knob, "knobs-" + sectionName, p != nullptr ? engineIdOf (p) : label, { cx - g.HK, cy - g.HK, g.KN, g.KN });
         Control c;
-        c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD };
+        const int readoutSpace = audioProcessor.showKnobValues() && p != nullptr ? g.FH + g.q (8) : 0;
+        c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD + readoutSpace };
         if (isCursor (c.area))
         {
             plateLabel (gr, label, cx, cy + 2 * g.U);
@@ -864,6 +865,14 @@ namespace ambika_plugin
         }
         else
             drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
+        if (audioProcessor.showKnobValues() && p != nullptr)
+        {
+            const auto shown = fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p);
+            const int characters = juce::jmax (1, (g.q (60) - 4) / g.FA);
+            const int valueY = cy + 2 * g.U + g.FH + g.q (8);
+            drawText (gr, page_model::fitValue (upper (shown), characters), cx, valueY,
+                     ink[fixed ? kGrey : kLegend], true);
+        }
         c.param = p;
         c.label = label;
         c.section = sectionName;
@@ -2304,6 +2313,16 @@ namespace ambika_plugin
                 l.choiceNotes.push_back (fitsHere ? juce::String() : juce::String ("too large for this screen"));
                 l.inert.push_back (! fitsHere);
             }
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "KNOB VALUES";
+            l.note = "SHOW READOUTS BELOW THE KNOBS";
+            const bool shown = audioProcessor.showKnobValues();
+            l.choices = { { "OFF", ! shown }, { "ON", shown } };
+            l.actions = { [this] { audioProcessor.setShowKnobValues (false); dirty = true; repaint(); },
+                          [this] { audioProcessor.setShowKnobValues (true); dirty = true; repaint(); } };
             lines.push_back (l);
         }
         lines.push_back ({});

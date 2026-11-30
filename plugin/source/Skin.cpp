@@ -19,7 +19,7 @@ namespace ambika_plugin
                 juce::MemoryBlock data;
                 if (file.loadFileAsData (data))
                 {
-                    sources.addIfNotAlreadyThere ("Documents/eureka/skin");
+                    sources.addIfNotAlreadyThere ("Documents/Shambika/Skin");
                     return data;
                 }
             }
@@ -59,7 +59,7 @@ namespace ambika_plugin
         if (const auto custom = juce::SystemStats::getEnvironmentVariable ("EUREKA_SKIN_DIR", {}); custom.isNotEmpty())
             return juce::File (custom);
         return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-            .getChildFile ("eureka").getChildFile ("skin");
+            .getChildFile ("Shambika").getChildFile ("Skin");
     }
 
     Skin Skin::load()

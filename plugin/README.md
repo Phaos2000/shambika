@@ -146,7 +146,7 @@ plugin/build/release/ambika_editor_snapshot_artefacts/Release/ambika_editor_snap
     --skin-template "$PWD/plugin/skin-template"
 ```
 
-Put edited files in `Documents/eureka/skin/` and reopen the plug-in window to
+Put edited files in `Documents/Shambika/Skin/` and reopen the plug-in window to
 see them (set `EUREKA_SKIN_DIR` to use another folder). When the skin is
 done, copy the files into `plugin/skin/` and rebuild: they are then compiled
 into the plug-in, so everyone gets the same look. Supported files:
@@ -174,9 +174,13 @@ been changed since it was loaded or saved.
 - **Browse** opens the browser: search, filter by tags, double-click to load,
   rename, delete (to the Trash), and open the presets folder.
 
-Presets are JSON files (`.eurekapreset`) in `Documents/eureka/presets`
-(created the first time you save, browse or open the folder); sub-folders
-are included. They store
+Presets are JSON files (`.eurekapreset`) in `Documents/Shambika/Presets`
+(created the first time you save, browse or open the folder; OPTIONS >
+PRESET FOLDER picks another folder or goes back to this one); sub-folders
+are included. Multis (`.eurekamulti`) are in its `Multis` folder. If
+`Documents/eureka` (the folder before Shambika) exists and
+`Documents/Shambika` does not, its contents are copied over on first use;
+the old folder is left as it is. They store
 values by parameter ID, so a preset missing newer parameters loads them at
 their defaults. Each part's preset name is saved with the host project.
 

@@ -6,6 +6,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -50,6 +51,11 @@ int main()
     // Keep the user's real settings file out of the test.
     const auto settingsFile = juce::File::createTempFile ("eureka-preset-test.settings");
     AmbikaAudioProcessor::userSettingsFile() = settingsFile;
+    // ... and the user's real Documents folder: the default preset folder
+    // and the migration from Documents/eureka live under this one.
+    const auto docs = juce::File::createTempFile ("shambika-docs");
+    docs.createDirectory();
+    PresetManager::documentsFolder() = docs;
 
     AmbikaAudioProcessor processor;
     auto& presets = processor.presets();
@@ -1058,6 +1064,90 @@ int main()
         gain.setAllExtras (true);
     }
 
+    // ---- The preset folder: default, migration, the stored choice ----------
+    {
+        check (PresetManager::defaultDirectory() == docs.getChildFile ("Shambika").getChildFile ("Presets"),
+               "the default preset folder is Documents/Shambika/Presets");
+        AmbikaAudioProcessor scanned;  // what a host scan does
+        check (scanned.presetFolderIsDefault() && scanned.presetFolder() == PresetManager::defaultDirectory(),
+               "a new instance uses the default preset folder");
+        check (! docs.getChildFile ("Shambika").exists(), "constructing the plug-in creates no folder");
+
+        // Documents/eureka from before Shambika, with a preset, a multi and a skin.
+        const auto legacy = docs.getChildFile ("eureka");
+        const auto oldPreset = legacy.getChildFile ("presets").getChildFile ("TESTSHIT.eurekapreset");
+        oldPreset.getParentDirectory().createDirectory();
+        check (presets.save (0, "TESTSHIT", {}, {}, {}, true).wasOk()
+                   && dir.getChildFile ("TESTSHIT.eurekapreset").copyFileTo (oldPreset),
+               "an old preset in Documents/eureka/presets");
+        legacy.getChildFile ("presets").getChildFile ("Multis").getChildFile ("Old.eurekamulti").create();
+        legacy.getChildFile ("skin").getChildFile ("panel.png").create();
+
+        const auto found = scanned.presets().scan();
+        const bool listed = std::any_of (found.begin(), found.end(), [] (const PresetInfo& i) { return i.name == "TESTSHIT"; });
+        const auto shambika = docs.getChildFile ("Shambika");
+        check (listed, "first use: the old preset is listed");
+        check (shambika.getChildFile ("Presets").getChildFile ("TESTSHIT.eurekapreset").existsAsFile()
+                   && shambika.getChildFile ("Presets").getChildFile ("Multis").getChildFile ("Old.eurekamulti").existsAsFile()
+                   && shambika.getChildFile ("Skin").getChildFile ("panel.png").existsAsFile(),
+               "first use: Documents/eureka copied to Documents/Shambika (presets -> Presets, skin -> Skin)");
+        check (oldPreset.existsAsFile() && legacy.getChildFile ("skin").getChildFile ("panel.png").existsAsFile(),
+               "the old folder is kept");
+
+        // Once Documents/Shambika exists, nothing is copied again.
+        legacy.getChildFile ("presets").getChildFile ("Later.eurekapreset").create();
+        scanned.presets().scan();
+        check (! shambika.getChildFile ("Presets").getChildFile ("Later.eurekapreset").exists()
+                   && ! PresetManager::migrateLegacyFolder(),
+               "no second copy once Documents/Shambika exists");
+
+        // A chosen folder: no migration there, and stored per user.
+        const auto chosen = docs.getChildFile ("Chosen presets");
+        scanned.setPresetFolder (chosen);
+        check (scanned.presetFolder() == chosen && ! scanned.presetFolderIsDefault(), "PRESET FOLDER > CHOOSE sets the folder");
+        {
+            auto stored = juce::PropertiesFile (settingsFile, juce::PropertiesFile::Options());
+            check (stored.getValue ("presetFolder") == chosen.getFullPathName(), "the chosen folder is stored in the settings file");
+        }
+        {
+            AmbikaAudioProcessor next;
+            check (next.presetFolder() == chosen, "a new instance opens with the chosen folder");
+            check (! chosen.exists(), "... and does not create it while loading");
+        }
+        scanned.presets().scan();
+        check (chosen.isDirectory() && ! chosen.getChildFile ("TESTSHIT.eurekapreset").exists(),
+               "a chosen folder is created on first use, with nothing copied into it");
+        scanned.setPresetFolder ({});
+        check (scanned.presetFolderIsDefault(), "PRESET FOLDER > DEFAULT goes back to Documents/Shambika/Presets");
+        {
+            auto stored = juce::PropertiesFile (settingsFile, juce::PropertiesFile::Options());
+            check (! stored.containsKey ("presetFolder"), "DEFAULT removes the stored choice");
+            AmbikaAudioProcessor next;
+            check (next.presetFolderIsDefault(), "a new instance then uses the default again");
+        }
+
+        // A stored value that is not a full path falls back to the default.
+        {
+            auto stored = juce::PropertiesFile (settingsFile, juce::PropertiesFile::Options());
+            stored.setValue ("presetFolder", "relative/folder");
+            stored.saveIfNeeded();
+        }
+        {
+            AmbikaAudioProcessor next;
+            check (next.presetFolderIsDefault(), "a stored folder that is not a full path is ignored");
+        }
+        scanned.setPresetFolder ({});
+
+        // The path as the options panels show it.
+        const auto longFolder = docs.getChildFile ("a very long folder name").getChildFile ("Presets");
+        const auto shortened = PresetManager::shortPath (longFolder, 20);
+        check (shortened.length() <= 20 && shortened.startsWith ("...") && shortened.endsWith ("Presets"),
+               "shortPath keeps the end of a long path: " + shortened);
+        check (PresetManager::shortPath (docs, 1000) == docs.getFullPathName(), "shortPath leaves a short path whole");
+    }
+
+    PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    docs.deleteRecursively();
     dir.deleteRecursively();
     settingsFile.deleteFile();
     std::printf ("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");

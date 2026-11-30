@@ -2164,9 +2164,8 @@ namespace ambika_plugin
         button (at (2), actionButtonY, aw (2), deleteArmed ? "SURE?" : "DELETE", deleteArmed, [this] { deleteSelected(); }, false);
         button (at (3), actionButtonY, aw (3), "FOLDER", false, [this]
         {
-            auto dir = presets.getDirectory();
-            dir.createDirectory();
-            dir.revealToUser();
+            presets.prepareDirectory();
+            presets.getDirectory().revealToUser();
         }, false);
         button (at (4), actionButtonY, aw (4), "RESCAN", false, [this]
         {
@@ -2849,11 +2848,12 @@ namespace ambika_plugin
         // buttons equal, as wide as its longest label plus the inset), and its
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours" };
+        // The last row has no keys: the preset folder's path, under its keys.
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "SPLIT 1/2", "ALL ON 1" }, { "SVF", "4P", "SMR4" },
-                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" } };
-        constexpr int rows = 7, y = kPopY, h = 12 + kPopBandH + rows * kPopRowH;
+                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" } };
+        constexpr int rows = 8, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
         int captionW = 0, bw = 0;
         for (int r = 0; r < rows; ++r)
         {
@@ -2987,6 +2987,56 @@ namespace ambika_plugin
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
         }
+        // Where presets are read and saved. The same two keys as COLOURS:
+        // CHOOSE opens the folder picker, DEFAULT goes back to
+        // Documents/Shambika/Presets (greyed while it is the default).
+        const bool defaultFolder = audioProcessor.presetFolderIsDefault();
+        row (7, "presets", { "CHOOSE", "DEFAULT" }, -1, [this, defaultFolder] (int i)
+        {
+            if (i == 0)
+                choosePresetFolder();
+            else if (! defaultFolder)
+            {
+                audioProcessor.setPresetFolder ({});
+                refreshLibrary();
+                notify ("Presets in " + audioProcessor.presetFolder().getFullPathName());
+            }
+        });
+        if (defaultFolder)
+        {
+            const auto xs = equalRow (bx, bw, 2);
+            const int ry = popRowY (7), bxs = xs[1].getStart(), bws = xs[1].getLength();
+            canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
+            canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
+        }
+        {
+            // The path, as much of its end as fits the key column.
+            // The 5x7 font has no backslash: Windows paths show with /.
+            const auto path = PresetManager::shortPath (audioProcessor.presetFolder(), (bw + 1) / 6).replaceCharacter ('\\', '/');
+            canvas.text5 (path, bx, popRowY (pathRow) + (Canvas::buttonHeight - 7) / 2, VHALO);
+        }
+    }
+
+    void PixelFaceplateView::choosePresetFolder()
+    {
+        if (testNoFileChooser)
+        {
+            ++testFolderChooserRequests;
+            return;
+        }
+        chooser = std::make_unique<juce::FileChooser> ("Choose the Shambika preset folder", audioProcessor.presetFolder());
+        juce::Component::SafePointer<PixelFaceplateView> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe] (const juce::FileChooser& fc)
+                              {
+                                  const auto folder = fc.getResult();
+                                  if (safe == nullptr || folder == juce::File())
+                                      return;
+                                  safe->audioProcessor.setPresetFolder (folder);
+                                  safe->refreshLibrary();
+                                  safe->notify ("Presets in " + folder.getFullPathName());
+                                  safe->refresh();
+                              });
     }
 
     void PixelFaceplateView::setColours (juce::uint32 display, juce::uint32 led, bool save)

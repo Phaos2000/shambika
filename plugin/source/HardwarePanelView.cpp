@@ -531,6 +531,28 @@ namespace ambika_plugin
         rescan();
     }
 
+    void HardwarePanelView::choosePresetFolder()
+    {
+        if (testNoFileChooser)
+        {
+            ++testFolderChooserRequests;
+            return;
+        }
+        chooser = std::make_unique<juce::FileChooser> ("Choose the Shambika preset folder", audioProcessor.presetFolder());
+        juce::Component::SafePointer<HardwarePanelView> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe] (const juce::FileChooser& fc)
+                              {
+                                  const auto folder = fc.getResult();
+                                  if (safe == nullptr || folder == juce::File())
+                                      return;
+                                  safe->audioProcessor.setPresetFolder (folder);
+                                  safe->rescan();
+                                  safe->dirty = true;
+                                  safe->repaint();
+                              });
+    }
+
     void HardwarePanelView::importFiles()
     {
         chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library", juce::File(),
@@ -2177,6 +2199,38 @@ namespace ambika_plugin
             l.choiceNotes = { "every smr4 card: 24 db/oct", "every smr4 card: 12 db/oct" };
             lines.push_back (l);
         }
+        lines.push_back ({});
+        {
+            // The heading shows where presets are read and saved.
+            ListLine l;
+            l.group = "FILES  " + upper (PresetManager::shortPath (audioProcessor.presetFolder(), 44));
+            lines.push_back (l);
+        }
+        {
+            // Two keys, not a choice (as the pixel theme's COLOURS): CHOOSE
+            // opens the folder picker, DEFAULT goes back to the default
+            // folder (does nothing while it is already the default).
+            const bool isDefault = audioProcessor.presetFolderIsDefault();
+            ListLine l;
+            l.name = "PRESET FOLDER";
+            l.note = "WHERE PRESETS ARE READ AND SAVED";
+            l.choices = { { "CHOOSE", false }, { "DEFAULT", false } };
+            l.actions = { [this] { choosePresetFolder(); },
+                          [this, isDefault]
+                          {
+                              if (isDefault)
+                                  return;
+                              audioProcessor.setPresetFolder ({});
+                              rescan();
+                              dirty = true;
+                              repaint();
+                          } };
+            l.choiceNotes = { "pick the folder presets are read from and saved in",
+                              isDefault ? juce::String ("already the default folder")
+                                        : "back to " + PresetManager::defaultDirectory().getFullPathName() };
+            l.greyed = { false, isDefault };
+            lines.push_back (l);
+        }
         listPage (gr, "OPTIONS", lines, "options", 12);
     }
 
@@ -2394,7 +2448,7 @@ namespace ambika_plugin
             if (l.group.isNotEmpty())
             {
                 fill (gr, kField, x0 + 1, ty + 1, pw - 2, kLine - 1);
-                text (gr, l.group, x0 + nameX, ty + 9, kGrey);
+                text (gr, page_model::fitValue (l.group, (pw - 2 * nameX + 1) / 6), x0 + nameX, ty + 9, kGrey);
                 continue;
             }
             text (gr, l.name, x0 + nameX, ty + 9, l.dim ? kGrey : kLegend);
@@ -2417,6 +2471,7 @@ namespace ambika_plugin
             {
                 const auto& [label, on] = l.choices[c];
                 const bool inert = c < l.inert.size() && l.inert[c];
+                const bool greyed = c < l.greyed.size() && l.greyed[c];
                 const int w = buttonW;
                 const bool filled = on && ! l.toggle;
                 fill (gr, filled ? kLegend : kBody, x, ty + 4, w, 16);
@@ -2431,7 +2486,7 @@ namespace ambika_plugin
                     text (gr, on ? "ON" : "OFF", x + w / 2 + in, ty + 9, on && ! l.dim ? kLegend : kGrey, true);
                 }
                 else
-                    text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || l.dim) ? kGrey : kLegend, true);
+                    text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || greyed || l.dim) ? kGrey : kLegend, true);
                 if (inert)
                     strike (gr, x + in, ty + 11, w - 2 * in, kGrey);  // a size too large: struck through
                 record (LayoutItem::button, sectionName + "-buttons", lineSection + " " + label.toLowerCase(),

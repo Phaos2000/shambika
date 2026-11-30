@@ -208,6 +208,7 @@ namespace ambika_plugin
             bool dim = false;
             bool toggle = false;  // one switch with an LED, its choice the current state (M97)
             std::vector<bool> inert;  // a choice that does nothing here (a size too large)
+            std::vector<bool> greyed;  // a key with nothing to do now (DEFAULT while it is the default)
         };
         void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section,
                        int anchorColumn);
@@ -347,6 +348,7 @@ namespace ambika_plugin
         juce::String libraryMessage;  // the result of the last library action
         std::unique_ptr<juce::FileChooser> chooser;
         void importFiles();
+        void choosePresetFolder();  // OPTIONS > PRESET FOLDER > CHOOSE
         void deleteSelected();
 
         // The source or destination list: the engine id of the slot's parameter, or empty.

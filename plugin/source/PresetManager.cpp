@@ -15,14 +15,6 @@ namespace ambika_plugin
         const juce::Identifier kPartNode { "Part" };
         const juce::Identifier kMultiNode { "Multi" };
 
-        // Documents/eureka/presets on every platform: easy to find, and
-        // writable from sandboxed hosts that cannot write to ~/Library.
-        juce::File defaultDirectory()
-        {
-            return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                .getChildFile ("eureka").getChildFile ("presets");
-        }
-
         juce::var parseFile (const juce::File& file)
         {
             juce::var json;
@@ -66,6 +58,61 @@ namespace ambika_plugin
         static const juce::StringArray tags { "Bass", "Lead", "Pad", "Keys", "Pluck", "Brass", "Strings",
                                               "Vocal", "Bell", "Drum", "FX", "Texture", "Mono", "Poly" };
         return tags;
+    }
+
+    // Documents/Shambika on every platform: easy to find, and writable from
+    // sandboxed hosts that cannot write to ~/Library.
+    juce::File& PresetManager::documentsFolder()
+    {
+        static juce::File folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        return folder;
+    }
+
+    juce::File PresetManager::userFolder() { return documentsFolder().getChildFile ("Shambika"); }
+    juce::File PresetManager::legacyUserFolder() { return documentsFolder().getChildFile ("eureka"); }
+    juce::File PresetManager::defaultDirectory() { return userFolder().getChildFile ("Presets"); }
+
+    bool PresetManager::migrateLegacyFolder()
+    {
+        const auto from = legacyUserFolder(), to = userFolder();
+        if (! from.isDirectory() || to.exists())
+            return false;
+        if (to.createDirectory().failed())
+            return false;
+        bool ok = true;
+        for (const auto& entry : juce::RangedDirectoryIterator (from, false, "*",
+                                                                juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles))
+        {
+            const auto item = entry.getFile();
+            auto name = item.getFileName();
+            if (entry.isDirectory() && name.equalsIgnoreCase ("presets"))
+                name = "Presets";
+            else if (entry.isDirectory() && name.equalsIgnoreCase ("skin"))
+                name = "Skin";
+            const auto target = to.getChildFile (name);
+            ok = (entry.isDirectory() ? item.copyDirectoryTo (target) : item.copyFileTo (target)) && ok;
+        }
+        return ok;
+    }
+
+    juce::String PresetManager::shortPath (const juce::File& folder, int maxChars)
+    {
+        const auto full = folder.getFullPathName();
+        if (full.length() <= maxChars || maxChars < 8)
+            return full;
+        // Keep whole folder names from the end where possible.
+        auto tail = full.getLastCharacters (maxChars - 3);
+        const int sep = tail.indexOfChar (juce::File::getSeparatorChar());
+        if (sep > 0)
+            tail = tail.substring (sep);
+        return "..." + tail;
+    }
+
+    juce::Result PresetManager::prepareDirectory() const
+    {
+        if (usesDefaultDirectory())
+            migrateLegacyFolder();
+        return directory.createDirectory();
     }
 
     PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s)
@@ -159,7 +206,7 @@ namespace ambika_plugin
     std::vector<PresetInfo> PresetManager::scan() const
     {
         // Called when the browser opens or the user steps through presets.
-        directory.createDirectory();
+        prepareDirectory();
         std::vector<PresetInfo> presets (factoryPresets());
         if (! directory.isDirectory())
             return presets;
@@ -271,7 +318,7 @@ namespace ambika_plugin
         const auto file = fileForName (name);
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A preset called \"" + name.trim() + "\" already exists.");
-        if (const auto created = directory.createDirectory(); created.failed())
+        if (const auto created = prepareDirectory(); created.failed())
             return juce::Result::fail ("Could not create the preset folder " + directory.getFullPathName()
                                        + ": " + created.getErrorMessage());
 
@@ -463,6 +510,7 @@ namespace ambika_plugin
         const auto file = multiFileForName (name);
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A multi called \"" + name.trim() + "\" already exists.");
+        prepareDirectory();
         if (const auto created = multiDirectory().createDirectory(); created.failed())
             return juce::Result::fail ("Could not create the multi folder " + multiDirectory().getFullPathName()
                                        + ": " + created.getErrorMessage());
@@ -731,6 +779,7 @@ namespace ambika_plugin
     {
         using namespace ambika_format;
         const auto folder = directory.getChildFile ("Imported");
+        prepareDirectory();
         if (const auto created = folder.createDirectory(); created.failed())
         {
             errors.add ("Could not create " + folder.getFullPathName());

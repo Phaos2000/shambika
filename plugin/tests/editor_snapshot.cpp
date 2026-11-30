@@ -297,6 +297,7 @@ int main (int argc, char** argv)
 {
     Shell::checkScreen = false;  // sizes in this test do not depend on the screen it runs on
     ambika_plugin::testNoCursorWarp = true;  // the drags here never move the real cursor
+    ambika_plugin::testNoFileChooser = true;  // PRESET FOLDER > CHOOSE never opens a file chooser
     if (argc < 2)
     {
         std::printf ("usage: %s <output directory>\n", argv[0]);
@@ -309,6 +310,7 @@ int main (int argc, char** argv)
     // Never touch the user's real settings (the zoom is remembered there).
     const auto settingsFile = juce::File::createTempFile ("eureka-snapshot.settings");
     ambika_plugin::AmbikaAudioProcessor::userSettingsFile() = settingsFile;
+    ambika_plugin::PresetManager::documentsFolder() = juce::File::createTempFile ("shambika-snapshot-docs");
 
     ambika_plugin::AmbikaAudioProcessor processor;
     // Never touch the user's real preset folder.

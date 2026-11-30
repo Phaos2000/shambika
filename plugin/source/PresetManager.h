@@ -50,11 +50,31 @@ namespace ambika_plugin
 
         explicit PresetManager (juce::AudioProcessorValueTreeState& state);
 
-        // Defaults to Documents/eureka/presets, created on first use (never
-        // while the host is merely loading or scanning the plug-in).
-        // Tests point it elsewhere.
+        // The per-user folder, Documents/Shambika: Presets (with Multis and
+        // Imported inside) and Skin. Before Shambika it was Documents/eureka
+        // (presets, skin); see migrateLegacyFolder().
+        static juce::File& documentsFolder();  // Documents; tests point it at a temp folder
+        static juce::File userFolder();        // <documents>/Shambika
+        static juce::File legacyUserFolder();  // <documents>/eureka
+        static juce::File defaultDirectory();  // <documents>/Shambika/Presets
+        // Copies the old folder into the new one when Documents/eureka exists
+        // and Documents/Shambika does not (presets -> Presets, skin -> Skin,
+        // everything else as it is). Never deletes or moves the old folder.
+        // Returns true when it copied.
+        static bool migrateLegacyFolder();
+        // A folder path for the options panels, at most maxChars long: the
+        // end of the path kept, the start cut to "...".
+        static juce::String shortPath (const juce::File& folder, int maxChars);
+
+        // Defaults to defaultDirectory(), created on first use (never while
+        // the host is merely loading or scanning the plug-in); the user can
+        // choose another one (the processor stores it). Tests point it elsewhere.
         void setDirectory (const juce::File& directory);
         juce::File getDirectory() const { return directory; }
+        bool usesDefaultDirectory() const { return directory == defaultDirectory(); }
+        // First use: the old folder copied over (default folder only), then
+        // the folder created. Scan, save, import and the FOLDER key call it.
+        juce::Result prepareDirectory() const;
         // Deleted presets go to the Trash; tests turn that off.
         void setUseTrash (bool shouldUseTrash) { useTrash = shouldUseTrash; }
 

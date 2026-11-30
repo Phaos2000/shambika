@@ -55,6 +55,10 @@ namespace ambika_plugin
     // Tests set this true: views then never move the system cursor (no
     // setScreenPosition / setMousePosition warps during knob drags).
     inline bool testNoCursorWarp = false;
+    // Tests set this true: PRESET FOLDER > CHOOSE then only counts the
+    // request in testFolderChooserRequests and never opens a file chooser.
+    inline bool testNoFileChooser = false;
+    inline int testFolderChooserRequests = 0;
 }
 
 namespace ambika_plugin

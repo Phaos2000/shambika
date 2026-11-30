@@ -1089,6 +1089,7 @@ int main (int argc, char* argv[])
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
     ambika_plugin::testNoCursorWarp = true;
+    ambika_plugin::testNoFileChooser = true;  // and never open a real file chooser
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     juce::MouseEvent::setDoubleClickTimeout (kDoubleClickMs);
@@ -1096,6 +1097,7 @@ int main (int argc, char* argv[])
     // Never touch the user's real settings or preset folder.
     const auto settingsFile = juce::File::createTempFile ("eureka-ui-test.settings");
     AmbikaAudioProcessor::userSettingsFile() = settingsFile;
+    PresetManager::documentsFolder() = juce::File::createTempFile ("shambika-ui-test-docs");
     int result = 0;
     {
         AmbikaAudioProcessor processor;

@@ -20,16 +20,71 @@ namespace ambika_plugin
             juce::PropertiesFile::Options options;
             options.storageFormat = juce::PropertiesFile::storeAsXML;
             options.millisecondsBeforeSaving = 0; // write as soon as a value changes
-            return std::make_unique<juce::PropertiesFile> (AmbikaAudioProcessor::userSettingsFile(), options);
+            // Until the first write, the settings saved before Shambika (only
+            // at the default place; tests point the file elsewhere).
+            auto file = AmbikaAudioProcessor::userSettingsFile();
+            if (file == AmbikaAudioProcessor::defaultUserSettingsFile() && ! file.existsAsFile()
+                && AmbikaAudioProcessor::legacyUserSettingsFile().existsAsFile())
+                file = AmbikaAudioProcessor::legacyUserSettingsFile();
+            return std::make_unique<juce::PropertiesFile> (file, options);
         }
+
+        // Before a write: the folder made, and the old settings copied over
+        // first so the write keeps them. The old file is left as it is.
+        void prepareUserSettings()
+        {
+            const auto file = AmbikaAudioProcessor::userSettingsFile();
+            file.getParentDirectory().createDirectory();
+            if (file == AmbikaAudioProcessor::defaultUserSettingsFile() && ! file.existsAsFile()
+                && AmbikaAudioProcessor::legacyUserSettingsFile().existsAsFile())
+                AmbikaAudioProcessor::legacyUserSettingsFile().copyFileTo (file);
+        }
+    }
+
+    juce::File AmbikaAudioProcessor::defaultUserSettingsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+            .getChildFile ("Shambika")
+            .getChildFile ("Shambika.settings");
+    }
+
+    juce::File AmbikaAudioProcessor::legacyUserSettingsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+            .getChildFile ("eureka")
+            .getChildFile ("eureka.settings");
     }
 
     juce::File& AmbikaAudioProcessor::userSettingsFile()
     {
-        static juce::File file = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                     .getChildFile ("eureka")
-                                     .getChildFile ("eureka.settings");
+        static juce::File file = defaultUserSettingsFile();
         return file;
+    }
+
+    namespace
+    {
+        constexpr const char* kPresetFolderKey = "presetFolder";
+    }
+
+    void AmbikaAudioProcessor::setPresetFolder (const juce::File& folder)
+    {
+        const bool toDefault = folder == juce::File() || folder == PresetManager::defaultDirectory();
+        presetManager.setDirectory (toDefault ? PresetManager::defaultDirectory() : folder);
+        prepareUserSettings();
+        auto settings = openUserSettings();
+        if (toDefault)
+            settings->removeValue (kPresetFolderKey);
+        else
+            settings->setValue (kPresetFolderKey, folder.getFullPathName());
+    }
+
+    void AmbikaAudioProcessor::loadPresetFolderSetting (const juce::PropertiesFile& settings)
+    {
+        // Only a full path counts; anything else is the default folder. No
+        // file system access: this runs while hosts scan.
+        const auto stored = settings.getValue (kPresetFolderKey);
+        presetManager.setDirectory (juce::File::isAbsolutePath (stored) ? juce::File (stored)
+                                                                        : PresetManager::defaultDirectory());
     }
 
     void AmbikaAudioProcessor::setEditorZoomHalves (int halves)
@@ -37,7 +92,7 @@ namespace ambika_plugin
         halves = juce::jlimit (2, 6, halves);
         if (editorZoomFactor.exchange (halves) == halves)
             return;
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         openUserSettings()->setValue ("editorZoomHalves", halves);
     }
 
@@ -47,7 +102,7 @@ namespace ambika_plugin
         if (themeSetting == t)
             return;
         themeSetting = t;
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         openUserSettings()->setValue ("theme", t);
     }
 
@@ -62,7 +117,7 @@ namespace ambika_plugin
         if (hardwareZoomSetting == quarters)
             return;
         hardwareZoomSetting = quarters;
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         openUserSettings()->setValue ("hardwareZoomQuarters", quarters);
     }
 
@@ -122,7 +177,7 @@ namespace ambika_plugin
         for (int i = 0; i < kNumAdditions; ++i)
             d.flags[(size_t) i] = extraSwitch (additionAt (i));
         d.allVoicesOnPart1 = allVoicesOnPart1();
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         writeExtrasDefaults (*openUserSettings(), d);
     }
 
@@ -144,7 +199,7 @@ namespace ambika_plugin
         factor = factor >= 4 ? 4 : 2;
         applyOversampling (factor);
         // Also the default for new instances.
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         openUserSettings()->setValue ("oversampling", factor);
     }
 
@@ -155,7 +210,7 @@ namespace ambika_plugin
         if (! save)
             return;
         const auto hex = [] (juce::uint32 c) { return c == 0 ? juce::String() : juce::String::toHexString ((int) c); };
-        userSettingsFile().getParentDirectory().createDirectory();
+        prepareUserSettings();
         auto settings = openUserSettings();
         settings->setValue ("displayColour", hex (displayColourSetting));
         settings->setValue ("ledColour", hex (ledColourSetting));
@@ -189,6 +244,7 @@ namespace ambika_plugin
             hardwareZoomSetting = settings->containsKey ("hardwareZoomQuarters")
                                       ? hardwareQuarters (settings->getIntValue ("hardwareZoomQuarters", 4))
                                       : hardwareQuarters (2 * settings->getIntValue ("hardwareZoomHalves", 2));
+            loadPresetFolderSetting (*settings);
         }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
         for (int i = 0; i < kNumAdditions; ++i)
@@ -569,6 +625,7 @@ namespace ambika_plugin
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
         themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        loadPresetFolderSetting (*settings);
         return new AmbikaAudioProcessorEditor (*this);
     }
 

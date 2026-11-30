@@ -184,8 +184,11 @@ saved with your DAW project instead.
 - **SAVE...** (top row) saves a new preset with a name, tags, author and
   comment.
 
-Your presets are saved in **Documents/eureka/presets** as `.eurekapreset`
-files. You can copy them to share them, and sub-folders are included.
+Your presets are saved in **Documents/Shambika/Presets** as `.eurekapreset`
+files (multis in its **Multis** folder). **OPTIONS > PRESET FOLDER** picks
+another folder, or goes back to the default. Presets from before Shambika
+(**Documents/eureka**) are copied over the first time, and the old folder is
+left as it is. You can copy them to share them, and sub-folders are included.
 
 The 128 Ambika factory programs are built in. They are tagged **Factory**
 and are read only: load one and use **SAVE...** to keep your own version.
@@ -288,8 +291,7 @@ tests and preset format) are in [plugin/README.md](plugin/README.md).
 Shambika is by **Phaos** (Phaos2000). It is a modified version of **eureka!**
 by **Tootable Instruments**
 ([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)), whose
-name stays in the preset formats (`.eurekapreset`, `.eurekamulti`) and the
-`Documents/eureka` folder. Both are built on the **Ambika** by **Mutable
+name stays in the preset formats (`.eurekapreset`, `.eurekamulti`). Both are built on the **Ambika** by **Mutable
 Instruments**: the firmware and design are by Emilie Gillet. The original
 Ambika README is in [AMBIKA-README.md](AMBIKA-README.md), and the hardware and
 firmware sources are kept in this repository unchanged. The plug-in is built

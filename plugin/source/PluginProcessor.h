@@ -127,13 +127,27 @@ namespace ambika_plugin
         juce::uint32 ledColour() const { return ledColourSetting; }
         void setColours (juce::uint32 display, juce::uint32 led, bool save = true);  // save: write the settings file
 
-        // %APPDATA%\eureka\eureka.settings (macOS ~/Library/eureka); tests point it elsewhere.
+        // Where presets are read and saved: PresetManager::defaultDirectory()
+        // (Documents/Shambika/Presets) unless the user chose another folder,
+        // which is a per-user setting ("presetFolder"). An empty file or the
+        // default folder goes back to the default.
+        juce::File presetFolder() const { return presetManager.getDirectory(); }
+        bool presetFolderIsDefault() const { return presetManager.usesDefaultDirectory(); }
+        void setPresetFolder (const juce::File& folder);
+
+        // %APPDATA%\Shambika\Shambika.settings (macOS ~/Library/Shambika); tests
+        // point it elsewhere. Until the first write the plug-in reads the
+        // settings saved before Shambika (%APPDATA%\eureka\eureka.settings);
+        // the first write copies them over and leaves the old file.
         static juce::File& userSettingsFile();
+        static juce::File defaultUserSettingsFile();
+        static juce::File legacyUserSettingsFile();
 
     private:
         static BusesProperties makeBuses();
         void applyParameters();
         void handleMidi (const juce::MidiMessage& message);
+        void loadPresetFolderSetting (const juce::PropertiesFile& settings);
 
         juce::AudioProcessorValueTreeState state;
         PresetManager presetManager { state };

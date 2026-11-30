@@ -385,6 +385,7 @@ namespace ambika_plugin
         int scrollRow = 0;
         bool deleteArmed = false, armedAtClick = false;
         std::unique_ptr<juce::FileChooser> chooser;
+        void choosePresetFolder();  // OPTIONS > PRESETS > CHOOSE
 
         // Save / rename dialog, INIT popup.
         Dialog dialog = Dialog::None;

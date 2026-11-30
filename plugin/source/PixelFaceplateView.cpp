@@ -1084,10 +1084,10 @@ namespace ambika_plugin
             const auto xs = buttonRow (486, 100, { page_model::kOptionsKey, page_model::kExtrasKey });
             const bool open = dialog == Dialog::Options || dialog == Dialog::Colours;
             button (xs[0].getStart(), by, xs[0].getLength(), page_model::kOptionsKey, open,
-                    [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, false);
+                    [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, true);
             optionsKeyArea = hits.back().area;
             button (xs[1].getStart(), by, xs[1].getLength(), page_model::kExtrasKey, page == page_model::kExtras,
-                    [this] { dialog = Dialog::None; toggleExtras(); }, false);
+                    [this] { dialog = Dialog::None; toggleExtras(); }, true);
             extrasKeyArea = hits.back().area;
         }
         sectionBand (486, bandY, 100, "SETUP");
@@ -1865,8 +1865,9 @@ namespace ambika_plugin
                     knobs.push_back (k);
                     Hit bar;
                     // From 1 px left of the drawn bar to the gap before the next
-                    // step's knob: off the note knob's rim (A17-2), 7 px wide (UA-056).
-                    bar.area = { cx + 14, y + kKnobDy - 14, 7, barH + 2 };
+                    // step's knob: off the note knob's rim (A17-2), 7 px wide (UA-056),
+                    // and the whole row high, y + 12 to the label band (y + 54).
+                    bar.area = { cx + 14, y + 12, 7, kLabelDy - 12 };
                     bar.knob = (int) knobs.size() - 1;
                     hits.push_back (std::move (bar));
                 }

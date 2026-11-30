@@ -25,7 +25,7 @@ namespace ambika_plugin
     {
         constexpr juce::uint32 kDetailMs = 1500;  // detailed display line after an edit
         constexpr juce::uint32 kToastMs = 3000;
-        constexpr int kLibraryRows = 17;
+        constexpr int kLibraryRows = 16;  // under the PRESET / TAGS / FILE heading line
 
         // Everything sits between x = kLeft and kRight. Sections are kGap apart across and
         // kRowGap apart down; both leave 5 clear pixels between frames (one gutter).
@@ -2090,7 +2090,10 @@ namespace ambika_plugin
         constexpr int top = kRowY[0], libY = top + 40, actionY = kRowY[3] + 24, bottom = kRowY[3] + kRowH;
         // Search and sort share one section: the field (names, tags, authors),
         // then the four sort keys, the active one lit and named in the band.
-        constexpr int sortKeyW = 36, sortW = 4 * sortKeyW + 3 * 4, searchW = leftW - sortW - 6;
+        // The keys keep the 3 px inset and 4 px gap of the TAGS keys, so the lit one
+        // stays inside the frame.
+        constexpr int sortKeyW = 36, sortW = 4 * sortKeyW + 3 * 4, sortX = kLeft + leftW - 3 - sortW,
+                      searchW = sortX - 4 - kLeft;
         const int currentSort = audioProcessor.presetSortOrder();
         sectionBand (kLeft, top, leftW, "SEARCH",
                      juce::String ("SORT ") + preset_sort::longLabel (preset_sort::orderFromInt (currentSort)));
@@ -2099,7 +2102,7 @@ namespace ambika_plugin
         canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search).getLastCharacters (34) + "_" }, 36);
         addHit ({ kLeft, top + 12, searchW, 20 }, [] {});  // typing goes here anyway; Escape clears (A01-1)
         for (int o = 0; o < preset_sort::kNumOrders; ++o)
-            button (kLeft + searchW + 4 + o * (sortKeyW + 4), top + 13, sortKeyW,
+            button (sortX + o * (sortKeyW + 4), top + 13, sortKeyW,
                     preset_sort::shortLabel ((preset_sort::Order) o), o == currentSort, [this, o]
                     {
                         audioProcessor.setPresetSortOrder (o);
@@ -2114,10 +2117,28 @@ namespace ambika_plugin
         canvas.fill (kLeft + 2, libY + 14, leftW - 4, libH - 17, BLK);
         const int rows = (int) filtered.size();
         scrollRow = juce::jlimit (0, juce::jmax (0, rows - kLibraryRows), scrollRow);
+        // Heading line: PRESET, TAGS, FILE; clicking one sorts by it (PRESET again
+        // reverses), the active one lit like a selected row.
+        constexpr int nameX = kLeft + 6, tagsX = kLeft + 192, fileX = kLeft + leftW - 50, headY = libY + 18;
+        const auto sortOrder = preset_sort::orderFromInt (currentSort);
+        const juce::String presetHead = sortOrder == preset_sort::Order::NameZA ? "preset z-a"
+                                      : sortOrder == preset_sort::Order::NameAZ ? "preset a-z" : "preset";
+        struct Head { preset_sort::Column column; juce::String label; int x, w; };
+        const Head heads[] { { preset_sort::Column::Name, presetHead, nameX, tagsX - nameX - 6 },
+                             { preset_sort::Column::Tags, "tags", tagsX, fileX - tagsX - 6 },
+                             { preset_sort::Column::File, "file", fileX, kLeft + leftW - 10 - fileX } };
+        for (const auto& h : heads)
+        {
+            const bool active = h.column == preset_sort::columnOf (sortOrder);
+            if (active)
+                canvas.fill (h.x - 3, headY - 1, Canvas::width5 (h.label) + 6, 9, VON);
+            canvas.text5 (h.label, h.x, headY, active ? BLK : VHALO);
+        }
+        canvas.fill (kLeft + 3, headY + 9, leftW - 12, 1, D1);
         for (int i = 0; i < kLibraryRows; ++i)
         {
             const int row = scrollRow + i;
-            const int y = libY + 18 + i * 10;
+            const int y = headY + 12 + i * 10;
             if (row >= rows)
                 break;
             const auto& info = filtered[(size_t) row];
@@ -2126,7 +2147,8 @@ namespace ambika_plugin
                 canvas.fill (kLeft + 3, y - 1, leftW - 12, 9, VON);
             const int ink = selected ? BLK : VON;
             canvas.text5 (lower (info.name).substring (0, 30), kLeft + 6, y, ink);
-            canvas.text5 (lower (info.tags.joinIntoString (",")).substring (0, 30), kLeft + 192, y, selected ? BLK : VHALO);
+            canvas.text5 (lower (info.tags.joinIntoString (",")).substring (0, (fileX - tagsX - 6) / 6), tagsX, y, selected ? BLK : VHALO);
+            canvas.text5 (lower (preset_sort::typeLabel (preset_sort::typeOf (info))), fileX, y, selected ? BLK : VHALO);
             Hit h;
             h.area = { kLeft + 2, y - 1, leftW - 10, 10 };
             h.onClick = [this, row] { selectRow (row); };
@@ -2168,6 +2190,14 @@ namespace ambika_plugin
             bar.onWheel = [this] (int d) { scrollRow -= d * 3; };
             hits.push_back (std::move (bar));
         }
+
+        for (const auto& h : heads)
+            addHit ({ h.x - 3, headY - 2, h.w + 6, 11 }, [this, column = h.column]
+            {
+                const auto now = preset_sort::orderFromInt (audioProcessor.presetSortOrder());
+                audioProcessor.setPresetSortOrder ((int) preset_sort::headerClick (now, column));
+                applyFilter();
+            });
 
         sectionFrame (kLeft, libY, leftW, libH);
 

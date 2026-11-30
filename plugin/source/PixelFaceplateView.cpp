@@ -3,6 +3,7 @@
 #include "PixelFaceplateView.h"
 
 #include "Scope.h"
+#include "ThemePalette.h"
 
 #include <cstring>
 
@@ -649,11 +650,15 @@ namespace ambika_plugin
         layoutItems.back().onGrid = false;
     }
 
-    void PixelFaceplateView::sectionFrame (int x, int y, int w, int h)
+    void PixelFaceplateView::sectionFrame (int x, int y, int w, int h, const juce::String& title)
     {
         static const int inks[] = { -1, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, D3, D3, LED_OFF, LED_OFF };
+        // A synth section is framed in its family tint (M101); control
+        // groups, MOD and the rest keep the style ink.
+        static const int tints[] = { -1, TINT_WARM, TINT_COOL, TINT_SLATE };
+        const int family = tints[(int) palette::sectionOf (title)];
         if (inks[headerStyle] >= 0)
-            canvas.frame (x - 1, y - 1, w + 1, h + 1, inks[headerStyle]);  // inside x + w, like the bottom
+            canvas.frame (x - 1, y - 1, w + 1, h + 1, family >= 0 ? family : inks[headerStyle]);  // inside x + w, like the bottom
         layoutItem (LayoutItem::frame, { x - 1, y - 1, w + 1, h + 1 });
         layoutItems.back().onGrid = false;  // the knobs inside carry the grid
     }
@@ -1184,7 +1189,7 @@ namespace ambika_plugin
             const int w = (int) specs.size() * pitch;
             sectionBand (x, y, w, title);
             canvas.band (x, y + kLabelDy, w);
-            sectionFrame (x, y, w, kRowH);
+            sectionFrame (x, y, w, kRowH, title);
             int i = 0;
             for (const auto& s : specs)
             {

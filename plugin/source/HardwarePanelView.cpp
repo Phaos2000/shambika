@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "AmbikaImport.h"
+#include "ThemePalette.h"
 #include "CharLcd.h"
 #include "controller_tables.h"
 #include "parameters.h"
@@ -20,13 +21,48 @@ namespace ambika_plugin
 {
     namespace
     {
-        // The theme's 16 inks (index 0 is transparent).
-        constexpr juce::uint32 kInks[16] = {
-            0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, 0xff474a50, 0xff7a7e85,
-            0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, 0xfff09a1e, 0xffd83a2a,
+        // The theme's inks (index 0 is transparent); the roles come from the
+        // shared palette table (ThemePalette.h).
+        constexpr const palette::Theme& kTheme = palette::kHardware;
+        constexpr juce::uint32 kInks[21] = {
+            0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, kTheme.neutralStrip, kTheme.dimLegend,
+            0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, kTheme.accent, kTheme.warning,
+            kTheme.accentDim, kTheme.activity, kTheme.tintWarm, kTheme.tintCool, kTheme.tintSlate,
         };
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
-                   kLcdBack = 10, kLcdOff = 11, kLcdOn = 12 };
+                   kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
+                   kTintWarm = 18, kTintCool = 19, kTintSlate = 20 };
+
+        int stripInk (const juce::String& title)
+        {
+            switch (palette::sectionOf (title))
+            {
+                case palette::Section::warm:  return kTintWarm;
+                case palette::Section::cool:  return kTintCool;
+                case palette::Section::slate: return kTintSlate;
+                default:                      return kLit;
+            }
+        }
+
+        // The LED sprite recoloured: its brightness kept, its hue that of
+        // `to`; near-white highlights stay white.
+        juce::Image recolouredLed (const juce::Image& source, juce::Colour to)
+        {
+            auto out = source.createCopy().convertedToFormat (juce::Image::ARGB);
+            for (int y = 0; y < out.getHeight(); ++y)
+                for (int x = 0; x < out.getWidth(); ++x)
+                {
+                    const auto c = out.getPixelAt (x, y);
+                    if (c.getAlpha() == 0)
+                        continue;
+                    const float v = juce::jlimit (0.0f, 1.0f, c.getFloatRed() / (240.0f / 255.0f));
+                    const float white = juce::jlimit (0.0f, 1.0f, (c.getFloatBlue() - 0.12f * v) / 0.88f);
+                    const auto tinted = juce::Colour::fromFloatRGBA (to.getFloatRed() * v, to.getFloatGreen() * v,
+                                                                     to.getFloatBlue() * v, 1.0f);
+                    out.setPixelAt (x, y, tinted.interpolatedWith (juce::Colours::white, white).withAlpha (c.getAlpha()));
+                }
+            return out;
+        }
 
         constexpr int kFrames = 31;
         constexpr int kTouchMs = 2500;
@@ -212,7 +248,7 @@ namespace ambika_plugin
     HardwarePanelView::HardwarePanelView (AmbikaAudioProcessor& p)
         : audioProcessor (p)
     {
-        for (int i = 0; i < 16; ++i)
+        for (int i = 0; i < kNumInks; ++i)
             ink[i] = juce::Colour (kInks[i]);
         setOpaque (true);
         setWantsKeyboardFocus (true);
@@ -401,8 +437,11 @@ namespace ambika_plugin
         }
         sprites.keyDown = get ("keydown");
         sprites.ledOff = get ("ledoff");
-        sprites.ledGreen = get ("ledgreen");
-        sprites.ledOrange = get ("ledorange");
+        // On (selected part, current page, a key's state) in the accent; note
+        // activity and second states in blue, distinct for red-green colour
+        // blindness (M101).
+        sprites.ledOn = get ("ledorange");
+        sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (kTheme.activity));
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
@@ -685,8 +724,8 @@ namespace ambika_plugin
     {
         switch (led)
         {
-            case Led::Green:  return sprites.ledGreen;
-            case Led::Orange: return sprites.ledOrange;
+            case Led::On:  return sprites.ledOn;
+            case Led::Activity: return sprites.ledActivity;
             case Led::Red:    return sprites.ledRed;
             default:          return sprites.ledOff;
         }
@@ -894,8 +933,8 @@ namespace ambika_plugin
     {
         Box b { e1 (c0) + 2, rt1 (r0) + 2, 60 * n - 4, 120 * m - 4, 0 };
         frame (gr, kGrey, b.x, b.y, b.w, b.h);
-        fill (gr, kLit, b.x + 1, b.y + 1, b.w - 2, 15);
         const juce::String boxId = titles.size() > 0 ? titles.begin()->first : juce::String();
+        fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
         record (LayoutItem::frame, "frames", boxId, sc (b.x, b.y, b.w, b.h), sc (b.x + 1, b.y + 17, b.w - 2, b.h - 18));
         record (LayoutItem::frameHead, "frame-heads", boxId, sc (b.x + 1, b.y + 1, b.w - 2, 15), {}, {}, false);
         for (const auto& [title, c] : titles)
@@ -985,7 +1024,7 @@ namespace ambika_plugin
     void HardwarePanelView::chip (juce::Graphics& gr, int x, int y, int w, const juce::String& s, bool lit, bool inert,
                                   bool dim) const
     {
-        fill (gr, lit ? kLegend : kBody, x, y, w, 16);
+        fill (gr, lit ? kAccent : kBody, x, y, w, 16);
         record (LayoutItem::button, "chips-" + juce::String (w), s, sc (x, y, w, 16), {}, {}, false);
         if (! lit)
             frame (gr, kLit, x, y, w, 16);  // an unlit chip keeps its edge on a dark field (UA-023)
@@ -1470,7 +1509,7 @@ namespace ambika_plugin
                 sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
             // Each note flashes the LED orange; the edited part rests green, others orange while sounding.
             const bool flash = partFlashing (n, juce::Time::getMillisecondCounter());
-            gr.drawImageAt (sprite (flash ? Led::Orange : n == edited ? Led::Green : sounding ? Led::Orange : Led::Off),
+            gr.drawImageAt (sprite (flash ? Led::Activity : n == edited ? Led::On : sounding ? Led::Activity : Led::Off),
                             g.q (x), g.q (y + 5));
             // Every key looks the same, edited or not: the LED says which (M77/M78).
             // A click leaves no outline; only the arrow keys' cursor draws one.
@@ -1519,7 +1558,7 @@ namespace ambika_plugin
         }
         key (gr, g.CX (13), g.q (92), "SIZE", false, Led::None,
              [this] { setSizeQuarters (nextFittingSize()); }, {}, "size: 0.75x to 2x, as the screen allows");
-        key (gr, g.CX (15), g.q (92), "VIEW", viewOn, viewOn ? Led::Green : Led::Off,
+        key (gr, g.CX (15), g.q (92), "VIEW", viewOn, viewOn ? Led::On : Led::Off,
              [this] { setView (! viewOn); viewPressTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); }, {},
              "view: scope. tap keeps, hold peeks");
 
@@ -1553,7 +1592,7 @@ namespace ambika_plugin
         {
             const bool on = page == keys[i].page && ! saving;
             const int target = keys[i].page;
-            key (gr, g.CX (8 + i), g.CY (4), keys[i].label, on, on ? (subPage == 1 ? Led::Orange : Led::Green) : Led::Off,
+            key (gr, g.CX (8 + i), g.CY (4), keys[i].label, on, on ? (subPage == 1 ? Led::Activity : Led::On) : Led::Off,
                  [this, target] { selectPage (target); });
         }
         key (gr, g.CX (15), g.CY (4), "SAVE", saving, Led::None, [this] { if (saving) saveNow(); else openSave(); }, {},
@@ -1682,7 +1721,7 @@ namespace ambika_plugin
             const bool synced = isSyncRate (rate) && indexOf (rate) < knob_feel::kLfoSynced;
             knob (gr, 13, n, rate, synced ? "SYNC RATE" : "RATE", lsec);
             if (isSyncRate (rate))
-                key (gr, g.CX (14), g.CY (n), "SYNC", synced, synced ? Led::Green : Led::Off,
+                key (gr, g.CX (14), g.CY (n), "SYNC", synced, synced ? Led::On : Led::Off,
                      [this, rate, synced] { setSync (rate, ! synced); }, lsec,
                      synced ? "sync: the rate steps note lengths" : "sync out: the rate turns a speed");
             if (const auto names = chipNames (partParameter (l + "_sync")); ! names.empty())
@@ -1739,7 +1778,7 @@ namespace ambika_plugin
                 const auto& range = amount->getNormalisableRange();
                 const float span = juce::jmax (std::abs (range.start), std::abs (range.end), 1.0f);
                 const int end = z + juce::roundToInt (value / span * (float) (w / 2));
-                fill (gr, s == modSlot - 1 ? kLegend : kGrey, juce::jmin (z, end), y + 1, std::abs (end - z), 6);
+                fill (gr, s == modSlot - 1 ? kAccent : kGrey, juce::jmin (z, end), y + 1, std::abs (end - z), 6);
             }
         }
 
@@ -1791,7 +1830,7 @@ namespace ambika_plugin
             {
                 knob (gr, i, r, partParameter (prefix + juce::String (i + 1)), juce::String (i + 1), sec);
                 if (sequence >= 0)
-                    gr.drawImageAt (sprite (i == playing ? Led::Green : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (35));
+                    gr.drawImageAt (sprite (i == playing ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (35));
             }
         };
         if (subPage == 1)
@@ -1806,7 +1845,7 @@ namespace ambika_plugin
                 auto* tieParam = partParameter ("pattern_legato" + step);
                 const bool gate = gateParam != nullptr && gateParam->getValue() > 0.5f;
                 const bool tie = gate && tieParam != nullptr && tieParam->getValue() > 0.5f;
-                key (gr, g.CX (i), g.CY (3), step, false, tie ? Led::Orange : gate ? Led::Green : Led::Off,
+                key (gr, g.CX (i), g.CY (3), step, false, tie ? Led::Activity : gate ? Led::On : Led::Off,
                      [this, gateParam, tieParam, gate, tie]
                      {
                          const auto set = [this] (juce::RangedAudioParameter* p, bool on)
@@ -2048,7 +2087,7 @@ namespace ambika_plugin
             // One bar per 24 px line, centred in it (A08-8); the keyboard starts on line 2.
             const int y = k.top + shown * kLine + 5, x = kx + low * 7, w = (high - low + 1) * 7;
             text (gr, juce::String (i + 1), 36, y + 4, kLegend);
-            fill (gr, i == edited ? kLegend : kLit, x, y, w, 14);
+            fill (gr, i == edited ? kAccent : kLit, x, y, w, 14);
             text (gr, "PART " + juce::String (i + 1), x + 4, y + 4, i == edited ? kPlate : kLegend);
             Control c;
             c.area = sc (x, y, w, 14);
@@ -2481,7 +2520,7 @@ namespace ambika_plugin
                 {
                     // One switch per line: its LED says on; the white outline is
                     // only ever the cursor (M97).
-                    gr.drawImageAt (sprite (on ? Led::Green : Led::Off), g.q (x + 2 * in), g.q (ty + 8));
+                    gr.drawImageAt (sprite (on ? Led::On : Led::Off), g.q (x + 2 * in), g.q (ty + 8));
                     record (LayoutItem::led, sectionName + "-leds", l.name, { g.q (x + 2 * in), g.q (ty + 8), g.LD, g.LD }, {}, {}, false);
                     text (gr, on ? "ON" : "OFF", x + w / 2 + in, ty + 9, on && ! l.dim ? kLegend : kGrey, true);
                 }

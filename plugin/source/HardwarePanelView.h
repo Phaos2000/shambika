@@ -105,10 +105,10 @@ namespace ambika_plugin
 
         struct Sprites
         {
-            juce::Image knob, knobData, key, keyDown, ledOff, ledGreen, ledOrange, ledRed, screw, logo;
+            juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, screw, logo;
         };
 
-        enum class Led { None, Off, Green, Orange, Red };
+        enum class Led { None, Off, On, Activity, Red };
 
         // What a control does under the mouse (docs/review/20-control-types-review.md):
         // a knob, number cell or bar drags and wheels; a chip picks on a click;
@@ -282,7 +282,8 @@ namespace ambika_plugin
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        juce::Colour ink[16];
+        static constexpr int kNumInks = 21;  // must match kInks in the .cpp
+        juce::Colour ink[kNumInks];
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;

@@ -1,6 +1,7 @@
 // Modified 2026 by Phaos: new file, part of Shambika (based on eureka).
 
 #include "PixelGfx.h"
+#include "ThemePalette.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,7 @@ namespace ambika_plugin::pixel
             0xff5a1008, 0xffff3a2a,
             0xff4e2810, 0xff8c4c22,
             0xffd8b04a, 0xff000080,
+            palette::kPixel.accentDim, palette::kPixel.tintWarm, palette::kPixel.tintCool, palette::kPixel.tintSlate,
         };
 
         constexpr int kBayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
@@ -266,7 +268,7 @@ namespace ambika_plugin::pixel
         }
     }
 
-    juce::uint32 defaultArgb (int ink) { return kDefaultPalette[ink & 15]; }
+    juce::uint32 defaultArgb (int ink) { return kDefaultPalette[ink & 31]; }
 
     Palette::Palette() : inks (makeDefaultPalette()) {}
 
@@ -528,18 +530,18 @@ namespace ambika_plugin::pixel
     {
         // A selected key is never darker than its neighbours: with an LED the
         // LED alone shows it and the key keeps its face; without one it is
-        // drawn as a lit chip, an LT face with a D1 legend, as the wells
+        // drawn as a lit chip, a GOLD (accent) face with a D1 legend, as the wells
         // beside it mark their choice (20-control-types-review, A14-1).
         if (withLed)
             led (x + (width >> 1) - 2, y - 8, on);
         const bool lit = on && ! withLed;
         const int bh = buttonHeight;
         fill (x - 1, y - 1, width + 2, bh + 2, BLK);
-        fill (x, y, width, bh, lit ? LT : D2);
-        fill (x, y, width, 1, lit ? WH : D3);
-        fill (x, y + bh - 1, width, 1, lit ? MID : BLK);
-        fill (x, y, 1, bh, lit ? WH : D3);
-        fill (x + width - 1, y, 1, bh, lit ? MID : BLK);
+        fill (x, y, width, bh, lit ? GOLD : D2);
+        fill (x, y, width, 1, lit ? GOLD : D3);
+        fill (x, y + bh - 1, width, 1, lit ? GOLD_DIM : BLK);
+        fill (x, y, 1, bh, lit ? GOLD : D3);
+        fill (x + width - 1, y, 1, bh, lit ? GOLD_DIM : BLK);
         text7c (label, x + (width >> 1), y + (bh - 7) / 2, lit ? D1 : (on ? WH : LT));
     }
 

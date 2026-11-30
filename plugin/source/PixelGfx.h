@@ -25,17 +25,19 @@ namespace ambika_plugin::pixel
         LED_OFF, LED_ON,               // LED
         WOOD_DK, WOOD_LT,              // wood (metal face only, unused)
         GOLD, NAVY,
+        GOLD_DIM, TINT_WARM, TINT_COOL, TINT_SLATE,  // theme roles (ThemePalette.h)
         kNumInks
     };
+    static_assert (kNumInks <= 32, "inks are masked with 31");
     juce::uint32 defaultArgb (int ink);  // 0xffrrggbb, untinted
 
-    // The 16 inks as one view shows them. Each view owns its own, so two
+    // The inks as one view shows them. Each view owns its own, so two
     // plug-in instances with different colours never repaint each other.
     class Palette
     {
     public:
         Palette();
-        juce::uint32 argb (int ink) const { return inks[(size_t) (ink & 15)]; }  // 0xffrrggbb, as tinted
+        juce::uint32 argb (int ink) const { return inks[(size_t) (ink & 31)]; }  // 0xffrrggbb, as tinted
         // Re-tints the display ramp (VOFF, VHALO from VON) and the LED pair
         // (LED_OFF from LED_ON); 0 keeps the default for that one. The canvas
         // stays indices, so only toImage changes; every other ink, GOLD (the

@@ -361,9 +361,9 @@ int main (int argc, char** argv)
     snapshot (*editor, dir, "mod-1-8");
     editor->selectSlot (13);
     snapshot (*editor, dir, "mod-9-16");
-    editor->showList ("mod1_source");
+    editor->showList ("mod14_source");
     snapshot (*editor, dir, "mod-list-source");
-    editor->showList ("mod1_destination");
+    editor->showList ("mod14_destination");
     snapshot (*editor, dir, "mod-list-destination");
     editor->showPage (0);
     editor->showList ("osc1_shape");

@@ -43,24 +43,37 @@ int main()
     CHECK (kindOf ("unison", 18) == Kind::Slow);
     CHECK (kindOf ("x", 19) == Kind::Smooth);
 
+    // Dead zone: the first 3 px of a drag change nothing (UA-017). Every
+    // first move after begin() below adds those 3 px.
+    {
+        Drag d;
+        d.begin (Kind::Range, 49, 24);
+        CHECK (dragBy (d, 2) == 24);
+        CHECK (dragBy (d, -4) == 24);  // back past the press: still within 3 px
+        CHECK (dragBy (d, -9) == 23);  // 3 px dead, then 8 px down past the border (5 + 2)
+        d.restart (30);
+        CHECK (d.value() == 30);
+        CHECK (dragBy (d, 2) == 30);   // restart() opens a new dead zone
+        CHECK (dragBy (d, 8) == 31);   // 1 px to leave it, then 7 px up (5 + 2)
+    }
     // Slow: 14 px per value, borders half a value from the start, 2 px hold.
     {
         Drag d;
         d.begin (Kind::Slow, 5, 2);
-        CHECK (dragBy (d, 8) == 2);   // 7 px to the border, plus 2: not yet at 8
+        CHECK (dragBy (d, 11) == 2);   // 7 px to the border, plus 2: not yet at 8
         CHECK (dragBy (d, 1) == 3);   // 9 px: changed
         CHECK (dragBy (d, -2) == 3);  // 7 px: back on the border, held
         CHECK (dragBy (d, -3) == 2);  // 4 px: 3 px before the border: changed back
         CHECK (dragBy (d, 100) == 4); // clamped at the top
         CHECK (dragBy (d, -9) == 3);  // reversing at the end acts at once (7 + 2)
         d.begin (Kind::Slow, 18, 0);
-        CHECK (dragBy (d, 17 * 14) == 17); // 17 steps = 238 px
+        CHECK (dragBy (d, 17 * 14 + 3) == 17); // 17 steps = 238 px
     }
     // Range: 10 px per value.
     {
         Drag d;
         d.begin (Kind::Range, 49, 24);
-        CHECK (dragBy (d, 6) == 24);
+        CHECK (dragBy (d, 9) == 24);
         CHECK (dragBy (d, 1) == 25);  // 5 + 2
         CHECK (dragBy (d, 20) == 27);
     }
@@ -68,16 +81,16 @@ int main()
     {
         Drag d;
         d.begin (Kind::Smooth, 128, 0);
-        CHECK (dragBy (d, 250) == 127);
+        CHECK (dragBy (d, 253) == 127);
         d.begin (Kind::Smooth, 128, 64);
-        CHECK (dragBy (d, 125) == 127);
+        CHECK (dragBy (d, 128) == 127);
         CHECK (dragBy (d, -125) == 63 || d.value() == 64);
         // Shift: 5 times finer, never slower than 14 px per value.
         d.begin (Kind::Smooth, 128, 0);
-        const int fine = dragBy (d, 100, true);
+        const int fine = dragBy (d, 103, true);
         CHECK (fine >= 9 && fine <= 11);   // 100 / (5 * 1.97)
         d.begin (Kind::Smooth, 32, 0);     // 8.06 px per value: Shift finer by 1.74 only
-        const int crush = dragBy (d, 140, true);
+        const int crush = dragBy (d, 143, true);
         CHECK (crush >= 9 && crush <= 10);
         CHECK (holdFor (250.0f / 127.0f) == 0.0f);
         CHECK (holdFor (8.06f) == 2.0f);
@@ -86,12 +99,12 @@ int main()
     {
         Drag d;
         d.begin (Kind::LfoRate, 143, 0);
-        CHECK (dragBy (d, 14 * 14) == 14);
+        CHECK (dragBy (d, 14 * 14 + 3) == 14);
         CHECK (dragBy (d, 12) == 14);      // the gap
         CHECK (dragBy (d, 7) == 15);       // 2 px past the border at 220
         CHECK (d.length() > 465.0f && d.length() < 475.0f);
         d.begin (Kind::LfoRate, 143, 0);
-        CHECK (dragBy (d, 100, true) == 7); // no fine mode in the synced zone
+        CHECK (dragBy (d, 103, true) == 7); // no fine mode in the synced zone
     }
     // Wheel.
     {

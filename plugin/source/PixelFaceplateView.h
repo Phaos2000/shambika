@@ -7,6 +7,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -59,7 +60,17 @@ namespace ambika_plugin
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() override { dialog = Dialog::Options; refresh(); }
         void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // a part parameter's list
-        void showCardSettings (int voice) { wheelBurst.end(); listKnob = {}; cardSettingsVoice = voice; dialog = Dialog::List; refresh(); }
+        void showCardSettings (int voice)
+        {
+            wheelBurst.end();
+            listKnob = {};
+            listHighlight = -1;
+            listAnchor = clickedArea;
+            resetListScroll();
+            cardSettingsVoice = voice;
+            dialog = Dialog::List;
+            refresh();
+        }
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
@@ -174,6 +185,31 @@ namespace ambika_plugin
         int listHighlight = -1; // the line Up and Down move to
         int cardSettingsVoice = -1;  // the list shows this voice's card settings instead
         void drawCardSettings();
+        // One line of an open drop-down: a group head, or a value to pick.
+        struct ListLine
+        {
+            juce::String text;
+            bool head = false, on = false;
+            int index = -1;  // the value (keyboard highlight), -1 for none
+            std::function<void()> pick;
+        };
+        // Draws an open drop-down at its cell: one column, up to 12 lines,
+        // under the cell (or over it when there is no room), scrolling.
+        void drawDropDown (const std::vector<ListLine>& lines, juce::Rectangle<int> anchor, std::function<void()> close);
+        void resetListScroll() { listScrollSet = false; listKeptHighlight = -2; listBarDragging = false; }
+        void dragListBar (int y);
+        std::map<const juce::RangedAudioParameter*, juce::Rectangle<int>> listAnchors;  // this frame's list cells
+        std::array<juce::Rectangle<int>, kNumVoices> cardAnchors {};  // this frame's card settings keys
+        juce::Rectangle<int> clickedArea;  // the area of the click being handled
+        juce::Rectangle<int> listAnchor;   // the cell the open list was opened from
+        int listScroll = 0, listLineCount = 0, listVisible = 0, listKeptHighlight = -2;
+        bool listScrollSet = false, listBarDragging = false;
+        // A press that closes a list or panel ends there: the second press of a
+        // double-click must not reach the control underneath (UA-011).
+        double swallowUntilMs = 0.0;
+        bool pressSwallowed = false;
+        juce::Rectangle<int> listBarArea;  // the scroll bar's track
+        int listThumbH = 0;
         static Control controlOf (const Knob& k);
         static juce::String shortValue (const juce::String& text);  // 5 characters for a well
         // Draws a non-dial control in its 36 x 36 well and adds its click areas.

@@ -27,6 +27,9 @@ namespace ambika_plugin::knob_feel
     inline constexpr float kFullRangePixels = 250.0f;
     inline constexpr float kHoldPixels = 2.0f;
     inline constexpr float kNoHoldBelow = 8.0f;   // px per value under which there is no hold band
+    // Movement a drag ignores before any value changes, on every control, so a
+    // selecting click with hand jitter never edits (UA-017, user decision 2026-11-29).
+    inline constexpr float kDeadPixels = 3.0f;
     inline constexpr float kFine = 5.0f;          // Shift: new movement this much finer
     inline constexpr int kLfoSynced = 15;         // LFO rate 0-14 are the synced divisions
     inline constexpr float kLfoGapPixels = 10.0f;
@@ -68,10 +71,30 @@ namespace ambika_plugin::knob_feel
             index = juce::jlimit (0, values - 1, startIndex);
             ppv = pixelsPerValue (kind, values);
             pos = centre (index);
+            travel = 0.0f;
+            live = false;
+        }
+
+        // The value was set from outside mid-drag (a double-click reset):
+        // carry on from it, so later movement does not write the old value back.
+        void restart (int startIndex)
+        {
+            index = juce::jlimit (0, values - 1, startIndex);
+            pos = centre (index);
+            travel = 0.0f;
+            live = false;
         }
 
         int move (float pixels, bool shift)
         {
+            if (! live)
+            {
+                travel += pixels;
+                if (std::abs (travel) < kDeadPixels)
+                    return index;
+                live = true;
+                pixels = travel - std::copysign (kDeadPixels, travel);
+            }
             if (shift && (kind == Kind::Smooth || (kind == Kind::LfoRate && ! inSyncZone (index))))
                 pixels /= std::max (1.0f, std::min (kFine, kSlowPixels / ppv));
             pos = juce::jlimit (centre (0), centre (values - 1), pos + pixels);
@@ -124,6 +147,8 @@ namespace ambika_plugin::knob_feel
         Kind kind = Kind::Slow;
         int values = 1, index = 0;
         float ppv = kSlowPixels, pos = 0.0f;
+        float travel = 0.0f;  // movement so far, until it leaves the dead zone
+        bool live = false;
     };
 
     // Values moved per wheel notch (Smooth: k, moving to the next multiple of k).

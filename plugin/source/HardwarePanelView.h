@@ -119,6 +119,8 @@ namespace ambika_plugin
             std::function<juce::String()> valueOf;  // its value on the display
             bool nav = false;   // the arrow keys can put the cursor here
             int keyStrip = -1;  // a key-range bar: the part whose range a drag moves
+            int arrowStep = 0;  // a number cell's arrow face: +1 the upper half, -1 the lower
+            bool keyFace = false;  // a key: a click leaves no cursor outline
         };
         struct Box { int x, y, w, h, top; };       // a module frame; top: below the title band
         struct Col { int x, w; bool centred; };     // a table column
@@ -192,7 +194,8 @@ namespace ambika_plugin
             bool dim = false;
             std::vector<bool> inert;  // a choice that does nothing here (a size too large)
         };
-        void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section);
+        void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section,
+                       int anchorColumn);
         void savePage (juce::Graphics&);
         void moveCursor (int dx, int dy);
         juce::Rectangle<int> saveCell (int i) const;  // a letter cell of the name, base pixels
@@ -313,6 +316,26 @@ namespace ambika_plugin
         // The source or destination list: the engine id of the slot's parameter, or empty.
         juce::String listId;
         int listHighlight = -1;  // the line Up and Down move to; Enter picks it
+        // The open list's scrolling: the first line shown (-1: not placed yet,
+        // the current value is centred when it opens), how far it can go, the
+        // highlight it last kept in view, and its window and bar (base pixels).
+        int listScroll = -1, listScrollMax = 0, listKeptHighlight = -1;
+        juce::Rectangle<int> listArea, listBar;
+        int listThumbH = 0;   // the bar's thumb, 1x
+        bool listBarDrag = false;
+        // A press that closes a list or panel ends there: the second press of a
+        // double-click must not reach the control underneath (UA-011).
+        double swallowUntilMs = 0.0;
+        bool pressSwallowed = false;
+        void scrollListTo (int baseY);
+
+        // A number cell's arrow held down: one step at once, then repeats after
+        // 350 ms, from 120 ms apart down to 30 (SRN-8 hold rule).
+        juce::RangedAudioParameter* holdParam = nullptr;
+        int holdStep = 0, holdRepeats = 0;
+        double holdNextMs = 0.0;
+        juce::Point<float> holdFrom;
+        void stopHold();
 
         // The cursor: the cell clicked or moved to last (base pixels), and how
         // DATA, a drag and the wheel step it when it is not a plain parameter.
@@ -328,6 +351,8 @@ namespace ambika_plugin
         bool saving = false;
         juce::String saveName;
         int saveCursor = 0;
+        int savePart = 0;  // the part the open save page writes
+        int focusPart = 0;  // the part `focused` belongs to
         juce::StringArray saveTags;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HardwarePanelView)

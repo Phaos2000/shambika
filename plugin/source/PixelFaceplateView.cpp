@@ -295,20 +295,30 @@ namespace ambika_plugin
     {
         hits.clear();
         knobs.clear();
+        listAnchors.clear();
+        cardAnchors = {};
+        listBarArea = {};
         overlay1x = {};
         applyTint();
         canvas.unclip();
         canvas.copyFrom (plateCache);
         drawHeader();
         firstPageKnob = knobs.size();
-        switch (page)
+        // EXTRAS is a panel under its key, over the page it was opened on.
+        const int shown = page == page_model::kExtras
+                              ? (pageBeforeExtras == page_model::kExtras ? 0 : pageBeforeExtras) : page;
+        switch (shown)
         {
             case 0: drawSynthPage(); break;
             case 1: drawModPage(); break;
             case 2: drawMultiPage(); break;
             case 4: drawSeqPage(); break;
-            case 5: drawExtrasPage(); break;
             default: drawPresetsPage(); break;
+        }
+        if (page == page_model::kExtras)
+        {
+            firstPageKnob = knobs.size();
+            drawExtrasPage();
         }
         drawDisplay();
         if (dialog == Dialog::Init)
@@ -716,6 +726,7 @@ namespace ambika_plugin
             textAt (shortValue (plainValueText (k.param)), y + 6, usable ? LT : MID);
             for (int row = 0; row < 4; ++row)  // the grey down-arrow, 7 x 4
                 canvas.fill (cx - 3 + row, y + 23 + row, 7 - 2 * row, 1, usable ? MID : D3);
+            listAnchors[k.param] = { x, y, 36, 36 };
             addLineHit ({ x, y, 36, 36 }, [this, k] { if (k.enabled) openList (k); });
         }
     }
@@ -947,6 +958,10 @@ namespace ambika_plugin
                 }
                 auto value = group[(size_t) i]->fixedValue.isNotEmpty() ? group[(size_t) i]->fixedValue
                                                                          : valueText (group[(size_t) i]->param);
+                // An LFO rate: the cell shows the rate itself ("1/16" synced has a
+                // slash, a free rate is a number); the detail line keeps the prefix.
+                if (value.startsWith ("sync ") || value.startsWith ("free "))
+                    value = value.substring (5);
                 if (value.length() > 4)
                     value = value.replace ("part ", "p").replace ("yam_", "y").replace ("smr4 2-pole", "sm2p").removeCharacters (" ");
                 cell << name.paddedRight (' ', 4) << ' ' << value.substring (0, 4).paddedLeft (' ', 4);
@@ -1176,9 +1191,26 @@ namespace ambika_plugin
                 focus.longName = "mod " + juce::String (slot + 1) + " amount";
             };
             hits.push_back (std::move (h));
-            // A click on the source or destination opens the list of every value.
-            addHit ({ 40, y - 3, 90, 14 }, [this, slot, n] { selectedSlot = slot; openList ("mod" + n + "_source"); });
-            addHit ({ 132, y - 3, 90, 14 }, [this, slot, n] { selectedSlot = slot; openList ("mod" + n + "_destination"); });
+            // The source and destination are drop-downs: a click opens the list
+            // under the cell, the wheel steps the value.
+            for (const auto& [id, cx] : { std::pair<juce::String, int> { "mod" + n + "_source", 40 },
+                                          std::pair<juce::String, int> { "mod" + n + "_destination", 132 } })
+            {
+                Hit cell;
+                cell.area = { cx, y - 3, 90, 14 };
+                cell.onClick = [this, slot, id] { selectedSlot = slot; openList (id); };
+                cell.onWheel = [this, slot, id] (int direction)
+                {
+                    selectedSlot = slot;
+                    Knob dk;
+                    dk.control = Control::DropDown;
+                    dk.param = partParameter (id);
+                    if (dk.param != nullptr)
+                        stepDropDown (dk, direction);
+                };
+                listAnchors[partParameter (id)] = cell.area;
+                hits.push_back (std::move (cell));
+            }
         }
 
         sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
@@ -1194,22 +1226,11 @@ namespace ambika_plugin
             sectionFrame (kLeft, y, 76, kRowH);
         }
 
-        // Selected slot.
+        // Each slot is edited in its matrix row only (M72: no separate SLOT box).
         const juce::String n (selectedSlot + 1);
-        const juce::String slotSection = "slot " + n;
-        const int slotY = kRowY[2], slotBand = slotY + kLabelDy, slotKnob = slotY + kKnobDy, slotX = 92;
-        sectionBand (slotX, slotY, 3 * kPitch, "SLOT " + n.paddedLeft ('0', 2));
-        canvas.band (slotX, slotBand, 3 * kPitch);
-        knob (slotX + kPitch / 2, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_source"), "SOURCE", "src", slotSection);
-        knob (slotX + kPitch / 2 + kPitch, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_destination"), "DEST", "dst", slotSection);
-        // The knob's label opens the list too.
-        addHit ({ slotX, slotBand, kPitch, Canvas::bandHeight }, [this, n] { openList ("mod" + n + "_source"); });
-        addHit ({ slotX + kPitch, slotBand, kPitch, Canvas::bandHeight }, [this, n] { openList ("mod" + n + "_destination"); });
-        knob (slotX + kPitch / 2 + 2 * kPitch, slotKnob, kKnobR, slotBand, partParameter ("mod" + n + "_amount"), "AMOUNT", "amt", slotSection);
-        sectionFrame (slotX, slotY, 3 * kPitch, kRowH);
 
         // Notes.
-        const int notesX = slotX + 3 * kPitch + kGap, notesW = kRight - notesX;
+        const int notesX = kLeft + 76 + kGap, notesW = kRight - notesX;
         sectionBand (notesX, kRowY[2], notesW, "NOTES");
         canvas.well (notesX, kRowY[2] + 12, notesW, kRowH - 13);
         canvas.fill (notesX + 2, kRowY[2] + 14, notesW - 4, kRowH - 17, BLK);
@@ -1346,15 +1367,13 @@ namespace ambika_plugin
                 canvas.fill (sx + 2, sy + 2, 12, 32, D2);
             for (int row = 0; row < 3; ++row)  // the down-arrow, 5 x 3
                 canvas.fill (sx + 6 + row, sy + 16 + row, 5 - 2 * row, 1, settings ? LT : D3);
+            cardAnchors[(size_t) v] = { sx, sy, 16, 36 };
             addHit ({ sx, sy, 16, 36 }, [this, v, settings, fourPole]
             {
                 if (! settings)
                     return notify (fourPole ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
                                             : "The SVF card has no settings of its own", ! fourPole ? false : true);
-                wheelBurst.end();
-                listKnob = {};
-                cardSettingsVoice = v;
-                dialog = Dialog::List;
+                showCardSettings (v);
             });
             sectionFrame (x, cardY, w, cardH);
         }
@@ -1431,6 +1450,7 @@ namespace ambika_plugin
                 Hit h;
                 h.area = { keysX + 22, y - 2, 36, 11 };
                 h.knob = (int) knobs.size() - 1;
+                listAnchors[k.param] = h.area;
                 h.onClick = [this, k] { openList (k); };
                 hits.push_back (std::move (h));
             }
@@ -1643,19 +1663,22 @@ namespace ambika_plugin
         return tags;
     }
 
-    // The EXTRAS page: one ON/OFF row per feature eureka adds to the
-    // hardware, the master first. Each row is a toggle: a click on its name
-    // flips it, the ON and OFF buttons set it.
+    // The EXTRAS panel, under its key like OPTIONS (right edge on the SETUP
+    // box): one ON/OFF row per feature eureka adds to the hardware, the
+    // master first. Each row is a toggle: a click on its name flips it, the
+    // ON and OFF buttons set it. A click outside, the key again or Escape
+    // closes it.
     void PixelFaceplateView::drawExtrasPage()
     {
-        constexpr int y = kRowY[0], w = kRight - kLeft, rowH = kPopRowH, rowsY = y + 16, perColumn = 6;
-        constexpr int colW = (w - kGap) / 2, descY = rowsY + perColumn * rowH + 4, descH = 34;
-        constexpr int buttonsY = descY + descH + 6, h = buttonsY + Canvas::buttonHeight + 6 - y;
+        constexpr int perColumn = 6, colW = 156, w = 8 + 2 * colW + kGap + 2, x0 = kPopX + kPopW - w, y = kPopY;
+        constexpr int descY = popRowY (perColumn), descLines = 5, descH = descLines * 9 + 8;
+        constexpr int buttonsY = descY + descH + 4, h = buttonsY + Canvas::buttonHeight + 6 - y;
         const bool master = audioProcessor.extrasMasterOn();
         const auto summary = page_model::extrasSummary (master, audioProcessor.extrasMask());
-        sectionBand (kLeft, y, w, "EXTRAS", summary);
-        canvas.well (kLeft, y + 12, w, h - 13);
-        canvas.fill (kLeft + 2, y + 14, w - 4, h - 17, BLK);
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { toggleExtras(); });
+        addHit ({ x0 - 1, y - 1, w + 2, h + 2 }, [] {});
+        canvas.fill (x0 - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x0, y, w, h);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
                                                    "rout", "outs", "gain", "4p", "whis" };
@@ -1669,8 +1692,8 @@ namespace ambika_plugin
                 continue;
             const bool isMaster = row.id == AdditionId::Count;
             const bool on = isMaster ? master : audioProcessor.extraSwitch (row.id);
-            const int column = (int) i / perColumn, x = kLeft + column * (colW + kGap);
-            const int ry = rowsY + ((int) i % perColumn) * rowH;
+            const int column = (int) i / perColumn, x = x0 + 4 + column * (colW + kGap);
+            const int ry = popRowY ((int) i % perColumn);
             const juce::String section = column == 0 ? "extras" : "extras 2";
 
             Knob k;
@@ -1682,7 +1705,7 @@ namespace ambika_plugin
             k.control = Control::Toggle;  // a click on the name flips it; no drag, no wheel
             knobs.push_back (k);
             Hit hit;
-            hit.area = { x + 4, ry - 1, 146, Canvas::buttonHeight + 2 };
+            hit.area = { x + 4, ry - 1, 66, Canvas::buttonHeight + 2 };
             hit.knob = (int) knobs.size() - 1;
             hit.onClick = [this, isMaster, id = row.id, on]
             {
@@ -1700,7 +1723,7 @@ namespace ambika_plugin
             const int ink = focused ? VON : (! isMaster && ! master ? D3 : VHALO);
             canvas.text5 (lower (row.label), x + 8, ry + (Canvas::buttonHeight - 7) / 2, ink);
 
-            const auto xs = equalRow (x + 150, colW - 154, 2);
+            const auto xs = equalRow (x + 72, colW - 76, 2);
             for (int b = 0; b < 2; ++b)
             {
                 const bool value = b == 0;
@@ -1722,20 +1745,23 @@ namespace ambika_plugin
             const bool isMaster = described->id == AdditionId::Count;
             const bool on = isMaster ? master : audioProcessor.extraSwitch (described->id);
             juce::StringArray text;
+            constexpr int chars = (w - 20) / 6;
             text.add (lower (described->label) + ": " + (on ? "on" : "off")
-                      + (! isMaster && on && ! master ? " (extras off)" : ""));
-            text.addArray (wrap (lower (described->description), 100));
-            while (text.size() > 3)
+                      + (! isMaster && on && ! master ? " (extras off)" : "")
+                      + (summary != page_model::kHardwareButton && summary != page_model::kAllOnButton
+                             ? ", " + lower (summary) + " on" : juce::String()));
+            text.addArray (wrap (lower (described->description), chars));
+            while (text.size() > descLines)
                 text.remove (text.size() - 1);
-            canvas.well (kLeft + 4, descY, w - 8, descH);
-            canvas.fill (kLeft + 6, descY + 2, w - 12, descH - 4, BLK);
-            canvas.vfd (kLeft + 10, descY + 4, text, 100);
+            canvas.well (x0 + 4, descY, w - 8, descH);
+            canvas.fill (x0 + 6, descY + 2, w - 12, descH - 4, BLK);
+            canvas.vfd (x0 + 10, descY + 4, text, chars);
         }
 
         {
             const juce::StringArray labels { page_model::kHardwareButton, page_model::kAllOnButton,
                                              page_model::kSaveDefaultButton };
-            const auto xs = buttonRow (kLeft + 4, 300, labels);
+            const auto xs = buttonRow (x0 + 4, w - 8, labels);
             button (xs[0].getStart(), buttonsY, xs[0].getLength(), labels[0], summary == page_model::kHardwareButton,
                     [this]
                     {
@@ -1755,7 +1781,6 @@ namespace ambika_plugin
                         notify ("These EXTRAS are now the default for new instances and INIT ALL");
                     }, false);
         }
-        sectionFrame (kLeft, y, w, h);
     }
 
     void PixelFaceplateView::drawPresetsPage()
@@ -2031,6 +2056,8 @@ namespace ambika_plugin
         cardSettingsVoice = -1;
         listKnob = k;
         listHighlight = indexOf (k);
+        listAnchor = clickedArea;
+        resetListScroll();
         dialog = Dialog::List;
         focus = k;
     }
@@ -2079,103 +2106,164 @@ namespace ambika_plugin
         else
             groups = page_model::listGroupsFor (engineId, count);
 
-        // Lay out: each entry is a head (index -1 - group) or a value.
-        constexpr int linesPerColumn = 8, pitchY = 14, x0 = 22, maxColumns = 7;
-        struct Line { int column, row, index; const char* head; };
-        std::vector<Line> lines;
-        int columns = 1;
-        bool oneEach = ! groups.empty() && (int) groups.size() <= maxColumns;
-        for (const auto& g : groups)
-            oneEach = oneEach && g.count <= linesPerColumn - 1;
-        if (oneEach)
+        // Each line is a group head or a value; with no groups, the values.
+        std::vector<ListLine> lines;
+        const auto value = [&] (int index)
         {
-            columns = (int) groups.size();
-            for (size_t gi = 0; gi < groups.size(); ++gi)
-            {
-                lines.push_back ({ (int) gi, 0, -1, groups[gi].title });
-                for (int i = 0; i < groups[gi].count; ++i)
-                    lines.push_back ({ (int) gi, i + 1, groups[gi].first + i, nullptr });
-            }
-        }
-        else if (! groups.empty())
-        {
-            int column = 0, row = 0;
-            for (const auto& g : groups)
-            {
-                if (row >= linesPerColumn - 1)  // a head never sits on a column's last line
-                {
-                    ++column;
-                    row = 0;
-                }
-                lines.push_back ({ column, row++, -1, g.title });
-                for (int i = 0; i < g.count; ++i)
-                {
-                    if (row >= linesPerColumn)
-                    {
-                        ++column;
-                        row = 0;
-                    }
-                    lines.push_back ({ column, row++, g.first + i, nullptr });
-                }
-            }
-            columns = column + 1;
-        }
-        else
-        {
+            ListLine l;
+            l.text = p->getText (p->convertTo0to1 ((float) index), 32).toUpperCase();
+            l.on = index == current;
+            l.index = index;
+            l.pick = [this, index] { pickListValue (index); };
+            lines.push_back (std::move (l));
+        };
+        if (groups.empty())
             for (int i = 0; i < count; ++i)
-                lines.push_back ({ i / linesPerColumn, i % linesPerColumn, i, nullptr });
-            columns = (count + linesPerColumn - 1) / linesPerColumn;
-        }
-        columns = juce::jlimit (1, maxColumns, columns);
-        const int pitchX = std::min (150, (kRight - kLeft - 24) / columns);
-
-        const int listY = kRowY[0], listH = kRowY[1] - kRowY[0] + kRowH, rowsY = listY + 21;
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; });
-        addHit ({ kLeft, listY, kRight - kLeft, listH }, [] {});
-        juce::String title;
-        if (mod)
-            title = "SLOT " + juce::String (engineId.substring (3).getIntValue()).paddedLeft ('0', 2) + (destination ? " DESTINATION" : " SOURCE");
-        else
-            title = (listKnob.section + " " + listKnob.label).toUpperCase().trim();
-        sectionBand (kLeft, listY, kRight - kLeft, title, "NOT ON THE HARDWARE");
-        canvas.well (kLeft, listY + 12, kRight - kLeft, listH - 13);
-        canvas.fill (kLeft + 4, listY + 16, kRight - kLeft - 8, listH - 21, BLK);
-        const int maxChars = (pitchX - 16) / 6;
-        for (const auto& line : lines)
+                value (i);
+        for (const auto& g : groups)
         {
-            if (line.column >= maxColumns)
-                continue;
-            const int x = x0 + line.column * pitchX, y = rowsY + line.row * pitchY;
-            if (line.head != nullptr)
+            ListLine h;
+            h.text = g.title;
+            h.head = true;
+            lines.push_back (std::move (h));
+            for (int i = 0; i < g.count; ++i)
+                value (g.first + i);
+        }
+        auto anchor = listAnchors.count (p) > 0 ? listAnchors[p] : listAnchor;
+        drawDropDown (lines, anchor, [this] { dialog = Dialog::None; });
+    }
+
+    void PixelFaceplateView::dragListBar (int y)
+    {
+        const int range = listBarArea.getHeight() - listThumbH, lines = listLineCount - listVisible;
+        if (range <= 0 || lines <= 0)
+            return;
+        listScroll = juce::jlimit (0, lines, juce::roundToInt ((y - listBarArea.getY() - listThumbH / 2) * (double) lines / range));
+    }
+
+    // The open drop-down at its cell (the hardware theme's rule, M71): one
+    // column of up to 12 lines at a 14 px pitch, at least as wide as the cell
+    // and as wide as its longest line; under the cell, or over it when there
+    // is no room below, else on the larger side. A longer list scrolls (wheel,
+    // keys, the bar), opening with the current value in the middle.
+    void PixelFaceplateView::drawDropDown (const std::vector<ListLine>& lines, juce::Rectangle<int> anchor,
+                                           std::function<void()> close)
+    {
+        constexpr int pitch = 14, maxLines = 12, pad = 3, barW = 6, top = 2, bottom = canvasHeight - 2;
+        if (anchor.isEmpty())
+            anchor = { kLeft, kRowY[0], 90, 14 };
+        const int n = (int) lines.size();
+        int longest = 0;
+        for (const auto& l : lines)
+            longest = std::max (longest, l.text.length());
+        int visible = std::min (n, maxLines);
+        const auto heightOf = [&] (int count) { return count * pitch + 2 * pad; };
+        const int roomBelow = bottom - (anchor.getBottom() + 1), roomAbove = anchor.getY() - 1 - top;
+        const bool below = heightOf (visible) <= roomBelow || (heightOf (visible) > roomAbove && roomBelow >= roomAbove);
+        visible = std::min (visible, std::max (1, ((below ? roomBelow : roomAbove) - 2 * pad) / pitch));
+        const bool scrolls = n > visible;
+        const int w = std::min (kRight - kLeft, std::max (anchor.getWidth(), 10 + longest * 6 + 10 + (scrolls ? barW + 2 : 0)));
+        const int x = juce::jlimit (kLeft, kRight - w, anchor.getX());
+        const int h = heightOf (visible);
+        const int y = below ? anchor.getBottom() + 1 : anchor.getY() - 1 - h;
+        listLineCount = n;
+        listVisible = visible;
+
+        // Scroll: the current value in the middle on opening; the keyboard's
+        // line kept in view as it moves.
+        const auto lineOf = [&] (int index)
+        {
+            for (int i = 0; i < n; ++i)
+                if (! lines[(size_t) i].head && lines[(size_t) i].index == index && index >= 0)
+                    return i;
+            return -1;
+        };
+        if (! listScrollSet)
+        {
+            int at = -1;
+            for (int i = 0; i < n && at < 0; ++i)
+                if (lines[(size_t) i].on)
+                    at = i;
+            listScroll = at < 0 ? 0 : at - visible / 2;
+            listScrollSet = true;
+            listKeptHighlight = listHighlight;
+        }
+        if (listHighlight != listKeptHighlight)
+        {
+            const int at = lineOf (listHighlight);
+            if (at >= 0 && at < listScroll)
+                listScroll = at;
+            else if (at >= listScroll + visible)
+                listScroll = at - visible + 1;
+            listKeptHighlight = listHighlight;
+        }
+        listScroll = juce::jlimit (0, std::max (0, n - visible), listScroll);
+
+        // Hits: outside closes; the panel and its lines scroll with the wheel.
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, close);
+        const auto scrollBy = [this] (int direction)
+        {
+            listScroll = juce::jlimit (0, std::max (0, listLineCount - listVisible), listScroll - direction);
+        };
+        {
+            Hit panel;
+            panel.area = { x - 1, y - 1, w + 2, h + 2 };
+            panel.onClick = [] {};
+            panel.onWheel = scrollBy;
+            hits.push_back (std::move (panel));
+        }
+        canvas.fill (x - 1, y - 1, w + 2, h + 2, BLK);
+        canvas.well (x, y, w, h);
+        canvas.fill (x + 2, y + 2, w - 4, h - 4, BLK);
+        const int textW = w - (scrolls ? barW + 2 : 0);
+        const int maxChars = (textW - 20) / 6;
+        for (int i = 0; i < visible; ++i)
+        {
+            const auto& l = lines[(size_t) (listScroll + i)];
+            const int lx = x + 4, ly = y + pad + i * pitch + 3, lw = textW - 8;
+            auto text = l.text.length() > maxChars ? l.text.substring (0, maxChars) : l.text;
+            if (l.head)
             {
-                canvas.text5 (line.head, x, y, VHALO);
-                canvas.fill (x, y + 9, pitchX - 8, 1, VHALO);
+                canvas.text5 (text, lx + 2, ly, VHALO);
+                canvas.fill (lx + 2, ly + 9, lw - 4, 1, VHALO);
                 continue;
             }
-            const int index = line.index;
-            const bool on = index == current;
-            const int ink = on ? BLK : VON;
-            if (on)
+            const int ink = l.on ? BLK : VON;
+            if (l.on)
             {
-                canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
+                canvas.fill (lx, ly - 3, lw, 13, VON);
                 static const int dots[][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 3, 4 }, { 4, 3 }, { 5, 2 }, { 6, 1 } };
                 for (const auto& d : dots)
-                    canvas.fill (x + d[0], y + d[1], 1, 2, ink);
+                    canvas.fill (lx + 2 + d[0], ly + d[1], 1, 2, ink);
             }
-            if (index == listHighlight && ! on)  // the keyboard's line: an outline
+            else if (l.index >= 0 && l.index == listHighlight)  // the keyboard's line: an outline
             {
-                canvas.fill (x - 3, y - 3, pitchX - 5, 1, VHALO);
-                canvas.fill (x - 3, y + 9, pitchX - 5, 1, VHALO);
-                canvas.fill (x - 3, y - 3, 1, 13, VHALO);
-                canvas.fill (x + pitchX - 9, y - 3, 1, 13, VHALO);
+                canvas.fill (lx, ly - 3, lw, 1, VHALO);
+                canvas.fill (lx, ly + 9, lw, 1, VHALO);
+                canvas.fill (lx, ly - 3, 1, 13, VHALO);
+                canvas.fill (lx + lw - 1, ly - 3, 1, 13, VHALO);
             }
-            auto text = p->getText (p->convertTo0to1 ((float) index), 32).toUpperCase();
-            if (text.length() > maxChars)
-                text = text.substring (0, maxChars);
-            canvas.text5 (text, x + 10, y, ink);
-            addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, index] { pickListValue (index); });
+            canvas.text5 (text, lx + 12, ly, ink);
+            Hit line;
+            line.area = { lx, ly - 3, lw, pitch };
+            line.onClick = l.pick;
+            line.onWheel = scrollBy;
+            hits.push_back (std::move (line));
         }
-        sectionFrame (kLeft, listY, kRight - kLeft, listH);
+        if (scrolls)
+        {
+            const int bx = x + w - barW - 3, by = y + 3, bh = h - 6;
+            listThumbH = std::max (8, bh * visible / n);
+            const int thumbY = by + (bh - listThumbH) * listScroll / std::max (1, n - visible);
+            canvas.fill (bx, by, barW, bh, D1);
+            canvas.fill (bx, thumbY, barW, listThumbH, MID);
+            listBarArea = { bx - 1, by, barW + 2, bh };
+            Hit bar;
+            bar.area = listBarArea;
+            bar.onClick = [] {};
+            bar.onWheel = scrollBy;
+            hits.push_back (std::move (bar));
+        }
     }
 
     // A voice card's settings in the list panel: the 4P card's POLE MIX and
@@ -2192,35 +2280,28 @@ namespace ambika_plugin
             dialog = Dialog::None;
             return;
         }
-        constexpr int pitchY = 14, x0 = 22, pitchX = 98;
-        const int listY = kRowY[0], listH = kRowY[1] - kRowY[0] + kRowH, rowsY = listY + 21;
-        addHit ({ 0, 0, canvasWidth, canvasHeight }, [this] { dialog = Dialog::None; cardSettingsVoice = -1; });
-        addHit ({ kLeft, listY, kRight - kLeft, listH }, [] {});
-        sectionBand (kLeft, listY, kRight - kLeft, "VOICE " + juce::String (v + 1) + (smr4 ? " SMR4 JUMPER" : " 4P MODE AND FLAVOUR"),
-                     smr4 ? juce::String() : juce::String ("NOT ON THE HARDWARE"));
-        canvas.well (kLeft, listY + 12, kRight - kLeft, listH - 13);
-        canvas.fill (kLeft + 4, listY + 16, kRight - kLeft - 8, listH - 21, BLK);
-        const auto entry = [&] (int column, int row, const juce::String& text, bool on, std::function<void()> pick)
+        std::vector<ListLine> lines;
+        const auto entry = [&] (const juce::String& text, bool on, std::function<void()> pick)
         {
-            const int x = x0 + column * pitchX, y = rowsY + row * pitchY;
-            const int ink = on ? BLK : VON;
-            if (on)
-                canvas.fill (x - 3, y - 3, pitchX - 5, 13, VON);
-            canvas.text5 (text.toUpperCase(), x + 10, y, ink);
-            addHit ({ x - 3, y - 3, pitchX - 5, pitchY }, [this, pick] { pick(); dialog = Dialog::None; cardSettingsVoice = -1; });
+            ListLine l;
+            l.text = text.toUpperCase();
+            l.on = on;
+            l.pick = [this, pick] { pick(); dialog = Dialog::None; cardSettingsVoice = -1; };
+            lines.push_back (std::move (l));
         };
-        const auto head = [&] (int column, const char* title)
+        const auto head = [&] (const char* title)
         {
-            const int x = x0 + column * pitchX;
-            canvas.text5 (title, x, rowsY, VHALO);
-            canvas.fill (x, rowsY + 9, pitchX - 8, 1, VHALO);
+            ListLine l;
+            l.text = title;
+            l.head = true;
+            lines.push_back (std::move (l));
         };
         if (smr4)
         {
             const bool jumper = page_model::jumperOf (card);
-            head (0, "JUMPER");
-            entry (0, 1, "24 db 4-pole", ! jumper, [this, v] { setJumper (v, false); notify (page_model::kJumperNote); });
-            entry (0, 2, "12 db 2-pole", jumper, [this, v] { setJumper (v, true); notify (page_model::kJumperNote); });
+            head ("JUMPER");
+            entry ("24 db 4-pole", ! jumper, [this, v] { setJumper (v, false); notify (page_model::kJumperNote); });
+            entry ("12 db 2-pole", jumper, [this, v] { setJumper (v, true); notify (page_model::kJumperNote); });
         }
         else
         {
@@ -2238,15 +2319,16 @@ namespace ambika_plugin
             };
             const auto& modes = poleMixNames();
             const int mode = rawInt (voicePoleMixId (v)), flavour = rawInt (voiceFlavourId (v));
-            head (0, "POLE MIX");
-            for (int i = 0; i < modes.size(); ++i)  // 7 under the head, then a column of 8
-                entry (i < 7 ? 0 : 1, i < 7 ? i + 1 : i - 7, modes[i], i == mode, pickInto (voicePoleMixId (v), i));
-            head (2, "FLAVOUR");
+            head ("POLE MIX");
+            for (int i = 0; i < modes.size(); ++i)
+                entry (modes[i], i == mode, pickInto (voicePoleMixId (v), i));
+            head ("FLAVOUR");
             const auto& flavours = flavourNames();
             for (int i = 0; i < flavours.size(); ++i)
-                entry (2, i + 1, flavours[i], i == flavour, pickInto (voiceFlavourId (v), i));
+                entry (flavours[i], i == flavour, pickInto (voiceFlavourId (v), i));
         }
-        sectionFrame (kLeft, listY, kRight - kLeft, listH);
+        drawDropDown (lines, cardAnchors[(size_t) v].isEmpty() ? listAnchor : cardAnchors[(size_t) v],
+                      [this] { dialog = Dialog::None; cardSettingsVoice = -1; });
     }
 
     void PixelFaceplateView::pickListValue (int index)
@@ -2703,6 +2785,17 @@ namespace ambika_plugin
     void PixelFaceplateView::mouseDown (const juce::MouseEvent& e)
     {
         grabKeyboardFocus();
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        pressSwallowed = nowMs < swallowUntilMs;
+        swallowUntilMs = 0.0;
+        if (pressSwallowed)
+            return;  // the second press after a list closed: nothing underneath acts
+        const bool overlayBefore = dialog != Dialog::None || page == page_model::kExtras;
+        const auto closedOverlay = [this, overlayBefore, nowMs]
+        {
+            if (overlayBefore && dialog == Dialog::None && page != page_model::kExtras)
+                swallowUntilMs = nowMs + juce::MouseEvent::getDoubleClickTimeout();
+        };
         armedAtClick = deleteArmed;
         deleteArmed = false;
         const auto* hit = hitAt (toCanvas (e.getPosition()));
@@ -2713,6 +2806,15 @@ namespace ambika_plugin
         }
         const Hit h = *hit;
         clickPoint = toCanvas (e.getPosition());
+        const juce::ScopeGuard closeCheck { closedOverlay };
+        if (dialog == Dialog::List && listBarArea.contains (clickPoint))
+        {
+            listBarDragging = true;
+            dragListBar (clickPoint.y);
+            refresh();
+            return;
+        }
+        clickedArea = h.area;  // a list opened by this click drops from it
         wheelBurst.end();  // anything touched ends a wheel gesture
         if (h.knob >= 0)
         {
@@ -2736,11 +2838,18 @@ namespace ambika_plugin
         }
         if (h.onClick)
             h.onClick();
+        clickedArea = {};
         refresh();
     }
 
     void PixelFaceplateView::mouseDrag (const juce::MouseEvent& e)
     {
+        if (listBarDragging)
+        {
+            dragListBar (toCanvas (e.getPosition()).y);
+            triggerAsyncUpdate();
+            return;
+        }
         if (wheelDragging)
         {
             pickWheel (toCanvas (e.getPosition()));
@@ -2765,6 +2874,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseUp (const juce::MouseEvent& e)
     {
+        listBarDragging = false;
         if (wheelDragging)
         {
             wheelDragging = false;
@@ -2785,6 +2895,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseDoubleClick (const juce::MouseEvent& e)
     {
+        if (std::exchange (pressSwallowed, false))
+            return;
         const auto* hit = hitAt (toCanvas (e.getPosition()));
         if (hit == nullptr)
             return;
@@ -2800,6 +2912,8 @@ namespace ambika_plugin
             k.param->setValueNotifyingHost (k.param->getDefaultValue());
             if (! open)
                 k.param->endChangeGesture();
+            else
+                drag.restart (indexOf (dragKnob));  // jitter after the reset never writes the old value back (UA-016)
             edited();
         }
         else if (h.onDoubleClick)
@@ -2909,6 +3023,11 @@ namespace ambika_plugin
                 dialogError.clear();
                 editText (fieldText[focusedField], key, focusedField == 3 ? 400 : 120);
             }
+            handled = true;
+        }
+        else if (page == page_model::kExtras && key == juce::KeyPress::escapeKey)
+        {
+            toggleExtras();
             handled = true;
         }
         else if (page == 3)

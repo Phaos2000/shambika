@@ -526,16 +526,20 @@ namespace ambika_plugin::pixel
 
     void Canvas::button (int x, int y, int width, const juce::String& label, bool on, bool withLed)
     {
+        // A selected key is never darker than its neighbours: with an LED the
+        // LED alone shows it and the key keeps its face; without one the face
+        // lights a step (docs/review/21-filter-section.md, M77/M78).
         if (withLed)
             led (x + (width >> 1) - 2, y - 8, on);
+        const bool lit = on && ! withLed;
         const int bh = buttonHeight;
         fill (x - 1, y - 1, width + 2, bh + 2, BLK);
-        fill (x, y, width, bh, on ? D1 : D2);
-        fill (x, y, width, 1, on ? BLK : D3);
-        fill (x, y + bh - 1, width, 1, on ? D3 : BLK);
-        fill (x, y, 1, bh, on ? BLK : D3);
-        fill (x + width - 1, y, 1, bh, on ? D3 : BLK);
-        text7c (label, x + (width >> 1), y + (bh - 7) / 2 + (on ? 1 : 0), on ? WH : LT);
+        fill (x, y, width, bh, lit ? D3 : D2);
+        fill (x, y, width, 1, lit ? MID : D3);
+        fill (x, y + bh - 1, width, 1, BLK);
+        fill (x, y, 1, bh, lit ? MID : D3);
+        fill (x + width - 1, y, 1, bh, BLK);
+        text7c (label, x + (width >> 1), y + (bh - 7) / 2, on ? WH : LT);
     }
 
     void Canvas::line (int x0, int y0, int x1, int y1, int ink)

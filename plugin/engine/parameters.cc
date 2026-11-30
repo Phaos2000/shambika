@@ -95,9 +95,11 @@ static_assert(sizeof(kSubOscillatorWaveforms) /
 const char* const kFilterModes[] = { "lp", "bp", "hp" };
 
 const char* const kLfoShapes[] = {
+  // The firmware names (controller/resources.h STR_RES_TRI to STR_RES_STP2):
+  // wave 1 to wave 16 are sine to stp2.
   "tri", "sqr", "s&h", "ramp",
-  "hrm2", "hrm3", "hrm5", "grg1", "grg2", "bat1", "bat2", "spk1", "spk2",
-  "lsaw", "lsqr", "rsaw", "rsqr", "stp1", "stp2", "wave 16",
+  "sine", "hrm2", "hrm3", "hrm5", "grg1", "grg2", "bat1", "bat2", "spk1", "spk2",
+  "lsaw", "lsqr", "rsaw", "rsqr", "stp1", "stp2",
 };
 static_assert(sizeof(kLfoShapes) / sizeof(kLfoShapes[0]) == LFO_WAVEFORM_LAST,
               "LFO shape names");

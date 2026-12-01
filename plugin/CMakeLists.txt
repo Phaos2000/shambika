@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.22)
 # plugin/README.md before publishing a build.
 set(AMBIKA_PLUGIN_NAME "Shambika" CACHE STRING "Plug-in product name")
 
-project(AmbikaPlugin VERSION 0.1.0 LANGUAGES C CXX)
+project(AmbikaPlugin VERSION 0.2.4 LANGUAGES C CXX)
 
 # C++20 (JUCE 8 needs at least C++17).
 set(CMAKE_CXX_STANDARD 20)

@@ -167,7 +167,7 @@ namespace ambika_plugin
         // The key or cell the open overlay was opened from: a press on it only closes it.
         juce::Rectangle<int> overlayTrigger() const;
         bool overlayOpen() const { return dialog != Dialog::None || page == page_model::kExtras; }
-        juce::Rectangle<int> initKeyArea, optionsKeyArea, extrasKeyArea;  // this frame's INIT and SETUP keys
+        juce::Rectangle<int> initKeyArea, optionsKeyArea, extrasKeyArea, saveKeyArea;  // this frame's INIT and SETUP keys
         void button (int x, int y, int w, const juce::String& label, bool on, std::function<void()> onClick, bool withLed = true);
 
         // Parameters.

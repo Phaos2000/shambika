@@ -1760,10 +1760,7 @@ namespace ambika_plugin
 
 
 
-        if (saving)
-            savePage (gr);
-        else
-            drawPage (gr);
+        drawPage (gr);
 
         // Row 4: PART SETUP, then the PAGE, SETUP and PROGRAM keys.
         box (gr, { { "PART SETUP", 0 } }, 0, 8, 4);
@@ -1833,9 +1830,9 @@ namespace ambika_plugin
              libraryOn ? (subPage == 1 ? Led::Activity : Led::On) : Led::Off,
              [this] { selectPage (page_model::kPresets); });
 
-        key (gr, g.CX (15), g.CY (4), "SAVE...", saving, saving ? Led::On : Led::Off,
-             [this] { if (! saving) openSave(); }, {},
-             "save: choose object type, save or save as");
+        key (gr, g.CX (15), g.CY (4), "SAVE", saving, saving ? Led::On : Led::Off,
+             [this] { if (saving) return; auto& p = audioProcessor.presets(); const int part = audioProcessor.editedPart(); if (juce::ModifierKeys::getCurrentModifiers().isShiftDown() || ! preset_sort::writableCurrent (p, part, StorageObjectType::Program)) { openSave(); return; } const auto result = preset_sort::overwriteCurrent (p, part, StorageObjectType::Program); if (result.failed()) { openSave(); saveError = result.getErrorMessage(); } else { librarySelectionFile = p.presetFile (part); rescan(); focusNote = "Saved " + p.presetName (part); touchTime = juce::Time::getMillisecondCounter(); } dirty = true; repaint(); }, {},
+             "save program; shift-click: save as");
 
 
         // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
@@ -1847,6 +1844,9 @@ namespace ambika_plugin
         // An open drop-down's list sits over everything else.
         if (listOpen() && ! saving)
             drawList (gr);
+
+        if (saving)
+            savePage (gr);
 
         if (presetEditing)
             drawPresetEdit (gr);
@@ -3106,7 +3106,7 @@ namespace ambika_plugin
              "delete: press twice; the file goes to the trash", writable);
         key (gr, g.CX (14), g.CY (3), "IMPORT", false, Led::None, [this] { importFiles(); }, "library",
              "import: adds Ambika files to the library");
-        key (gr, g.CX (15), g.CY (3), "SAVE...", false, Led::None, [this] { openSaveAs (SaveMode::Part); }, "library",
+        key (gr, g.CX (15), g.CY (3), "SAVE AS", false, Led::None, [this] { openSaveAs (SaveMode::Part); }, "library",
              "save: choose PATCH, SEQUENCE, PROGRAM or MULTI");
 
         // Header hits take priority over adjacent panel controls.
@@ -4025,9 +4025,9 @@ namespace ambika_plugin
         }
         const auto overlayState = [this]
         {
-            return listId + "|" + juce::String (page == page_model::kExtras || page == kOptionsPage ? page : -1);
+            return listId + "|" + juce::String (saving ? 1 : 0) + "|" + juce::String (page == page_model::kExtras || page == kOptionsPage ? page : -1);
         };
-        const auto overlayOpen = [this] { return listOpen() || page == page_model::kExtras || page == kOptionsPage; };
+        const auto overlayOpen = [this] { return saving || listOpen() || page == page_model::kExtras || page == kOptionsPage; };
         const auto stateBefore = overlayState();
         const bool overlayBefore = overlayOpen();
         bool onBackdrop = false;
@@ -5165,19 +5165,27 @@ namespace ambika_plugin
 
     juce::Rectangle<int> HardwarePanelView::saveCell (int i) const
     {
-        return sc (144 + 30 * i, 179, 28, 20);
+        return sc (244 + 30 * i, 213, 28, 20);
     }
 
     void HardwarePanelView::savePage (juce::Graphics& gr)
     {
         static const juce::String alphabet (" ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
-        fill (gr, kPlate, 24, 144, 960, 360);
+        controls.clear();
+        drawn.clear();
+        libraryScrollArea = {};
+        libraryScrollTrack = {};
+        libraryScrollThumb = {};
+        fill (gr, kPlate, 136, 156, 736, 336);
+        key (gr, g.CX (15), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
+        frame (gr, kGrey, 136, 156, 736, 336);
+        fill (gr, stripInk ("OPTIONS"), 137, 157, 734, 15);
         const juce::String title = saveMode == SaveMode::Multi    ? juce::String ("SAVE MULTI (ALL SIX PARTS)")
                                    : saveMode == SaveMode::Rename ? "RENAME " + upper (renameFile.getFileNameWithoutExtension())
                                                                   : juce::String ("SAVE ") + preset_sort::fullTypeLabel (saveObjectType()) + " / PART " + juce::String (savePart + 1);
-        box (gr, { { title, 0 } }, 0, 16, 1, 3);
-        const int nx = 144, ny = 179;
-        text (gr, "NAME", 32, ny + 6, kLegend);
+        text (gr, title, 144, 161, kLegend);
+        const int nx = 244, ny = 213;
+        text (gr, "NAME", 148, ny + 6, kLegend);
         const auto letters = saveName.paddedRight (' ', 16).substring (0, 16);
         for (int i = 0; i < 16; ++i)
         {
@@ -5205,24 +5213,24 @@ namespace ambika_plugin
             };
             controls.push_back (c);
         }
-        text (gr, "CLICK A LETTER, THEN WHEEL; TYPE TO REPLACE", e1 (10) + 6, ny + 6, kGrey);
+
 
         const auto& tags = PresetManager::standardTags();
         if (saveMode != SaveMode::Rename)  // a rename keeps the preset's tags
-            text (gr, "TAGS", 32, ny + 50, kLegend);
+            text (gr, "TAGS", 148, ny + 50, kLegend);
         for (int i = 0; i < tags.size() && i < 14 && saveMode != SaveMode::Rename; ++i)
         {
             const auto tag = tags[i];
             const bool on = saveTags.contains (tag);
-            const int x = nx + (i % 7) * 96, y = ny + 44 + (i / 7) * 24;
-            fill (gr, on ? kLegend : kBody, x, y, 90, 16);
+            const int x = nx + (i % 7) * 83, y = ny + 44 + (i / 7) * 24;
+            fill (gr, on ? kLegend : kBody, x, y, 79, 16);
             if (! on)
-                frame (gr, kLit, x, y, 90, 16);
-            text (gr, upper (tag), x + 45, y + 5, on ? kPlate : kLegend, true);
+                frame (gr, kLit, x, y, 79, 16);
+            text (gr, upper (tag), x + 39, y + 5, on ? kPlate : kLegend, true);
             Control c;
-            c.area = sc (x, y, 90, 16);
+            c.area = sc (x, y, 79, 16);
             if (isCursor (c.area))
-                frame (gr, kLegend, x - 2, y - 2, 94, 20);
+                frame (gr, kLegend, x - 2, y - 2, 83, 20);
             c.label = tag.toLowerCase();
             c.section = "save tag";
             c.nav = true;
@@ -5245,7 +5253,7 @@ namespace ambika_plugin
             {
                 const auto mode = modes[i];
                 const Col col { nx + i * 104, 100, false };
-                const int sy = ny + 84;
+                const int sy = 182;
                 cellText (gr, col, sy, preset_sort::fullTypeLabel (preset_sort::scopeChoices[i]),
                           isCursor (sc (col.x, sy, col.w, kLine)), kLegend, mode == saveMode);
                 Control c;
@@ -5256,8 +5264,8 @@ namespace ambika_plugin
                 controls.push_back (c);
             }
         }
-        text (gr, "FILE", 32, ny + 128, kLegend);
-        fill (gr, kHeld, nx, ny + 122, 480, 20);
+
+
         const auto trimmed = saveName.trim();
         const auto name = trimmed.isEmpty() ? juce::String ("UNTITLED") : trimmed;
         auto& presets = audioProcessor.presets();
@@ -5265,27 +5273,18 @@ namespace ambika_plugin
         const auto actualName = name == upper (original).trim() ? original : name;
         const auto file = saveMode == SaveMode::Rename ? renameFile.getSiblingFile (name + renameFile.getFileExtension())
                                                         : preset_sort::destination (presets, saveObjectType(), actualName);
-        // The path's end, which names the file; a cut start is marked (A19-6).
-        auto path = file.getFullPathName().toUpperCase();
-        if (path.length() > 78)
-        {
-            path = path.substring (path.length() - 74);
-            const int sep = path.indexOfChar (juce::File::getSeparatorChar());
-            path = "...\\" + (sep >= 0 ? path.substring (sep + 1) : path);
-        }
-        text (gr, path, nx + 6, ny + 128, kGrey);
         if (saveMode != SaveMode::Rename)
         {
             for (int i = 1; i <= 2; ++i)
             {
-                const int y = ny + 122 + (i - 1) * 30;
+                const int y = 313 + (i - 1) * 30;
                 const juce::String label = i == 1 ? "EXTRA TAGS" : "AUTHOR";
                 const auto value = i == 1 ? saveExtraTags : saveAuthor;
-                text (gr, label, 638, y + 6, kLegend);
-                fill (gr, saveMetaField == i ? kField : kHeld, 712, y, 258, 20);
-                text (gr, (value + (saveMetaField == i ? "_" : "")).getLastCharacters (40), 718, y + 6, kLegend);
+                text (gr, label, 148, y + 6, kLegend);
+                fill (gr, saveMetaField == i ? kField : kHeld, 244, y, 580, 20);
+                text (gr, (value + (saveMetaField == i ? "_" : "")).getLastCharacters (90), 250, y + 6, kLegend);
                 Control c;
-                c.area = sc (638, y, 332, 20); c.label = label; c.section = "save"; c.nav = true;
+                c.area = sc (148, y, 676, 20); c.label = label; c.section = "save"; c.nav = true;
                 c.onClick = [this, i] { saveMetaField = i; dirty = true; repaint(); };
                 controls.push_back (c);
             }
@@ -5294,14 +5293,14 @@ namespace ambika_plugin
         if (saveMode != SaveMode::Rename)
         {
             const auto associated = preset_sort::currentInfo (presets, savePart, saveObjectType());
-            text (gr, page_model::fitValue ("CURRENT: " + upper (associated.name) + (preset_sort::currentModified (presets, savePart, saveObjectType()) ? "*" : ""), 75), nx, ny + 158, kLegend);
-            key (gr, g.CX (12), g.CY (3), "SAVE", false, Led::None, [this] { saveCurrentObject(); }, "save", "save to the associated native file",
+            text (gr, page_model::fitValue ("CURRENT: " + upper (associated.name) + (preset_sort::currentModified (presets, savePart, saveObjectType()) ? "*" : ""), 75), nx, 374, kLegend);
+            key (gr, g.q (680), g.q (419), "SAVE", false, Led::None, [this] { if (saveCanOverwrite) saveCurrentObject(); }, "save", "save to the associated native file",
                  saveCanOverwrite);
         }
-        if (saveError.isNotEmpty()) text (gr, page_model::fitValue (upper (saveError), 100), 32, ny + 186, kLegend);
-        key (gr, g.CX (13), g.CY (3), saveMode == SaveMode::Rename ? "RENAME" : (file == saveReplaceFile ? "REPLACE" : "SAVE AS"), false, Led::None, [this] { saveNow(); }, "save",
+        if (saveError.isNotEmpty()) text (gr, page_model::fitValue (upper (saveError), 100), 148, 394, kLegend);
+        key (gr, g.q (760), g.q (419), saveMode == SaveMode::Rename ? "RENAME" : (file == saveReplaceFile ? "REPLACE" : "SAVE AS"), false, Led::None, [this] { saveNow(); }, "save",
              "save as: writes a named file");
-        key (gr, g.CX (15), g.CY (3), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
+        key (gr, g.q (840), g.q (419), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
              "save", "cancel: nothing is written");
     }
 

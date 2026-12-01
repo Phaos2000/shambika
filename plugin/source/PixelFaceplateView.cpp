@@ -1111,14 +1111,14 @@ namespace ambika_plugin
 
         // Program.
         {
-            const auto xs = buttonRow (326, 154, { "<", ">", "SAVE", "SAVE...", "INIT" });
+            const auto xs = buttonRow (326, 154, { "<", ">", "SAVE", "INIT" });
             auto at = [&] (int i) { return xs[(size_t) i].getStart(); };
             auto wd = [&] (int i) { return xs[(size_t) i].getLength(); };
             button (at (0), by, wd (0), "<", false, [this] { stepPreset (-1); }, false);
             button (at (1), by, wd (1), ">", false, [this] { stepPreset (1); }, false);
-            button (at (2), by, wd (2), "SAVE", false, [this] { quickSave(); }, false);
-            button (at (3), by, wd (3), "SAVE...", false, [this] { showSaveDialog(); }, false);
-            button (at (4), by, wd (4), "INIT", dialog == Dialog::Init, [this] { dialog = Dialog::Init; }, false);
+            button (at (2), by, wd (2), "SAVE", dialog == Dialog::Save || dialog == Dialog::SaveMulti, [this] { if (dialog == Dialog::Save || dialog == Dialog::SaveMulti) closeDialog(); else if (juce::ModifierKeys::getCurrentModifiers().isShiftDown()) showSaveDialog(); else quickSave(); }, false);
+            saveKeyArea = hits.back().area;
+            button (at (3), by, wd (3), "INIT", dialog == Dialog::Init, [this] { dialog = Dialog::Init; }, false);
             initKeyArea = hits.back().area;
         }
         sectionBand (326, bandY, 154, "PROGRAM");
@@ -2358,7 +2358,7 @@ namespace ambika_plugin
         const int actionButtonY = actionY + 16, actionH = bottom - actionY;
         const auto* selected = selectedPreset();
         sectionBand (kLeft, actionY, leftW, "PRESET", selected != nullptr && selected->factory ? "READ ONLY" : "");
-        const auto ax = buttonRow (kLeft, leftW, { "LOAD", "EDIT", "DELETE", "FOLDER", "RESCAN", "SAVE..." });
+        const auto ax = buttonRow (kLeft, leftW, { "LOAD", "EDIT", "DELETE", "FOLDER", "RESCAN", "SAVE AS" });
         const auto at = [&ax] (int i) { return ax[(size_t) i].getStart(); };
         const auto aw = [&ax] (int i) { return ax[(size_t) i].getLength(); };
         button (at (0), actionButtonY, aw (0), "LOAD", false, [this] { loadSelected(); }, false);
@@ -2374,7 +2374,7 @@ namespace ambika_plugin
             refreshLibrary();
             notify ("Library rescanned: " + juce::String ((int) library.size()) + " presets");
         }, false);
-        button (at (5), actionButtonY, aw (5), "SAVE...", false, [this] { showSaveDialog(); }, false);
+        button (at (5), actionButtonY, aw (5), "SAVE AS", false, [this] { showSaveDialog(); }, false);
         sectionFrame (kLeft, actionY, leftW, actionH);
 
         // Ambika files.
@@ -2432,6 +2432,7 @@ namespace ambika_plugin
             return;
         }
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [] {});  // modal
+        addHit (saveKeyArea, [this] { closeDialog(); });
         const bool rename = dialog == Dialog::Rename;
         constexpr int x0 = 60, y0 = kRowY[0], w0 = 520, h0 = 228, fx = x0 + 96, fw = 416;
         static_assert (fx + fw == x0 + w0 - 8, "dialog content keeps 8 px from both sides");
@@ -2442,15 +2443,15 @@ namespace ambika_plugin
                                    + (saveType == StorageObjectType::Multi ? juce::String (" / ALL SIX PARTS") : " / PART " + juce::String (savePart + 1)));
         sectionFrame (x0, y0, w0, h0);
 
-        textField (fx, y0 + 20, fw, "NAME", 0);
+        textField (fx, y0 + 48, fw, "NAME", 0);
         if (! rename)
         {
-            canvas.text7 ("TAGS", fx - 88, y0 + 55, LT);
+            canvas.text7 ("TAGS", fx - 88, y0 + 83, LT);
             const auto& standard = PresetManager::standardTags();
             for (int i = 0; i < standard.size(); ++i)
             {
                 const auto tag = standard[i];
-                button (fx + (i % 7) * 60, y0 + 50 + (i / 7) * 22, 56, tag, dialogTags.contains (tag, true), [this, tag]
+                button (fx + (i % 7) * 60, y0 + 78 + (i / 7) * 22, 56, tag, dialogTags.contains (tag, true), [this, tag]
                 {
                     if (dialogTags.contains (tag, true))
                         dialogTags.removeString (tag, true);
@@ -2458,13 +2459,13 @@ namespace ambika_plugin
                         dialogTags.add (tag);
                 }, false);
             }
-            textField (fx, y0 + 100, fw, "EXTRA TAGS", 1);
-            textField (fx, y0 + 126, fw, "AUTHOR", 2);
-            canvas.text7 ("TYPE", fx - 88, y0 + 159, LT);
+            textField (fx, y0 + 128, fw, "EXTRA TAGS", 1);
+            textField (fx, y0 + 154, fw, "AUTHOR", 2);
+            canvas.text7 ("TYPE", fx - 88, y0 + 27, LT);
             for (int i = 0; i < 4; ++i)
             {
                 const auto type = preset_sort::scopeChoices[i];
-                button (fx + i * 104, y0 + 152, 100, preset_sort::fullTypeLabel (type), saveType == type,
+                button (fx + i * 104, y0 + 20, 100, preset_sort::fullTypeLabel (type), saveType == type,
                         [this, type] { if (type != saveType) openStorageSave (type, savePart); }, false);
             }
         }
@@ -2486,17 +2487,17 @@ namespace ambika_plugin
         {
             const auto i = preset_sort::currentInfo (presets, savePart, saveType);
             const bool writable = saveCanOverwrite;
-            if (writable) button (x0 + 8, by, 88, "SAVE CURRENT", false, [this] { saveCurrentObject(); }, false);
-            else canvas.text7 ("SAVE AS ONLY", x0 + 8, by + 5, MID);
+            if (writable) button (fx + fw - 224, by, 72, "SAVE", false, [this] { saveCurrentObject(); }, false);
+            else { canvas.button (fx + fw - 224, by, 72, "SAVE", false, false); canvas.text7c ("SAVE", fx + fw - 188, by + (Canvas::buttonHeight - 7) / 2, D3); }
             const auto label = i.name + (preset_sort::currentModified (presets, savePart, saveType) ? "*" : "");
-            canvas.text7 (label.substring (0, 24), x0 + 104, by + 5, MID);
+            canvas.text7 (("CURRENT: " + label).substring (0, 36), x0 + 8, by + 5, MID);
         }
 
-        button (fx + fw - 148, by, 72, "CANCEL", false, [this] { closeDialog(); }, false);
+        button (fx + fw - 72, by, 72, "CANCEL", false, [this] { closeDialog(); }, false);
         const bool canConfirm = fieldText[0].trim().isNotEmpty() && ! (rename && dialogClash());
         const auto target = preset_sort::destination (presets, saveType, fieldText[0].trim());
         const juce::String confirm = rename ? "RENAME" : (target == saveReplaceFile ? "REPLACE" : "SAVE AS");
-        const int cx = fx + fw - 72;
+        const int cx = fx + fw - 148;
         canvas.button (cx, by, 72, confirm, false, false);
         if (canConfirm)
             addHit ({ cx - 1, by - 1, 74, Canvas::buttonHeight + 2 }, [this] { confirmDialog(); });
@@ -4344,7 +4345,7 @@ namespace ambika_plugin
         {
             showSaveDialog(); return;
         }
-        const auto result = presets.overwriteProgram (part);
+        const auto result = preset_sort::overwriteCurrent (presets, part, StorageObjectType::Program);
         notify (result.wasOk() ? "Saved " + presets.presetName (part) : result.getErrorMessage(), result.failed());
         refreshLibrary();
     }

@@ -8,6 +8,8 @@ Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.
 
 Available for Windows x64 as a VST3 instrument and a standalone application.
 
+**Current release:** [Alpha 0.2.4 (Revised)](https://github.com/Phaos2000/shambika/releases/tag/v0.2.4-alpha-win-r2).
+
 <p align="center">
   <img src="docs/images/screenshot-panel-synth.png" alt="Panel theme" width="960">
   <br><b>Panel theme</b>
@@ -54,8 +56,8 @@ Shambika has a different plug-in ID from eureka! and does not automatically repl
 - Select **LIBRARY**, then double-click a factory program or select it and press **LOAD**.
 - Edit the selected part on **SYNTH**, **MOD** or **SEQ**. Use **MULTI** for voice assignments, MIDI channels and keyboard ranges.
 - Drag knobs to change values. Panel offers optional knob-value readouts; Pixel shows the last-touched parameter in its display.
-- Switch between Panel and Pixel from the theme controls. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
-- Use **SAVE...** to choose what to save.
+- Switch between Panel and Pixel from the theme controls. Clicking the Panel logo switches directly to Pixel; Shift-click toggles the scope. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
+- Click **SAVE** to update the current writable PROGRAM. Shift-click **SAVE**, or choose **SAVE AS** in the library, to open the storage dialog and choose PATCH, SEQUENCE, PROGRAM or MULTI. If the current PROGRAM has no writable file, SAVE opens the dialog instead.
 
 ## Presets and Ambika files
 
@@ -68,7 +70,9 @@ Shambika supports the four Ambika storage types:
 | PROGRAM | Complete part | `.eurekapreset` | `.PRO` |
 | MULTI | Complete instrument setup | `.eurekamulti` | `.MUL` |
 
-Each type has its own saved identity and change tracking. A patch can be loaded without replacing the existing sequence. **SAVE** updates an associated writable file; **SAVE AS** creates a separate file or asks before replacing an existing one.
+Each type has its own saved identity and change tracking. A patch can be loaded without replacing the existing sequence, and a sequence can be loaded without replacing the sound. Saving a MULTI does not reset the modification status of individual PROGRAM files. Storage identities and modification baselines are retained in DAW project state.
+
+In the storage dialog, **SAVE** updates the associated writable file of the selected type at its existing location. **SAVE AS** creates a separate file; replacing an existing writable file requires explicit confirmation.
 
 Original Ambika SD-card files and supported SysEx dumps (`.syx`) can be loaded directly or imported into the library. Library imports retain the original hardware data and object type, including complete multis. Incomplete or ambiguous objects are rejected. Shambika's own file formats are not Ambika SD-card formats.
 
@@ -81,11 +85,11 @@ Original Ambika SD-card files and supported SysEx dumps (`.syx`) can be loaded d
   <br><b>Pixel library</b>
 </p>
 
-Search by name, tags or author; filter by storage type, origin and tags. Click a column heading to sort. A single click selects a row; double-click, Enter or **LOAD** loads it. Right-click for context actions. **EDIT** changes the name, sound tags and author.
+Search by name, tags or author; filter by storage type, origin and tags. Click a column heading to sort. A single click selects a row; double-click, Enter or **LOAD** loads it. Right-click (or press Shift+F10 with a row selected) for LOAD, EDIT and DELETE. **EDIT** changes the name, sound tags and author; deletion requires confirmation.
 
 Factory programs (ROM) are read-only. Imported hardware data is protected from overwrite; use **SAVE AS** to keep an edited version.
 
-The default library is `Documents/Shambika/Presets`, including subfolders for multis and imported files. **OPTIONS > PRESET FOLDER** selects another location. If the old `Documents/eureka` folder exists and the Shambika folder does not, its contents are copied on first use without deleting the originals.
+The default library is `Documents/Shambika/Presets`, including subfolders for patches, sequences, multis and imported files. **OPTIONS > PRESET FOLDER** selects another location. If the old `Documents/eureka` folder exists and the Shambika folder does not, its contents are copied on first use without deleting the originals.
 
 ## EXTRAS
 

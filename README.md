@@ -368,5 +368,5 @@ designs are cc-by-sa 3.0. Modified 2026 by Phaos: the interfaces, the filter-car
 
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Phaos2000/yo/main/phaos.png" alt="PHAOS">
+  <img src="https://raw.githubusercontent.com/Phaos2000/yo/main/phaos.png?v=2" alt="PHAOS">
 </p>

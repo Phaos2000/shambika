@@ -25,7 +25,7 @@ namespace ambika_plugin::pixel
         LED_OFF, LED_ON,               // LED
         WOOD_DK, WOOD_LT,              // wood (metal face only, unused)
         GOLD, NAVY,
-        GOLD_DIM, TINT_WARM, TINT_COOL, TINT_SLATE,  // theme roles (ThemePalette.h)
+        GOLD_DIM, TINT_WARM, TINT_COOL, TINT_SLATE, TINT_SEQ, TINT_MULTI, KEY_FACE, KEY_EDGE,  // theme roles (ThemePalette.h)
         kNumInks
     };
     static_assert (kNumInks <= 32, "inks are masked with 31");
@@ -117,6 +117,7 @@ namespace ambika_plugin::pixel
         void text7 (const juce::String& s, int x, int y, int ink);
         void text7c (const juce::String& s, int centreX, int y, int ink) { text7 (s, centreX - (width7 (s) >> 1), y, ink); }
         static int width7 (const juce::String& s);
+        void text7Box (const juce::String& s, int x, int y, int w, int h, int ink);
 
         // Heights of the panel parts: a band (fill plus a black line under it)
         // and a button (without its black border).
@@ -127,6 +128,7 @@ namespace ambika_plugin::pixel
         // unlit dots shown, no halo (it blurred the text); k blows each dot up to k x k.
         void vfd (int x, int y, const juce::String& line0, const juce::String& line1, int columns = 40, int k = 1);
         void vfd (int x, int y, const juce::StringArray& lines, int columns, int k = 1);
+        void vfdBox (int x, int y, int width, int height, const juce::StringArray& lines, int columns, int rows);
 
         // The faceplate.
         void plate();
@@ -140,11 +142,12 @@ namespace ambika_plugin::pixel
         void logoWord (const juce::String& s, int x, int y, int k, int look = 0);
         static int logoWordWidth (const juce::String& s, int k) { return width7 (s) * k; }
         void well (int x, int y, int width, int height);
+        void selectorWell (int x, int y, int width, int height);
         void band (int x, int y, int width);
         // Section header: style 0 grey, 1 solid navy, 2 navy under the title dithering into black.
         // Styles: 0 grey, 1 solid navy, 2 navy fade, 3 brown fade, 4 teal fade, 5 red fade,
         // 6 and 7 silver fade, 8 plain band with a red rule (silkscreen), 9 bright red fade.
-        void headerBand (int x, int y, int width, int textWidth, int style);
+        void headerBand (int x, int y, int width, int textWidth, int style, int tint = -1);
         // One pixel outline.
         void frame (int x, int y, int width, int height, int ink);
         void led (int x, int y, bool on);

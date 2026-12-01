@@ -520,8 +520,13 @@ int main()
         check (result.failed() && get (processor, "p3_seq1_step4") == 9.0f,
                "a .SEQ with a short sequence object is refused");
         juce::StringArray seqErrors;
-        check (presets.importToLibrary ({ seqFile }, seqErrors) == 0 && seqErrors.size() == 1,
-               "a .SEQ on its own is not imported as a preset");
+        check (presets.importToLibrary ({ seqFile }, seqErrors) == 1 && seqErrors.isEmpty(),
+               "import preserves SEQUENCE as one object");
+        const auto importedSeq = dir.getChildFile ("Imported/seq test.eurekaseq");
+        set (processor, "p3_seq1_step4", 9.0f);
+        check (presets.load (2, importedSeq).wasOk() && get (processor, "p3_seq1_step4") == 200.0f
+                   && get (processor, "p3_filter_cutoff") == cutoffBefore && presets.presetName (2) == nameBefore,
+               "imported SEQUENCE restores only sequence scope");
 
         // Factory programs carry their sequences. Every factory part block
         // holds the engine's default steps (0xff), so the steps are zeroed
@@ -545,16 +550,57 @@ int main()
         check (found, "a factory program loads its Seq 1 steps");
     }
 
-    // Library import: files and folders become eureka! presets.
+    // Library import: a complete hardware multi remains one object.
+    for (int p = 3; p <= kNumParts; ++p)
+    {
+        riffObject (body, kPatch, p, rawPatch->data);
+        riffObject (body, kPart, p, rawPart->data);
+    }
+    juce::MemoryOutputStream complete;
+    complete.write ("RIFF", 4);
+    complete.writeInt ((int) body.getDataSize());
+    complete.write (body.getData(), body.getDataSize());
+    const auto completeFile = dir.getChildFile ("COMPLETE.MUL");
+    completeFile.replaceWithData (complete.getData(), complete.getDataSize());
+    const auto patchFile = dir.getChildFile ("independent.syx");
+    const auto patchBytes = sysex (1, 4, rawPatch->data);
+    patchFile.replaceWithData (patchBytes.getData(), patchBytes.getSize());
     juce::StringArray errors;
-    const int added = presets.importToLibrary ({ programsDir.getChildFile ("001.PRO"), mulFile }, errors);
-    check (added == 3 && errors.isEmpty(), "importing a .PRO and a 2-part .MUL adds 3 presets ("
-                                                + juce::String (added) + ")");
-    const auto imported = dir.getChildFile ("Imported").getChildFile ("moof!.eurekapreset");
-    const auto importedAlt = dir.getChildFile ("Imported").findChildFiles (juce::File::findFiles, false, "moof*");
-    check (! importedAlt.isEmpty() && presets.load (5, importedAlt[0]).wasOk(),
-           "an imported preset loads like any other");
-    juce::ignoreUnused (imported);
+    const int added = presets.importToLibrary ({ programsDir.getChildFile ("001.PRO"), completeFile, patchFile }, errors);
+    check (added == 3 && errors.isEmpty(), "import preserves PROGRAM, MULTI and PATCH as three objects");
+    check (presets.importToLibrary ({ mulFile }, errors) == 0 && errors.size() == 1,
+           "import rejects incomplete MULTI instead of splitting or inventing parts");
+    const auto folder = dir.getChildFile ("Imported");
+    const auto importedAlt = folder.findChildFiles (juce::File::findFiles, false, "moof*");
+    check (! importedAlt.isEmpty() && presets.load (5, importedAlt[0]).wasOk()
+               && presets.presetFile (5) == importedAlt[0], "imported PROGRAM loads with library identity");
+    const auto importedPatch = folder.getChildFile ("independent.eurekapatch");
+    const auto beforeName = presets.presetName (5);
+    const auto beforeFile = presets.presetFile (5);
+    set (processor, "p6_seq1_step1", 73.0f);
+    check (presets.load (5, importedPatch).wasOk() && get (processor, "p6_seq1_step1") == 73.0f
+               && presets.presetName (5) == beforeName && presets.presetFile (5) == beforeFile,
+           "imported addressed PATCH retains target sequence and PROGRAM identity");
+    const auto importedMulti = folder.getChildFile ("split test.eurekamulti");
+    set (processor, "multi_bpm", 100.0f);
+    check (presets.loadMulti (importedMulti).wasOk() && presets.multiFile() == importedMulti
+               && get (processor, "multi_bpm") == 133.0f && get (processor, partKeyHighId (0)) == 59.0f
+               && get (processor, voicePartId (5)) == 2.0f,
+           "imported MULTI restores routing, clock and library identity");
+    check (! presets.isMultiModified(), "imported MULTI starts clean");
+    set (processor, "multi_bpm", 134.0f);
+    check (presets.isMultiModified(), "imported MULTI detects clock edit");
+    set (processor, "multi_bpm", 133.0f);
+    check (! presets.isMultiModified(), "imported MULTI returns clean on revert");
+    int kinds = 0;
+    for (const auto& info : presets.scan())
+    {
+        if (info.file == importedPatch && info.objectType == StorageObjectType::Patch) kinds |= 1;
+        if (info.file == importedMulti && info.objectType == StorageObjectType::Multi) kinds |= 2;
+        if (info.file == folder.getChildFile ("seq test.eurekaseq") && info.objectType == StorageObjectType::Sequence) kinds |= 4;
+        if (! importedAlt.isEmpty() && info.file == importedAlt[0] && info.objectType == StorageObjectType::Program) kinds |= 8;
+    }
+    check (kinds == 15, "import library scan reports all four storage types");
 
     // ---- Multis: the whole instrument in one file --------------------------
     {
@@ -607,8 +653,18 @@ int main()
         const auto multiFile = dir.getChildFile ("Multis").getChildFile ("My Setup.eurekamulti");
         check (multiFile.existsAsFile(), "the multi is stored in presets/Multis");
         check (presets.saveMulti ("My Setup", {}, {}, {}, false).failed(), "a multi is not replaced without asking");
-        check (presets.presetFile (0) == juce::File() && presets.presetName (0) == "Multi Lead" && ! presets.isModified (0),
-               "a tweaked part becomes the multi's own sound, keeping its name");
+        check (presets.presetFile (0) == dir.getChildFile ("Multi Lead.eurekapreset")
+                   && presets.presetName (0) == "Multi Lead" && presets.isModified (0),
+               "MULTI save preserves independent modified PROGRAM identity");
+        const auto multiJson = juce::JSON::parse (multiFile);
+        const auto embedded = multiJson.getProperty ("parts", {});
+        check (embedded.isArray() && embedded[0].getProperty ("file", {}).toString().isEmpty(),
+               "MULTI embedded modified PROGRAM does not claim original file identity");
+        check (! presets.isMultiModified(), "MULTI save establishes independent clean baseline");
+        set (processor, partKeyHighId (0), 58.0f);
+        check (presets.isMultiModified(), "MULTI detects routing change");
+        set (processor, partKeyHighId (0), 59.0f);
+        check (! presets.isMultiModified(), "MULTI routing revert restores clean baseline");
         check (presets.presetFile (1).getFileName() == "Multi Pad.eurekapreset",
                "an unchanged part still points at its preset");
 
@@ -654,6 +710,18 @@ int main()
                "each part gets back its preset name and link");
         check (presets.multiName() == "My Setup" && presets.multiFile() == multiFile && presets.multiAuthor() == "me",
                "the loaded multi is remembered");
+        check (! presets.isMultiModified(), "loaded MULTI is clean");
+        set (processor, "p6_filter_cutoff", 71.0f);
+        check (presets.isMultiModified(), "MULTI detects edit in another part");
+        juce::MemoryBlock dirtyMultiProject;
+        processor.getStateInformation (dirtyMultiProject);
+        presets.initialiseAll();
+        check (! presets.isMultiModified(), "INIT ALL clears MULTI baseline");
+        processor.setStateInformation (dirtyMultiProject.getData(), (int) dirtyMultiProject.getSize());
+        check (presets.isMultiModified() && get (processor, "p6_filter_cutoff") == 71.0f,
+               "MULTI dirty baseline survives project restore");
+        set (processor, "p6_filter_cutoff", 70.0f);
+        check (! presets.isMultiModified(), "MULTI restored project revert is clean");
 
         // The project remembers the multi, so Save multi offers its name.
         juce::MemoryBlock project;
@@ -1197,6 +1265,7 @@ int main()
             i.file = dir.getChildFile (path);
             i.factory = factory;
             i.multi = multi;
+            i.objectType = multi ? StorageObjectType::Multi : StorageObjectType::Program;
             return i;
         };
         const std::vector<PresetInfo> all {
@@ -1222,11 +1291,22 @@ int main()
         sortPresets (v, Order::Tags);
         check (names (v) == "ZAP|bass 2|Bass 10|Pad|Arp Song|Choir", "sort TAGS (first tag, untagged last): " + names (v));
         sortPresets (v, Order::Type);
-        check (names (v) == "bass 2|Bass 10|Choir|Arp Song|ZAP|Pad", "sort FILE TYPE (part, multi, Ambika, ROM): " + names (v));
+        check (names (v) == "bass 2|Bass 10|Choir|Pad|ZAP|Arp Song", "sort OBJECT TYPE (origin independent): " + names (v));
 
-        check (typeOf (all[0]) == Type::Part && typeOf (all[3]) == Type::Multi && typeOf (all[4]) == Type::Imported
-                   && typeOf (all[5]) == Type::Factory, "typeOf: part, multi, imported, factory");
-        check (orderFromInt (-1) == Order::NameAZ && orderFromInt (4) == Order::NameAZ && orderFromInt (3) == Order::Type,
+        check (typeOf (all[0]) == Type::Program && typeOf (all[3]) == Type::Multi && typeOf (all[4]) == Type::Program
+                   && typeOf (all[5]) == Type::Program, "library object types independent of origin");
+        auto patch = all[4]; patch.objectType = Type::Patch; patch.imported = true;
+        auto seq = all[0]; seq.objectType = Type::Sequence;
+        check (typeMatches (patch, 1) && ! typeMatches (patch, 2) && typeMatches (seq, 2)
+               && typeMatches (all[5], 3) && typeMatches (all[3], 4) && typeMatches (patch, 0), "library four independent type filters");
+        check (originMatches (patch, 3) && ! originMatches (patch, 1) && ! originMatches (patch, 2)
+               && originMatches (all[5], 2) && ! originMatches (all[5], 3) && originMatches (all[0], 1), "library origin filters independent of type");
+        check (destination (presets, Type::Patch, "Scope") == presets.scopedFileForName (ScopedPresetType::Patch, "Scope")
+               && destination (presets, Type::Sequence, "Scope") == presets.scopedFileForName (ScopedPresetType::Sequence, "Scope")
+               && destination (presets, Type::Program, "Scope") == presets.fileForName ("Scope")
+               && destination (presets, Type::Multi, "Scope") == presets.multiFileForName ("Scope"), "library save dispatch destinations");
+        check (orderFromInt (-1) == Order::NameAZ && orderFromInt (6) == Order::NameAZ
+                   && orderFromInt (4) == Order::AuthorAZ && orderFromInt (5) == Order::AuthorZA && orderFromInt (3) == Order::Type,
                "orderFromInt clamps to NAME A-Z");
         // Column headings: PRESET toggles A-Z / Z-A (A-Z from any other order), TAGS and FILE pick theirs.
         check (headerClick (Order::NameAZ, Column::Name) == Order::NameZA
@@ -1254,7 +1334,7 @@ int main()
             AmbikaAudioProcessor next;
             check (next.presetSortOrder() == 2, "a new instance reads the saved sort order");
             next.setPresetSortOrder (99);
-            check (next.presetSortOrder() == 3, "setPresetSortOrder clamps to 0-3");
+            check (next.presetSortOrder() == 5, "setPresetSortOrder clamps to 0-5");
         }
         processor.setPresetSortOrder (0);
     }
@@ -1360,6 +1440,143 @@ int main()
         check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
                    && same (filterOf (2), { 2.0f, 9.0f, 3.0f }) && ! presets.isModified (part),
                "loading a multi gives exactly its saved cards");
+    }
+
+    // Native partial storage: all registered fields, both scopes, part isolation.
+    for (const auto type : { ScopedPresetType::Patch, ScopedPresetType::Sequence })
+    {
+        using namespace ambika::plugin;
+        const bool patch = type == ScopedPresetType::Patch;
+        const auto owns = [patch] (const ParameterInfo& p)
+        {
+            if (patch) return p.target == TARGET_PATCH;
+            return p.target == TARGET_PART
+                && (p.address == PART_POLYPHONY_MODE
+                    || (p.address >= PART_ARP_DIRECTION && p.address < PART_FIELD_LAST));
+        };
+        const auto name = patch ? "Scoped Patch" : "Scoped Sequence";
+        const auto identity = presets.presetFile (0);
+        for (int i = 0; i < NumParameters(); ++i)
+        {
+            const auto& p = GetParameter (i);
+            set (processor, partParameterId (0, p), (float) (p.choices ? 0 : p.min_value));
+        }
+        check (presets.saveScoped (0, type, name, {}, {}, false).wasOk(), "save scoped object");
+        const auto scoped = presets.scopedFileForName (type, name);
+        check (presets.saveScoped (0, type, name, {}, {}, false).failed(), "scoped overwrite refused");
+        auto json = juce::JSON::parse (scoped);
+        const auto params = json.getProperty ("parameters", {});
+        bool keysOk = true;
+        std::vector<float> other;
+        for (int i = 0; i < NumParameters(); ++i)
+        {
+            const auto& p = GetParameter (i);
+            keysOk = keysOk && (params.hasProperty (p.id) == owns (p));
+            set (processor, partParameterId (0, p), (float) (p.choices ? p.max_value - p.min_value : p.max_value));
+            other.push_back (get (processor, partParameterId (1, p)));
+        }
+        check (keysOk, "scoped serialization has exactly the intended fields");
+        check (presets.load (0, scoped).wasOk(), "load scoped object");
+        bool roundTrip = true, isolated = true;
+        for (int i = 0; i < NumParameters(); ++i)
+        {
+            const auto& p = GetParameter (i);
+            const float expected = (float) (owns (p) ? (p.choices ? 0 : p.min_value)
+                                                    : (p.choices ? p.max_value - p.min_value : p.max_value));
+            roundTrip = roundTrip && get (processor, partParameterId (0, p)) == expected;
+            isolated = isolated && get (processor, partParameterId (1, p)) == other[(size_t) i];
+        }
+        check (roundTrip && isolated, "scoped round trip and other-part isolation");
+        check (presets.presetFile (0) == identity, "partial save/load preserves program association");
+        json.getDynamicObject()->setProperty ("parameters", juce::var (new juce::DynamicObject()));
+        const auto bad = scoped.getSiblingFile ("Malformed" + scoped.getFileExtension());
+        bad.replaceWithText (juce::JSON::toString (json));
+        std::vector<float> beforeBad;
+        for (int i = 0; i < NumParameters(); ++i)
+            beforeBad.push_back (get (processor, partParameterId (0, GetParameter (i))));
+        const bool refused = presets.load (0, bad).failed();
+        bool unchanged = true;
+        for (int i = 0; i < NumParameters(); ++i)
+            unchanged = unchanged && get (processor, partParameterId (0, GetParameter (i))) == beforeBad[(size_t) i];
+        check (refused && unchanged, "malformed scoped preset rejected without mutation");
+    }
+
+    // Stage 3B: independent identities and exact-path SAVE, not SAVE AS.
+    {
+        const auto patch = ScopedPresetType::Patch;
+        const auto seq = ScopedPresetType::Sequence;
+        const auto nested = dir.getChildFile ("Nested Storage");
+        nested.createDirectory();
+        presets.initialiseAll();
+        set (processor, "filter_cutoff", 41.0f);
+        set (processor, "seq1_step1", 21.0f);
+        check (presets.saveScoped (0, patch, "Identity Patch", {}, "author", false).wasOk()
+                   && presets.saveScoped (0, seq, "Identity Sequence", {}, {}, false).wasOk(), "3B save both scoped identities");
+        auto pf = presets.scopedFileForName (patch, "Identity Patch");
+        auto sf = presets.scopedFileForName (seq, "Identity Sequence");
+        const auto pn = nested.getChildFile (pf.getFileName());
+        const auto sn = nested.getChildFile (sf.getFileName());
+        check (pf.moveFileTo (pn) && sf.moveFileTo (sn), "3B relocate scoped files");
+        check (presets.load (0, pn).wasOk() && presets.load (0, sn).wasOk()
+                   && presets.scopedInfo (0, patch).file == pn && presets.scopedInfo (0, seq).file == sn
+                   && ! presets.isScopedModified (0, patch) && ! presets.isScopedModified (0, seq), "3B independent clean identities");
+        set (processor, "filter_cutoff", 42.0f);
+        check (presets.isScopedModified (0, patch) && ! presets.isScopedModified (0, seq), "3B patch edit does not dirty sequence");
+        set (processor, "seq1_step1", 22.0f);
+        juce::MemoryBlock project;
+        processor.getStateInformation (project);
+        presets.initialiseAll();
+        processor.setStateInformation (project.getData(), (int) project.getSize());
+        check (presets.scopedInfo (0, patch).file == pn && presets.scopedInfo (0, seq).file == sn
+                   && presets.isScopedModified (0, patch) && presets.isScopedModified (0, seq), "3B dirty scoped identities survive project restore");
+        check (presets.overwriteScoped (0, patch).wasOk() && ! presets.isScopedModified (0, patch)
+                   && presets.isScopedModified (0, seq) && ! pf.existsAsFile(), "3B patch SAVE updates nested file only");
+        check (presets.overwriteScoped (0, seq).wasOk() && ! presets.isScopedModified (0, seq) && ! sf.existsAsFile(), "3B sequence SAVE updates nested file only");
+        juce::File renamedPatch;
+        check (presets.rename (pn, "Identity Patch Renamed", &renamedPatch).wasOk()
+                   && presets.scopedInfo (0, patch).file == renamedPatch, "3B rename updates scoped identity");
+        check (presets.remove (renamedPatch).wasOk() && presets.scopedInfo (0, patch).file == juce::File()
+                   && presets.overwriteScoped (0, patch).failed(), "3B delete detaches scoped identity");
+        check (presets.save (0, "Identity Program", {}, {}, {}, false).wasOk(), "3B save program");
+        const auto pp = presets.fileForName ("Identity Program");
+        const auto np = nested.getChildFile (pp.getFileName());
+        check (pp.moveFileTo (np) && presets.load (0, np).wasOk()
+                   && presets.scopedInfo (0, seq).name.isEmpty(), "3B program load clears partial associations");
+        set (processor, "filter_cutoff", 43.0f);
+        check (presets.overwriteProgram (0).wasOk() && ! pp.existsAsFile() && presets.presetFile (0) == np
+                   && ! presets.isModified (0), "3B program SAVE uses associated nested file");
+        check (presets.load (5, importedPatch).wasOk() && presets.scopedInfo (5, patch).file == importedPatch,
+               "3B imported patch has independent library identity");
+        const auto raw = importedPatch.loadFileAsString();
+        check (presets.overwriteScoped (5, patch).failed() && importedPatch.loadFileAsString() == raw,
+               "3B imported original protected from SAVE");
+        using namespace preset_sort;
+        PresetInfo importedInfo;
+        check (PresetManager::readInfo (importedPatch, importedInfo) && importedInfo.imported
+               && fromAmbika (importedInfo) && typeMatches (importedInfo, 1), "library real imported PATCH classification");
+        check (isCurrent (presets, 5, importedInfo) && ! writableCurrent (presets, 5, Type::Patch)
+               && overwriteCurrent (presets, 5, Type::Patch).failed(), "library imported current identity is protected");
+        check (saveAs (presets, 5, Type::Patch, "Library Dispatch Patch", {}, {}, {}, false).wasOk()
+               && writableCurrent (presets, 5, Type::Patch)
+               && overwriteCurrent (presets, 5, Type::Patch).wasOk(), "library native PATCH save and overwrite dispatch");
+        check (saveAs (presets, 5, Type::Patch, "Library Dispatch Patch", {}, {}, {}, false).failed(), "library SAVE AS refuses unconfirmed replacement");
+        check (presets.saveMulti ("Identity Multi", {}, {}, {}, false).wasOk(), "3B save multi");
+        const auto mp = presets.multiFileForName ("Identity Multi");
+        const auto nm = nested.getChildFile (mp.getFileName());
+        check (mp.moveFileTo (nm) && presets.loadMulti (nm).wasOk()
+                   && presets.scopedInfo (5, patch).name.isEmpty(), "3B multi load clears partial associations");
+        set (processor, "multi_bpm", 137.0f);
+        check (presets.overwriteMulti().wasOk() && ! mp.existsAsFile() && presets.multiFile() == nm
+                   && ! presets.isMultiModified(), "3B multi SAVE uses associated nested file");
+        PresetInfo multiInfo;
+        check (PresetManager::readInfo (nm, multiInfo) && isCurrent (presets, 0, multiInfo)
+               && writableCurrent (presets, 0, Type::Multi) && overwriteCurrent (presets, 0, Type::Multi).wasOk(), "library MULTI current identity and exact-path overwrite");
+        for (const auto type : { Type::Sequence, Type::Program, Type::Multi })
+        {
+            const auto name = juce::String ("Library Dispatch ") + fullTypeLabel (type);
+            check (saveAs (presets, 0, type, name, {}, "dispatch author", {}, false).wasOk()
+                   && writableCurrent (presets, 0, type) && overwriteCurrent (presets, 0, type).wasOk(), "library native save dispatch: " + name);
+        }
     }
 
     PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);

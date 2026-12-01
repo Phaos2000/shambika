@@ -18,6 +18,7 @@
 #include "PixelGfx.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
+#include "PresetEditPopup.h"
 #include "ThemeView.h"
 
 namespace ambika_plugin
@@ -146,6 +147,7 @@ namespace ambika_plugin
             // closes the overlay and then acts on what lies under it (M81, M94).
             bool backdrop = false;
             bool hoverAlways = false;  // onHover runs on a plain mouse move too (a cascading list's rows)
+            int presetRow = -1;  // only a real stored-preset row
         };
 
         using Dialog = page_model::Dialog;
@@ -335,9 +337,13 @@ namespace ambika_plugin
         const PresetInfo* selectedPreset() const;
         void selectRow (int row);
         void loadSelected();
+        void syncLibrarySelection();
         void stepPreset (int direction);
         void quickSave();
         void openRename();
+        preset_edit::Draft presetEdit;
+        void drawPresetEdit();
+        void applyPresetEdit();
         void deleteSelected();
         void loadAmbikaFile();
         void importToLibrary();
@@ -366,8 +372,10 @@ namespace ambika_plugin
         std::vector<Knob> knobs;
         size_t firstPageKnob = 0;
 
-        // Control last touched: its label prints in reverse, the display shows it.
+        // Last touched control remains in the display.
         Knob focus;
+        // Only a currently pressed control has a reversed label.
+        Knob mouseFocus;
         juce::uint32 lastEditTime = 0;
 
         // Dragging.
@@ -388,14 +396,36 @@ namespace ambika_plugin
         std::vector<PresetInfo> library, filtered;
         juce::String search;
         juce::StringArray activeTags;
+        int libraryOrigin = 0;
+        int libraryType = 0;
         int selectedRow = -1;
+        juce::File selectedLibraryFile;
         int scrollRow = 0;
         bool deleteArmed = false, armedAtClick = false;
+        // Native preset context overlay; no separate preset-operation path.
+        juce::File presetContextFile;
+        juce::Rectangle<int> presetContextArea;
+        int presetContextPart = -1, presetContextHighlight = 0;
+        bool presetContextConfirm = false, presetContextPress = false;
+        bool presetContextValid() const;
+        bool presetContextEnabled (int action) const;
+        int presetContextAt (juce::Point<int>) const;
+        void openPresetContext (int row, juce::Point<int>);
+        void closePresetContext();
+        void choosePresetContext (int action);
+        void drawPresetContext ();
+        juce::Rectangle<int> presetContextScrollArea;
         std::unique_ptr<juce::FileChooser> chooser;
         void choosePresetFolder();  // OPTIONS > PRESETS > CHOOSE
 
         // Save / rename dialog, INIT popup.
         Dialog dialog = Dialog::None;
+        StorageObjectType saveType = StorageObjectType::Program;
+        int savePart = 0;
+        void openStorageSave (StorageObjectType type, int part);
+        void saveCurrentObject();
+        bool saveCanOverwrite = false;
+        juce::File saveReplaceFile;
         juce::File renaming;
         juce::String fieldText[4];  // name, extra tags, author, comment
         juce::StringArray dialogTags;

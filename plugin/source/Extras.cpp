@@ -37,7 +37,7 @@ namespace ambika_plugin
                   "4-Pole Mission modes on 4P cards. Off: 4-pole low-pass", true,
                   "4P Mission modes. Off: 4-pole low-pass" },
                 { AdditionId::TunedWhistle, "tuned_whistle", "WHISTLE",
-                  "4P / SMR4 whistle in tune. Off: it whistles as the circuit", false,
+                  "SMR4 whistle in tune. Off: it whistles as the circuit", false,
                   "Whistle in tune. Off: as the circuit" },
                 { AdditionId::LevelMatch, "level_match", "LEVEL MATCH",
                   "Whistle at one level on every card. Off: as each circuit", true,

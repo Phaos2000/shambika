@@ -20,6 +20,7 @@ namespace ambika_plugin::pixel
             0xff4e2810, 0xff8c4c22,
             0xffd8b04a, 0xff000080,
             palette::kPixel.accentDim, palette::kPixel.tintWarm, palette::kPixel.tintCool, palette::kPixel.tintSlate,
+            palette::kPixelTintSeq, palette::kPixelTintMulti, 0xff303034, 0xff37373c,
         };
 
         constexpr int kBayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
@@ -188,15 +189,28 @@ namespace ambika_plugin::pixel
             LogoMask l;
             constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 2, G = 1, top = H - xh, Q = MK / 2;
             auto set = [&l] (int x, int y, uint8_t v) { if (x >= 0 && x < kLogoMaxW && y >= 0 && y < H) l.px[y][x] = v; };
+            // Direct monochrome resampling of the approved panel emblem.
+            const char* mark[MK] = {
+                "1111111111111111",
+                "1111111001111111",
+                "1100110000110011",
+                "1100110000110011",
+                "1111010000101111",
+                "1111111001111111",
+                "1100011111100011",
+                "1000001111000001",
+                "1000001111000001",
+                "1100011111100011",
+                "1111111001111111",
+                "1111010000101111",
+                "1100110000110011",
+                "1100110000110011",
+                "1111111001111111",
+                "1111111111111111",
+            };
             for (int y = 0; y < MK; ++y)
                 for (int x = 0; x < MK; ++x)
-                    set (x, y, 1);
-            const char* q[] = { "........", ".......#", ".......#", ".#.....#", "..#....#", "...#....", "....#...", ".####..." };
-            for (int y = 0; y < Q; ++y)
-                for (int x = 0; x < Q; ++x)
-                    if (q[y][x] == '#')
-                        for (auto [px, py] : { std::pair { x, y }, { MK - 1 - x, y }, { x, MK - 1 - y }, { MK - 1 - x, MK - 1 - y } })
-                            set (px, py, 0);
+                    set (x, y, mark[y][x] == '1' ? 1 : 0);
             auto inRR = [] (int px, int py, int x, int y, int w, int h, double rr)
             {
                 if (px < x || py < y || px >= x + w || py >= y + h)
@@ -394,11 +408,9 @@ namespace ambika_plugin::pixel
             for (int j = 0; j < kLogoH; ++j)
                 if (mask.px[i][j] != 0)
                 {
-                    const double f = i / (double) (kLogoH - 1);
                     const int ink = look == 1 ? (int) BLK
-                                  : look == 2 ? ramp ({ WH, WH, WH, LT }, f, j, i)
-                                  : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, j, i)
-                                              : ramp ({ WH, LT, LT, MID, D3 }, f, j, i);
+                                  : look == 3 ? (int) LED_ON
+                                              : (int) WH;
                     fill (x + j, y + i, 1, 1, ink);
                 }
     }
@@ -442,6 +454,36 @@ namespace ambika_plugin::pixel
         }
     }
 
+    void Canvas::text7Box (const juce::String& s, int x, int y,
+                           int boxWidth, int boxHeight, int ink)
+    {
+        int minX = width7 (s), maxX = -1;
+        int minY = 7, maxY = -1, advance = 0;
+
+        for (auto c : s)
+        {
+            const auto& g = glyph7 (c);
+            for (int i = 0; i < 7; ++i)
+                for (int b = 0; b < g.width; ++b)
+                    if ((g.rows[(size_t) i] >> b) & 1)
+                    {
+                        minX = std::min (minX, advance + b);
+                        maxX = std::max (maxX, advance + b);
+                        minY = std::min (minY, i);
+                        maxY = std::max (maxY, i);
+                    }
+            advance += g.width + 2;
+        }
+
+        if (maxX < minX || maxY < minY)
+            return;
+
+        text7 (s,
+               x + (boxWidth - (maxX - minX + 1)) / 2 - minX,
+               y + (boxHeight - (maxY - minY + 1)) / 2 - minY,
+               ink);
+    }
+
     int Canvas::width7 (const juce::String& s)
     {
         int width = 0;
@@ -457,6 +499,13 @@ namespace ambika_plugin::pixel
 
     void Canvas::vfd (int x, int y, const juce::StringArray& lines, int columns, int k)
     {
+        // Match the pixel phase of the main display.
+        if (k == 1)
+        {
+            if ((x & 1) == 0) ++x;
+            if ((y & 1) == 0) ++y;
+        }
+
         for (int li = 0; li < lines.size(); ++li)
         {
             const auto s = lines[li].paddedRight (' ', columns).substring (0, columns);
@@ -475,6 +524,24 @@ namespace ambika_plugin::pixel
         }
     }
 
+    void Canvas::vfdBox (int x, int y, int width, int height,
+                         const juce::StringArray& lines,
+                         int columns, int rows)
+    {
+        fill (x, y, width, height, BLK);
+
+        juce::StringArray cells;
+        for (int i = 0; i < rows; ++i)
+            cells.add (i < lines.size() ? lines[i] : juce::String());
+
+        const int gridW = columns * 6 - 1;
+        const int gridH = rows * 9 - 2;
+
+        vfd (x + (width - gridW) / 2,
+             y + (height - gridH) / 2,
+             cells, columns);
+    }
+
     int Canvas::logoWidth (int k) { return logoMask().w * k; }
     int Canvas::logoHeight (int k) { return kLogoH * k; }
 
@@ -490,7 +557,11 @@ namespace ambika_plugin::pixel
                                   : look == 2 ? ramp ({ WH, WH, WH, LT }, f, j, i)
                                   : look == 3 ? ramp ({ LED_ON, LED_ON, LED_OFF }, f, j, i)
                                               : ramp ({ WH, LT, LT, MID, D3 }, f, j, i);
-                    fill (x + j * k, y + i * k, k, k, ink);
+                    const int markInk = look == 1 ? (int) BLK
+                                      : look == 3 ? (int) LED_ON
+                                                  : (int) WH;
+                    fill (x + j * k, y + i * k, k, k,
+                          j < kLogoH ? markInk : ink);
                 }
     }
 
@@ -518,7 +589,7 @@ namespace ambika_plugin::pixel
         fill (x, y + bandHeight - 1, width, 1, BLK);
     }
 
-    void Canvas::headerBand (int x, int y, int width, int textWidth, int style)
+    void Canvas::headerBand (int x, int y, int width, int textWidth, int style, int tint)
     {
         if (style <= 0 || style == 8)
         {
@@ -528,7 +599,7 @@ namespace ambika_plugin::pixel
             return;
         }
         static const int fills[] = { NAVY, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, LT, LT, D1, LED_ON };
-        const int ink = fills[std::clamp (style, 0, 9)];
+        const int ink = tint >= 0 ? tint : fills[std::clamp (style, 0, 9)];
         const int solid = style == 1 ? width : std::min (width, textWidth + 10);
         fill (x, y, solid, bandHeight - 1, ink);
         const int fade = std::min (width - solid, 40);
@@ -562,6 +633,23 @@ namespace ambika_plugin::pixel
         fill (x + width - 1, y, 1, height, BLK);
     }
 
+    void Canvas::selectorWell (int x, int y, int width, int height)
+    {
+        // Broad mechanical face, one thin bevel.
+        fill (x, y, width, height, KEY_FACE);
+        fill (x, y, width, 1, D3);
+        fill (x, y, 1, height, D3);
+        fill (x, y + height - 1, width, 1, BLK);
+        fill (x + width - 1, y, 1, height, BLK);
+
+        // Low-contrast edge texture only.
+        if (width > 4 && height > 4)
+            for (int dx = 1; dx < width - 1; ++dx)
+                put (x + dx, y + 1,
+                     ramp ({ KEY_FACE, KEY_EDGE },
+                           0.5, x + dx, y + 1));
+    }
+
     void Canvas::led (int x, int y, bool on)
     {
         fill (x, y, 4, 3, on ? LED_ON : LED_OFF);
@@ -571,21 +659,26 @@ namespace ambika_plugin::pixel
 
     void Canvas::button (int x, int y, int width, const juce::String& label, bool on, bool withLed)
     {
-        // A selected key is never darker than its neighbours: with an LED the
-        // LED alone shows it and the key keeps its face; without one it is
-        // drawn as a lit chip, a GOLD (accent) face with a D1 legend, as the wells
-        // beside it mark their choice (20-control-types-review, A14-1).
         if (withLed)
             led (x + (width >> 1) - 2, y - 8, on);
+
         const bool lit = on && ! withLed;
         const int bh = buttonHeight;
+
         fill (x - 1, y - 1, width + 2, bh + 2, BLK);
-        fill (x, y, width, bh, lit ? GOLD : D2);
-        fill (x, y, width, 1, lit ? GOLD : D3);
-        fill (x, y + bh - 1, width, 1, lit ? GOLD_DIM : BLK);
-        fill (x, y, 1, bh, lit ? GOLD : D3);
-        fill (x + width - 1, y, 1, bh, lit ? GOLD_DIM : BLK);
-        text7c (label, x + (width >> 1), y + (bh - 7) / 2, lit ? D1 : (on ? WH : LT));
+
+        if (lit)
+        {
+            fill (x, y, width, bh, GOLD);
+            fill (x, y + bh - 1, width, 1, GOLD_DIM);
+            fill (x + width - 1, y, 1, bh, GOLD_DIM);
+        }
+        else
+            selectorWell (x, y, width, bh);
+
+        text7Box (label, x + 1, y + 1,
+                  width - 2, bh - 2,
+                  lit ? D1 : (on ? WH : LT));
     }
 
     void Canvas::line (int x0, int y0, int x1, int y1, int ink)

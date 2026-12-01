@@ -16,6 +16,7 @@
 #include "PageModel.h"
 #include "PluginProcessor.h"
 #include "PresetManager.h"
+#include "PresetEditPopup.h"
 #include "ThemeView.h"
 
 namespace ambika_plugin
@@ -136,6 +137,7 @@ namespace ambika_plugin
             bool keyFace = false;  // a key: a click leaves no cursor outline
             int listGroup = -1;    // an open cascading list's category line: the group it opens
             int listEntry = -1;    // an open list's entry line: the value it picks
+            int presetRow = -1;  // only a real stored-preset row
         };
         struct Box { int x, y, w, h, top; };       // a module frame; top: below the title band
         struct Col { int x, w; bool centred; };     // a table column
@@ -233,6 +235,14 @@ namespace ambika_plugin
         void programStatus (juce::Graphics&, const Box&);
         void stepPreset (int direction);
         void openPresetLibrary();
+        preset_edit::Draft presetEdit;
+        bool presetEditing = false;
+        void openPresetEdit();
+        void drawPresetEdit (juce::Graphics&);
+        void applyPresetEdit();
+        void selectLibraryRow (int index);
+        void loadLibrarySelection();
+        void syncLibrarySelection();
         void scrollLibraryTo (int thumbY);
         juce::Image& sprite (Led);
 
@@ -288,7 +298,7 @@ namespace ambika_plugin
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        static constexpr int kNumInks = 23;  // must match kInks in the .cpp
+        static constexpr int kNumInks = 24;  // must match kInks in the .cpp
         juce::Colour ink[kNumInks];
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
@@ -346,8 +356,12 @@ namespace ambika_plugin
         // The library.
         std::vector<PresetInfo> library;
         juce::String libraryTag;
+        int libraryOrigin = 0;
+        int libraryType = 0;
         int libraryTop = 0;
         int librarySelected = -1;
+        juce::File librarySelectionFile;
+        int librarySelectionPart = -1;
         juce::Rectangle<int> libraryScrollArea, libraryScrollTrack, libraryScrollThumb;
         bool libraryScrollBarDrag = false;
         int libraryScrollGrab = 0;
@@ -356,6 +370,18 @@ namespace ambika_plugin
         bool searchActive = false;
         // DELETE asks for a second press on the same preset (UA-035).
         int deleteArmed = -1;
+        // Native preset context overlay; no separate preset-operation path.
+        juce::File presetContextFile;
+        juce::Rectangle<int> presetContextArea;
+        int presetContextPart = -1, presetContextHighlight = 0;
+        bool presetContextConfirm = false, presetContextPress = false;
+        bool presetContextValid() const;
+        bool presetContextEnabled (int action) const;
+        int presetContextAt (juce::Point<int>) const;
+        void openPresetContext (int row, juce::Point<int>);
+        void closePresetContext();
+        void choosePresetContext (int action);
+        void drawPresetContext (juce::Graphics&);
         juce::String libraryMessage;  // the result of the last library action
         std::unique_ptr<juce::FileChooser> chooser;
         void importFiles();
@@ -429,10 +455,18 @@ namespace ambika_plugin
         bool saving = false;
         // What SAVE writes: the edited part's patch, the whole multi, or a new
         // name for the library's selected preset (UA-035).
-        enum class SaveMode { Part, Multi, Rename };
+        enum class SaveMode { Part, Multi, Rename, Patch, Sequence };
         SaveMode saveMode = SaveMode::Part;
         juce::File renameFile;
         void openSaveAs (SaveMode);
+        StorageObjectType saveObjectType() const;
+        void saveCurrentObject();
+        void loadAmbikaFile();
+        juce::File saveReplaceFile;
+        juce::String saveError;
+        bool saveCanOverwrite = false;
+        int saveMetaField = 0; // 0 name, 1 extra tags, 2 author
+        juce::String saveExtraTags, saveAuthor;
         juce::String saveName;
         int saveCursor = 0;
         int savePart = 0;  // the part the open save page writes

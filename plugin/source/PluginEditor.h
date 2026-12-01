@@ -31,7 +31,7 @@ namespace ambika_plugin
         ThemeView* view() const { return current.get(); }
         // Switches at once (tools and tests); the views ask through
         // onThemeRequest, which switches asynchronously.
-        void switchTheme (const juce::String& id);
+        void switchTheme (const juce::String& id, bool keepOptions = true);
         // Off: every size counts as fitting (tests, so results do not depend
         // on the screen of the machine they run on).
         static inline bool checkScreen = true;

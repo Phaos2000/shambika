@@ -42,6 +42,15 @@ namespace ambika_plugin
         current->sizeFits = [this] (juce::Point<int> size) { return sizeFitsScreen (size); };
         current->fitToScreen();
         juce::Component::SafePointer<AmbikaAudioProcessorEditor> safe (this);
+        current->onDirectThemeRequest = [safe] (const juce::String& id)
+        {
+            juce::MessageManager::callAsync ([safe, id]
+            {
+                if (safe != nullptr)
+                    safe->switchTheme (id, false);
+            });
+        };
+
         current->onThemeRequest = [safe] (const juce::String& id)
         {
             juce::MessageManager::callAsync ([safe, id]
@@ -55,14 +64,15 @@ namespace ambika_plugin
             current->grabKeyboardFocus();
     }
 
-    void AmbikaAudioProcessorEditor::switchTheme (const juce::String& id)
+    void AmbikaAudioProcessorEditor::switchTheme (const juce::String& id, bool keepOptions)
     {
         audioProcessor.setTheme (id);
         if (current != nullptr && current->themeId() == audioProcessor.theme())
             return;
         stopTimer();
         install (makeView (audioProcessor.theme()));
-        current->showOptions();  // the theme is chosen in the options: keep them open
+        if (keepOptions)
+            current->showOptions();
         startTimerHz (30);
     }
 

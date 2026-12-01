@@ -24,6 +24,8 @@ namespace ambika_plugin
     // Presets are JSON files (.eurekapreset) holding engine values by parameter
     // ID, so they stay readable and survive parameter additions: a missing
     // parameter loads as its default, an unknown one is ignored.
+    enum class StorageObjectType { Program, Patch, Sequence, Multi };
+
     struct PresetInfo
     {
         juce::File file;
@@ -35,7 +37,12 @@ namespace ambika_plugin
         bool factory = false;  // Built-in Ambika program: read only.
         bool multi = false;    // A multi (.eurekamulti): all six parts and the voice setup.
         juce::StringArray partNames;  // Multis only: what each part holds.
+        StorageObjectType objectType = StorageObjectType::Program;
+        bool imported = false; // Preserved hardware source payload, not a native save.
+        bool ambikaOrigin = false; // Also covers older converted Ambika library objects.
     };
+
+    enum class ScopedPresetType { Patch, Sequence };
 
     class PresetManager
     {
@@ -101,13 +108,24 @@ namespace ambika_plugin
         juce::Result loadMulti (const juce::File& file);
         juce::Result loadAmbika (int part, const ambika_format::Bundle& bundle, const juce::File& source);
 
-        // Converts Ambika files into eureka! presets in <directory>/Imported.
-        // Multis become one preset per part. Returns how many were written.
+        // Preserves complete Ambika source objects in <directory>/Imported.
+        // One library entry per source file. Returns how many were written.
         int importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors);
         juce::Result save (int part, const juce::String& name, const juce::StringArray& tags,
                            const juce::String& author, const juce::String& comment, bool overwrite);
         juce::Result saveMulti (const juce::String& name, const juce::StringArray& tags, const juce::String& author,
                                 const juce::String& comment, bool overwrite);
+        // Native partial objects: exact Ambika parameter domains. These do not
+        // change complete-program identity or its modification baseline.
+        juce::File scopedFileForName (ScopedPresetType type, const juce::String& name) const;
+        juce::Result saveScoped (int part, ScopedPresetType type, const juce::String& name,
+                                 const juce::StringArray& tags, const juce::String& author, bool overwrite);
+        // SAVE targets the associated native file; SAVE AS uses the named save APIs.
+        juce::Result overwriteProgram (int part);
+        juce::Result overwriteMulti();
+        juce::Result overwriteScoped (int part, ScopedPresetType type);
+        PresetInfo scopedInfo (int part, ScopedPresetType type) const;
+        bool isScopedModified (int part, ScopedPresetType type) const;
         void initialise (int part);
         // All six parts, plus the voice routing (card assignment, voice mode,
         // unison, keyboard splits) back to the defaults, and the EXTRAS
@@ -125,7 +143,10 @@ namespace ambika_plugin
         std::function<ExtrasDefaults()> extrasDefaults;
         ExtrasDefaults userExtrasDefaults() const { return extrasDefaults ? extrasDefaults() : ExtrasDefaults(); }
 
-        juce::Result rename (const juce::File& file, const juce::String& newName);
+        juce::Result rename (const juce::File& file, const juce::String& newName,
+                             juce::File* renamedFile = nullptr,
+                             const juce::StringArray* newTags = nullptr,
+                             const juce::String* newAuthor = nullptr);
         juce::Result remove (const juce::File& file);
 
         juce::File fileForName (const juce::String& name) const;
@@ -138,6 +159,7 @@ namespace ambika_plugin
         juce::StringArray multiTags() const { return currentMulti.tags; }
         juce::String multiAuthor() const { return currentMulti.author; }
         juce::String multiComment() const { return currentMulti.comment; }
+        bool isMultiModified() const;
 
         // What each part currently holds, for the editor.
         juce::String presetName (int part) const { return current[(size_t) part].name; }
@@ -178,8 +200,30 @@ namespace ambika_plugin
             juce::StringArray tags;
             juce::String author;
             juce::String comment;
+            std::vector<int> snapshot;
         };
 
+        struct CurrentScoped
+        {
+            PresetInfo info;
+            std::vector<int> snapshot;
+        };
+        using ScopedPair = std::array<CurrentScoped, 2>;
+        static size_t scopedIndex (ScopedPresetType type) { return type == ScopedPresetType::Patch ? 0 : 1; }
+        std::array<ScopedPair, kNumParts> scoped;
+        std::vector<int> captureScoped (int part, ScopedPresetType type) const;
+        void rememberScoped (int part, ScopedPresetType type, const PresetInfo& info);
+        juce::Result saveProgramTo (int part, const juce::File& file, const juce::String& name,
+                                    const juce::StringArray& tags, const juce::String& author,
+                                    const juce::String& comment, bool overwrite);
+        juce::Result saveMultiTo (const juce::File& file, const juce::String& name,
+                                  const juce::StringArray& tags, const juce::String& author,
+                                  const juce::String& comment, bool overwrite);
+        juce::Result saveScopedTo (int part, ScopedPresetType type, const juce::File& file,
+                                   const juce::String& name, const juce::StringArray& tags,
+                                   const juce::String& author, bool overwrite);
+        std::vector<int> captureMultiSnapshot() const;
+        juce::Result loadScoped (int part, ScopedPresetType type, const juce::File& file);
         std::vector<int> captureValues (int part) const;
         // The filter settings of the voices on a part.
         int rawChoice (const juce::String& id) const;

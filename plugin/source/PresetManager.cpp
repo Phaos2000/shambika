@@ -10,6 +10,70 @@ namespace ambika_plugin
     {
         constexpr const char* kFormat = "eureka-preset";
         constexpr const char* kMultiFormat = "eureka-multi";
+        const char* scopedFormat (ScopedPresetType type)
+        {
+            return type == ScopedPresetType::Patch ? "shambika-patch" : "shambika-sequence";
+        }
+        const char* scopedExtension (ScopedPresetType type)
+        {
+            return type == ScopedPresetType::Patch ? ".eurekapatch" : ".eurekaseq";
+        }
+        bool ownsParameter (ScopedPresetType type, const ambika::plugin::ParameterInfo& p)
+        {
+            return type == ScopedPresetType::Patch
+                ? p.target == ambika::plugin::TARGET_PATCH
+                : ambika_format::isSequenceField (p.target, p.address, false);
+        }
+        constexpr const char* kImportFormat = "shambika-ambika-import";
+        using Kind = StorageObjectType;
+        // Strictly classify a complete, unambiguous storage object. A single
+        // addressed SysEx patch is not a multi. Incomplete multis are refused
+        // for library import rather than silently inventing missing programs.
+        bool classifyImport (const ambika_format::Bundle& b, Kind& kind)
+        {
+            using namespace ambika_format;
+            if (b.find (kMulti, 0) != nullptr)
+            {
+                if (b.objects.size() != 1 + 2 * kNumParts) return false;
+                for (int p = 1; p <= kNumParts; ++p)
+                    if (! b.find (kPatch, p) || ! b.find (kPart, p)) return false;
+                kind = Kind::Multi;
+                return true;
+            }
+            if (b.objects.size() == 1 && b.objects[0].alias >= 0 && b.objects[0].alias <= kNumParts)
+            {
+                if (b.objects[0].type == kPatch) { kind = Kind::Patch; return true; }
+                if (b.objects[0].type == kSequence) { kind = Kind::Sequence; return true; }
+            }
+            if (b.objects.size() == 2)
+                for (int p = 0; p <= kNumParts; ++p)
+                    if (b.find (kPatch, p) && b.find (kPart, p)) { kind = Kind::Program; return true; }
+            return false;
+        }
+        const char* kindExtension (Kind kind)
+        {
+            switch (kind)
+            {
+                case Kind::Patch: return scopedExtension (ScopedPresetType::Patch);
+                case Kind::Sequence: return scopedExtension (ScopedPresetType::Sequence);
+                case Kind::Multi: return PresetManager::multiExtension;
+                default: return PresetManager::fileExtension;
+            }
+        }
+        // Parse the original bytes again before any parameter mutation.
+        bool decodeImport (const juce::var& json, const juce::File& file, ambika_format::Bundle& bundle, Kind& kind)
+        {
+            if ((int) json.getProperty ("version", 0) != 1) return false;
+            juce::MemoryOutputStream bytes;
+            if (! juce::Base64::convertFromBase64 (bytes, json.getProperty ("sourceData", {}).toString())) return false;
+            if (ambika_format::parse (bytes.getMemoryBlock(), file.getFileNameWithoutExtension(), bundle).failed()
+                || ! classifyImport (bundle, kind) || ! file.hasFileExtension (kindExtension (kind))) return false;
+            bundle.name = json.getProperty ("name", bundle.name).toString();
+            // Non-multi objects load onto the selected part, not a source alias.
+            if (kind != Kind::Multi)
+                for (auto& object : bundle.objects) object.alias = 0;
+            return true;
+        }
         constexpr int kFormatVersion = 1;
         const juce::Identifier kStateNode { "Presets" };
         const juce::Identifier kPartNode { "Part" };
@@ -21,7 +85,8 @@ namespace ambika_plugin
             if (juce::JSON::parse (file.loadFileAsString(), json).failed())
                 return {};
             const auto format = json.getProperty ("format", {}).toString();
-            if (format != kFormat && format != kMultiFormat)
+            if (format != kFormat && format != kMultiFormat && format != kImportFormat
+                && format != scopedFormat (ScopedPresetType::Patch) && format != scopedFormat (ScopedPresetType::Sequence))
                 return {};
             return json;
         }
@@ -153,12 +218,26 @@ namespace ambika_plugin
         info.author = json.getProperty ("author", {}).toString();
         info.comment = json.getProperty ("comment", {}).toString();
         info.modified = file.getLastModificationTime();
-        info.multi = json.getProperty ("format", {}).toString() == kMultiFormat;
+        const auto format = json.getProperty ("format", {}).toString();
+        info.objectType = format == kMultiFormat ? Kind::Multi
+                        : format == scopedFormat (ScopedPresetType::Patch) ? Kind::Patch
+                        : format == scopedFormat (ScopedPresetType::Sequence) ? Kind::Sequence : Kind::Program;
+        info.imported = format == kImportFormat;
+        info.ambikaOrigin = info.imported || info.tags.contains ("Ambika", true)
+            || file.getParentDirectory().getFileName().equalsIgnoreCase ("Imported");
+        if (info.imported)
+        {
+            ambika_format::Bundle bundle;
+            if (! decodeImport (json, file, bundle, info.objectType)) return false;
+        }
+        info.multi = info.objectType == Kind::Multi;
         info.partNames.clear();
         if (info.multi)
         {
             info.tags.addIfNotAlreadyThere ("Multi");
-            if (auto* parts = json.getProperty ("parts", {}).getArray())
+            if (format == kImportFormat)
+                for (int p = 1; p <= kNumParts; ++p) info.partNames.add (info.name + " " + juce::String (p));
+            else if (auto* parts = json.getProperty ("parts", {}).getArray())
                 for (const auto& part : *parts)
                     info.partNames.add (part.getProperty ("name", "Init").toString());
         }
@@ -203,6 +282,26 @@ namespace ambika_plugin
         return ids;
     }
 
+    std::vector<int> PresetManager::captureMultiSnapshot() const
+    {
+        std::vector<int> snapshot;
+        for (int part = 0; part < kNumParts; ++part)
+        {
+            const auto values = captureValues (part);
+            snapshot.insert (snapshot.end(), values.begin(), values.end());
+        }
+        for (const auto& id : multiParameterIds())
+            if (auto* parameter = state.getParameter (id))
+                snapshot.push_back (juce::roundToInt (parameter->convertFrom0to1 (parameter->getValue())));
+        return snapshot;
+    }
+
+    bool PresetManager::isMultiModified() const
+    {
+        const juce::ScopedLock guard (infoLock);
+        return ! currentMulti.snapshot.empty() && captureMultiSnapshot() != currentMulti.snapshot;
+    }
+
     std::vector<PresetInfo> PresetManager::scan() const
     {
         // Called when the browser opens or the user steps through presets.
@@ -211,7 +310,8 @@ namespace ambika_plugin
         if (! directory.isDirectory())
             return presets;
         for (const auto& entry : juce::RangedDirectoryIterator (directory, true,
-                                                                juce::String ("*") + fileExtension + ";*" + multiExtension,
+                                                                juce::String ("*") + fileExtension + ";*" + multiExtension
+                                                                    + ";*.eurekapatch;*.eurekaseq",
                                                                 juce::File::findFiles))
         {
             PresetInfo info;
@@ -341,6 +441,51 @@ namespace ambika_plugin
 
     juce::Result PresetManager::load (int part, const juce::File& file)
     {
+        if (part < 0 || part >= kNumParts) return juce::Result::fail ("Invalid part.");
+        if (! isFactory (file) && (isEurekaPreset (file) || isEurekaMulti (file)
+            || file.hasFileExtension (".eurekapatch;.eurekaseq")))
+        {
+            const auto json = parseFile (file);
+            if (json.getProperty ("format", {}).toString() == kImportFormat)
+            {
+                ambika_format::Bundle bundle;
+                Kind kind;
+                if (! decodeImport (json, file, bundle, kind)) return juce::Result::fail ("Invalid imported object.");
+                const auto result = loadAmbika (part, bundle, file);
+                if (result.wasOk() && (kind == Kind::Program || kind == Kind::Multi))
+                {
+                    const juce::ScopedLock guard (infoLock);
+                    const auto tags = toStringArray (json.getProperty ("tags", {}));
+                    const auto author = json.getProperty ("author", {}).toString();
+                    const auto comment = json.getProperty ("comment", {}).toString();
+                    if (kind == Kind::Multi)
+                    {
+                        // loadAmbika has already captured the actual loaded multi.
+                        currentMulti.name = bundle.name;
+                        currentMulti.file = file;
+                        currentMulti.tags = tags;
+                        currentMulti.author = author;
+                        currentMulti.comment = comment;
+                    }
+                    else
+                    {
+                        auto& c = current[(size_t) part];
+                        c.file = file; c.tags = tags; c.author = author; c.comment = comment;
+                    }
+                }
+                else if (result.wasOk())
+                {
+                    PresetInfo info;
+                    if (readInfo (file, info))
+                        rememberScoped (part, kind == Kind::Patch ? ScopedPresetType::Patch : ScopedPresetType::Sequence, info);
+                }
+                return result;
+            }
+        }
+        if (file.hasFileExtension (scopedExtension (ScopedPresetType::Patch)))
+            return loadScoped (part, ScopedPresetType::Patch, file);
+        if (file.hasFileExtension (scopedExtension (ScopedPresetType::Sequence)))
+            return loadScoped (part, ScopedPresetType::Sequence, file);
         if (isEurekaMulti (file))
             return loadMulti (file);
         if (isFactory (file) || ! isEurekaPreset (file))
@@ -365,7 +510,7 @@ namespace ambika_plugin
             return loadAmbika (part, bundle, file);
         }
         const auto json = parseFile (file);
-        if (json.isVoid())
+        if (json.isVoid() || json.getProperty ("format", {}).toString() != kFormat)
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
 
         // A preset saved before the arpeggiator and sequences were stored
@@ -393,16 +538,88 @@ namespace ambika_plugin
         c.tags = info.tags;
         c.author = info.author;
         c.comment = info.comment;
+        scoped[(size_t) part] = {};
         takeSnapshot (part);
         return juce::Result::ok();
+    }
+
+    std::vector<int> PresetManager::captureScoped (int part, ScopedPresetType type) const
+    {
+        const auto values = captureValues (part);
+        std::vector<int> result;
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+            if (ownsParameter (type, ambika::plugin::GetParameter (i)))
+                result.push_back (values[(size_t) i]);
+        return result;
+    }
+
+    void PresetManager::rememberScoped (int part, ScopedPresetType type, const PresetInfo& info)
+    {
+        const juce::ScopedLock lock (infoLock);
+        scoped[(size_t) part][scopedIndex (type)] = { info, captureScoped (part, type) };
+    }
+
+    PresetInfo PresetManager::scopedInfo (int part, ScopedPresetType type) const
+    {
+        const juce::ScopedLock lock (infoLock);
+        if (part < 0 || part >= kNumParts) return {};
+        return scoped[(size_t) part][scopedIndex (type)].info;
+    }
+
+    bool PresetManager::isScopedModified (int part, ScopedPresetType type) const
+    {
+        const juce::ScopedLock lock (infoLock);
+        if (part < 0 || part >= kNumParts) return false;
+        const auto& snapshot = scoped[(size_t) part][scopedIndex (type)].snapshot;
+        return ! snapshot.empty() && captureScoped (part, type) != snapshot;
+    }
+
+    juce::Result PresetManager::overwriteProgram (int part)
+    {
+        if (part < 0 || part >= kNumParts) return juce::Result::fail ("Invalid part.");
+        const juce::ScopedLock lock (infoLock);
+        const auto c = current[(size_t) part];
+        if (! c.file.existsAsFile() || isFactory (c.file)
+            || parseFile (c.file).getProperty ("format", {}).toString() != kFormat)
+            return juce::Result::fail ("No writable native program. Use Save As.");
+        return saveProgramTo (part, c.file, c.name, c.tags, c.author, c.comment, true);
+    }
+
+    juce::Result PresetManager::overwriteMulti()
+    {
+        const juce::ScopedLock lock (infoLock);
+        const auto c = currentMulti;
+        if (! c.file.existsAsFile() || isFactory (c.file)
+            || parseFile (c.file).getProperty ("format", {}).toString() != kMultiFormat)
+            return juce::Result::fail ("No writable native multi. Use Save As.");
+        return saveMultiTo (c.file, c.name, c.tags, c.author, c.comment, true);
+    }
+
+    juce::Result PresetManager::overwriteScoped (int part, ScopedPresetType type)
+    {
+        if (part < 0 || part >= kNumParts) return juce::Result::fail ("Invalid part.");
+        const juce::ScopedLock lock (infoLock);
+        const auto c = scoped[(size_t) part][scopedIndex (type)].info;
+        if (! c.file.existsAsFile() || isFactory (c.file)
+            || parseFile (c.file).getProperty ("format", {}).toString() != scopedFormat (type))
+            return juce::Result::fail ("No writable native scoped preset. Use Save As.");
+        return saveScopedTo (part, type, c.file, c.name, c.tags, c.author, true);
     }
 
     juce::Result PresetManager::save (int part, const juce::String& name, const juce::StringArray& tags,
                                       const juce::String& author, const juce::String& comment, bool overwrite)
     {
-        if (name.trim().isEmpty())
-            return juce::Result::fail ("Please give the preset a name.");
-        const auto file = fileForName (name);
+        return saveProgramTo (part, fileForName (name), name, tags, author, comment, overwrite);
+    }
+
+    juce::Result PresetManager::saveProgramTo (int part, const juce::File& file, const juce::String& name,
+                                               const juce::StringArray& tags, const juce::String& author,
+                                               const juce::String& comment, bool overwrite)
+    {
+        if (part < 0 || part >= kNumParts || name.trim().isEmpty())
+            return juce::Result::fail ("Invalid part or preset name.");
+        if (file.existsAsFile() && parseFile (file).getProperty ("format", {}).toString() == kImportFormat)
+            return juce::Result::fail ("Imported hardware data is protected. Use another name.");
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A preset called \"" + name.trim() + "\" already exists.");
         if (const auto created = prepareDirectory(); created.failed())
@@ -426,12 +643,108 @@ namespace ambika_plugin
         return juce::Result::ok();
     }
 
+    juce::File PresetManager::scopedFileForName (ScopedPresetType type, const juce::String& name) const
+    {
+        return directory.getChildFile (type == ScopedPresetType::Patch ? "Patches" : "Sequences")
+                        .getChildFile (sanitiseFileName (name) + scopedExtension (type));
+    }
+
+    juce::Result PresetManager::saveScoped (int part, ScopedPresetType type, const juce::String& name,
+                                             const juce::StringArray& tags, const juce::String& author, bool overwrite)
+    {
+        return saveScopedTo (part, type, scopedFileForName (type, name), name, tags, author, overwrite);
+    }
+
+    juce::Result PresetManager::saveScopedTo (int part, ScopedPresetType type, const juce::File& file,
+                                              const juce::String& name, const juce::StringArray& tags,
+                                              const juce::String& author, bool overwrite)
+    {
+        if (part < 0 || part >= kNumParts || name.trim().isEmpty())
+            return juce::Result::fail ("Invalid part or preset name.");
+        if (file.existsAsFile() && parseFile (file).getProperty ("format", {}).toString() == kImportFormat)
+            return juce::Result::fail ("Imported hardware data is protected. Use another name.");
+        if (file.exists() && ! overwrite)
+            return juce::Result::fail ("A preset with this name already exists.");
+        if (const auto result = prepareDirectory(); result.failed())
+            return result;
+        if (const auto result = file.getParentDirectory().createDirectory(); result.failed())
+            return result;
+
+        const auto values = captureValues (part);
+        auto* parameters = new juce::DynamicObject();
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+        {
+            const auto& p = ambika::plugin::GetParameter (i);
+            if (ownsParameter (type, p))
+                parameters->setProperty (p.id, values[(size_t) i]);
+        }
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("format", scopedFormat (type));
+        root->setProperty ("version", 1);
+        root->setProperty ("name", name.trim());
+        root->setProperty ("tags", toVar (tags));
+        root->setProperty ("author", author.trim());
+        root->setProperty ("parameters", juce::var (parameters));
+        if (! file.replaceWithText (juce::JSON::toString (juce::var (root), false)))
+            return juce::Result::fail ("Could not write " + file.getFullPathName());
+        PresetInfo info;
+        readInfo (file, info);
+        rememberScoped (part, type, info);
+        return juce::Result::ok();
+    }
+
+    juce::Result PresetManager::loadScoped (int part, ScopedPresetType type, const juce::File& file)
+    {
+        if (part < 0 || part >= kNumParts)
+            return juce::Result::fail ("Invalid part.");
+        juce::var json;
+        if (juce::JSON::parse (file.loadFileAsString(), json).failed()
+            || json.getProperty ("format", {}).toString() != scopedFormat (type)
+            || (int) json.getProperty ("version", 0) != 1)
+            return juce::Result::fail ("Invalid scoped preset format.");
+        const auto parameters = json.getProperty ("parameters", {});
+        const auto* object = parameters.getDynamicObject();
+        if (object == nullptr)
+            return juce::Result::fail ("Missing parameters.");
+        // Validate the entire object before touching any host parameter.
+        auto values = captureValues (part);
+        int count = 0;
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+        {
+            const auto& p = ambika::plugin::GetParameter (i);
+            if (! ownsParameter (type, p))
+                continue;
+            ++count;
+            const auto v = parameters.getProperty (p.id, {});
+            if (! v.isInt() && ! v.isInt64())
+                return juce::Result::fail ("Missing or invalid parameter: " + juce::String (p.id));
+            const auto value = static_cast<juce::int64> (v);
+            if (value < p.min_value || value > p.max_value)
+                return juce::Result::fail ("Out-of-range parameter: " + juce::String (p.id));
+            values[(size_t) i] = (int) value;
+        }
+        if (object->getProperties().size() != count)
+            return juce::Result::fail ("Unexpected parameter outside preset scope.");
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+        {
+            const auto& p = ambika::plugin::GetParameter (i);
+            if (ownsParameter (type, p))
+                setParameter (partParameterId (part, p),
+                              (float) (p.choices != nullptr ? values[(size_t) i] - p.min_value : values[(size_t) i]));
+        }
+        PresetInfo info;
+        readInfo (file, info);
+        rememberScoped (part, type, info);
+        return juce::Result::ok();
+    }
+
     void PresetManager::initialise (int part)
     {
         const auto values = defaultValues();
         applyValues (part, values);
         const juce::ScopedLock infoGuard (infoLock);
         current[(size_t) part] = Current();
+        scoped[(size_t) part] = {};
         takeSnapshot (part);
     }
 
@@ -597,21 +910,31 @@ namespace ambika_plugin
     juce::Result PresetManager::saveMulti (const juce::String& name, const juce::StringArray& tags,
                                            const juce::String& author, const juce::String& comment, bool overwrite)
     {
+        return saveMultiTo (multiFileForName (name), name, tags, author, comment, overwrite);
+    }
+
+    juce::Result PresetManager::saveMultiTo (const juce::File& file, const juce::String& name,
+                                            const juce::StringArray& tags, const juce::String& author,
+                                            const juce::String& comment, bool overwrite)
+    {
         if (name.trim().isEmpty())
             return juce::Result::fail ("Please give the multi a name.");
-        const auto file = multiFileForName (name);
+        if (file.existsAsFile() && parseFile (file).getProperty ("format", {}).toString() == kImportFormat)
+            return juce::Result::fail ("Imported hardware data is protected. Use another name.");
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A multi called \"" + name.trim() + "\" already exists.");
         prepareDirectory();
-        if (const auto created = multiDirectory().createDirectory(); created.failed())
-            return juce::Result::fail ("Could not create the multi folder " + multiDirectory().getFullPathName()
+        if (const auto created = file.getParentDirectory().createDirectory(); created.failed())
+            return juce::Result::fail ("Could not create the multi folder " + file.getParentDirectory().getFullPathName()
                                        + ": " + created.getErrorMessage());
 
         juce::Array<juce::var> parts;
+        std::vector<int> savedSnapshot;
         for (int part = 0; part < kNumParts; ++part)
         {
             const auto& c = current[(size_t) part];
             const auto values = captureValues (part);
+            savedSnapshot.insert (savedSnapshot.end(), values.begin(), values.end());
             auto* parameters = new juce::DynamicObject();
             for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
                 parameters->setProperty (ambika::plugin::GetParameter (i).id, values[(size_t) i]);
@@ -630,7 +953,11 @@ namespace ambika_plugin
         auto* multi = new juce::DynamicObject();
         for (const auto& id : multiParameterIds())
             if (auto* parameter = state.getParameter (id))
-                multi->setProperty (id, juce::roundToInt (parameter->convertFrom0to1 (parameter->getValue())));
+            {
+                const int value = juce::roundToInt (parameter->convertFrom0to1 (parameter->getValue()));
+                multi->setProperty (id, value);
+                savedSnapshot.push_back (value);
+            }
 
         juce::StringArray savedTags (tags);
         savedTags.removeString ("Multi", true);  // Added when the file is read.
@@ -647,22 +974,17 @@ namespace ambika_plugin
             return juce::Result::fail ("Could not write " + file.getFullPathName());
 
         const juce::ScopedLock infoGuard (infoLock);
-        currentMulti = { name.trim(), file, savedTags, author.trim(), comment.trim() };
-        for (int part = 0; part < kNumParts; ++part)
-        {
-            auto& c = current[(size_t) part];
-            if (captureValues (part) != c.snapshot || filterChanged (part))
-            {
-                c.file = juce::File();
-                takeSnapshot (part);  // Saved, as part of the multi.
-            }
-        }
+        currentMulti = { name.trim(), file, savedTags, author.trim(), comment.trim(), std::move (savedSnapshot) };
+        // A multi save must not rebase or detach independent program identities.
+        // Its embedded edited programs have their own values and no false file link.
         return juce::Result::ok();
     }
 
     juce::Result PresetManager::loadMulti (const juce::File& file)
     {
         const auto json = parseFile (file);
+        if (json.getProperty ("format", {}).toString() == kImportFormat)
+            return isEurekaMulti (file) ? load (0, file) : juce::Result::fail ("Not a multi.");
         if (json.isVoid() || json.getProperty ("format", {}).toString() != kMultiFormat)
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika multi.");
         const auto* parts = json.getProperty ("parts", {}).getArray();
@@ -673,6 +995,7 @@ namespace ambika_plugin
         for (int part = 0; part < kNumParts; ++part)
         {
             auto& c = current[(size_t) part];
+            scoped[(size_t) part] = {};
             if (part >= parts->size())
             {
                 initialise (part);
@@ -713,7 +1036,7 @@ namespace ambika_plugin
         PresetInfo info;
         readInfo (file, info);
         info.tags.removeString ("Multi", true);
-        currentMulti = { info.name, file, info.tags, info.author, info.comment };
+        currentMulti = { info.name, file, info.tags, info.author, info.comment, captureMultiSnapshot() };
         return juce::Result::ok();
     }
 
@@ -768,6 +1091,7 @@ namespace ambika_plugin
             c.tags = factory ? juce::StringArray { "Factory" } : juce::StringArray { "Ambika" };
             c.author = factory ? "Mutable Instruments" : juce::String();
             c.comment = {};
+            scoped[(size_t) p] = {};
             takeSnapshot (p);
         };
 
@@ -826,7 +1150,7 @@ namespace ambika_plugin
                 current[(size_t) p].filterSnapshot = captureFilterSnapshot (p);  // after the routing
             currentMulti = { bundle.name, factory ? source : juce::File(),
                              factory ? juce::StringArray { "Factory" } : juce::StringArray { "Ambika" },
-                             factory ? juce::String ("Mutable Instruments") : juce::String(), {} };
+                             factory ? juce::String ("Mutable Instruments") : juce::String(), {}, captureMultiSnapshot() };
             return juce::Result::ok();
         }
 
@@ -861,13 +1185,26 @@ namespace ambika_plugin
                 setParameter (partParameterId (part, info),
                               (float) (info.choices != nullptr ? value - info.min_value : value));
             }
+            PresetInfo info;
+            info.name = bundle.name;
+            info.objectType = Kind::Sequence;
+            info.tags = juce::StringArray { "Ambika" };
+            rememberScoped (part, ScopedPresetType::Sequence, info);
             return juce::Result::ok();
         }
         // A .PAT or SysEx patch dump replaces the patch only and leaves the
         // part settings, as on the hardware.
         applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr),
                      settings == nullptr);
-        remember (part, bundle.name);
+        if (settings != nullptr) remember (part, bundle.name);
+        else
+        {
+            PresetInfo info;
+            info.name = bundle.name;
+            info.objectType = Kind::Patch;
+            info.tags = juce::StringArray { "Ambika" };
+            rememberScoped (part, ScopedPresetType::Patch, info);
+        }
         return juce::Result::ok();
     }
 
@@ -882,19 +1219,6 @@ namespace ambika_plugin
             return 0;
         }
         int written = 0;
-        auto add = [&] (const juce::String& name, const Object* patch, const Object* settings, const juce::String& source)
-        {
-            auto file = folder.getChildFile (sanitiseFileName (name) + fileExtension);
-            for (int n = 2; file.existsAsFile(); ++n)
-                file = folder.getChildFile (sanitiseFileName (name) + " " + juce::String (n) + fileExtension);
-            const auto values = toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr);
-            const auto result = writePresetFile (file, name, { "Ambika" }, {}, "Imported from " + source, values);
-            if (result.wasOk())
-                ++written;
-            else
-                errors.add (result.getErrorMessage());
-        };
-
         for (const auto& item : files)
         {
             juce::Array<juce::File> inputs;
@@ -907,37 +1231,37 @@ namespace ambika_plugin
             for (const auto& file : inputs)
             {
                 Bundle bundle;
-                if (const auto parsed = parseFile (file, bundle); parsed.failed())
+                juce::MemoryBlock bytes;
+                Kind kind;
+                if (! file.loadFileAsData (bytes)
+                    || ambika_format::parse (bytes, file.getFileNameWithoutExtension(), bundle).failed()
+                    || ! classifyImport (bundle, kind))
                 {
-                    errors.add (file.getFileName() + ": " + parsed.getErrorMessage());
+                    errors.add (file.getFileName() + ": incomplete, invalid or ambiguous Ambika storage object.");
                     continue;
                 }
-                if (bundle.isMulti())
-                {
-                    for (int p = 0; p < kNumParts; ++p)
-                        if (const auto* patch = bundle.find (kPatch, p + 1))
-                            add (bundle.name + " part " + juce::String (p + 1), patch, bundle.find (kPart, p + 1),
-                                 file.getFileName());
-                    continue;
-                }
-                const Object* patch = nullptr;
-                const Object* settings = nullptr;
-                for (const auto& o : bundle.objects)
-                {
-                    if (patch == nullptr && o.type == kPatch) patch = &o;
-                    if (settings == nullptr && o.type == kPart) settings = &o;
-                }
-                if (patch == nullptr)
-                    errors.add (file.getFileName() + ": a sequence on its own has no sound to keep as a preset; "
-                                "load it onto a part instead (it sets only the arpeggiator and steps)");
-                else
-                    add (bundle.name, patch, settings, file.getFileName());
+                const auto extension = kindExtension (kind);
+                auto destination = folder.getChildFile (sanitiseFileName (bundle.name) + extension);
+                for (int n = 2; destination.exists(); ++n)
+                    destination = folder.getChildFile (sanitiseFileName (bundle.name) + " " + juce::String (n) + extension);
+                auto* root = new juce::DynamicObject();
+                root->setProperty ("format", kImportFormat);
+                root->setProperty ("version", 1);
+                root->setProperty ("name", bundle.name);
+                root->setProperty ("tags", toVar ({ "Ambika" }));
+                root->setProperty ("comment", "Imported from " + file.getFileName());
+                root->setProperty ("sourceData", juce::Base64::toBase64 (bytes.getData(), bytes.getSize()));
+                if (destination.replaceWithText (juce::JSON::toString (juce::var (root), false))) ++written;
+                else errors.add ("Could not write " + destination.getFullPathName());
             }
         }
         return written;
     }
 
-    juce::Result PresetManager::rename (const juce::File& file, const juce::String& newName)
+    juce::Result PresetManager::rename (const juce::File& file, const juce::String& newName,
+                                       juce::File* renamedFile,
+                                       const juce::StringArray* newTags,
+                                       const juce::String* newAuthor)
     {
         if (isFactory (file))
             return juce::Result::fail ("Factory presets cannot be renamed. Load it and use Save as...");
@@ -946,13 +1270,30 @@ namespace ambika_plugin
         const auto json = parseFile (file);
         if (json.isVoid())
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
-        const auto target = file.getParentDirectory().getChildFile (sanitiseFileName (newName)
-                                                                    + file.getFileExtension());
+        const auto originalName = json.getProperty (
+            "name", file.getFileNameWithoutExtension()).toString();
+        const auto target = newName.trim() == originalName
+            ? file
+            : file.getParentDirectory().getChildFile (
+                sanitiseFileName (newName) + file.getFileExtension());
         if (target != file && target.existsAsFile())
             return juce::Result::fail ("A preset called \"" + newName.trim() + "\" already exists.");
 
+        juce::StringArray updatedTags;
         if (auto* object = json.getDynamicObject())
+        {
             object->setProperty ("name", newName.trim());
+            if (newTags != nullptr)
+            {
+                updatedTags = *newTags;
+                for (const auto& tag : toStringArray (json.getProperty ("tags", {})))
+                    if (tag.equalsIgnoreCase ("Ambika") || tag.equalsIgnoreCase ("Multi"))
+                        updatedTags.addIfNotAlreadyThere (tag, true);
+                object->setProperty ("tags", toVar (updatedTags));
+            }
+            if (newAuthor != nullptr)
+                object->setProperty ("author", newAuthor->trim());
+        }
         if (! target.replaceWithText (juce::JSON::toString (json, false)))
             return juce::Result::fail ("Could not write " + target.getFullPathName());
         if (target != file)
@@ -962,6 +1303,10 @@ namespace ambika_plugin
         {
             currentMulti.file = target;
             currentMulti.name = newName.trim();
+            if (newTags != nullptr)
+                currentMulti.tags = updatedTags;
+            if (newAuthor != nullptr)
+                currentMulti.author = newAuthor->trim();
         }
 
         for (auto& c : current)
@@ -969,7 +1314,22 @@ namespace ambika_plugin
             {
                 c.file = target;
                 c.name = newName.trim();
+                if (newTags != nullptr)
+                    c.tags = updatedTags;
+                if (newAuthor != nullptr)
+                    c.author = newAuthor->trim();
             }
+        for (auto& pair : scoped)
+            for (auto& item : pair)
+                if (item.info.file == file)
+                {
+                    item.info.file = target;
+                    item.info.name = newName.trim();
+                    if (newTags != nullptr) item.info.tags = updatedTags;
+                    if (newAuthor != nullptr) item.info.author = newAuthor->trim();
+                }
+        if (renamedFile != nullptr)
+            *renamedFile = target;
         return juce::Result::ok();
     }
 
@@ -985,6 +1345,9 @@ namespace ambika_plugin
         for (auto& c : current)
             if (c.file == file)
                 c.file = juce::File();
+        for (auto& pair : scoped)
+            for (auto& item : pair)
+                if (item.info.file == file) item.info.file = juce::File();
         if (currentMulti.file == file)
             currentMulti.file = juce::File();
         return juce::Result::ok();
@@ -1011,7 +1374,7 @@ namespace ambika_plugin
         for (int step = 1; step <= count; ++step)
         {
             const auto& candidate = presets[(size_t) (((index + direction * step) % count + count) % count)];
-            if (! candidate.multi)
+            if (candidate.objectType == Kind::Program)
                 return candidate.file;
         }
         return {};
@@ -1032,6 +1395,21 @@ namespace ambika_plugin
             node.setProperty ("tags", c.tags.joinIntoString (","), nullptr);
             node.setProperty ("author", c.author, nullptr);
             node.setProperty ("comment", c.comment, nullptr);
+            for (const auto type : { ScopedPresetType::Patch, ScopedPresetType::Sequence })
+            {
+                const auto& item = scoped[(size_t) part][scopedIndex (type)];
+                if (item.info.name.isEmpty()) continue;
+                juce::ValueTree entry (type == ScopedPresetType::Patch ? "Patch" : "Sequence");
+                entry.setProperty ("name", item.info.name, nullptr);
+                entry.setProperty ("file", item.info.file.getFullPathName(), nullptr);
+                entry.setProperty ("tags", juce::JSON::toString (toVar (item.info.tags), true), nullptr);
+                entry.setProperty ("author", item.info.author, nullptr);
+                entry.setProperty ("comment", item.info.comment, nullptr);
+                juce::Array<juce::var> values;
+                for (const auto v : item.snapshot) values.add (v);
+                entry.setProperty ("snapshotV1", juce::JSON::toString (juce::var (values), true), nullptr);
+                node.appendChild (entry, nullptr);
+            }
             presets.appendChild (node, nullptr);
         }
         if (currentMulti.name.isNotEmpty())
@@ -1042,6 +1420,10 @@ namespace ambika_plugin
             node.setProperty ("tags", currentMulti.tags.joinIntoString (","), nullptr);
             node.setProperty ("author", currentMulti.author, nullptr);
             node.setProperty ("comment", currentMulti.comment, nullptr);
+            juce::Array<juce::var> snapshot;
+            for (const auto value : currentMulti.snapshot)
+                snapshot.add (value);
+            node.setProperty ("snapshotV1", juce::JSON::toString (juce::var (snapshot), true), nullptr);
             presets.appendChild (node, nullptr);
         }
         tree.appendChild (presets, nullptr);
@@ -1053,6 +1435,7 @@ namespace ambika_plugin
         for (int part = 0; part < kNumParts; ++part)
             current[(size_t) part] = Current();
         currentMulti = CurrentMulti();
+        scoped = {};
         const auto presets = tree.getChildWithName (kStateNode);
         if (const auto multi = presets.getChildWithName (kMultiNode); multi.isValid())
         {
@@ -1062,6 +1445,21 @@ namespace ambika_plugin
             currentMulti.tags.removeEmptyStrings();
             currentMulti.author = multi.getProperty ("author", {}).toString();
             currentMulti.comment = multi.getProperty ("comment", {}).toString();
+            const auto reference = captureMultiSnapshot();
+            const auto saved = juce::JSON::parse (multi.getProperty ("snapshotV1", {}).toString());
+            const auto* array = saved.getArray();
+            if (array != nullptr && (size_t) array->size() == reference.size())
+            {
+                for (const auto& value : *array)
+                {
+                    if (! value.isInt()) { currentMulti.snapshot.clear(); break; }
+                    currentMulti.snapshot.push_back ((int) value);
+                }
+            }
+            // Old projects did not store a multi baseline; retain their prior
+            // behavior by using the restored instrument as the reference.
+            if (currentMulti.snapshot.empty() && currentMulti.name.isNotEmpty())
+                currentMulti.snapshot = reference;
         }
         for (const auto& node : presets)
         {
@@ -1077,6 +1475,28 @@ namespace ambika_plugin
             c.tags.removeEmptyStrings();
             c.author = node.getProperty ("author", {}).toString();
             c.comment = node.getProperty ("comment", {}).toString();
+            for (const auto type : { ScopedPresetType::Patch, ScopedPresetType::Sequence })
+            {
+                const auto entry = node.getChildWithName (type == ScopedPresetType::Patch ? "Patch" : "Sequence");
+                if (! entry.isValid()) continue;
+                auto& item = scoped[(size_t) part][scopedIndex (type)];
+                const auto saved = juce::JSON::parse (entry.getProperty ("snapshotV1", {}).toString());
+                const auto* values = saved.getArray();
+                if (values == nullptr || (size_t) values->size() != captureScoped (part, type).size()) continue;
+                bool valid = true;
+                for (const auto& value : *values)
+                {
+                    if (! value.isInt()) { valid = false; break; }
+                    item.snapshot.push_back ((int) value);
+                }
+                if (! valid) { item = {}; continue; }
+                item.info.name = entry.getProperty ("name", {}).toString();
+                item.info.file = storedFile (entry.getProperty ("file", {}).toString());
+                item.info.tags = toStringArray (juce::JSON::parse (entry.getProperty ("tags", {}).toString()));
+                item.info.author = entry.getProperty ("author", {}).toString();
+                item.info.comment = entry.getProperty ("comment", {}).toString();
+                item.info.objectType = type == ScopedPresetType::Patch ? Kind::Patch : Kind::Sequence;
+            }
         }
         // The project holds the sound as it was saved; that is the reference
         // for "modified" from now on.

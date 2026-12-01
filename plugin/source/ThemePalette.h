@@ -13,35 +13,83 @@ namespace ambika_plugin::palette
 {
     struct Theme
     {
-        juce::uint32 accent;        // selected chips, lit lights, value bars
-        juce::uint32 accentDim;     // the shade behind or below the accent
-        juce::uint32 activity;      // note activity
+        juce::uint32 accent;
+        juce::uint32 accentDim;
+        juce::uint32 activity;
         juce::uint32 textOnAccent;
         juce::uint32 dimLegend;
-        juce::uint32 tintWarm;      // OSC, MIXER
-        juce::uint32 tintCool;      // FILTER, VOICE LFO, OUT
-        juce::uint32 tintSlate;     // ENV, LFO, MOD
-        juce::uint32 neutralStrip;  // control groups (PART, PAGE, SETUP, PROGRAM ...)
+        juce::uint32 tintWarm;
+        juce::uint32 tintCool;
+        juce::uint32 tintSlate;
+        juce::uint32 neutralStrip;
         juce::uint32 warning;
+        juce::uint32 tintSequence;
+        juce::uint32 tintMulti;
+        juce::uint32 tintConfig;
     };
 
-    constexpr Theme kHardware { 0xfff09a1e, 0xff3a2610, 0xff5aa8e6, 0xff0a0b0d, 0xff8a8e95,
-                                0xff4f4636, 0xff44503a, 0xff384a58, 0xff474a50, 0xffd83a2a };
-    constexpr Theme kPixel { 0xffd8b04a, 0xff5a4818, 0xff5ff0c8, 0xff101418, 0xff808084,
-                             0xff5a3a12, 0xff1f5a4e, 0xff2a3a6a, 0xff5a1008, 0xffff3a2a };
+    constexpr Theme kHardware {
+        0xfff09a1e, 0xff3a2610, 0xff5aa8e6,
+        0xff0a0b0d, 0xff8a8e95,
+        0xff684821, 0xff285e50, 0xff354d78,
+        0xff474a50, 0xffd83a2a,
+        0xff59436d, 0xff396475, 0xff602a27
+    };
 
-    enum class Section { neutral, warm, cool, slate };
+    constexpr Theme kPixel {
+        0xffd8b04a, 0xff5a4818, 0xff5ff0c8,
+        0xff101418, 0xff808084,
+        0xff5a3a12, 0xff1f5a4e, 0xff2a3a6a,
+        0xff5a1008, 0xffff3a2a,
+        0xff463f56, 0xff315661, 0xff5a1008
+    };
 
-    // A section's family from its title, the same words in both themes.
-    // Control groups and everything else stay neutral.
-    inline Section sectionOf (const juce::String& title)
+    constexpr juce::uint32 kPixelTintSeq = kPixel.tintSequence;
+    constexpr juce::uint32 kPixelTintMulti = kPixel.tintMulti;
+
+    enum class Section { neutral, warm, cool, slate, sequence, multi };
+    enum class NotesContext { modulation, pattern };
+
+    // Colour follows function, not page membership.
+    inline Section sectionOf (
+        const juce::String& title,
+        NotesContext notes = NotesContext::modulation)
     {
+        // Sound generation.
         if (title.startsWith ("OSC") || title == "MIXER")
             return Section::warm;
-        if (title == "FILTER" || title == "VOICE LFO" || title == "OUT")
+
+        // Sound shaping.
+        if (title == "FILTER" || title == "VOICE LFO"
+            || title == "OUT")
             return Section::cool;
-        if (title.startsWith ("ENV") || title.startsWith ("LFO ") || title == "SLOT" || title == "MODIFIERS")
+
+        // Context-dependent meaning of NOTES.
+        if (title == "NOTES")
+            return notes == NotesContext::pattern
+                ? Section::sequence : Section::slate;
+
+        // Modulation sources and processing.
+        if (title.startsWith ("ENV")
+            || title.startsWith ("LFO ")
+            || title == "SLOT"
+            || title == "MODULATION MATRIX"
+            || title == "MODIFIERS"
+            || title.startsWith ("MODIFIER ")
+            || title.startsWith ("SEQUENCE "))
             return Section::slate;
+
+        // Musical event generation.
+        if (title == "ARPEGGIATOR" || title == "RHYTHM"
+            || title == "PATTERN" || title == "VELOCITY"
+            || title == "GATE")
+            return Section::sequence;
+
+        // Physical voice management.
+        if (title == "VOICES" || title.startsWith ("VOICE "))
+            return Section::multi;
+
+        // Configuration and administration.
         return Section::neutral;
     }
 
@@ -49,10 +97,12 @@ namespace ambika_plugin::palette
     {
         switch (s)
         {
-            case Section::warm:  return t.tintWarm;
-            case Section::cool:  return t.tintCool;
-            case Section::slate: return t.tintSlate;
-            default:             return t.neutralStrip;
+            case Section::warm:     return t.tintWarm;
+            case Section::cool:     return t.tintCool;
+            case Section::slate:    return t.tintSlate;
+            case Section::sequence: return t.tintSequence;
+            case Section::multi:    return t.tintMulti;
+            default:                return t.tintConfig;
         }
     }
 }

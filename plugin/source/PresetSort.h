@@ -13,8 +13,20 @@ namespace ambika_plugin::preset_sort
 {
     // The four orders the lists offer. Stored as the per-user setting
     // "presetSort" (the number), so keep the values.
-    enum class Order { NameAZ = 0, NameZA = 1, Tags = 2, Type = 3 };
-    constexpr int kNumOrders = 4;
+    enum class Order { NameAZ = 0, NameZA = 1, Tags = 2, Type = 3,
+                       AuthorAZ = 4, AuthorZA = 5 };
+    constexpr int kNumOrders = 6;
+    constexpr int kNumSortButtons = 5;
+
+    inline bool buttonActive (int current, int button)
+    {
+        return current == button || (button == 4 && current == 5);
+    }
+
+    inline int buttonOrder (int current, int button)
+    {
+        return button == 4 && current == 4 ? 5 : button;
+    }
 
     inline Order orderFromInt (int i) { return i >= 0 && i < kNumOrders ? (Order) i : Order::NameAZ; }
 
@@ -23,6 +35,8 @@ namespace ambika_plugin::preset_sort
     {
         switch (o)
         {
+            case Order::AuthorAZ:
+            case Order::AuthorZA: return "AUTH";
             case Order::NameZA: return "Z-A";
             case Order::Tags: return "TAGS";
             case Order::Type: return "TYPE";
@@ -32,12 +46,14 @@ namespace ambika_plugin::preset_sort
 
     // The list's column headings sort too: PRESET toggles NAME A-Z / Z-A
     // (A-Z first when another order was on), TAGS and FILE pick theirs.
-    enum class Column { Name, Tags, File };
+    enum class Column { Name, Tags, File, Author };
 
     inline Order headerClick (Order current, Column column)
     {
         switch (column)
         {
+            case Column::Author:
+                return current == Order::AuthorAZ ? Order::AuthorZA : Order::AuthorAZ;
             case Column::Tags: return Order::Tags;
             case Column::File: return Order::Type;
             default: return current == Order::NameAZ ? Order::NameZA : Order::NameAZ;
@@ -47,44 +63,139 @@ namespace ambika_plugin::preset_sort
     // The column whose heading shows the order as active.
     inline Column columnOf (Order o)
     {
-        return o == Order::Tags ? Column::Tags : o == Order::Type ? Column::File : Column::Name;
+        return o == Order::AuthorAZ || o == Order::AuthorZA ? Column::Author
+             : o == Order::Tags ? Column::Tags
+             : o == Order::Type ? Column::File : Column::Name;
     }
 
     inline const char* longLabel (Order o)
     {
         switch (o)
         {
+            case Order::AuthorAZ: return "AUTHOR A-Z";
+            case Order::AuthorZA: return "AUTHOR Z-A";
             case Order::NameZA: return "NAME Z-A";
             case Order::Tags: return "TAGS";
-            case Order::Type: return "FILE TYPE";
+            case Order::Type: return "OBJECT TYPE";
             default: return "NAME A-Z";
         }
     }
 
-    // File type, in the order TYPE sorts: a part preset (.eurekapreset), a
-    // multi (.eurekamulti), an Ambika file imported into the library (.PAT,
-    // .PRO, .MUL, .syx, kept in <presets>/Imported), a factory program.
-    enum class Type { Part = 0, Multi = 1, Imported = 2, Factory = 3 };
-
-    inline Type typeOf (const PresetInfo& info)
-    {
-        if (info.factory)
-            return Type::Factory;
-        if (info.multi)
-            return Type::Multi;
-        // PresetManager::importToLibrary() writes straight into Imported.
-        return info.file.getParentDirectory().getFileName().equalsIgnoreCase ("Imported") ? Type::Imported : Type::Part;
-    }
-
+    // Object scope and provenance are independent. Existing sort-order IDs stay stable.
+    using Type = StorageObjectType;
+    inline Type typeOf (const PresetInfo& info) { return info.objectType; }
     inline const char* typeLabel (Type t)
     {
         switch (t)
         {
+            case Type::Patch: return "PATCH";
+            case Type::Sequence: return "SEQ";
             case Type::Multi: return "MULTI";
-            case Type::Imported: return "AMBIKA";
-            case Type::Factory: return "ROM";
-            default: return "PART";
+            default: return "PROG";
         }
+    }
+    inline const char* fullTypeLabel (Type t)
+    {
+        return t == Type::Sequence ? "SEQUENCE" : t == Type::Program ? "PROGRAM" : typeLabel (t);
+    }
+    constexpr Type scopeChoices[] { Type::Patch, Type::Sequence, Type::Program, Type::Multi };
+    inline const char* filterLabel (int n) { return n == 0 ? "ALL" : typeLabel (scopeChoices[n - 1]); }
+    inline bool typeMatches (const PresetInfo& info, int n)
+    {
+        return n == 0 || (n >= 1 && n <= 4 && info.objectType == scopeChoices[n - 1]);
+    }
+    inline bool fromAmbika (const PresetInfo& info)
+    {
+        return ! info.factory && (info.imported || info.ambikaOrigin || info.file.getParentDirectory().getFileName().equalsIgnoreCase ("Imported")
+                                   || info.tags.contains ("Ambika", true));
+    }
+    inline const char* provenanceLabel (const PresetInfo& info)
+    {
+        return info.factory ? "ROM" : fromAmbika (info) ? "AMBIKA" : "USER";
+    }
+    inline ScopedPresetType scopedType (Type t) { return t == Type::Patch ? ScopedPresetType::Patch : ScopedPresetType::Sequence; }
+    inline PresetInfo currentInfo (const PresetManager& p, int part, Type t)
+    {
+        if (t == Type::Patch || t == Type::Sequence) return p.scopedInfo (part, scopedType (t));
+        PresetInfo i;
+        i.objectType = t;
+        i.multi = t == Type::Multi;
+        if (i.multi)
+        {
+            i.name = p.multiName(); i.file = p.multiFile(); i.tags = p.multiTags();
+            i.author = p.multiAuthor(); i.comment = p.multiComment();
+        }
+        else
+        {
+            i.name = p.presetName (part); i.file = p.presetFile (part); i.tags = p.presetTags (part);
+            i.author = p.presetAuthor (part); i.comment = p.presetComment (part);
+        }
+        i.factory = PresetManager::isFactory (i.file);
+        return i;
+    }
+    inline bool isCurrent (const PresetManager& p, int part, const PresetInfo& i)
+    {
+        return i.file != juce::File() && i.file == currentInfo (p, part, i.objectType).file;
+    }
+    inline bool currentModified (const PresetManager& p, int part, Type t)
+    {
+        if (t == Type::Multi) return p.isMultiModified();
+        if (t == Type::Program) return p.isModified (part);
+        return p.isScopedModified (part, scopedType (t));
+    }
+    inline juce::File destination (const PresetManager& p, Type t, const juce::String& name)
+    {
+        if (t == Type::Multi) return p.multiFileForName (name);
+        if (t == Type::Program) return p.fileForName (name);
+        return p.scopedFileForName (scopedType (t), name);
+    }
+    inline bool writableCurrent (const PresetManager& p, int part, Type t)
+    {
+        const auto i = currentInfo (p, part, t);
+        PresetInfo disk;
+        return ! i.factory && i.file.existsAsFile() && PresetManager::readInfo (i.file, disk)
+               && ! disk.imported && disk.objectType == t;
+    }
+    inline juce::Result overwriteCurrent (PresetManager& p, int part, Type t)
+    {
+        if (t == Type::Multi) return p.overwriteMulti();
+        if (t == Type::Program) return p.overwriteProgram (part);
+        return p.overwriteScoped (part, scopedType (t));
+    }
+    inline juce::Result saveAs (PresetManager& p, int part, Type t, const juce::String& name,
+                               const juce::StringArray& tags, const juce::String& author,
+                               const juce::String& comment, bool replace)
+    {
+        const auto file = destination (p, t, name);
+        if (file.existsAsFile())
+        {
+            PresetInfo disk;
+            if (! PresetManager::readInfo (file, disk) || disk.imported || disk.objectType != t)
+                return juce::Result::fail ("Destination is not a writable native object of this type.");
+        }
+        if (t == Type::Multi) return p.saveMulti (name, tags, author, comment, replace);
+        if (t == Type::Program) return p.save (part, name, tags, author, comment, replace);
+        return p.saveScoped (part, scopedType (t), name, tags, author, replace);
+    }
+
+    inline juce::StringArray soundTags (const PresetInfo& info)
+    {
+        auto tags = info.tags;
+        tags.removeString ("Factory", true);
+        tags.removeString ("Ambika", true);
+        tags.removeString ("Multi", true);
+        return tags;
+    }
+
+    inline bool originMatches (const PresetInfo& info, int origin)
+    {
+        return origin == 0 || (origin == 1 && ! info.factory && ! fromAmbika (info)) || (origin == 2 && info.factory)
+               || (origin == 3 && fromAmbika (info));
+    }
+
+    inline const char* originLabel (int origin)
+    {
+        return origin == 1 ? "USER" : origin == 2 ? "ROM" : origin == 3 ? "AMBIKA" : "ALL";
     }
 
     // Search: every word of the query must appear in the name, a tag, the
@@ -133,10 +244,29 @@ namespace ambika_plugin::preset_sort
                     return byName (a, b);
                 });
                 break;
+            case Order::AuthorAZ:
+            case Order::AuthorZA:
+                std::stable_sort (presets.begin(), presets.end(),
+                    [byName, order] (const PresetInfo& a, const PresetInfo& b)
+                    {
+                        const auto aa = a.author.trim();
+                        const auto bb = b.author.trim();
+                        if (aa.isEmpty() != bb.isEmpty())
+                            return bb.isEmpty();
+
+                        const int c = aa.compareIgnoreCase (bb);
+                        if (c != 0)
+                            return order == Order::AuthorAZ ? c < 0 : c > 0;
+
+                        return byName (a, b);
+                    });
+                break;
+
             case Order::Type:
                 std::stable_sort (presets.begin(), presets.end(), [byName] (const PresetInfo& a, const PresetInfo& b)
                 {
-                    const int ta = (int) typeOf (a), tb = (int) typeOf (b);
+                    const auto rank = [] (Type t) { return t == Type::Patch ? 0 : t == Type::Sequence ? 1 : t == Type::Program ? 2 : 3; };
+                    const int ta = rank (typeOf (a)), tb = rank (typeOf (b));
                     return ta != tb ? ta < tb : byName (a, b);
                 });
                 break;

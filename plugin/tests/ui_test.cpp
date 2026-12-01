@@ -10,7 +10,8 @@
 //    width and placement next to the trigger;
 //  - every button, drop-down cell and popup entry gets one synthetic click and
 //    must act exactly once (a list or panel opens on one click and closes on
-//    the next), and a double-click must do no more than one click;
+//    the next); rapid dropdown presses count individually, without
+//    an additional action from the double-click callback;
 //  - every knob and bar gets a double-click that must reset it to its default
 //    in one gesture and change nothing else; arrows must not reset.
 //
@@ -377,7 +378,7 @@ namespace
         }
 
         // One click, or a double-click (two clicks, then mouseDoubleClick).
-        void click (juce::Point<int> at, bool twice, bool overlayBefore)
+        void click (juce::Point<int> at, bool twice, bool overlayBefore, bool dispatchDoubleClick = true)
         {
             const double now = juce::Time::getMillisecondCounterHiRes();
             if (now < quietUntilMs)
@@ -390,7 +391,8 @@ namespace
             {
                 view->mouseDown (event (at, 2, t + 120, t + 120));
                 view->mouseUp (event (at, 2, t + 160, t + 120));
-                view->mouseDoubleClick (event (at, 2, t + 160, t + 120));
+                if (dispatchDoubleClick)
+                    view->mouseDoubleClick (event (at, 2, t + 160, t + 120));
             }
             // A press that closed a list keeps the next press away for the
             // double-click time (both themes time it on the real clock).
@@ -660,7 +662,37 @@ namespace
                 }
             }
 
-            // A double-click does what one click does and nothing more.
+            // Dropdowns count both physical presses, but the additional
+            // double-click callback must not act on the underlying control.
+            if (it.kind == Item::listCell && isOverlay (one)
+                && overlayKey (one) != overlayKey (base))
+            {
+                if (! restore (s, base, items))
+                    return;
+
+                click (at, true, overlayBase, false);
+                const Sig rapid = signature (layout());
+
+                if (overlayKey (rapid) != overlayKey (base))
+                    fail (s, &it, "rapid-click", "two rapid dropdown presses did not close the list");
+
+                if (rapid.values != one.values)
+                    fail (s, &it, "rapid-click", "closing the dropdown changed parameter values");
+
+                if (! restore (s, base, items))
+                    return;
+
+                ++doublesTested;
+                click (at, true, overlayBase);
+                const Sig twice = signature (layout());
+
+                if (twice != rapid)
+                    fail (s, &it, "double-click", "extra callback changed the rapid-click result ("
+                          + describe (rapid, twice, watch.params) + ")");
+                return;
+            }
+
+            // Preserve the existing non-dropdown double-click checks.
             if (isArrow (it))
                 return;
             if (! restore (s, base, items))

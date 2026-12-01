@@ -3,6 +3,7 @@
 #include "PixelFaceplateView.h"
 
 #include "PresetSort.h"
+#include "PresetEditPopup.h"
 #include "Scope.h"
 #include "ThemePalette.h"
 
@@ -305,6 +306,7 @@ namespace ambika_plugin
         cardAnchors = {};
         listBarArea = {};
         overlay1x = {};
+        presetContextScrollArea = {};
         applyTint();
         canvas.unclip();
         canvas.copyFrom (plateCache);
@@ -337,6 +339,7 @@ namespace ambika_plugin
             drawModList();
         else if (dialog != Dialog::None)
             drawDialog();
+        drawPresetContext();
     }
 
     bool PixelFaceplateView::focusVisible() const
@@ -640,8 +643,27 @@ namespace ambika_plugin
     {
         static const int titleInks[] = { LT, WH, WH, GOLD, VON, WH, BLK, LED_OFF, WH, WH };
         static const int rightInks[] = { MID, LT, LT, LT, LT, LT, LT, LT, MID, LT };
-        canvas.headerBand (x, y, w, Canvas::width7 (title) + 4, headerStyle);
-        canvas.text7 (title, x + 4, y + 2, titleInks[headerStyle]);
+        static const int tints[] = { -1, TINT_WARM, TINT_COOL, TINT_SLATE, TINT_SEQ, TINT_MULTI };
+        const int family = tints[(int) palette::sectionOf (title)];
+        canvas.headerBand (x, y, w, Canvas::width7 (title) + 4, headerStyle,
+                           headerStyle == 5 ? family : -1);
+        const int plusAt = title.indexOfChar ('+');
+
+        if (title.startsWith ("ENVELOPE ") && plusAt > 0)
+        {
+            const auto before = title.substring (0, plusAt);
+            const auto after = title.substring (plusAt + 1);
+            const int start = x + 4;
+            const int plusX = start + Canvas::width7 (before) + 2;
+            const int alignedX = plusX - (plusX & 1);
+            const int afterX = plusX + Canvas::width7 ("+") + 2;
+
+            canvas.text7 (before, start, y + 2, titleInks[headerStyle]);
+            canvas.text7 ("+", alignedX, y + 2, titleInks[headerStyle]);
+            canvas.text7 (after, afterX, y + 2, titleInks[headerStyle]);
+        }
+        else
+            canvas.text7 (title, x + 4, y + 2, titleInks[headerStyle]);
         if (right.isNotEmpty())
             canvas.text7 (right, x + w - 4 - Canvas::width7 (right), y + 2, rightInks[headerStyle]);
         layoutItem (LayoutItem::frameHead, { x, y, w, Canvas::bandHeight }, title, {},
@@ -664,10 +686,10 @@ namespace ambika_plugin
         static const int inks[] = { -1, NAVY, NAVY, WOOD_DK, VOFF, LED_OFF, D3, D3, LED_OFF, LED_OFF };
         // A synth section is framed in its family tint (M101); control
         // groups, MOD and the rest keep the style ink.
-        static const int tints[] = { -1, TINT_WARM, TINT_COOL, TINT_SLATE };
+        static const int tints[] = { -1, TINT_WARM, TINT_COOL, TINT_SLATE, TINT_SEQ, TINT_MULTI };
         const int family = tints[(int) palette::sectionOf (title)];
         if (inks[headerStyle] >= 0)
-            canvas.frame (x - 1, y - 1, w + 1, h + 1, family >= 0 ? family : inks[headerStyle]);  // inside x + w, like the bottom
+            canvas.frame (x - 1, y - 1, w + 1, h + 1, headerStyle == 5 && family >= 0 ? family : inks[headerStyle]);  // inside x + w, like the bottom
         layoutItem (LayoutItem::frame, { x - 1, y - 1, w + 1, h + 1 });
         layoutItems.back().onGrid = false;  // the knobs inside carry the grid
     }
@@ -756,8 +778,7 @@ namespace ambika_plugin
             const bool synced = juce::roundToInt (p->convertFrom0to1 (p->getValue())) < knob_feel::kLfoSynced;
             k.minIndex = synced ? 0 : knob_feel::kLfoSynced;
             k.maxIndex = synced ? knob_feel::kLfoSynced - 1 : all - 1;
-            if (synced)
-                k.label = "SYNC";  // SYNC RATE does not fit the 38 px band
+
         }
         if (const auto* info = findParameterInfo (engineIdOf (p->paramID)))
             k.longName = lower (juce::String (info->name));
@@ -771,11 +792,12 @@ namespace ambika_plugin
         if (const auto addition = isAddition (p); addition && isAdditionControl (p) && ! audioProcessor.extraOn (*addition))
             enabled = k.enabled = false;
         k.control = controlOf (k);
-        const int wellSize = k.shortName == "shap" ? 30 : 36;
-        const bool showValue = audioProcessor.showKnobValues() && k.control == Control::Dial;
+        const int wellSize = k.control == Control::Buttons ? 36 : 32;
+        const bool showValue = false;
         if (showValue)
             labelBandY -= 7;  // make room below the printed label for its value
-        canvas.bandLabel (k.label, cx, labelBandY, focus.param == p, enabled);
+        if (! engineIdOf (p->paramID).startsWith ("pattern_note"))
+            canvas.bandLabel (k.label, cx, labelBandY, mouseFocus.param == p && mouseFocus.section == k.section, enabled);
         {
             const int tw = Canvas::width7 (k.label);
             layoutItem (LayoutItem::text, { cx - kPitch / 2 + 1, labelBandY, kPitch - 2, Canvas::bandHeight },
@@ -851,11 +873,13 @@ namespace ambika_plugin
 
     void PixelFaceplateView::drawWell (const Knob& k, int knobIndex, int cx, int cy)
     {
-        const int wellSize = k.shortName == "shap" ? 30 : 36;
+        const int wellSize = k.control == Control::Buttons ? 36 : 32;
         const int x = cx - wellSize / 2, y = cy - wellSize / 2;
-        canvas.well (x, y, wellSize, wellSize);
+        if (k.control == Control::Buttons)
+            canvas.well (x, y, wellSize, wellSize);
+        else
+            canvas.selectorWell (x, y, wellSize, wellSize);
         const bool usable = k.enabled;
-        const auto textAt = [&] (const juce::String& s, int ty, int ink) { canvas.text5 (s, cx - Canvas::width5 (s) / 2, ty, ink); };
         const auto addLineHit = [&] (juce::Rectangle<int> area, std::function<void()> onClick)
         {
             Hit h;
@@ -886,10 +910,10 @@ namespace ambika_plugin
                 const auto s = optionText (i);
                 const bool lit = i == current, struck = k.fixedValue.isNotEmpty() && ! lit;
                 if (lit)
-                    canvas.fill (x + 2, ly + 2, wellSize - 4, lineH - 3, usable || k.fixedValue.isNotEmpty() ? LT : MID);
-                textAt (s, ty, lit ? D1 : struck || ! usable ? MID : LT);
+                    canvas.fill (x + 2, ly + 1, wellSize - 4, lineH - 2, usable || k.fixedValue.isNotEmpty() ? LT : MID);
+                canvas.text7Box (s, x + 2, ly + 1, wellSize - 4, lineH - 2, lit ? D1 : struck || ! usable ? MID : LT);
                 if (struck)
-                    canvas.fill (cx - Canvas::width5 (s) / 2 - 1, ty + 3, Canvas::width5 (s) + 2, 1, MID);
+                    canvas.fill (cx - Canvas::width7 (s) / 2 - 1, ty + 3, Canvas::width7 (s) + 2, 1, MID);
                 addLineHit ({ x, ly, wellSize, i == n - 1 ? wellSize - i * lineH : lineH }, [this, k, i]
                 {
                     if (k.fixedValue.isNotEmpty())
@@ -908,7 +932,7 @@ namespace ambika_plugin
             const bool on = indexOf (k) != 0;
             if (on)
                 canvas.fill (x + 2, y + (wellSize - 12) / 2, wellSize - 4, 12, usable ? LT : MID);
-            textAt (on ? "ON" : "OFF", y + (wellSize - 7) / 2, on ? D1 : usable ? LT : MID);
+            canvas.text7Box (on ? "ON" : "OFF", x, y, wellSize, wellSize, on ? D1 : usable ? LT : MID);
             addLineHit ({ x, y, wellSize, wellSize }, [this, k]
             {
                 if (! k.enabled)
@@ -921,9 +945,10 @@ namespace ambika_plugin
         }
         else
         {
-            textAt (shortValue (plainValueText (k.param)), y + 6, usable ? LT : MID);
+            const auto shown = shortValue (plainValueText (k.param));
+            canvas.text7Box (shown, x, y, wellSize, wellSize, usable ? LT : MID);
             for (int row = 0; row < 4; ++row)  // the grey down-arrow, 7 x 4
-                canvas.fill (cx - 3 + row, y + wellSize - 13 + row, 7 - 2 * row, 1, usable ? MID : D3);
+                canvas.fill (cx - 3 + row, y + wellSize - 8 + row, 7 - 2 * row, 1, usable ? MID : D3);
             listAnchors[k.param] = { x, y, wellSize, wellSize };
             addLineHit ({ x, y, wellSize, wellSize }, [this, k] { if (k.enabled) openList (k); });
         }
@@ -1263,7 +1288,10 @@ namespace ambika_plugin
                 const int value = cards.value[s];
                 const auto text = page_model::fitValue (value < 0 ? juce::String (page_model::kPartCardMixed) : names[s][value], 5);
                 const int tw = Canvas::width5 (text), lx = kx + (kw - tw) / 2;
-                canvas.fill (kx, ky, kw, Canvas::bandHeight, on ? D2 : BLK);
+                if (on)
+                    canvas.selectorWell (kx, ky, kw, Canvas::bandHeight);
+                else
+                    canvas.fill (kx, ky, kw, Canvas::bandHeight, BLK);
                 canvas.text5 (text, lx, ky + 2, ! on ? D3 : value < 0 ? LT : WH);
                 const juce::String reason = cards.voices.empty() ? "No voice plays this part (the MULTI page)"
                                           : ! modes ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
@@ -1299,13 +1327,12 @@ namespace ambika_plugin
             {
                 const int kx = x + 5 * kPitch + layout::kInset, ky = kRowY[r], kw = kPitch - 2 * layout::kInset;
                 const bool synced = juce::roundToInt (rate->convertFrom0to1 (rate->getValue())) < knob_feel::kLfoSynced;
-                const int tw = Canvas::width5 ("SYNC"), lx = kx + (kw - (4 + 2 + tw)) / 2;
-                canvas.fill (kx, ky, kw, Canvas::bandHeight, synced ? D3 : BLK);
-                canvas.led (lx, ky + 4, synced);
-                canvas.text5 ("SYNC", lx + 6, ky + 2, synced ? WH : MID);
+                const int tw = Canvas::width5 ("SYNC"), lx = kx + (kw - tw) / 2;
+                canvas.selectorWell (kx, ky, kw, Canvas::bandHeight);
+                canvas.text5 ("SYNC", lx, ky + 2, synced ? LED_ON : LT);
                 addHit ({ kx, ky, kw, Canvas::bandHeight }, [this, rate] { toggleLfoSync (rate); });
                 layoutItem (LayoutItem::button, { kx, ky, kw, Canvas::bandHeight }, rate->paramID + "-sync",
-                            "lfo-sync-keys", { lx, ky + 2, 6 + tw, 7 });
+                            "lfo-sync-keys", { lx, ky + 2, tw, 7 });
                 layoutItems.back().onGrid = false;
             }
         }
@@ -1487,7 +1514,7 @@ namespace ambika_plugin
 
         layoutItem (LayoutItem::table, { kLeft, matrixY + 12, kRight - kLeft, matrixH - 13 }, "mod-matrix");
         layoutItems.back().onGrid = false;  // a text table: its columns follow the text, not the knob pitch
-        sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH);
+        sectionFrame (kLeft, matrixY, kRight - kLeft, matrixH, "MODULATION MATRIX");
 
         // Matrix page buttons: the PAGE box is three pitches wide (A09-1).
         constexpr int kModPageW = 3 * kPitch;
@@ -1527,8 +1554,8 @@ namespace ambika_plugin
                                        : "click a name for its list; drag a row to set its amount.";
         }
         // Left-aligned at the well's inset, as the notes on the other pages (A09-2, A20-8).
-        canvas.vfd (notesX + 6, kRowY[2] + 29, note0, note1, (notesW - 12) / 6);
-        sectionFrame (notesX, kRowY[2], notesW, kRowH);
+        canvas.vfdBox (notesX + 2, kRowY[2] + 14, notesW - 4, kRowH - 17, juce::StringArray { "", note0, note1, "" }, (notesW - 12) / 6, 4);
+        sectionFrame (notesX, kRowY[2], notesW, kRowH, "NOTES");
 
         // Modifiers.
         for (int m = 0; m < 4; ++m)
@@ -1542,7 +1569,7 @@ namespace ambika_plugin
             knob (x + kPitch / 2, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("modifier" + k + "_in1"), "IN 1", "in1", section);
             knob (x + kPitch / 2 + kPitch, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("modifier" + k + "_operator"), "OP", "op", section);
             knob (x + kPitch / 2 + 2 * kPitch, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("modifier" + k + "_in2"), "IN 2", "in2", section);
-            sectionFrame (x, y, 3 * kPitch, kRowH);
+            sectionFrame (x, y, 3 * kPitch, kRowH, "MODIFIER " + k);
         }
         // Maker's print, placed as on the synth page.
         canvas.text7c ("6 PART", 560, kRowY[3] + 15, MID);
@@ -1628,7 +1655,7 @@ namespace ambika_plugin
                 k.section = "card " + voiceNumber;
                 k.card = v;
                 k.control = Control::Buttons;
-                canvas.bandLabel (k.label, x + 59, labelY, focus.param == p && focus.section == k.section, true);
+                canvas.bandLabel (k.label, x + 59, labelY, mouseFocus.param == p && mouseFocus.section == k.section, true);
                 knobs.push_back (k);
                 Hit h;
                 h.area = { x + 41, wellY - 18, 36, 36 };
@@ -1638,9 +1665,10 @@ namespace ambika_plugin
             }
             const bool settings = (fourPole && fourPoleModes && ! page_model::k4PHidden) || smr4Card;
             const int sx = x + 79, sy = wellY - 18;
-            canvas.well (sx, sy, 16, 36);
             if (settings)
-                canvas.fill (sx + 2, sy + 2, 12, 32, D2);
+                canvas.selectorWell (sx, sy, 16, 36);
+            else
+                canvas.well (sx, sy, 16, 36);
             for (int row = 0; row < 3; ++row)  // the down-arrow, 5 x 3
                 canvas.fill (sx + 6 + row, sy + 16 + row, 5 - 2 * row, 1, settings ? LT : D3);
             cardAnchors[(size_t) v] = { sx, sy, 16, 36 };
@@ -1648,12 +1676,12 @@ namespace ambika_plugin
             {
                 if (! settings)
                     return notify (! fourPole ? "The SVF card has no settings of its own"
-                                   : page_model::k4PHidden ? "The 4P card is hidden for now; it plays as saved"
+                                   : page_model::k4PHidden ? "Legacy card: plays as saved"
                                                            : "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour",
                                    ! fourPole ? false : true);
                 showCardSettings (v);
             });
-            sectionFrame (x, cardY, w, cardH);
+            sectionFrame (x, cardY, w, cardH, "VOICE " + juce::String (v + 1));
         }
 
         // Allocation.
@@ -1669,9 +1697,9 @@ namespace ambika_plugin
         // With EXTRAS > VOICE MODES off the stored mode is kept but every part
         // uses its own voicing: the box says so on its own line.
         const bool modesOff = valueIsOff (parameter (kVoiceModeId));
-        canvas.vfd (kLeft + 84, y2 + 24, page_model::fitValue (plainValueText (parameter (kVoiceModeId)), 9).toLowerCase(),
+        canvas.vfdBox (kLeft + 82, y2 + 19, 58, 26, juce::StringArray { page_model::fitValue (plainValueText (parameter (kVoiceModeId)), 9).toLowerCase(),
                     modesOff ? juce::String ("(off)")
-                             : mode == 0 ? juce::String ("unison -") : "unison " + juce::String (unison), 9);
+                             : mode == 0 ? juce::String ("unison -") : "unison " + juce::String (unison) }, 9, 2);
 
         // Three lines under the knobs: the CLOCK box takes the row below (UA-033).
         constexpr int allocH = kRowY[3] - kRowGap - y2;
@@ -1688,8 +1716,8 @@ namespace ambika_plugin
         canvas.fill (kLeft + 2, y2 + 68, allocW - 4, allocH - 70, BLK);
         auto lines = wrap (lower (description), 24);
         lines.removeRange (3, lines.size());
-        canvas.vfd (kLeft + 5, y2 + 70, lines, 24);
-        sectionFrame (kLeft, y2, allocW, allocH);
+        canvas.vfdBox (kLeft + 2, y2 + 68, allocW - 4, allocH - 70, lines, 24, 3);
+        sectionFrame (kLeft, y2, allocW, allocH, "VOICE ALLOCATION");
 
         // The internal clock, as the hardware's multi page: tempo, groove
         // template and amount, and how long the clock runs on after the
@@ -1703,7 +1731,7 @@ namespace ambika_plugin
             knob (at (1), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kGrooveTemplateId), "GROOVE", "grov", "clock");
             knob (at (2), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kGrooveAmountId), "AMNT", "amnt", "clock");  // six letters overrun the 38 px pitch
             knob (at (3), y + kKnobDy, kKnobR, y + kLabelDy, parameter (kClockReleaseId), "LATCH", "ltch", "clock");
-            sectionFrame (kLeft, y, allocW, kRowH);
+            sectionFrame (kLeft, y, allocW, kRowH, "CLOCK");
         }
 
         // Key ranges.
@@ -1711,19 +1739,22 @@ namespace ambika_plugin
         sectionBand (keysX, y2, keysW, "MIDI CHANNELS AND KEY RANGES");
         canvas.well (keysX, y2 + 12, keysW, keysH - 13);
         canvas.fill (keysX + 2, y2 + 14, keysW - 4, keysH - 17, BLK);
+        const int tableX = keysX + (keysW - 455) / 2;
+        const int tableY = y2 + 14 +
+            (keysH - 17 - (12 * (kNumParts - 1) + 7)) / 2;
         for (int p = 0; p < kNumParts; ++p)
         {
-            const int y = y2 + 19 + p * 12;
+            const int y = tableY + p * 12;
             const int low = rawInt (partKeyLowId (p)), high = rawInt (partKeyHighId (p));
             const int ink = p == edited ? VON : VHALO;
             // The MIDI channel is a drop-down (all, 1 .. 16): a click opens
             // its list, the wheel steps it; a grey arrow follows the value.
             const int channel = rawInt (partChannelId (p));
-            canvas.text5 ("p" + juce::String (p + 1), keysX + 6, y, ink);
-            canvas.text5 (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel), keysX + 24, y, ink);
+            canvas.text5 ("p" + juce::String (p + 1), tableX + 6, y, ink);
+            canvas.text5 (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel), tableX + 24, y, ink);
             for (int row = 0; row < 3; ++row)  // 5 x 3
-                canvas.fill (keysX + 50 + row, y + 2 + row, 5 - 2 * row, 1, MID);
-            canvas.text5 (lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)), keysX + 60, y, ink);
+                canvas.fill (tableX + 50 + row, y + 2 + row, 5 - 2 * row, 1, MID);
+            canvas.text5 (lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)), tableX + 60, y, ink);
             if (auto* pc = parameter (partChannelId (p)))
             {
                 Knob k;
@@ -1735,7 +1766,7 @@ namespace ambika_plugin
                 k.control = Control::DropDown;
                 knobs.push_back (k);
                 Hit h;
-                h.area = { keysX + 22, y - 2, 36, 12 };  // rows 12 apart: the cells touch, no dead line (UA-056)
+                h.area = { tableX + 22, y - 2, 36, 12 };  // rows 12 apart: the cells touch, no dead line (UA-056)
                 h.knob = (int) knobs.size() - 1;
                 listAnchors[k.param] = h.area;
                 h.onClick = [this, k] { openList (k); };
@@ -1746,13 +1777,13 @@ namespace ambika_plugin
                 const int pc = note % 12;
                 const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
                 const bool in = note >= low && note <= high;
-                canvas.fill (keysX + 98 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
+                canvas.fill (tableX + 98 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
             }
-            canvas.text5 (lower (presets.presetName (p)).substring (0, 15), keysX + 360, y, ink);
+            canvas.text5 (lower (presets.presetName (p)).substring (0, 15), tableX + 360, y, ink);
         }
         layoutItem (LayoutItem::table, { keysX, y2 + 12, keysW, keysH - 13 }, "part-channels");
         layoutItems.back().onGrid = false;
-        sectionFrame (keysX, y2, keysW, keysH);
+        sectionFrame (keysX, y2, keysW, keysH, "MIDI CHANNELS AND KEY RANGES");
         for (int p = 0; p < kNumParts; ++p)
         {
             const int x = keysX + p * (keysW + kGap) / kNumParts, y = kRowY[3];
@@ -1763,7 +1794,7 @@ namespace ambika_plugin
             canvas.band (x, y + kLabelDy, w);
             knob (x + w / 4, y + kKnobDy, kKnobR, y + kLabelDy, parameter (partKeyLowId (p)), "LOW", n + "lo", section);
             knob (x + w - w / 4, y + kKnobDy, kKnobR, y + kLabelDy, parameter (partKeyHighId (p)), "HIGH", n + "hi", section);
-            sectionFrame (x, y, w, kRowH);
+            sectionFrame (x, y, w, kRowH, "PART " + n);
         }
     }
 
@@ -1794,7 +1825,7 @@ namespace ambika_plugin
             const int y = kRowY[0], w = (int) specs.size() * kPitch;
             sectionBand (x, y, w, title);
             canvas.band (x, y + kLabelDy, w);
-            sectionFrame (x, y, w, kRowH);
+            sectionFrame (x, y, w, kRowH, title);
             int i = 0;
             for (const auto& s : specs)
                 knob (x + kPitch / 2 + kPitch * i++, y + kKnobDy, kKnobR, y + kLabelDy, partParameter (s.id), s.label,
@@ -1827,7 +1858,7 @@ namespace ambika_plugin
                               step == playing ? VON : VOFF);
                 ++step;
             }
-            sectionFrame (x, y, w, kRowH);
+            sectionFrame (x, y, w, kRowH, "RHYTHM");
         }
         const auto oneKnob = [this] (int x, const juce::String& title, juce::RangedAudioParameter* p,
                                      const juce::String& label, const juce::String& shortName, const juce::String& section)
@@ -1835,7 +1866,7 @@ namespace ambika_plugin
             const int y = kRowY[0];
             sectionBand (x, y, kPitch, title);
             canvas.band (x, y + kLabelDy, kPitch);
-            sectionFrame (x, y, kPitch, kRowH);
+            sectionFrame (x, y, kPitch, kRowH, title);
             knob (x + kPitch / 2, y + kKnobDy, kKnobR, y + kLabelDy, p, label, shortName, section);
         };
         oneKnob (kRight - 2 * kPitch - kGap, "CLOCK", parameter (kTempoId), "BPM", "bpm", "clock");
@@ -1870,7 +1901,7 @@ namespace ambika_plugin
             const juce::String n (s + 1), prefix = "seq" + n + "_step";
             sectionBand (kLeft, y, kRight - kLeft, "SEQUENCE " + n, "LENGTH " + juce::String (engineValue ("seq" + n + "_length")));
             canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
-            sectionFrame (kLeft, y, kRight - kLeft, kRowH);
+            sectionFrame (kLeft, y, kRight - kLeft, kRowH, "SEQUENCE " + n);
             for (int i = 0; i < 16; ++i)
             {
                 const int cx = stepX (i);
@@ -1886,7 +1917,7 @@ namespace ambika_plugin
                          "CLICK NAME: REST / NOTE / TIE   BAR: VELOCITY   LENGTH "
                              + juce::String (engineValue ("pattern_length")));
             canvas.band (kLeft, y + kLabelDy, kRight - kLeft);
-            sectionFrame (kLeft, y, kRight - kLeft, kRowH);
+            sectionFrame (kLeft, y, kRight - kLeft, kRowH, "PATTERN");
             for (int i = 0; i < 16; ++i)
             {
                 const int cx = stepX (i);
@@ -1896,17 +1927,18 @@ namespace ambika_plugin
                 const bool gate = engineValue ("pattern_gate" + step) != 0;
                 const bool tie = gate && engineValue ("pattern_legato" + step) != 0;
                 knob (cx, y + kKnobDy, kKnobR, y + kLabelDy, partParameter ("pattern_note" + step),
-                      gate ? lower (noteName (note)) : juce::String ("-"), "nt" + step,
+                      gate ? lower (noteName (note)) : juce::String ("REST"), "nt" + step,
                       juce::String ("pattern") + (i < 8 ? " 1-8" : " 9-16"), true);
                 canvas.led (cx - 2, y + 12, lit[2][i]);
-                // Velocity: a thin bar right of the knob, full height = 127. It
-                // is a knob drawn as a bar: drag it up and down, or wheel it,
-                // on the bar (the note knob keeps its rim).
-                const int barH = 26, filled = (velocity * barH + 63) / 127;
+                // Velocity: centred horizontally beneath the note knob.
+                constexpr int barW = 27, barH = 4;
+                const int barX = cx - barW / 2;
+                const int barY = y + kKnobDy + kKnobR + 3;
+                const int filled = (velocity * barW + 63) / 127;
                 const auto* velocityParam = partParameter ("pattern_velocity" + step);
                 const bool barFocus = velocityParam != nullptr && focus.param == velocityParam;
-                canvas.fill (cx + 15, y + kKnobDy - 13, 2, barH, barFocus ? D3 : D1);
-                canvas.fill (cx + 15, y + kKnobDy - 13 + barH - filled, 2, filled, gate ? LT : D3);
+                canvas.fill (barX, barY, barW, barH, barFocus ? D2 : D1);
+                canvas.fill (barX, barY, filled, barH, gate || barFocus ? LT : MID);
                 if (auto* vp = partParameter ("pattern_velocity" + step))
                 {
                     Knob k;
@@ -1918,16 +1950,33 @@ namespace ambika_plugin
                     k.control = Control::Dial;
                     knobs.push_back (k);
                     Hit bar;
-                    // From 1 px left of the drawn bar to the gap before the next
-                    // step's knob: off the note knob's rim (A17-2), 7 px wide (UA-056),
-                    // and the whole row high, y + 12 to the label band (y + 54).
-                    bar.area = { cx + 14, y + 12, 7, kLabelDy - 12 };
+                    // Velocity hit area excludes the visible knob and label.
+                    bar.area = { barX - 1, barY - 2, barW + 2, barH + 4 };
                     bar.knob = (int) knobs.size() - 1;
                     hits.push_back (std::move (bar));
                 }
-                // Tie: a bar joining the knob to the one before it.
-                if (tie && i > 0)
-                    canvas.fill (stepX (i - 1) + 18, y + kKnobDy, cx - stepX (i - 1) - 32, 2, LT);
+                // Note states: explicit REST, normal note, inverted tie.
+                const int labelY = y + kLabelDy;
+                auto noteLabel = lower (noteName (note));
+
+                if (tie)
+                {
+                    const auto spaced = noteLabel + " T";
+                    noteLabel = Canvas::width7 (spaced) <= 32
+                        ? spaced : noteLabel + "T";
+                }
+
+                if (! gate)
+                    canvas.text7c ("REST", cx, labelY + 2, MID);
+                else
+                    canvas.bandLabel (noteLabel, cx, labelY, tie, true);
+
+                // Focus underline, independent of the note state.
+                if (focus.param != nullptr &&
+                    focus.param == partParameter ("pattern_note" + step))
+                    canvas.fill (cx - 2, labelY + Canvas::bandHeight - 2,
+                                 5, 1, tie ? D1 : LT);
+
                 Hit h;
                 h.area = { cx - 17, y + kLabelDy, 34, Canvas::bandHeight };
                 h.onClick = [this, step, gate, tie]
@@ -2114,21 +2163,20 @@ namespace ambika_plugin
         // then the four sort keys, the active one lit and named in the band.
         // The keys keep the 3 px inset and 4 px gap of the TAGS keys, so the lit one
         // stays inside the frame.
-        constexpr int sortKeyW = 36, sortW = 4 * sortKeyW + 3 * 4, sortX = kLeft + leftW - 3 - sortW,
+        constexpr int sortKeyW = 36, sortW = 5 * sortKeyW + 4 * 4, sortX = kLeft + leftW - 3 - sortW,
                       searchW = sortX - 4 - kLeft;
         const int currentSort = audioProcessor.presetSortOrder();
-        sectionBand (kLeft, top, leftW, "SEARCH",
+        sectionBand (kLeft, top, leftW, "SEARCH / TYPE",
                      juce::String ("SORT ") + preset_sort::longLabel (preset_sort::orderFromInt (currentSort)));
         canvas.well (kLeft, top + 12, searchW, 20);
         canvas.fill (kLeft + 2, top + 14, searchW - 4, 16, BLK);
-        canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search).getLastCharacters (34) + "_" }, 36);
+        canvas.vfd (kLeft + 7, top + 18, juce::StringArray { lower (search).getLastCharacters ((searchW - 14) / 6 - 1) + "_" }, (searchW - 14) / 6);
         addHit ({ kLeft, top + 12, searchW, 20 }, [] {});  // typing goes here anyway; Escape clears (A01-1)
-        for (int o = 0; o < preset_sort::kNumOrders; ++o)
+        for (int o = 0; o < 5; ++o)
             button (sortX + o * (sortKeyW + 4), top + 13, sortKeyW,
-                    preset_sort::shortLabel ((preset_sort::Order) o), o == currentSort, [this, o]
+                    preset_sort::filterLabel (o), libraryType == o, [this, o]
                     {
-                        audioProcessor.setPresetSortOrder (o);
-                        applyFilter();
+                        libraryType = o; scrollRow = 0; applyFilter();
                     }, false);
         sectionFrame (kLeft, top, leftW, 33);
 
@@ -2141,14 +2189,19 @@ namespace ambika_plugin
         scrollRow = juce::jlimit (0, juce::jmax (0, rows - kLibraryRows), scrollRow);
         // Heading line: PRESET, TAGS, FILE; clicking one sorts by it (PRESET again
         // reverses), the active one lit like a selected row.
-        constexpr int nameX = kLeft + 6, tagsX = kLeft + 192, fileX = kLeft + leftW - 50, headY = libY + 18;
+        constexpr int nameX = kLeft + 6, authorX = kLeft + 120, tagsX = kLeft + 258, fileX = kLeft + leftW - 50, headY = libY + 18;
         const auto sortOrder = preset_sort::orderFromInt (currentSort);
         const juce::String presetHead = sortOrder == preset_sort::Order::NameZA ? "preset z-a"
                                       : sortOrder == preset_sort::Order::NameAZ ? "preset a-z" : "preset";
+        const juce::String authorHead =
+            sortOrder == preset_sort::Order::AuthorAZ ? "author a-z" :
+            sortOrder == preset_sort::Order::AuthorZA ? "author z-a" : "author";
+
         struct Head { preset_sort::Column column; juce::String label; int x, w; };
-        const Head heads[] { { preset_sort::Column::Name, presetHead, nameX, tagsX - nameX - 6 },
+        const Head heads[] { { preset_sort::Column::Name, presetHead, nameX, authorX - nameX - 6 },
+                              { preset_sort::Column::Author, authorHead, authorX, tagsX - authorX - 6 },
                              { preset_sort::Column::Tags, "tags", tagsX, fileX - tagsX - 6 },
-                             { preset_sort::Column::File, "file", fileX, kLeft + leftW - 10 - fileX } };
+                             { preset_sort::Column::File, "type", fileX, kLeft + leftW - 10 - fileX } };
         for (const auto& h : heads)
         {
             const bool active = h.column == preset_sort::columnOf (sortOrder);
@@ -2165,14 +2218,19 @@ namespace ambika_plugin
                 break;
             const auto& info = filtered[(size_t) row];
             const bool selected = row == selectedRow;
+            const bool loaded = preset_sort::isCurrent (presets, audioProcessor.editedPart(), info);
             if (selected)
-                canvas.fill (kLeft + 3, y - 1, leftW - 12, 9, VON);
-            const int ink = selected ? BLK : VON;
-            canvas.text5 (lower (info.name).substring (0, 30), kLeft + 6, y, ink);
-            canvas.text5 (lower (info.tags.joinIntoString (",")).substring (0, (fileX - tagsX - 6) / 6), tagsX, y, selected ? BLK : VHALO);
-            canvas.text5 (lower (preset_sort::typeLabel (preset_sort::typeOf (info))), fileX, y, selected ? BLK : VHALO);
+                canvas.fill (kLeft + 3, y - 1, leftW - 12, 9, D3);
+            if (loaded)
+                canvas.fill (kLeft + 6, y + 1, 4, 4, WH);
+            canvas.text5 ((info.name + (loaded && preset_sort::currentModified (presets, audioProcessor.editedPart(), info.objectType) ? "*" : "")).substring (0, (authorX - (kLeft + 12) - 6) / 6), kLeft + 12, y, VON);
+            canvas.text5 (info.author.substring (0, (tagsX - authorX - 6) / 6),
+                          authorX, y, VON);
+            canvas.text5 (info.tags.joinIntoString (",").substring (0, (fileX - tagsX - 6) / 6), tagsX, y, VHALO);
+            canvas.text5 (lower (preset_sort::typeLabel (preset_sort::typeOf (info))), fileX, y, VHALO);
             Hit h;
             h.area = { kLeft + 2, y - 1, leftW - 10, 10 };
+            h.presetRow = row;
             h.onClick = [this, row] { selectRow (row); };
             h.onDoubleClick = [this, row] { selectRow (row); loadSelected(); };
             h.onWheel = [this] (int d) { scrollRow -= d * 3; };
@@ -2195,6 +2253,7 @@ namespace ambika_plugin
         {
             Hit h;  // wheel anywhere on the list
             h.area = { kLeft, libY + 12, leftW, libH - 13 };
+            presetContextScrollArea = h.area;
             h.onWheel = [this] (int d) { scrollRow -= d * 3; };
             hits.insert (hits.end() - juce::jmin ((int) hits.size(), juce::jmin (kLibraryRows, juce::jmax (0, rows - scrollRow))), h);
         }
@@ -2218,6 +2277,7 @@ namespace ambika_plugin
             {
                 const auto now = preset_sort::orderFromInt (audioProcessor.presetSortOrder());
                 audioProcessor.setPresetSortOrder ((int) preset_sort::headerClick (now, column));
+                scrollRow = 0;
                 applyFilter();
             });
 
@@ -2225,7 +2285,14 @@ namespace ambika_plugin
 
         // Tags.
         constexpr int tagsH = 104;
-        sectionBand (rightX, top, rightW, "TAGS");
+        sectionBand (rightX, top, rightW, "TAGS",
+                     juce::String ("ORIGIN ") + preset_sort::originLabel (libraryOrigin));
+        addHit ({ rightX + rightW - 90, top, 90, 12 }, [this]
+        {
+            libraryOrigin = (libraryOrigin + 1) % 4;
+            scrollRow = 0;
+            applyFilter();
+        });
         const auto tags = libraryTags();
         for (int i = 0; i < juce::jmin (16, tags.size()); ++i)
         {
@@ -2255,17 +2322,18 @@ namespace ambika_plugin
         juce::StringArray lines;
         if (const auto* info = selectedPreset())
         {
-            lines.add (lower (info->name));
-            lines.addArray (wrap ("tags: " + (info->tags.isEmpty() ? juce::String ("-") : lower (info->tags.joinIntoString (", "))), cols));
-            lines.add ("by: " + (info->author.isEmpty() ? juce::String ("-") : lower (info->author)));
+            lines.add (info->name);
+            lines.add (juce::String (preset_sort::fullTypeLabel (info->objectType)) + " / " + preset_sort::provenanceLabel (*info));
+            lines.addArray (wrap ("tags: " + (info->tags.isEmpty() ? juce::String ("-") : info->tags.joinIntoString (", ")), cols));
+            lines.add ("by: " + (info->author.isEmpty() ? juce::String ("-") : info->author));
             lines.add (info->factory ? juce::String ("factory program, read only")
                                      : "saved " + info->modified.formatted ("%Y-%m-%d %H:%M"));
             if (info->multi)
             {
-                lines.add ("multi: loads all six parts");
+                lines.add ("MULTI: LOADS ALL SIX PARTS");
                 for (int p = 0; p < info->partNames.size(); p += 2)
                     lines.add (juce::String (p + 1) + " " + lower (info->partNames[p]).substring (0, 14).paddedRight (' ', 15)
-                               + juce::String (p + 2) + " " + lower (info->partNames[p + 1]).substring (0, 14));
+                               + (p + 1 < info->partNames.size() ? juce::String (p + 2) + " " + info->partNames[p + 1].substring (0, 14) : juce::String()));
             }
             lines.add ({});
             lines.addArray (wrap (lower (info->comment), cols));
@@ -2278,7 +2346,7 @@ namespace ambika_plugin
                                       + juce::String (audioProcessor.editedPart() + 1) + ".",
                                   cols));
             lines.add ({});
-            lines.addArray (wrap ("type to search. tags narrow the list to presets that have them all.", cols));
+            lines.addArray (wrap ("ESC deselects. Type to search. Filter object type and origin.", cols));
         }
         lines.removeRange (11, lines.size());
         while (lines.size() < 11)
@@ -2290,11 +2358,11 @@ namespace ambika_plugin
         const int actionButtonY = actionY + 16, actionH = bottom - actionY;
         const auto* selected = selectedPreset();
         sectionBand (kLeft, actionY, leftW, "PRESET", selected != nullptr && selected->factory ? "READ ONLY" : "");
-        const auto ax = buttonRow (kLeft, leftW, { "LOAD", "RENAME", "DELETE", "FOLDER", "RESCAN", "SAVE MULTI..." });
+        const auto ax = buttonRow (kLeft, leftW, { "LOAD", "EDIT", "DELETE", "FOLDER", "RESCAN", "SAVE..." });
         const auto at = [&ax] (int i) { return ax[(size_t) i].getStart(); };
         const auto aw = [&ax] (int i) { return ax[(size_t) i].getLength(); };
         button (at (0), actionButtonY, aw (0), "LOAD", false, [this] { loadSelected(); }, false);
-        button (at (1), actionButtonY, aw (1), "RENAME", false, [this] { openRename(); }, false);
+        button (at (1), actionButtonY, aw (1), "EDIT", false, [this] { openRename(); }, false);
         button (at (2), actionButtonY, aw (2), deleteArmed ? "SURE?" : "DELETE", deleteArmed, [this] { deleteSelected(); }, false);
         button (at (3), actionButtonY, aw (3), "FOLDER", false, [this]
         {
@@ -2306,7 +2374,7 @@ namespace ambika_plugin
             refreshLibrary();
             notify ("Library rescanned: " + juce::String ((int) library.size()) + " presets");
         }, false);
-        button (at (5), actionButtonY, aw (5), "SAVE MULTI...", false, [this] { showSaveMultiDialog(); }, false);
+        button (at (5), actionButtonY, aw (5), "SAVE...", false, [this] { showSaveDialog(); }, false);
         sectionFrame (kLeft, actionY, leftW, actionH);
 
         // Ambika files.
@@ -2349,7 +2417,8 @@ namespace ambika_plugin
             return false;
         const bool multi = dialog == Dialog::SaveMulti
                            || (dialog == Dialog::Rename && PresetManager::isEurekaMulti (renaming));
-        const auto file = multi ? presets.multiFileForName (name) : presets.fileForName (name);
+        const auto file = dialog == Dialog::Rename ? (multi ? presets.multiFileForName (name) : presets.fileForName (name))
+                                                   : preset_sort::destination (presets, saveType, name);
         if (dialog == Dialog::Rename)
             return file.existsAsFile() && file != renaming;
         return file.existsAsFile();
@@ -2357,6 +2426,11 @@ namespace ambika_plugin
 
     void PixelFaceplateView::drawDialog()
     {
+        if (dialog == Dialog::Rename)
+        {
+            drawPresetEdit();
+            return;
+        }
         addHit ({ 0, 0, canvasWidth, canvasHeight }, [] {});  // modal
         const bool rename = dialog == Dialog::Rename;
         constexpr int x0 = 60, y0 = kRowY[0], w0 = 520, h0 = 228, fx = x0 + 96, fw = 416;
@@ -2364,8 +2438,8 @@ namespace ambika_plugin
         canvas.fill (x0 - 1, y0 - 1, w0 + 2, h0 + 1, BLK);
         canvas.well (x0, y0, w0, h0);
         sectionBand (x0, y0, w0, rename ? juce::String (PresetManager::isEurekaMulti (renaming) ? "RENAME MULTI" : "RENAME PRESET")
-                                 : dialog == Dialog::SaveMulti ? juce::String ("SAVE MULTI: ALL SIX PARTS AND THE VOICE SETUP")
-                                        : "SAVE PART " + juce::String (audioProcessor.editedPart() + 1) + " AS PRESET");
+                                 : juce::String ("SAVE ") + preset_sort::fullTypeLabel (saveType)
+                                   + (saveType == StorageObjectType::Multi ? juce::String (" / ALL SIX PARTS") : " / PART " + juce::String (savePart + 1)));
         sectionFrame (x0, y0, w0, h0);
 
         textField (fx, y0 + 20, fw, "NAME", 0);
@@ -2386,14 +2460,19 @@ namespace ambika_plugin
             }
             textField (fx, y0 + 100, fw, "EXTRA TAGS", 1);
             textField (fx, y0 + 126, fw, "AUTHOR", 2);
-            textField (fx, y0 + 152, fw, "COMMENT", 3);
+            canvas.text7 ("TYPE", fx - 88, y0 + 159, LT);
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto type = preset_sort::scopeChoices[i];
+                button (fx + i * 104, y0 + 152, 100, preset_sort::fullTypeLabel (type), saveType == type,
+                        [this, type] { if (type != saveType) openStorageSave (type, savePart); }, false);
+            }
         }
 
         juce::String warning = dialogError;
         if (warning.isEmpty() && dialogClash())
             warning = rename ? "Another file already has this name."
-                             : dialog == Dialog::SaveMulti ? "A multi with this name exists. Saving will replace it."
-                                                           : "A preset with this name exists. Saving will replace it.";
+                             : "File exists. Press SAVE AS to request replacement.";
         if (warning.isNotEmpty())
         {
             auto text = warning;
@@ -2404,11 +2483,19 @@ namespace ambika_plugin
         }
         const int by = y0 + 202;
         if (! rename)
-            canvas.text7 ("TAB: NEXT FIELD   ENTER: SAVE   ESC: CANCEL", x0 + 8, by + 5, MID);
+        {
+            const auto i = preset_sort::currentInfo (presets, savePart, saveType);
+            const bool writable = saveCanOverwrite;
+            if (writable) button (x0 + 8, by, 88, "SAVE CURRENT", false, [this] { saveCurrentObject(); }, false);
+            else canvas.text7 ("SAVE AS ONLY", x0 + 8, by + 5, MID);
+            const auto label = i.name + (preset_sort::currentModified (presets, savePart, saveType) ? "*" : "");
+            canvas.text7 (label.substring (0, 24), x0 + 104, by + 5, MID);
+        }
 
         button (fx + fw - 148, by, 72, "CANCEL", false, [this] { closeDialog(); }, false);
         const bool canConfirm = fieldText[0].trim().isNotEmpty() && ! (rename && dialogClash());
-        const juce::String confirm = rename ? "RENAME" : (dialogClash() ? "REPLACE" : "SAVE");
+        const auto target = preset_sort::destination (presets, saveType, fieldText[0].trim());
+        const juce::String confirm = rename ? "RENAME" : (target == saveReplaceFile ? "REPLACE" : "SAVE AS");
         const int cx = fx + fw - 72;
         canvas.button (cx, by, 72, confirm, false, false);
         if (canConfirm)
@@ -3040,12 +3127,12 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets", "knob values" };
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "SPLIT 1/2", "ALL ON 1" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
-                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" }, { "OFF", "ON" } };
-        constexpr int rows = 9, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
+                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" } };
+        constexpr int rows = 8, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
         int captionW = 0, bw = 0;
         for (int r = 0; r < rows; ++r)
         {
@@ -3201,8 +3288,6 @@ namespace ambika_plugin
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
         }
-        row (8, "knob values", { "OFF", "ON" }, audioProcessor.showKnobValues() ? 1 : 0,
-             [this] (int i) { audioProcessor.setShowKnobValues (i == 1); });
         {
             // The path, as much of its end as fits the key column.
             // The 5x7 font has no backslash: Windows paths show with /.
@@ -3414,6 +3499,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::showPage (int index)
     {
+        closePresetContext();
         const int previous = page;
         page = juce::jlimit (0, (int) page_model::kNumPages - 1, index);
         if (page == page_model::kExtras && previous != page_model::kExtras)
@@ -3422,7 +3508,10 @@ namespace ambika_plugin
         if (dialog == Dialog::List && page != previous)
             dialog = Dialog::None;  // a drop-down's list belongs to its page
         if (page == 3)
+        {
             refreshLibrary();
+            syncLibrarySelection();
+        }
         refresh();
     }
 
@@ -3440,6 +3529,7 @@ namespace ambika_plugin
     void PixelFaceplateView::editPart (int part)
     {
         audioProcessor.setEditedPart (part);
+        syncLibrarySelection();
         // Keep the same control in focus on the new part.
         if (focus.param != nullptr)
         {
@@ -3468,6 +3558,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::setZoom (int halves, bool remember)
     {
+        closePresetContext();
         zoomHalves = juce::jlimit (2, 6, halves);
         if (remember)
             audioProcessor.setEditorZoomHalves (zoomHalves);
@@ -3523,8 +3614,149 @@ namespace ambika_plugin
     //==========================================================================
     // Mouse and keys
 
+    bool PixelFaceplateView::presetContextValid() const
+    {
+        return ! presetContextArea.isEmpty() && page == page_model::kPresets && dialog == Dialog::None
+            && presetContextPart == audioProcessor.editedPart()
+            && juce::isPositiveAndBelow (selectedRow, (int) filtered.size())
+            && selectedLibraryFile == presetContextFile
+            && filtered[(size_t) selectedRow].file == presetContextFile;
+    }
+
+    bool PixelFaceplateView::presetContextEnabled (int action) const
+    {
+        if (! presetContextValid())
+            return false;
+        if (presetContextConfirm)
+            return action == 0 || (action == 1 && ! filtered[(size_t) selectedRow].factory);
+        return action == 0 || ((action == 1 || action == 2) && ! filtered[(size_t) selectedRow].factory);
+    }
+
+    int PixelFaceplateView::presetContextAt (juce::Point<int> at) const
+    {
+        const int pad = 4, pitch = 14;
+        const auto inside = presetContextArea.reduced (pad);
+        if (! inside.contains (at))
+            return -1;
+        return (at.y - inside.getY()) / pitch;
+    }
+
+    void PixelFaceplateView::closePresetContext()
+    {
+        presetContextArea = {};
+        presetContextFile = juce::File();
+        presetContextPart = -1;
+        presetContextConfirm = false;
+    }
+
+    void PixelFaceplateView::openPresetContext (int index, juce::Point<int> at)
+    {
+        if (! (page == page_model::kPresets && dialog == Dialog::None) || ! juce::isPositiveAndBelow (index, (int) filtered.size()))
+            return;
+        selectRow (index);
+        deleteArmed = false; armedAtClick = false;
+        presetContextFile = filtered[(size_t) index].file;
+        presetContextPart = audioProcessor.editedPart();
+        presetContextConfirm = false;
+        presetContextHighlight = 0;
+        const int pad = 4, pitch = 14, w = 112, h = 3 * pitch + 2 * pad;
+        const int edge = pad + 2;
+        const int x = juce::jlimit (edge, canvasWidth - w - edge, at.x);
+        const int y = juce::jlimit (edge, canvasHeight - h - edge, at.y + h + edge <= canvasHeight ? at.y : at.y - h);
+        presetContextArea = { x, y, w, h };
+        refresh();
+    }
+
+    void PixelFaceplateView::choosePresetContext (int action)
+    {
+        if (! presetContextEnabled (action))
+            return;
+        if (! presetContextConfirm && action == 2)
+        {
+            // The first DELETE cannot remove anything. The confirmation has a
+            // different target row and defaults to CANCEL for keyboard users.
+            presetContextConfirm = true;
+            presetContextHighlight = 0;
+            refresh();
+            return;
+        }
+        const bool confirming = presetContextConfirm;
+        closePresetContext();
+        if (confirming)
+        {
+            if (action == 1)
+            {
+                // Enter the existing two-stage delete handler from a clean state.
+                deleteArmed = false; armedAtClick = false; deleteSelected(); armedAtClick = true; deleteSelected();
+            }
+        }
+        else if (action == 0)
+            loadSelected();
+        else if (action == 1)
+            openRename();
+        refresh();
+    }
+
+    void PixelFaceplateView::drawPresetContext()
+    {
+        if (presetContextArea.isEmpty())
+            return;
+        if (! presetContextValid())
+        {
+            closePresetContext();
+            return;
+        }
+        const auto r = presetContextArea;
+        const int pad = 4, pitch = 14;
+        listLayer (r.getX(), r.getY(), r.getWidth(), r.getHeight());
+        const juce::String labels[] { presetContextConfirm ? "CANCEL" : "LOAD",
+                                      presetContextConfirm ? "CONFIRM DELETE" : "EDIT", "DELETE" };
+        for (int i = 0; i < (presetContextConfirm ? 2 : 3); ++i)
+        {
+            const int x = r.getX() + pad, y = r.getY() + pad + i * pitch, width = r.getWidth() - 2 * pad;
+            if (presetContextEnabled (i) && presetContextHighlight == i)
+                canvas.fill (x, y, width, pitch - 1, D3);
+            if (! presetContextConfirm && i == 2)
+                canvas.fill (x, y, width, 1, MID);
+            canvas.text5 (labels[i], x + 5, y + 3, presetContextEnabled (i) ? LT : MID);
+        }
+    }
+
     void PixelFaceplateView::mouseDown (const juce::MouseEvent& e)
     {
+        if (presetContextPress && e.getNumberOfClicks() > 1)
+            return;
+        presetContextPress = false;
+        if (! presetContextArea.isEmpty())
+        {
+            presetContextPress = true;
+            pressSwallowed = true;
+            grabKeyboardFocus();
+            const auto at = toCanvas (e.getPosition());
+            const int action = presetContextAt (at);
+            if (! presetContextValid() || e.mods.isPopupMenu() || ! presetContextArea.contains (at))
+            {
+                closePresetContext();
+                refresh();
+            }
+            else if (e.mods.isLeftButtonDown() && action >= 0)
+                choosePresetContext (action);
+            return;
+        }
+        if (e.mods.isPopupMenu() && (page == page_model::kPresets && dialog == Dialog::None))
+        {
+            presetContextPress = true;
+            pressSwallowed = true;
+            grabKeyboardFocus();
+            wheelBurst.end();
+
+            refresh();
+            const auto at = toCanvas (e.getPosition());
+            if (const auto* hit = hitAt (at); hit != nullptr && hit->presetRow >= 0
+                && ! libraryBarArea.contains (at))
+                openPresetContext (hit->presetRow, at);
+            return;
+        }
         grabKeyboardFocus();
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
         const auto at = toCanvas (e.getPosition());
@@ -3537,6 +3769,11 @@ namespace ambika_plugin
         lastOverlayPress = {};
         if (pressSwallowed)
             return;
+        const bool wasList = dialog == Dialog::List;
+        // Process the press normally, but do not let its double-click
+        // callback operate on controls underneath a dropdown.
+        if (wasList)
+            pressSwallowed = true;
         armedAtClick = deleteArmed;
         deleteArmed = false;
         listPressArmed = false;
@@ -3557,7 +3794,8 @@ namespace ambika_plugin
                 hit = nullptr;  // another overlay under it: one press closes one layer
             if (hit == nullptr)
             {
-                lastOverlayPress = trigger.contains (at) ? trigger : juce::Rectangle<int> {};
+                lastOverlayPress = ! wasList && trigger.contains (at)
+                    ? trigger : juce::Rectangle<int> {};
                 refresh();
                 return;
             }
@@ -3572,6 +3810,11 @@ namespace ambika_plugin
         const auto overlayBefore = std::make_pair (dialog, page);
         const juce::ScopeGuard overlayCheck { [this, overlayBefore, area = h.area]
         {
+            if (dialog == Dialog::List || overlayBefore.first == Dialog::List)
+            {
+                pressSwallowed = true;
+                return;
+            }
             if (std::make_pair (dialog, page) != overlayBefore)
                 lastOverlayPress = area;
         } };
@@ -3592,7 +3835,11 @@ namespace ambika_plugin
         {
             const Knob k = knobs[(size_t) h.knob];
             if (k.section.isNotEmpty())
+            {
                 focus = k;
+                if (k.enabled && k.control == Control::Dial && ! k.horizontal)
+                    mouseFocus = k;
+            }
             if (k.enabled && k.control == Control::Dial)
             {
                 dragKnob = k;
@@ -3616,6 +3863,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseDrag (const juce::MouseEvent& e)
     {
+        if (presetContextPress || ! presetContextArea.isEmpty())
+            return;
         if (listBarDragging)
         {
             dragListBar (toCanvas (e.getPosition()).y);
@@ -3663,6 +3912,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseUp (const juce::MouseEvent& e)
     {
+        if (presetContextPress)
+            return;
         listBarDragging = false;
         listGrabOffset = -1;
         libraryBarDragging = false;
@@ -3698,10 +3949,25 @@ namespace ambika_plugin
                 source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());  // back on the knob
             }
         }
+        if (mouseFocus.param != nullptr)
+        {
+            mouseFocus = {};
+            refresh();
+        }
     }
 
     void PixelFaceplateView::mouseMove (const juce::MouseEvent& e)
     {
+        if (! presetContextArea.isEmpty())
+        {
+            const int action = presetContextAt (toCanvas (e.getPosition()));
+            if (presetContextEnabled (action) && action != presetContextHighlight)
+            {
+                presetContextHighlight = action;
+                refresh();
+            }
+            return;
+        }
         // An open list's rows follow the pointer: a category opens its entries (M82).
         if (dialog != Dialog::List)
             return;
@@ -3715,6 +3981,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseDoubleClick (const juce::MouseEvent& e)
     {
+        if (presetContextPress || ! presetContextArea.isEmpty() || (e.mods.isPopupMenu() && (page == page_model::kPresets && dialog == Dialog::None)))
+            return;
         if (std::exchange (pressSwallowed, false))
             return;
         const auto* hit = hitAt (toCanvas (e.getPosition()));
@@ -3743,6 +4011,16 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
+        if (! presetContextArea.isEmpty())
+        {
+            const bool overLibrary = presetContextScrollArea.contains (toCanvas (e.getPosition()));
+            closePresetContext();
+            refresh();
+            if (! overLibrary)
+                return;
+        }
+        if (dialog == Dialog::Rename)
+            return;
         const float delta = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
         if (delta == 0.0f)
             return;
@@ -3809,6 +4087,59 @@ namespace ambika_plugin
 
     bool PixelFaceplateView::keyPressed (const juce::KeyPress& key)
     {
+        if (! presetContextArea.isEmpty())
+        {
+            if (! presetContextValid() || key == juce::KeyPress::escapeKey)
+            {
+                closePresetContext();
+                refresh();
+            }
+            else if (key == juce::KeyPress::returnKey)
+                choosePresetContext (presetContextHighlight);
+            else if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+            {
+                const int step = key == juce::KeyPress::downKey ? 1 : -1;
+                for (int i = 1; i <= 3; ++i)
+                {
+                    const int next = (presetContextHighlight + step * i + 3) % 3;
+                    if (presetContextEnabled (next))
+                    {
+                        presetContextHighlight = next;
+                        break;
+                    }
+                }
+                refresh();
+            }
+            return true;
+        }
+        if ((page == page_model::kPresets && dialog == Dialog::None) && key.getKeyCode() == juce::KeyPress::F10Key && key.getModifiers().isShiftDown())
+        {
+            refresh();
+            if (juce::isPositiveAndBelow (selectedRow, (int) filtered.size()))
+            {
+                auto at = presetContextScrollArea.getCentre();
+                for (const auto& entry : hits)
+                    if (entry.presetRow == selectedRow)
+                    {
+                        at = entry.area.getCentre();
+                        break;
+                    }
+                openPresetContext (selectedRow, at);
+            }
+            return true;
+        }
+        if (dialog == Dialog::Rename)
+        {
+            if (key == juce::KeyPress::escapeKey)
+                closeDialog();
+            else if (key == juce::KeyPress::returnKey)
+                applyPresetEdit();
+            else
+                presetEdit.key (key);
+
+            refresh();
+            return true;
+        }
         bool handled = false;
         if (dialog == Dialog::Init || dialog == Dialog::Options || dialog == Dialog::Colours || dialog == Dialog::List)
         {
@@ -3848,7 +4179,7 @@ namespace ambika_plugin
         }
         else if (dialog != Dialog::None)
         {
-            const int fields = dialog == Dialog::Rename ? 1 : 4;
+            const int fields = dialog == Dialog::Rename ? 1 : 3;
             handled = true;
             if (key == juce::KeyPress::escapeKey)
                 closeDialog();
@@ -3856,8 +4187,11 @@ namespace ambika_plugin
                 confirmDialog();
             else if (key.getKeyCode() == juce::KeyPress::tabKey)
                 focusedField = (focusedField + (key.getModifiers().isShiftDown() ? fields - 1 : 1)) % fields;
-            else if (editText (fieldText[focusedField], key, focusedField == 3 ? 400 : 120))
+            else if (editText (fieldText[focusedField], key, focusedField == 0 ? 16 : 120))
+            {
                 dialogError.clear();
+                saveReplaceFile = juce::File();
+            }
             else
                 handled = false;  // host shortcuts pass through (UA-061)
         }
@@ -3889,8 +4223,13 @@ namespace ambika_plugin
             }
             else if (key == juce::KeyPress::escapeKey)
             {
-                search.clear();
-                applyFilter();
+                if (selectedLibraryFile != juce::File())
+                    selectRow (-1);
+                else
+                {
+                    search.clear();
+                    applyFilter();
+                }
                 handled = true;
             }
             else if (editText (search, key, 60))
@@ -3910,16 +4249,19 @@ namespace ambika_plugin
     void PixelFaceplateView::refreshLibrary()
     {
         library = presets.scan();
+        for (auto& info : library)
+            info.tags = preset_sort::soundTags (info);
         applyFilter();
     }
 
     void PixelFaceplateView::applyFilter()
     {
-        const auto previous = selectedPreset() != nullptr ? selectedPreset()->file : juce::File();
+        closePresetContext();
+        const auto previous = selectedLibraryFile;
         filtered.clear();
         for (const auto& info : library)
         {
-            bool ok = true;
+            bool ok = preset_sort::originMatches (info, libraryOrigin) && preset_sort::typeMatches (info, libraryType);
             for (const auto& tag : activeTags)
                 ok = ok && info.tags.contains (tag, true);
             if (ok && ! preset_sort::presetMatches (info, search))
@@ -3932,6 +4274,8 @@ namespace ambika_plugin
         for (size_t i = 0; i < filtered.size(); ++i)
             if (previous != juce::File() && filtered[i].file == previous)
                 selectedRow = (int) i;
+        deleteArmed = false;
+        armedAtClick = false;
         scrollRow = juce::jlimit (0, juce::jmax (0, (int) filtered.size() - kLibraryRows), scrollRow);
     }
 
@@ -3942,7 +4286,23 @@ namespace ambika_plugin
 
     void PixelFaceplateView::selectRow (int row)
     {
+        if (selectedRow != row)
+        {
+            deleteArmed = false;
+            armedAtClick = false;
+        }
         selectedRow = row;
+        selectedLibraryFile = juce::isPositiveAndBelow (row, (int) filtered.size())
+                            ? filtered[(size_t) row].file : juce::File();
+    }
+
+    void PixelFaceplateView::syncLibrarySelection()
+    {
+        selectedLibraryFile = presets.presetFile (audioProcessor.editedPart());
+        applyFilter();
+        if (selectedRow >= 0)
+            scrollRow = juce::jlimit (0, juce::jmax (0, (int) filtered.size() - kLibraryRows),
+                                     selectedRow - kLibraryRows / 2);
     }
 
     void PixelFaceplateView::loadSelected()
@@ -3952,11 +4312,11 @@ namespace ambika_plugin
             return;
         const int part = audioProcessor.editedPart();
         const auto name = info->name;
-        const bool multi = info->multi;
+        const auto type = info->objectType;
         const auto result = presets.load (part, info->file);
         if (result.wasOk())
-            notify (multi ? "Loaded multi \"" + name + "\""
-                                : "Loaded \"" + name + "\" into part " + juce::String (part + 1));
+            notify (juce::String ("Loaded ") + preset_sort::fullTypeLabel (type) + " \"" + name + "\""
+                    + (type == StorageObjectType::Multi ? juce::String (" / all parts") : " / part " + juce::String (part + 1)));
         else
             notify (result.getErrorMessage(), true);
     }
@@ -3973,71 +4333,126 @@ namespace ambika_plugin
         const auto result = presets.load (part, file);
         if (result.failed())
             notify (result.getErrorMessage(), true);
+        else
+            syncLibrarySelection();
     }
 
     void PixelFaceplateView::quickSave()
     {
         const int part = audioProcessor.editedPart();
-        if (! presets.presetFile (part).existsAsFile())
+        if (! preset_sort::writableCurrent (presets, part, StorageObjectType::Program))
         {
-            showSaveDialog();
-            return;
+            showSaveDialog(); return;
         }
-        const auto name = presets.presetName (part);
-        const auto result = presets.save (part, name, presets.presetTags (part), presets.presetAuthor (part),
-                                          presets.presetComment (part), true);
-        if (result.wasOk())
-            notify ("Saved \"" + name + "\"");
-        else
-            notify (result.getErrorMessage(), true);
+        const auto result = presets.overwriteProgram (part);
+        notify (result.wasOk() ? "Saved " + presets.presetName (part) : result.getErrorMessage(), result.failed());
         refreshLibrary();
     }
 
-    void PixelFaceplateView::showSaveDialog()
+    void PixelFaceplateView::showSaveDialog() { openStorageSave (StorageObjectType::Program, audioProcessor.editedPart()); }
+    void PixelFaceplateView::showSaveMultiDialog() { openStorageSave (StorageObjectType::Multi, audioProcessor.editedPart()); }
+
+    void PixelFaceplateView::openStorageSave (StorageObjectType type, int part)
     {
-        const int part = audioProcessor.editedPart();
-        const auto name = presets.presetName (part);
-        fieldText[0] = name == "Init" ? juce::String() : name;
+        saveType = type; savePart = part;
+        saveReplaceFile = juce::File();
+        saveCanOverwrite = preset_sort::writableCurrent (presets, part, type);
+        const auto info = preset_sort::currentInfo (presets, part, type);
+        fieldText[0] = info.name == "Init" ? juce::String() : info.name;
         dialogTags.clear();
         juce::StringArray extra;
-        for (const auto& tag : presets.presetTags (part))
+        for (const auto& tag : preset_sort::soundTags (info))
         {
-            if (tag.equalsIgnoreCase ("Factory"))
-                continue;
-            if (PresetManager::standardTags().contains (tag, true))
-                dialogTags.add (tag);
-            else
-                extra.add (tag);
+            if (PresetManager::standardTags().contains (tag, true)) dialogTags.add (tag);
+            else extra.add (tag);
         }
         fieldText[1] = extra.joinIntoString (", ");
-        fieldText[2] = presets.presetAuthor (part);
-        fieldText[3] = presets.presetComment (part);
-        focusedField = 0;
-        dialogError.clear();
-        dialog = Dialog::Save;
+        fieldText[2] = info.author;
+        fieldText[3] = info.comment; // preserve existing metadata, no COMMENT input
+        focusedField = 0; dialogError.clear(); dialog = Dialog::Save;
         refresh();
     }
 
-    void PixelFaceplateView::showSaveMultiDialog()
+    void PixelFaceplateView::saveCurrentObject()
     {
-        fieldText[0] = presets.multiName();
-        dialogTags.clear();
-        juce::StringArray extra;
-        for (const auto& tag : presets.multiTags())
+        const auto result = preset_sort::overwriteCurrent (presets, savePart, saveType);
+        if (result.failed()) { dialogError = result.getErrorMessage(); refresh(); return; }
+        selectedLibraryFile = preset_sort::currentInfo (presets, savePart, saveType).file;
+        notify ("Saved " + preset_sort::currentInfo (presets, savePart, saveType).name);
+        closeDialog(); refreshLibrary();
+    }
+
+    void PixelFaceplateView::drawPresetEdit()
+    {
+        addHit ({ 0, 0, canvasWidth, canvasHeight }, [] {});
+
+        constexpr int w = 384, h = 178;
+        const int px = kRight - w, py = kRowY[0];
+
+        canvas.fill (px - 1, py - 1, w + 2, h + 2, BLK);
+        canvas.well (px, py, w, h);
+        sectionBand (px, py, w, "EDIT PRESET");
+        sectionFrame (px, py, w, h);
+
+        const auto field = [this, px, w] (
+            int y, const juce::String& label, int index)
         {
-            if (tag.equalsIgnoreCase ("Multi"))
-                continue;
-            if (PresetManager::standardTags().contains (tag, true))
-                dialogTags.add (tag);
-            else
-                extra.add (tag);
+            const int fx = px + 88, fw = w - 96;
+            const bool active = presetEdit.field == index;
+
+            if (active)
+                canvas.fill (px + 5, y + 5,
+                             Canvas::width7 (label) + 6, 11, LT);
+
+            canvas.text7 (label, px + 8, y + 7, active ? D1 : LT);
+            canvas.well (fx, y, fw, 20);
+            canvas.fill (fx + 2, y + 2, fw - 4, 16, BLK);
+            canvas.text5 (presetEdit.shown (index, (fw - 12) / 6),
+                          fx + 6, y + 6, VON);
+
+            addHit ({ px + 5, y, w - 13, 20 },
+                    [this, index] { presetEdit.focus (index); });
+        };
+
+        field (py + 18, "NAME", 0);
+        field (py + 43, "TAGS", 1);
+
+        const auto& categories = PresetManager::standardTags();
+        const auto selected = presetEdit.tags();
+
+        for (int i = 0; i < categories.size() && i < 14; ++i)
+        {
+            const auto tag = categories[i];
+
+            button (px + 6 + (i % 7) * 53,
+                    py + 66 + (i / 7) * 22,
+                    50, tag, selected.contains (tag, true),
+                    [this, tag] { presetEdit.toggle (tag); }, false);
         }
-        fieldText[1] = extra.joinIntoString (", ");
-        fieldText[2] = presets.multiAuthor();
-        fieldText[3] = presets.multiComment();
-        focusedField = 0;
-        dialogError.clear();
-        dialog = Dialog::SaveMulti;
+
+        field (py + 111, "AUTHOR", 2);
+
+        if (presetEdit.error.isNotEmpty())
+            canvas.text5 (presetEdit.error.substring (0, 59),
+                          px + 8, py + 137, VON);
+
+        button (px + w - 136, py + 151, 62, "CANCEL", false,
+                [this] { closeDialog(); }, false);
+
+        button (px + w - 68, py + 151, 62, "APPLY", false,
+                [this] { applyPresetEdit(); }, false);
+    }
+
+    void PixelFaceplateView::applyPresetEdit()
+    {
+        juce::File target;
+        if (! presetEdit.apply (presets, target))
+            return;
+
+        selectedLibraryFile = target;
+        closeDialog();
+        refreshLibrary();
+        notify ("Preset updated");
         refresh();
     }
 
@@ -4046,16 +4461,16 @@ namespace ambika_plugin
         const auto* info = selectedPreset();
         if (info == nullptr)
             return;
+
         if (info->factory)
         {
             notify ("Factory programs are read only", true);
             return;
         }
-        renaming = info->file;
-        fieldText[0] = info->name;
-        focusedField = 0;
-        dialogError.clear();
+
+        presetEdit.begin (*info);
         dialog = Dialog::Rename;
+        refresh();
     }
 
     void PixelFaceplateView::deleteSelected()
@@ -4075,6 +4490,10 @@ namespace ambika_plugin
         }
         const auto name = info->name;
         const auto result = presets.remove (info->file);
+        if (result.wasOk())
+            selectedLibraryFile = juce::File();
+        deleteArmed = false;
+        armedAtClick = false;
         if (result.wasOk())
             notify ("Moved \"" + name + "\" to the Trash");
         else
@@ -4131,11 +4550,19 @@ namespace ambika_plugin
         const auto name = fieldText[0].trim();
         if (name.isEmpty())
             return;
+        if (name.length() > 16)
+        {
+            dialogError = "Name must contain 1-16 characters.";
+            return;
+        }
         if (dialog == Dialog::Rename)
         {
             if (dialogClash())
                 return;
-            const auto result = presets.rename (renaming, name);
+            juce::File renamedFile;
+            const auto result = presets.rename (renaming, name, &renamedFile);
+            if (result.wasOk())
+                selectedLibraryFile = renamedFile;
             if (result.failed())
             {
                 dialogError = result.getErrorMessage();
@@ -4149,15 +4576,21 @@ namespace ambika_plugin
             for (const auto& t : juce::StringArray::fromTokens (fieldText[1], ",", ""))
                 if (t.trim().isNotEmpty() && ! tags.contains (t.trim(), true))
                     tags.add (t.trim());
-            const auto result = dialog == Dialog::SaveMulti
-                                    ? presets.saveMulti (name, tags, fieldText[2].trim(), fieldText[3].trim(), true)
-                                    : presets.save (audioProcessor.editedPart(), name, tags, fieldText[2].trim(),
-                                                    fieldText[3].trim(), true);
+            const auto file = preset_sort::destination (presets, saveType, name);
+            if (file.existsAsFile() && file != saveReplaceFile)
+            {
+                saveReplaceFile = file;
+                dialogError = "File exists. Press REPLACE to confirm.";
+                refresh(); return;
+            }
+            const auto result = preset_sort::saveAs (presets, savePart, saveType, name, tags, fieldText[2].trim(),
+                                                      fieldText[3], file == saveReplaceFile);
             if (result.failed())
             {
                 dialogError = result.getErrorMessage();
                 return;
             }
+            selectedLibraryFile = preset_sort::currentInfo (presets, savePart, saveType).file;
             notify ("Saved \"" + name + "\"");
         }
         closeDialog();

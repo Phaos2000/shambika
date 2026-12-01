@@ -98,6 +98,7 @@ namespace ambika_plugin
 
         std::function<void()> onPreferredSizeChanged;
         std::function<void (const juce::String&)> onThemeRequest;
+        std::function<void (const juce::String&)> onDirectThemeRequest;
         // Set by the shell: whether a window of this size fits the usable area
         // of the display the editor is on, with room left for the host's frame.
         // Unset (tools, tests): everything fits.

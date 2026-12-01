@@ -136,12 +136,12 @@ namespace ambika_plugin
     namespace
     {
         constexpr const char* kPresetSortKey = "presetSort";
-        int presetSortOf (const juce::PropertiesFile& settings) { return juce::jlimit (0, 3, settings.getIntValue (kPresetSortKey, 0)); }
+        int presetSortOf (const juce::PropertiesFile& settings) { return juce::jlimit (0, 5, settings.getIntValue (kPresetSortKey, 0)); }
     }
 
     void AmbikaAudioProcessor::setPresetSortOrder (int order)
     {
-        order = juce::jlimit (0, 3, order);
+        order = juce::jlimit (0, 5, order);
         if (presetSortSetting == order)
             return;
         presetSortSetting = order;

@@ -9,9 +9,6 @@ Mutable Instruments Ambika.</b></p>
   <img src="docs/images/screenshot-panel-synth.png" alt="Shambika Synth page on the hardware panel" width="960">
   <br><i>Hardware panel theme.</i>
   <br><br>
-  <img src="docs/images/screenshot-pixel-synth.png" alt="Shambika Synth page on the pixel faceplate" width="960">
-  <br><i>Pixel faceplate theme.</i>
-</p>
 
 Shambika runs the original Ambika voicecard firmware natively on your
 computer, with eureka!'s stereo panning and extras. New in Shambika:
@@ -31,6 +28,7 @@ filter models built from the analog filter card schematics.
 >   synth's 4-Pole Mission board. It is hidden for now; use the SVF or SMR4
 >   card.
 > - **Interface and layout fixes are still under way.**
+> - **The waveform selector buttons in the Pixel theme are much too large!** Just haven't had the time to fix it
 
 It is a modified fork of eureka! by Tootable Instruments
 ([Milkman8008/eureka-vst](https://github.com/Milkman8008/eureka-vst)). It
@@ -68,15 +66,6 @@ It comes as VST3 and as a standalone app.
   <br>
   <img src="docs/images/screenshot-panel-seq.png" alt="Seq page, hardware panel theme" width="470">
   <img src="docs/images/screenshot-panel-presets.png" alt="Library page, hardware panel theme" width="470">
-</p>
-
-<p align="center"><b>Pixel faceplate theme: Mod, Multi, Seq and Preset pages</b></p>
-<p align="center">
-  <img src="docs/images/screenshot-pixel-mod-1-8.png" alt="Mod page, pixel faceplate theme" width="470">
-  <img src="docs/images/screenshot-pixel-multi.png" alt="Multi page, pixel faceplate theme" width="470">
-  <br>
-  <img src="docs/images/screenshot-pixel-seq.png" alt="Seq page, pixel faceplate theme" width="470">
-  <img src="docs/images/screenshot-pixel-presets.png" alt="Preset page, pixel faceplate theme" width="470">
 </p>
 
 ---
@@ -384,3 +373,15 @@ with **JUCE**.
 Shambika is released under the **GNU General Public License, version 3**
 (see [LICENSE](LICENSE)), like the Ambika firmware. The Ambika hardware
 designs are cc-by-sa 3.0. Modified 2026 by Phaos: the interfaces, the filter-card models and the EXTRAS.
+
+## Hardware storage and library improvements
+
+Shambika now follows Ambika's four storage scopes: PATCH (sound), SEQUENCE (sequence data), PROGRAM (complete part) and MULTI (complete instrument). Independent PATCH and SEQUENCE saving extends eureka!'s program and multi save workflows. Native `.PAT`, `.SEQ`, `.PRO` and `.MUL` imports retain their original types and data; incomplete multi library imports are rejected. Each type has its own saved identity and modification tracking, including DAW project restoration. SAVE updates the associated native file; SAVE AS creates a separate object. Imported hardware originals and factory presets are protected from overwrite.
+
+Both Panel and Pixel provide independent object-type and origin filters, sortable columns, search, and context actions. Pixel retains its last-touched parameter display rather than adding crowded knob values. Existing native presets and projects remain supported.
+
+These changes improve hardware storage and behavioural fidelity; they do not establish complete physical analog audio parity.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Phaos2000/yo/main/phaos.png?v=2" alt="PHAOS">
+</p>

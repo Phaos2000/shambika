@@ -6,9 +6,13 @@
 Mutable Instruments Ambika.</b></p>
 
 <p align="center">
-  <img src="docs/images/screenshot-panel-synth.png" alt="Shambika Synth page on the hardware panel" width="960">
-  <br><i>Hardware panel theme.</i>
-  <br><br>
+  <img src="docs/images/screenshot-panel-synth.png" alt="Panel theme" width="960">
+  <br><b>Panel theme</b>
+</p>
+<p align="center">
+  <img src="docs/images/screenshot-pixel-synth.png" alt="Pixel theme" width="640">
+  <br><b>Pixel theme</b>
+</p>
 
 Shambika runs the original Ambika voicecard firmware natively on your
 computer, with eureka!'s stereo panning and extras. New in Shambika:
@@ -59,14 +63,11 @@ It comes as VST3 and as a standalone app.
 - Pixel faceplate at 1x / 1.5x / 2x / 3x; the last size you pick is
   remembered for every song and new instance
 
-<p align="center"><b>Hardware panel theme: Mod, Multi, Seq and Library pages</b></p>
-<p align="center">
-  <img src="docs/images/screenshot-panel-mod.png" alt="Mod page, hardware panel theme" width="470">
-  <img src="docs/images/screenshot-panel-multi.png" alt="Multi page, hardware panel theme" width="470">
-  <br>
-  <img src="docs/images/screenshot-panel-seq.png" alt="Seq page, hardware panel theme" width="470">
-  <img src="docs/images/screenshot-panel-presets.png" alt="Library page, hardware panel theme" width="470">
-</p>
+**Preset libraries**
+
+![Panel library](docs/images/screenshot-panel-presets.png)
+
+![Pixel library](docs/images/screenshot-pixel-presets.png)
 
 ---
 
@@ -116,7 +117,7 @@ only been tested on Windows.
 value. The right display shows the edited part's preset and its tags; a `*`
 means it has changed since it was loaded or saved.
 
-**Knob values**: readouts are on by default in the Panel theme. Change **OPTIONS > knob values** in either theme; Pixel readouts are shortened to fit.
+**Knob values**: readouts are on by default in the Panel theme. Change **OPTIONS > knob values** in the Panel theme. Pixel retains its last-touched parameter display.
 
 In **LIBRARY**, scroll over the preset table or drag its scrollbar to browse.
 Click a row to select and load it; **LOAD** is also available as a dedicated key.

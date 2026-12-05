@@ -10,7 +10,9 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <thread>
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <psapi.h>
@@ -112,6 +114,140 @@ namespace
     // Soak (user report M49, "more sluggish the longer it is played"): play notes in
     // real time with the editor open, paint it 30 times a second, and compare the
     // audio time per block, the paint time per frame and the memory per window.
+    // Run the real audio callback and the message-thread editor concurrently,
+    // as a DAW does. Keep the plugin state lifecycle on the message thread.
+    int concurrentSoak (juce::AudioPluginInstance& plugin, int seconds, double rate, int blockSize)
+    {
+        using clock = std::chrono::steady_clock;
+        const auto period = std::chrono::duration_cast<clock::duration> (
+            std::chrono::duration<double> (blockSize / rate));
+        const auto interval = std::chrono::duration<double> (blockSize / rate);
+        std::atomic<bool> stop { false };
+        std::atomic<int> completed { 0 }, overBudget { 0 };
+        double peak = 0.0, energy = 0.0, worstMicros = 0.0;
+        bool finite = true;
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor> (plugin.createEditorIfNeeded());
+        check (editor != nullptr, "concurrent soak creates editor");
+        const auto start = clock::now();
+        const auto end = start + std::chrono::seconds (seconds);
+        std::thread audio ([&]
+        {
+            juce::AudioBuffer<float> buffer (juce::jmax (2, plugin.getTotalNumOutputChannels()), blockSize);
+            int note = 0, blocks = 0;
+            std::array<int, 6> held {};
+            auto next = start;
+            const int chordEvery = juce::jmax (1, (int) (rate / blockSize / 3.0));
+            while (! stop.load (std::memory_order_relaxed))
+            {
+                juce::MidiBuffer midi;
+                if (blocks % chordEvery == 0)
+                {
+                    for (auto n : held)
+                        if (n > 0)
+                            midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                    for (size_t i = 0; i < held.size(); ++i)
+                    {
+                        held[i] = 36 + (note * 7 + (int) i * 5) % 48;
+                        midi.addEvent (juce::MidiMessage::noteOn (1, held[i], (juce::uint8) (65 + (note % 55))), blockSize / 2);
+                    }
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 1, note % 128), 0);
+                    ++note;
+                }
+                buffer.clear();
+                const auto before = clock::now();
+                plugin.processBlock (buffer, midi);
+                const auto elapsed = clock::now() - before;
+                const double micros = std::chrono::duration<double, std::micro> (elapsed).count();
+                worstMicros = juce::jmax (worstMicros, micros);
+                if (elapsed > interval)
+                    overBudget.fetch_add (1, std::memory_order_relaxed);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < blockSize; ++i)
+                    {
+                        const double x = buffer.getSample (ch, i);
+                        finite = finite && std::isfinite (x);
+                        peak = juce::jmax (peak, std::abs (x));
+                        energy += x * x;
+                    }
+                completed.store (++blocks, std::memory_order_relaxed);
+                next += period;
+                std::this_thread::sleep_until (next);
+            }
+        });
+        int frames = 0, recreations = 0, windows = 0;
+        bool snapshotsValid = true;
+        double firstMemory = 0.0, lastMemory = 0.0;
+        auto nextFrame = start, nextWindow = start + std::chrono::seconds (30);
+        auto nextRecreate = start + std::chrono::seconds (90);
+        auto nextAutomation = start;
+        auto* cutoff = findParameter (plugin, "P1 Cutoff");
+        check (cutoff != nullptr, "concurrent soak exposes cutoff parameter");
+        int automation = 0;
+        while (clock::now() < end)
+        {
+            const auto now = clock::now();
+            if (now >= nextRecreate)
+            {
+                if (editor)
+                {
+                    plugin.editorBeingDeleted (editor.get());
+                    editor.reset();
+                }
+                editor.reset (plugin.createEditorIfNeeded());
+                snapshotsValid = snapshotsValid && editor != nullptr;
+                ++recreations;
+                nextRecreate += std::chrono::seconds (90);
+            }
+            if (cutoff && now >= nextAutomation)
+            {
+                cutoff->setValueNotifyingHost (0.25f + 0.65f * (float) (automation++ % 11) / 10.0f);
+                nextAutomation = now + std::chrono::milliseconds (250);
+            }
+            if (editor && now >= nextFrame)
+            {
+                const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+                snapshotsValid = snapshotsValid && image.isValid();
+                ++frames;
+                nextFrame = now + std::chrono::milliseconds (33);
+            }
+           #if JUCE_WINDOWS
+            for (MSG msg; PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE);)
+            {
+                TranslateMessage (&msg);
+                DispatchMessage (&msg);
+            }
+           #else
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+           #endif
+            if (now >= nextWindow)
+            {
+                lastMemory = workingSetMB();
+                if (++windows == 1) firstMemory = lastMemory;
+                std::printf ("      window %d: %d blocks, %d frames, %d over-budget callbacks, %.1f MB RSS\n",
+                             windows, completed.load(), frames, overBudget.load(), lastMemory);
+                nextWindow += std::chrono::seconds (30);
+            }
+            juce::Thread::sleep (1);
+        }
+        stop.store (true, std::memory_order_relaxed);
+        audio.join();
+        if (editor)
+        {
+            plugin.editorBeingDeleted (editor.get());
+            editor.reset();
+        }
+        const int expected = (int) (seconds * rate / blockSize);
+        std::printf ("      %d blocks (target %d), %d over-budget, worst %.1f us, %d frames, %d editor recreations, peak %.4f\n",
+                     completed.load(), expected, overBudget.load(), worstMicros, frames, recreations, peak);
+        check (finite && energy > 0.01 && peak < 2.0, "concurrent output remains finite, audible and bounded");
+        check (snapshotsValid && frames > 0, "editor paints and recreates during live audio");
+        check (recreations >= seconds / 90 - 1, "editor lifecycle stress completed");
+        check (completed.load() >= (int) (expected * 0.90), "audio callback throughput reaches at least 90% of wall-clock target");
+        check (windows >= 3 && firstMemory > 0.0 && lastMemory > 0.0, "memory telemetry available across multiple windows");
+        check (lastMemory <= firstMemory + 20.0, juce::String::formatted ("concurrent soak memory growth <= 20 MB (%.1f -> %.1f)", firstMemory, lastMemory));
+        return failures ? 1 : 0;
+    }
+
     int soak (juce::AudioPluginInstance& plugin, int seconds, double rate, int blockSize)
     {
         using clock = std::chrono::steady_clock;
@@ -219,7 +355,7 @@ namespace
     // sample rate gets a fresh instance, two activation cycles, variable block
     // lengths, offset MIDI events, editor recreation and state transfer.
     int stressMatrix (juce::AudioPluginFormatManager& formats,
-                      const juce::PluginDescription& description)
+                      const juce::PluginDescription& description, int cycles)
     {
         constexpr std::array<int, 9> sizes { 1, 7, 31, 64, 127, 256, 511, 1024, 2048 };
         for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
@@ -234,7 +370,7 @@ namespace
             juce::MemoryBlock original;
             instance->getStateInformation (original);
             check (original.getSize() > 0, label + "initial state");
-            for (int cycle = 0; cycle < 2; ++cycle)
+            for (int cycle = 0; cycle < cycles; ++cycle)
             {
                 instance->prepareToPlay (rate, 2048);
                 bool finite = true;
@@ -333,10 +469,11 @@ int main (int argc, char** argv)
                  description.numInputChannels, description.numOutputChannels);
 
     if (argc >= 3 && juce::String (argv[2]) == "--matrix")
-        return stressMatrix (formats, description);
+        return stressMatrix (formats, description, argc > 3 ? juce::jlimit (2, 20, juce::String (argv[3]).getIntValue()) : 2);
 
-    const double rate = 48000.0;
-    const int blockSize = 512;
+    const bool concurrent = argc >= 6 && juce::String (argv[2]) == "--concurrent-soak";
+    const double rate = concurrent ? juce::jlimit (44100.0, 192000.0, juce::String (argv[4]).getDoubleValue()) : 48000.0;
+    const int blockSize = concurrent ? juce::jlimit (64, 2048, juce::String (argv[5]).getIntValue()) : 512;
     juce::String error;
     auto plugin = formats.createPluginInstance (description, rate, blockSize, error);
     check (plugin != nullptr, "instantiate (" + error + ")");
@@ -345,6 +482,14 @@ int main (int argc, char** argv)
 
     plugin->setPlayConfigDetails (0, 2, rate, blockSize);
     plugin->prepareToPlay (rate, blockSize);
+
+    if (concurrent)
+    {
+        const int result = concurrentSoak (*plugin, juce::jmax (120, juce::String (argv[3]).getIntValue()), rate, blockSize);
+        plugin->releaseResources();
+        plugin.reset();
+        return result;
+    }
 
     if (argc >= 4 && juce::String (argv[2]) == "--soak")
     {

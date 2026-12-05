@@ -1,0 +1,124 @@
+name: Native packaged plugin endurance (30 minutes per architecture)
+on:
+  push:
+    branches: [build/native-endurance]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  endurance:
+    name: Endurance ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            source: 47476756713
+            artifact: Shambika-Linux-x86_64
+            package: Shambika-Linux-x86_64.tar.gz
+          - target: linux-i386
+            runner: ubuntu-24.04
+            source: 47477338651
+            artifact: Shambika-Linux-i386
+            package: Shambika-Linux-i386.tar.gz
+          - target: windows-x64
+            runner: windows-2022
+            source: 47476892922
+            artifact: Shambika-Windows-x64
+            package: Shambika-Windows-x64.zip
+          - target: windows-x86
+            runner: windows-2022
+            source: 47476892922
+            artifact: Shambika-Windows-x86
+            package: Shambika-Windows-x86.zip
+          - target: mac-arm64
+            runner: macos-15
+            source: 47476756713
+            artifact: Shambika-macOS-universal-macos-15
+            package: Shambika-macOS-universal.zip
+          - target: mac-intel
+            runner: macos-15-intel
+            source: 47476756713
+            artifact: Shambika-macOS-universal-macos-15-intel
+            package: Shambika-macOS-universal.zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Retrieve and hash exact previously built candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ matrix.source }}" --repo "${{ github.repository }}" --name "${{ matrix.artifact }}" --dir candidate
+          archive="candidate/${{ matrix.package }}"
+          if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi
+          mkdir -p extracted
+          case "$TARGET" in
+            linux-*) tar -xzf "$archive" -C extracted ;;
+            mac-*) ditto -x -k "$archive" extracted ;;
+            windows-*) unzip -q "$archive" -d extracted ;;
+          esac
+          test -d extracted/Shambika.vst3
+      - name: Install Linux host dependencies
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - name: Compile and run endurance harness (native 64-bit or Win32)
+        if: matrix.target != 'linux-i386'
+        run: bash .github/scripts/native-endurance.sh "$TARGET"
+      - name: Compile and run endurance harness (native 32-bit Linux)
+        if: matrix.target == 'linux-i386'
+        run: |
+          docker run --rm -i --platform linux/386 -v "$GITHUB_WORKSPACE:/work" -w /work debian:bookworm bash -euxo pipefail <<'SCRIPT'
+          apt-get update
+          apt-get install -y g++ cmake ninja-build pkg-config file binutils libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+          host_source=plugin/third_party/JUCE/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h
+          test "$(grep -c 'return unameData.machine;' "$host_source")" -eq 1
+          sed -i 's/return unameData.machine;/return "i386"; \/\/ i386 test host uses process architecture/' "$host_source"
+          bash .github/scripts/native-endurance.sh linux-i386
+          SCRIPT
+      - name: Repeat native AU validation twenty times
+        if: always() && (matrix.target == 'mac-arm64' || matrix.target == 'mac-intel')
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          bundle=extracted/Shambika.component
+          test -d "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          sudo mkdir -p /Library/Audio/Plug-Ins/Components
+          sudo ditto "$bundle" /Library/Audio/Plug-Ins/Components/Shambika.component
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/Components/Shambika.component
+          killall AudioComponentRegistrar 2>/dev/null || true
+          found=0
+          for attempt in $(seq 1 6); do
+            auval -a > au-scan.log 2>&1
+            if grep -E 'aumu[[:space:]]+Shb1[[:space:]]+Akvs' au-scan.log; then
+              found=1
+              break
+            fi
+            sleep 5
+          done
+          test "$found" -eq 1
+          for repeat in $(seq 1 20); do
+            auval -v aumu Shb1 Akvs 2>&1 | tee "auval-${repeat}.log"
+            grep -q 'AU VALIDATION SUCCEEDED' "auval-${repeat}.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: endurance-logs-${{ matrix.target }}
+          path: "*.log"
+          if-no-files-found: warn

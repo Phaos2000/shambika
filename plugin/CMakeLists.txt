@@ -319,7 +319,10 @@ if(AMBIKA_BUILD_PLUGIN)
 			juce::juce_audio_processors
 			juce::juce_gui_basics
 			juce::juce_recommended_config_flags)
-		add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
+		option(AMBIKA_TEST_EXTERNAL_PACKAGE "Build host without rebuilding the external candidate" OFF)
+		if(NOT AMBIKA_TEST_EXTERNAL_PACKAGE)
+			add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
+		endif()
 		# JUCE's artefact property is the package root, including on Linux/Windows
 		# where LIBRARY_OUTPUT_DIRECTORY can point inside Contents/<architecture>.
 		add_test(NAME ambika_plugin_host_test

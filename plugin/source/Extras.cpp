@@ -10,38 +10,38 @@ namespace ambika_plugin
         {
             static const std::array<AdditionInfo, kNumAdditions> infos { {
                 { AdditionId::Pan, "pan", "PAN",
-                  "Part pan setting. Off: every voice at centre", true,
-                  "Part pan. Off: every voice at centre" },
+                  "Stereo position of each part. Off: every voice is centred", false,
+                  "Part stereo position. Off: centred" },
                 { AdditionId::PanMod, "pan_mod", "PAN MOD",
-                  "Pan as a mod destination. Off: those slots do nothing", true,
-                  "Pan mod target. Off: slots do nothing" },
+                  "Lets modulation sources move sound left and right. Off: pan modulation is ignored", false,
+                  "Modulate stereo position" },
                 { AdditionId::VoiceModes, "voice_modes", "VOICING",
-                  "Cyclic and poly across cards. Off: voicing per part", true,
-                  "Cyclic, poly over cards. Off: per part" },
-                { AdditionId::Unison, "unison", "UNISON",
-                  "Cards per note in those modes. Off: one card per note", true,
-                  "Cards per note. Off: one card per note" },
+                  "Enables cyclic and poly allocation across voice cards. Off: each part uses its own Synth voicing", false,
+                  "Share voice cards across parts" },
+                { AdditionId::Unison, "unison", "GLOBAL UNISON",
+                  "Stacks multiple voice cards per note in global cyclic/poly modes. Off: one card per note", false,
+                  "Stack cards per note in cyclic/poly" },
                 { AdditionId::Yam, "yam", "YAM",
-                  "YAM oscillator shapes. Off: they play as shape none", true,
-                  "YAM shapes. Off: they play as none" },
-                { AdditionId::VoiceRouting, "voice_routing", "ROUTING",
-                  "ALL ON 1 layout for INIT ALL. Off: voices split 1/2", true,
-                  "ALL ON 1 for INIT ALL. Off: split 1/2" },
+                  "Enables YAM waveforms and filter velocity/key modulation. Off: stock fallback; YAM settings kept", false,
+                  "YAM waves and filter modulation" },
+                { AdditionId::VoiceRouting, "voice_routing", "VOICE LAYOUT",
+                  "Enables the ALL ON 1 voice layout option. Off: INIT ALL splits six cards equally between Parts 1 and 2", false,
+                  "Allow all six voices on Part 1" },
                 { AdditionId::OwnOutputs, "own_outputs", "OWN OUTS",
-                  "A voice on its own output. Off: all in the main mix", true,
-                  "Own voice output. Off: all in main mix" },
+                  "Allows individual voice audio outputs. Off: every voice goes to the main mix", false,
+                  "Separate audio outputs for voices" },
                 { AdditionId::OutputGain, "output_gain", "OUT GAIN",
-                  "Output gain knob. Off: 0 db", true,
-                  "Output gain knob. Off: 0 db" },
+                  "Master volume. Off: 0 dB", false,
+                  "Master volume. Off: 0 dB" },
                 { AdditionId::FourPoleModes, "four_pole_modes", "4P MODES",
-                  "4-Pole Mission modes on 4P cards. Off: 4-pole low-pass", true,
+                  "4-Pole Mission modes on 4P cards. Off: 4-pole low-pass", false,
                   "4P Mission modes. Off: 4-pole low-pass" },
-                { AdditionId::TunedWhistle, "tuned_whistle", "WHISTLE",
-                  "SMR4 whistle in tune. Off: it whistles as the circuit", false,
-                  "Whistle in tune. Off: as the circuit" },
+                { AdditionId::TunedWhistle, "tuned_whistle", "RESO TUNE",
+                  "Tunes SMR4 self-oscillation to the cutoff frequency. Off: original circuit tuning", false,
+                  "Tune SMR4 resonance to cutoff pitch" },
                 { AdditionId::LevelMatch, "level_match", "LEVEL MATCH",
-                  "Whistle at one level on every card. Off: as each circuit", true,
-                  "Whistle level matched. Off: per card" },
+                  "Balances SVF low-pass and SMR4 filter levels, reducing excessive resonance peaks. Off: original modeled levels", false,
+                  "Balance SVF LP and SMR4 levels" },
             } };
             return infos;
         }
@@ -80,6 +80,15 @@ namespace ambika_plugin
             flags[(size_t) i] = additionInfo (additionAt (i)).defaultOn;
     }
 
+    ExtrasDefaults ExtrasDefaults::legacy()
+    {
+        ExtrasDefaults d;
+        d.master = true;
+        for (int i = 0; i < kNumAdditions; ++i)
+            d.flags[(size_t) i] = (ambika::plugin::kLegacyExtras & additionBit (additionAt (i))) != 0;
+        return d;
+    }
+
     bool ExtrasDefaults::valueOf (const juce::String& hostId, bool& value) const
     {
         if (hostId == kExtrasMasterId)
@@ -95,8 +104,10 @@ namespace ambika_plugin
 
     ExtrasDefaults readExtrasDefaults (const juce::PropertySet& settings)
     {
-        ExtrasDefaults d;
-        d.master = settings.getBoolValue (kExtrasMasterId, settings.getBoolValue ("additions", true));
+        // Honour explicitly saved defaults, including the old single switch.
+        ExtrasDefaults d = settings.containsKey ("additions") && ! settings.containsKey (kExtrasMasterId)
+                               ? ExtrasDefaults::legacy() : ExtrasDefaults();
+        d.master = settings.getBoolValue (kExtrasMasterId, settings.getBoolValue ("additions", d.master));
         for (int i = 0; i < kNumAdditions; ++i)
             d.flags[(size_t) i] = settings.getBoolValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
         d.allVoicesOnPart1 = settings.getBoolValue ("allVoicesOnPart1", false);

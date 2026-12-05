@@ -4,10 +4,14 @@
 
 #include "EurekaFactory.h"
 
+#include <climits>
+#include <cmath>
+
 namespace ambika_plugin
 {
     namespace
     {
+        juce::File storedFile (const juce::String& path);
         constexpr const char* kFormat = "eureka-preset";
         constexpr const char* kMultiFormat = "eureka-multi";
         const char* scopedFormat (ScopedPresetType type)
@@ -69,6 +73,7 @@ namespace ambika_plugin
             if (ambika_format::parse (bytes.getMemoryBlock(), file.getFileNameWithoutExtension(), bundle).failed()
                 || ! classifyImport (bundle, kind) || ! file.hasFileExtension (kindExtension (kind))) return false;
             bundle.name = json.getProperty ("name", bundle.name).toString();
+            bundle.yam = (bool) json.getProperty ("yamHardware", false);
             // Non-multi objects load onto the selected part, not a source alias.
             if (kind != Kind::Multi)
                 for (auto& object : bundle.objects) object.alias = 0;
@@ -89,6 +94,47 @@ namespace ambika_plugin
                 && format != scopedFormat (ScopedPresetType::Patch) && format != scopedFormat (ScopedPresetType::Sequence))
                 return {};
             return json;
+        }
+
+        // Native Eureka files may omit newer fields and contain obsolete IDs.
+        // Keep that compatibility, but do not coerce broken known values or
+        // incomplete six-part files into a different instrument.
+        bool validNativeParameters (const juce::var& parameters)
+        {
+            if (parameters.getDynamicObject() == nullptr) return false;
+            for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+            {
+                const auto& p = ambika::plugin::GetParameter (i);
+                if (! parameters.hasProperty (p.id)) continue;
+                const auto v = parameters.getProperty (p.id, {});
+                if (! v.isInt() && ! v.isInt64()) return false;
+            }
+            return true;
+        }
+
+        bool validNativeObject (const juce::var& json, Kind kind)
+        {
+            if (json.hasProperty ("version"))
+            {
+                const auto version = json.getProperty ("version", {});
+                if ((! version.isInt() && ! version.isInt64()) || (juce::int64) version != kFormatVersion)
+                    return false;
+            }
+            if (kind == Kind::Program)
+                return validNativeParameters (json.getProperty ("parameters", {}));
+            if (kind == Kind::Multi)
+            {
+                const auto* parts = json.getProperty ("parts", {}).getArray();
+                if (parts == nullptr || parts->size() != kNumParts) return false;
+                for (const auto& part : *parts)
+                    if (! validNativeParameters (part.getProperty ("parameters", {}))) return false;
+                const auto multi = json.getProperty ("multi", {});
+                const auto* object = multi.getDynamicObject();
+                if (object == nullptr) return false;
+                for (const auto& prop : object->getProperties())
+                    if (! prop.value.isInt() && ! prop.value.isInt64() && ! prop.value.isBool()) return false;
+            }
+            return true;
         }
 
         juce::StringArray toStringArray (const juce::var& value)
@@ -129,7 +175,11 @@ namespace ambika_plugin
     // sandboxed hosts that cannot write to ~/Library.
     juce::File& PresetManager::documentsFolder()
     {
+        #if defined (AMBIKA_TEST_ISOLATED_PATHS)
+        static juce::File folder = juce::File (AMBIKA_TEST_DATA_ROOT).getChildFile ("Documents");
+       #else
         static juce::File folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+       #endif
         return folder;
     }
 
@@ -230,6 +280,8 @@ namespace ambika_plugin
             ambika_format::Bundle bundle;
             if (! decodeImport (json, file, bundle, info.objectType)) return false;
         }
+        if (! info.imported && (! file.hasFileExtension (kindExtension (info.objectType))
+            || ! validNativeObject (json, info.objectType))) return false;
         info.multi = info.objectType == Kind::Multi;
         info.partNames.clear();
         if (info.multi)
@@ -256,7 +308,10 @@ namespace ambika_plugin
         {
             const auto& info = ambika::plugin::GetParameter (i);
             if (parameters.hasProperty (info.id))
-                values[(size_t) i] = (int) parameters.getProperty (info.id, info.default_value);
+            {
+                const auto v = (juce::int64) parameters.getProperty (info.id, info.default_value);
+                values[(size_t) i] = (int) juce::jlimit<juce::int64> (info.min_value, info.max_value, v);
+            }
         }
         return values;
     }
@@ -340,7 +395,7 @@ namespace ambika_plugin
         for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
         {
             const auto& info = ambika::plugin::GetParameter (i);
-            if (patchOnly && info.target != ambika::plugin::TARGET_PATCH)
+            if (values[(size_t)i] == INT_MIN || (patchOnly && info.target != ambika::plugin::TARGET_PATCH))
                 continue;
             auto* parameter = state.getParameter (partParameterId (part, info));
             const int value = juce::jlimit<int> (info.min_value, info.max_value, values[(size_t) i]);
@@ -385,31 +440,22 @@ namespace ambika_plugin
 
     void PresetManager::applyFilter (int part, const juce::var& filter)
     {
-        const auto* list = filter.getArray();
-        if (list == nullptr || list->isEmpty())
-            return;
-        auto setChoice = [this] (const juce::String& id, const juce::var& entry, const char* key)
-        {
-            auto* parameter = state.getParameter (id);
-            if (parameter == nullptr || ! entry.hasProperty (key))
-                return;
-            const int value = juce::jlimit (0, juce::jmax (0, parameter->getNumSteps() - 1), (int) entry.getProperty (key, 0));
-            const float normalised = parameter->convertTo0to1 ((float) value);
-            if (juce::exactlyEqual (parameter->getValue(), normalised))
-                return;
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost (normalised);
-            parameter->endChangeGesture();
-        };
-        int k = 0;
+        const auto rows = preparedFilterChoices (filter);
+        if (rows.empty()) return;
+        size_t k = 0;
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
-            if (! voiceOnPart (voice, part))
-                continue;
-            const auto& entry = list->getReference (k++ % list->size());
-            setChoice (voiceCardId (voice), entry, "card");
-            setChoice (voicePoleMixId (voice), entry, "mode");
-            setChoice (voiceFlavourId (voice), entry, "flavour");
+            if (! voiceOnPart (voice, part)) continue;
+            const auto& row = rows[k++ % rows.size()];
+            const std::array<juce::String, 3> ids { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) };
+            for (size_t i = 0; i < row.size(); ++i)
+                if (auto* parameter = state.getParameter (ids[i]); row[i] >= 0.f && parameter
+                    && !juce::exactlyEqual (parameter->getValue(), row[i]))
+                {
+                    parameter->beginChangeGesture();
+                    parameter->setValueNotifyingHost (row[i]);
+                    parameter->endChangeGesture();
+                }
         }
     }
 
@@ -439,7 +485,683 @@ namespace ambika_plugin
         c.filterSnapshot = captureFilterSnapshot (part);
     }
 
-    juce::Result PresetManager::load (int part, const juce::File& file)
+    juce::File PresetManager::midiBankFile (int bank, int program) const
+    {
+        if (bank < 0 || bank >= 52 || program < 0 || program >= 128) return {};
+        const bool multi = bank >= 26;
+        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + bank % 26));
+        const auto slot = juce::String (program).paddedLeft ('0', 3);
+        return directory.getChildFile ("MIDI Banks").getChildFile (multi ? "Multis" : "Programs")
+                        .getChildFile (letter).getChildFile (slot + (multi ? multiExtension : fileExtension));
+    }
+
+    juce::String PresetManager::midiSlotLabel (int bank, int program)
+    {
+        if (bank < 0 || bank >= 52 || program < 0 || program >= 128) return {};
+        return juce::String (bank >= 26 ? "MULTI " : "PROGRAM ")
+            + juce::String::charToString ((juce::juce_wchar) ('A' + bank % 26))
+            + " " + juce::String (program).paddedLeft ('0', 3);
+    }
+
+    juce::String PresetManager::midiSlotLabelForFile (const juce::File& file) const
+    {
+        const auto stem = file.getFileNameWithoutExtension();
+        const auto letter = file.getParentDirectory().getFileName();
+        if (stem.length() != 3 || ! stem.containsOnly ("0123456789")
+            || letter.length() != 1 || letter[0] < 'A' || letter[0] > 'Z') return {};
+        const int bank = (int) letter[0] - 'A' + (file.hasFileExtension (multiExtension) ? 26 : 0);
+        const int program = stem.getIntValue();
+        return file == midiBankFile (bank, program) ? midiSlotLabel (bank, program) : juce::String();
+    }
+
+    juce::Result PresetManager::assignMidiSlot (const juce::File& source, int bank, int program, bool overwrite)
+    {
+        const auto slot = midiBankFile (bank, program);
+        if (slot == juce::File()) return juce::Result::fail ("Invalid MIDI address.");
+        const auto wanted = bank >= 26 ? Kind::Multi : Kind::Program;
+        juce::MemoryBlock bytes;
+        if (isFactory (source))
+        {
+            if (wanted != Kind::Program) return juce::Result::fail ("A PROGRAM cannot occupy a MULTI slot.");
+            int size = 0;
+            const char* data = nullptr;
+            for (int i = 0; i < EurekaFactory::namedResourceListSize && data == nullptr; ++i)
+                if (source.getFileName() == EurekaFactory::originalFilenames[i])
+                    data = EurekaFactory::getNamedResource (EurekaFactory::namedResourceList[i], size);
+            ambika_format::Bundle bundle;
+            Kind kind;
+            if (! data || ambika_format::parse (juce::MemoryBlock (data, (size_t) size),
+                    source.getFileNameWithoutExtension(), bundle).failed()
+                || ! classifyImport (bundle, kind) || kind != wanted)
+                return juce::Result::fail ("Invalid ROM PROGRAM.");
+            // Store the exact original payload, rather than materialising a
+            // program by altering the current part. Stock provenance is explicit.
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("format", kImportFormat);
+            root->setProperty ("version", 1);
+            root->setProperty ("name", bundle.name);
+            root->setProperty ("tags", toVar ({ "Ambika", "Factory" }));
+            root->setProperty ("author", "Mutable Instruments");
+            root->setProperty ("comment", "Copied from ROM " + source.getFileName());
+            root->setProperty ("sourceData", juce::Base64::toBase64 (data, (size_t) size));
+            root->setProperty ("yamHardware", false);
+            const auto json = juce::JSON::toString (juce::var (root), false);
+            bytes.append (json.toRawUTF8(), json.getNumBytesAsUTF8());
+        }
+        else
+        {
+            // Validate exactly the bytes to be copied, not a separate read.
+            if (! source.loadFileAsData (bytes)) return juce::Result::fail ("Cannot read source.");
+            juce::var json;
+            if (juce::JSON::parse (bytes.toString(), json).failed())
+                return juce::Result::fail ("Invalid source preset.");
+            const auto format = json.getProperty ("format", {}).toString();
+            if (format == kImportFormat)
+            {
+                ambika_format::Bundle bundle;
+                Kind kind;
+                if (! decodeImport (json, source, bundle, kind) || kind != wanted)
+                    return juce::Result::fail ("Source type does not match MIDI bank.");
+            }
+            else if (! source.hasFileExtension (kindExtension (wanted))
+                     || format != (wanted == Kind::Multi ? kMultiFormat : kFormat)
+                     || ! validNativeObject (json, wanted))
+                return juce::Result::fail ("Source type does not match MIDI bank.");
+        }
+        if (slot == source) return juce::Result::ok();
+        if (slot.exists() && (! overwrite || ! slot.existsAsFile()))
+            return juce::Result::fail ("MIDI slot is occupied.");
+        if (const auto ready = prepareDirectory(); ready.failed()) return ready;
+        if (const auto ready = slot.getParentDirectory().createDirectory(); ready.failed()) return ready;
+        // replaceWithData uses a temporary file, so a failed write does not
+        // truncate an occupied slot. Recheck after preparing the directory.
+        if (slot.exists() && (! overwrite || ! slot.existsAsFile()))
+            return juce::Result::fail ("MIDI slot is occupied.");
+        if (! slot.replaceWithData (bytes.getData(), bytes.getSize()))
+            return juce::Result::fail ("Could not write MIDI slot.");
+        return juce::Result::ok();
+    }
+
+    juce::Result PresetManager::resolveMidiProgramFile (int bank, int program, juce::File& file) const
+    {
+        const auto slot = midiBankFile (bank, program);
+        if (slot == juce::File()) return juce::Result::fail ("Unsupported MIDI bank or program");
+        const bool multi = bank >= 26;
+        file = slot;
+        if (file.existsAsFile())
+        {
+            PresetInfo info;
+            if (! readInfo (file, info) || info.objectType != (multi ? Kind::Multi : Kind::Program))
+                return juce::Result::fail ("Invalid MIDI bank slot");
+        }
+        else if (bank == 0)
+        {
+            // Match original numbered resource names, not the browser order.
+            const auto number = juce::String (program).paddedLeft ('0', 3) + ".PRO";
+            for (const auto& info : factoryPresets())
+                if (info.file.getFileName().equalsIgnoreCase (number))
+                {
+                    file = info.file;
+                    break;
+                }
+        }
+        if (! isFactory (file) && ! file.existsAsFile())
+            return juce::Result::fail ("Empty MIDI bank slot");
+        return juce::Result::ok();
+    }
+
+    juce::Result PresetManager::loadMidiProgram (int bank, int program, uint8_t partMask)
+    {
+        if (midiBankFile (bank, program) == juce::File())
+            return juce::Result::fail ("Unsupported MIDI bank or program");
+        const bool multi = bank >= 26;
+        if (!multi && !(partMask & 0x3f)) return juce::Result::ok();
+        juce::File file;
+        if (const auto resolved = resolveMidiProgramFile (bank, program, file); resolved.failed()) return resolved;
+        if (multi) return load (0, file);
+        for (int part = 0; part < kNumParts; ++part)
+            if (partMask & (1 << part))
+            {
+                const auto result = load (part, file);
+                if (result.failed()) return result;
+            }
+        return juce::Result::ok();
+    }
+
+
+    std::vector<int> PresetManager::nativeProgramValues (const juce::var& parameters)
+    {
+        auto values = valuesFromJson (parameters);
+        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+        {
+            const auto& p = ambika::plugin::GetParameter (i);
+            if (ambika_format::isSequenceField (p.target, p.address, true) && ! parameters.hasProperty (p.id))
+                values[(size_t) i] = INT_MIN;
+        }
+        return values;
+    }
+
+    std::vector<std::array<float, 3>> PresetManager::preparedFilterChoices (const juce::var& filter) const
+    {
+        std::vector<std::array<float, 3>> result;
+        const auto* list = filter.getArray();
+        if (list == nullptr || list->isEmpty()) return result;
+        const std::array<juce::String, 3> ids { voiceCardId (0), voicePoleMixId (0), voiceFlavourId (0) };
+        const std::array<const char*, 3> keys { "card", "mode", "flavour" };
+        // Only six voices can ever consume entries. Keep modulo behaviour
+        // for short lists and ignore unused entries beyond the sixth.
+        for (int i = 0; i < juce::jmin (kNumVoices, list->size()); ++i)
+        {
+            std::array<float, 3> row {-1.f, -1.f, -1.f};
+            const auto& entry = list->getReference (i);
+            for (size_t k = 0; k < keys.size(); ++k)
+                if (auto* parameter = state.getParameter (ids[k]); parameter && entry.hasProperty (keys[k]))
+                {
+                    const int value = juce::jlimit (0, juce::jmax (0, parameter->getNumSteps() - 1),
+                                                    (int) entry.getProperty (keys[k], 0));
+                    row[k] = parameter->convertTo0to1 ((float) value);
+                }
+            result.push_back (row);
+        }
+        return result;
+    }
+
+    std::vector<std::pair<size_t, float>> PresetManager::nativeMultiGlobals (const juce::var& multi) const
+    {
+        std::vector<std::pair<size_t, float>> result;
+        const auto ids = multiParameterIds();
+        const auto defaults = userExtrasDefaults();
+        for (int i = 0; i < ids.size(); ++i)
+        {
+            const auto& id = ids[i];
+            if (auto* parameter = state.getParameter (id))
+            {
+                bool extra = false;
+                const float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
+                                    : id.endsWith ("_channel")    ? 0.0f
+                                    : defaults.valueOf (id, extra) ? (extra ? 1.0f : 0.0f)
+                                                                   : parameter->getDefaultValue();
+                result.emplace_back ((size_t) i, value);
+            }
+        }
+        return result;
+    }
+
+    std::vector<std::pair<size_t, float>> PresetManager::hardwareMultiGlobals (const ambika_format::Object& multi) const
+    {
+        std::vector<std::pair<size_t, float>> result;
+        const auto ids = multiParameterIds();
+        const auto add = [&](const juce::String& id, float raw)
+        {
+            const int i = ids.indexOf (id);
+            if (auto* p = state.getParameter (id); i >= 0 && p)
+                result.emplace_back ((size_t) i, p->convertTo0to1 (raw));
+        };
+        std::array<int, kNumVoices> owner {};
+        for (int p = kNumParts - 1; p >= 0; --p)
+        {
+            const auto* mapping = multi.data.data() + p * 4;
+            add (partKeyLowId (p), (float) juce::jlimit (0, 127, (int) mapping[1]));
+            add (partKeyHighId (p), (float) juce::jlimit (0, 127, (int) mapping[2]));
+            add (partChannelId (p), (float) juce::jlimit (0, 16, (int) mapping[0]));
+            for (int v = 0; v < kNumVoices; ++v)
+                if (mapping[3] & (1 << v)) owner[(size_t) v] = p + 1;
+        }
+        for (int v = 0; v < kNumVoices; ++v)
+            add (voicePartId (v), (float) owner[(size_t) v]);
+        add (kVoiceModeId, 0.f);
+        add (kUnisonId, 1.f);
+        if (multi.data.size() > 24 && multi.data[24] >= 40)
+            add (kTempoId, (float) juce::jmin (240, (int) multi.data[24]));
+        if (multi.data.size() > 27)
+        {
+            add (kGrooveTemplateId, (float) juce::jmin (5, (int) multi.data[25]));
+            add (kGrooveAmountId, (float) juce::jmin (127, (int) multi.data[26]));
+            add (kClockReleaseId, (float) juce::jmin (8, (int) multi.data[27]));
+        }
+        return result;
+    }
+
+    void PresetManager::applyPreparedGlobals (const std::vector<std::pair<size_t, float>>& values)
+    {
+        const auto ids = multiParameterIds();
+        for (const auto& [index, value] : values)
+            if (auto* p = state.getParameter (ids[(int) index]))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (value);
+                p->endChangeGesture();
+            }
+    }
+
+    MidiParameterImage PresetManager::captureMidiParameterImage() const
+    {
+        MidiParameterImage image;
+        for (int p = 0; p < kNumParts; ++p)
+            image.parts[(size_t) p] = captureValues (p);
+        for (const auto& id : multiParameterIds())
+            image.globals.push_back (state.getParameter (id)->getValue());
+        return image;
+    }
+
+    bool PresetManager::applyPreparedMidiSlot (const PreparedMidiSlot& slot, uint8_t partMask, MidiParameterImage& image) noexcept
+    {
+        // multiParameterIds: 6 clock/allocation values, 5 choices per
+        // physical voice (owner, output, card, mode, flavour), then ranges
+        // and extras. This layout is checked by preparation before use.
+        constexpr size_t voiceBase = 6, voiceStride = 5;
+        const auto count = (size_t) ambika::plugin::NumParameters();
+        if (image.globals.size() < voiceBase + voiceStride * kNumVoices)
+            return false;
+        for (size_t p = 0; p < kNumParts; ++p)
+            if (image.parts[p].size() != count
+                || ((slot.multi || (partMask & (1u << p)))
+                    && slot.parts[slot.multi ? p : 0].size() != count))
+                return false;
+        for (const auto& [index, value] : slot.globals)
+            if (index >= image.globals.size() || ! std::isfinite (value) || value < 0.f || value > 1.f)
+                return false;
+
+        for (size_t p = 0; p < kNumParts; ++p)
+        {
+            if (! slot.multi && !(partMask & (1u << p))) continue;
+            const auto& values = slot.parts[slot.multi ? p : 0];
+            for (size_t k = 0; k < count; ++k)
+                if (values[k] != INT_MIN) image.parts[p][k] = values[k];
+            if (! slot.multi && ! slot.relativeFilters.empty())
+            {
+                size_t filter = 0;
+                for (size_t v = 0; v < kNumVoices; ++v)
+                {
+                    const auto base = voiceBase + v * voiceStride;
+                    if (juce::roundToInt (image.globals[base] * kNumParts) != (int) p + 1) continue;
+                    const auto& row = slot.relativeFilters[filter++ % slot.relativeFilters.size()];
+                    for (size_t k = 0; k < row.size(); ++k)
+                        if (row[k] >= 0.f) image.globals[base + 2 + k] = row[k];
+                }
+            }
+        }
+        for (const auto& [index, value] : slot.globals) image.globals[index] = value;
+        return true;
+    }
+
+
+    PreparedMidiSlotStatus PreparedMidiBank::status (int bank, int slot) const noexcept
+    {
+        if (bank < 0 || bank >= bankCount || slot < 0 || slot >= slotsPerBank)
+            return PreparedMidiSlotStatus::Unsupported;
+        return statuses[index(bank, slot)];
+    }
+
+    const PreparedMidiSlot* PreparedMidiBank::lookup (int bank, int slot) const noexcept
+    {
+        return status(bank, slot) == PreparedMidiSlotStatus::Ready
+            ? entries[index(bank, slot)].get() : nullptr;
+    }
+
+
+    const PreparedMidiIdentity* PreparedMidiBank::identity(int address) const noexcept
+    {
+        return address >= 0 && (size_t)address < addressCount
+            ? identities[(size_t)address].get() : nullptr;
+    }
+
+    MidiParameterImage PresetManager::reconcilePreparedMidiImage (const MidiParameterImage& image,
+        const MidiParameterImage& observed, const juce::ValueTree& hostTree) const
+    {
+        auto reconciled = image;
+        for (int p = 0; p < kNumParts; ++p)
+            for (int k = 0; k < ambika::plugin::NumParameters(); ++k)
+            {
+                const auto& info = ambika::plugin::GetParameter (k);
+                const auto id = partParameterId (p, info);
+                const auto node = hostTree.getChildWithProperty ("id", id);
+                if (! node.isValid())
+                    continue;
+                const int hostValue = toEngineValue (info, (float) node.getProperty ("value"));
+                if (hostValue != observed.parts[(size_t) p][(size_t) k])
+                    reconciled.parts[(size_t) p][(size_t) k] = hostValue;
+            }
+        const auto ids = multiParameterIds();
+        for (int i = 0; i < ids.size(); ++i)
+        {
+            const auto node = hostTree.getChildWithProperty ("id", ids[i]);
+            auto* parameter = state.getParameter (ids[i]);
+            if (! node.isValid() || parameter == nullptr)
+                continue;
+            const float hostValue = parameter->convertTo0to1 ((float) node.getProperty ("value"));
+            if (! juce::exactlyEqual (hostValue, observed.globals[(size_t) i]))
+                reconciled.globals[(size_t) i] = hostValue;
+        }
+        return reconciled;
+    }
+
+    juce::Result PresetManager::commitPreparedMidiState (const PreparedMidiBank& bank,
+        const MidiParameterImage& image, const MidiParameterImage& observed, const PreparedMidiCommit& commit)
+    {
+        for (int p = 0; p < kNumParts; ++p)
+            if (commit.partAddresses[(size_t) p] >= 0 && ! bank.identity (commit.partAddresses[(size_t) p]))
+                return juce::Result::fail ("Missing prepared part identity");
+        if (commit.multiAddress >= 0 && ! bank.identity (commit.multiAddress))
+            return juce::Result::fail ("Missing prepared multi identity");
+
+        const auto hostTree = state.copyState();
+        const auto reconciled = reconcilePreparedMidiImage (image, observed, hostTree);
+        const auto ids = multiParameterIds();
+        if (reconciled.globals.size() != (size_t) ids.size())
+            return juce::Result::fail ("Invalid prepared global image");
+        for (int p = 0; p < kNumParts; ++p)
+            if (reconciled.parts[(size_t) p].size() != (size_t) ambika::plugin::NumParameters())
+                return juce::Result::fail ("Invalid prepared part image");
+        for (int p = 0; p < kNumParts; ++p)
+            applyValues (p, reconciled.parts[(size_t) p]);
+        for (int i = 0; i < ids.size(); ++i)
+            if (auto* parameter = state.getParameter (ids[i]); parameter
+                && ! juce::exactlyEqual (parameter->getValue(), reconciled.globals[(size_t) i]))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (reconciled.globals[(size_t) i]);
+                parameter->endChangeGesture();
+            }
+
+        const juce::ScopedLock infoGuard (infoLock);
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const auto index = (size_t) p;
+            const int address = commit.partAddresses[index];
+            if (address < 0) continue;
+            const auto* identity = bank.identity (address);
+            const auto& info = address / PreparedMidiBank::slotsPerBank >= 26
+                ? identity->parts[index] : identity->program;
+            auto& c = current[index];
+            c.name = info.name; c.file = info.file; c.tags = info.tags; c.author = info.author; c.comment = info.comment;
+            c.snapshot = commit.partBaselines[index].values;
+            c.filterSnapshot = commit.partBaselines[index].filters;
+            scoped[index] = {};
+        }
+        if (commit.multiAddress >= 0)
+        {
+            const auto& info = bank.identity (commit.multiAddress)->multi;
+            std::vector<int> baseline;
+            for (const auto& part : commit.multiBaseline.parts)
+                baseline.insert (baseline.end(), part.begin(), part.end());
+            for (int i = 0; i < ids.size(); ++i)
+                baseline.push_back (juce::roundToInt (state.getParameter (ids[i])->convertFrom0to1 (
+                    commit.multiBaseline.globals[(size_t) i])));
+            currentMulti = { info.name, info.file, info.tags, info.author, info.comment, std::move (baseline) };
+        }
+        return juce::Result::ok();
+    }
+    void PresetManager::writePreparedMidiState(juce::ValueTree& tree,const PreparedMidiBank& bank,
+        const MidiParameterImage& image,const MidiParameterImage& observed,const PreparedMidiCommit& commit) const
+    {
+        // Serialize a copy, not the live APVTS or preset manager. The current
+        // tree already contains the host's most recent ordinary parameter
+        // values. Retain any later edits relative to the published observation.
+        const auto reconciled = reconcilePreparedMidiImage (image, observed, tree);
+        const auto ids=multiParameterIds();
+        for(int p=0;p<kNumParts;++p)
+            for(int k=0;k<ambika::plugin::NumParameters();++k)
+            {
+                const auto& info=ambika::plugin::GetParameter(k);
+                const auto parameterId=partParameterId(p,info);
+                auto node=tree.getChildWithProperty("id",parameterId);
+                auto* parameter=state.getParameter(parameterId);
+                if(!node.isValid() || parameter==nullptr) continue;
+                const int now=toEngineValue(info,(float)node.getProperty("value"));
+                if(now==observed.parts[(size_t)p][(size_t)k])
+                {
+                    const int value=reconciled.parts[(size_t)p][(size_t)k];
+                    const float denormalised=(float)(info.choices!=nullptr?value-info.min_value:value);
+                    const float normalised=parameter->convertTo0to1(denormalised);
+                    const float changed=parameter->convertFrom0to1(normalised);
+                    // Match JUCE APVTS ParameterAdapter cache semantics: if
+                    // the snapped conversion is only approximately different,
+                    // retain the existing denormalised cache representation.
+                    const auto* raw=state.getRawParameterValue(parameterId);
+                    const float previous=raw!=nullptr?raw->load():changed;
+                    const float serialised=juce::approximatelyEqual(previous,changed)?previous:changed;
+                    node.setProperty("value",serialised,nullptr);
+                }
+            }
+        for(int i=0;i<ids.size();++i)
+        {
+            auto node=tree.getChildWithProperty("id",ids[i]);
+            if(auto* param=state.getParameter(ids[i]); param && node.isValid())
+            {
+                const float now=param->convertTo0to1((float)node.getProperty("value"));
+                if(juce::exactlyEqual(now,observed.globals[(size_t)i]))
+                    node.setProperty("value",param->convertFrom0to1(reconciled.globals[(size_t)i]),nullptr);
+            }
+        }
+        auto presets=tree.getChildWithName(kStateNode);
+        const auto writeIdentity=[](juce::ValueTree& node,const PresetInfo& info)
+        {
+            node.setProperty("name",info.name,nullptr);
+            node.setProperty("file",info.file.getFullPathName(),nullptr);
+            node.setProperty("tags",info.tags.joinIntoString(","),nullptr);
+            node.setProperty("author",info.author,nullptr);
+            node.setProperty("comment",info.comment,nullptr);
+        };
+        for(int p=0;p<kNumParts;++p)
+        {
+            const int address=commit.partAddresses[(size_t)p];
+            if(const auto* identity=bank.identity(address))
+            {
+                auto node=presets.getChildWithProperty("index",p);
+                if(!node.isValid()) continue;
+                const auto& info=address/PreparedMidiBank::slotsPerBank>=26
+                    ?identity->parts[(size_t)p]:identity->program;
+                writeIdentity(node,info);
+                node.removeAllChildren(nullptr);
+            }
+        }
+        if(const auto* identity=bank.identity(commit.multiAddress))
+        {
+            auto node=presets.getChildWithName(kMultiNode);
+            if(!node.isValid())
+            {
+                node=juce::ValueTree(kMultiNode);
+                presets.appendChild(node,nullptr);
+            }
+            writeIdentity(node,identity->multi);
+            juce::Array<juce::var> baseline;
+            for(const auto& part:commit.multiBaseline.parts)
+                for(const auto value:part) baseline.add(value);
+            for(int i=0;i<ids.size();++i)
+                baseline.add(juce::roundToInt(state.getParameter(ids[i])->convertFrom0to1(
+                    commit.multiBaseline.globals[(size_t)i])));
+            node.setProperty("snapshotV1",juce::JSON::toString(juce::var(baseline),true),nullptr);
+        }
+    }
+
+    std::unique_ptr<const PreparedMidiBank> PresetManager::prepareMidiBank() const
+    {
+        auto result = std::make_unique<PreparedMidiBank>();
+        const auto add = [&](int bank, int slot)
+        {
+            const auto index = PreparedMidiBank::index(bank, slot);
+            if (result->statuses[index] != PreparedMidiSlotStatus::Missing) return;
+            PreparedMidiSlot payload;
+            PreparedMidiIdentity identity;
+            if (prepareMidiSlot(bank, slot, payload,&identity).wasOk())
+            {
+                result->entries[index] = std::make_unique<const PreparedMidiSlot>(std::move(payload));
+                result->identities[index] = std::make_unique<const PreparedMidiIdentity>(std::move(identity));
+                result->statuses[index] = PreparedMidiSlotStatus::Ready;
+                ++result->ready;
+            }
+            else
+            {
+                result->statuses[index] = PreparedMidiSlotStatus::Invalid;
+                ++result->invalid;
+            }
+        };
+        // A000-A127 have embedded ROM fallback. Existing invalid files must
+        // remain invalid (the normal loader does not silently use the ROM).
+        for (int slot = 0; slot < PreparedMidiBank::slotsPerBank; ++slot)
+            add(0, slot);
+        // Only inspect exact numbered files in each other bank folder.
+        // No library migration, directory creation or recursive scan.
+        for (int bank = 1; bank < PreparedMidiBank::bankCount; ++bank)
+        {
+            const auto folder = midiBankFile(bank, 0).getParentDirectory();
+            if (!folder.isDirectory()) continue;
+            const auto pattern = juce::String("*") + (bank >= 26 ? multiExtension : fileExtension);
+            for (const auto& entry : juce::RangedDirectoryIterator(folder, false, pattern, juce::File::findFiles))
+            {
+                const auto file = entry.getFile();
+                const auto stem = file.getFileNameWithoutExtension();
+                if (stem.length() != 3 || !stem.containsOnly("0123456789")) continue;
+                const int slot = stem.getIntValue();
+                if (slot >= PreparedMidiBank::slotsPerBank || file != midiBankFile(bank, slot)) continue;
+                add(bank, slot);
+            }
+        }
+        return result;
+    }
+
+    juce::Result PresetManager::prepareMidiSlot (int bank, int program, PreparedMidiSlot& out, PreparedMidiIdentity* identity) const
+    {
+        out = {};
+        if(identity) *identity={};
+        juce::File file;
+        if (const auto resolved = resolveMidiProgramFile (bank, program, file); resolved.failed()) return resolved;
+        PreparedMidiSlot prepared;
+        prepared.multi = bank >= 26;
+        // Keep the numeric voice layout contract explicit; fail preparation
+        // if the parameter table changes, rather than misrouting voices.
+        const auto ids = multiParameterIds();
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            const int i = 6 + 5 * v;
+            if (ids[i] != voicePartId(v) || ids[i+1] != voiceOutputId(v)
+                || ids[i+2] != voiceCardId(v) || ids[i+3] != voicePoleMixId(v)
+                || ids[i+4] != voiceFlavourId(v))
+                return juce::Result::fail ("MIDI voice layout changed");
+        }
+        using namespace ambika_format;
+        Bundle bundle;
+        Kind kind;
+        juce::var sourceJson;
+        const bool factory=isFactory(file);
+        auto infoFromJson = [&](const juce::var& entry, const juce::File& path, const juce::String& fallback)
+        {
+            PresetInfo info;
+            info.name=entry.getProperty("name",fallback).toString();
+            info.file=path;
+            info.tags=toStringArray(entry.getProperty("tags",{}));
+            info.author=entry.getProperty("author",{}).toString();
+            info.comment=entry.getProperty("comment",{}).toString();
+            return info;
+        };
+        if (factory)
+        {
+            int size = 0;
+            const char* bytes = nullptr;
+            for (int i = 0; i < EurekaFactory::namedResourceListSize && !bytes; ++i)
+                if (file.getFileName() == EurekaFactory::originalFilenames[i])
+                    bytes = EurekaFactory::getNamedResource (EurekaFactory::namedResourceList[i], size);
+            if (!bytes || parse (juce::MemoryBlock (bytes, (size_t)size), file.getFileNameWithoutExtension(), bundle).failed()
+                || !classifyImport (bundle, kind) || kind != Kind::Program)
+                return juce::Result::fail ("Invalid ROM MIDI program");
+        }
+        else
+        {
+            const auto json = parseFile (file);
+            sourceJson = json;
+            const auto format = json.getProperty ("format", {}).toString();
+            if (format == kImportFormat)
+            {
+                if (!decodeImport (json, file, bundle, kind)
+                    || kind != (prepared.multi ? Kind::Multi : Kind::Program))
+                    return juce::Result::fail ("Invalid imported MIDI slot");
+            }
+            else
+            {
+                if (format != (prepared.multi ? kMultiFormat : kFormat)
+                    || !validNativeObject (json, prepared.multi ? Kind::Multi : Kind::Program))
+                    return juce::Result::fail ("Invalid native MIDI slot");
+                if (prepared.multi)
+                {
+                    const auto* parts = json.getProperty ("parts", {}).getArray();
+                    for (int p = 0; p < kNumParts; ++p)
+                        prepared.parts[(size_t)p] = valuesFromJson (parts->getReference(p).getProperty("parameters", {}));
+                    prepared.globals = nativeMultiGlobals (json.getProperty ("multi", {}));
+                    if (identity)
+                    {
+                        identity->multi=infoFromJson(json,file,file.getFileNameWithoutExtension());
+                        identity->multi.tags.removeString("Multi",true);
+                        for (int p=0;p<kNumParts;++p)
+                        {
+                            const auto& entry=parts->getReference(p);
+                            identity->parts[(size_t)p]=infoFromJson(entry,storedFile(entry.getProperty("file",{}).toString()),"Init");
+                        }
+                    }
+                }
+                else
+                {
+                    prepared.parts[0] = nativeProgramValues (json.getProperty ("parameters", {}));
+                    prepared.relativeFilters = preparedFilterChoices (json.getProperty ("filter", {}));
+                    if (identity)
+                        identity->program=infoFromJson(json,file,file.getFileNameWithoutExtension());
+                }
+                out = std::move (prepared);
+                return juce::Result::ok();
+            }
+        }
+        if (prepared.multi)
+        {
+            for (int p = 0; p < kNumParts; ++p)
+                prepared.parts[(size_t)p] = toEngineValues (bundle.find (kPatch, p+1)->data.data(),
+                                                            bundle.find (kPart, p+1)->data.data(), bundle.yam);
+            prepared.globals = hardwareMultiGlobals (*bundle.find(kMulti, 0));
+            if (identity)
+            {
+                identity->multi=infoFromJson(sourceJson,file,bundle.name);
+                identity->multi.name=bundle.name;
+                for (int p=0;p<kNumParts;++p)
+                {
+                    auto& info=identity->parts[(size_t)p];
+                    info.name=bundle.name+" "+juce::String(p+1);
+                    info.tags={"Ambika"};
+                }
+            }
+        }
+        else
+        {
+            // Classification proved a complete PROGRAM. Match the legacy
+            // loader's preference for alias 0, otherwise first of each type.
+            const Object* patch = bundle.find (kPatch, 0);
+            const Object* settings = bundle.find (kPart, 0);
+            for (const auto& object : bundle.objects)
+            {
+                if (!patch && object.type == kPatch) patch = &object;
+                if (!settings && object.type == kPart) settings = &object;
+            }
+            if (!patch || !settings) return juce::Result::fail ("Incomplete MIDI program");
+            prepared.parts[0] = toEngineValues (patch->data.data(), settings->data.data(), bundle.yam);
+            if (identity)
+            {
+                if (factory)
+                {
+                    identity->program.name=bundle.name;
+                    identity->program.file=file;
+                    identity->program.tags={"Factory"};
+                    identity->program.author="Mutable Instruments";
+                }
+                else
+                {
+                    identity->program=infoFromJson(sourceJson,file,bundle.name);
+                    identity->program.name=bundle.name;
+                }
+            }
+        }
+        out = std::move (prepared);
+        return juce::Result::ok();
+    }
+
+    juce::Result PresetManager::load (int part, const juce::File& file, bool yamHardware)
     {
         if (part < 0 || part >= kNumParts) return juce::Result::fail ("Invalid part.");
         if (! isFactory (file) && (isEurekaPreset (file) || isEurekaMulti (file)
@@ -504,27 +1226,29 @@ namespace ambika_plugin
                 parsed = ambika_format::parse (juce::MemoryBlock (bytes, (size_t) size), file.getFileNameWithoutExtension(), bundle);
             }
             else
+            {
                 parsed = ambika_format::parseFile (file, bundle);
+                bundle.yam = yamHardware;
+            }
             if (parsed.failed())
                 return juce::Result::fail ("\"" + file.getFileName() + "\": " + parsed.getErrorMessage());
+            Kind kind;
+            if (! classifyImport (bundle, kind))
+                return juce::Result::fail ("Incomplete or ambiguous Ambika storage object.");
+            if (kind != Kind::Multi)
+                for (auto& object : bundle.objects) object.alias = 0;
             return loadAmbika (part, bundle, file);
         }
         const auto json = parseFile (file);
         if (json.isVoid() || json.getProperty ("format", {}).toString() != kFormat)
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
 
+        if (! validNativeObject (json, Kind::Program))
+            return juce::Result::fail ("Invalid PROGRAM parameters or version.");
         // A preset saved before the arpeggiator and sequences were stored
         // leaves the part's ones as they are.
         const auto parameters = json.getProperty ("parameters", {});
-        auto values = valuesFromJson (parameters);
-        const auto before = captureValues (part);
-        for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
-        {
-            const auto& p = ambika::plugin::GetParameter (i);
-            if (ambika_format::isSequenceField (p.target, p.address, true) && ! parameters.hasProperty (p.id))
-                values[(size_t) i] = before[(size_t) i];
-        }
-        applyValues (part, values);
+        applyValues (part, nativeProgramValues (parameters));
         // The filter hardware of the voices on the part. Presets without it
         // (older ones, Ambika imports) leave the cards as they are.
         applyFilter (part, json.getProperty ("filter", {}));
@@ -715,7 +1439,12 @@ namespace ambika_plugin
             if (! ownsParameter (type, p))
                 continue;
             ++count;
-            const auto v = parameters.getProperty (p.id, {});
+            auto v = parameters.getProperty (p.id, {});
+            if (v.isVoid() && (juce::String (p.id) == "yam_filter_velocity" || juce::String (p.id) == "yam_filter_tracking"))
+            {
+                --count;
+                v = 0;
+            }
             if (! v.isInt() && ! v.isInt64())
                 return juce::Result::fail ("Missing or invalid parameter: " + juce::String (p.id));
             const auto value = static_cast<juce::int64> (v);
@@ -987,20 +1716,15 @@ namespace ambika_plugin
             return isEurekaMulti (file) ? load (0, file) : juce::Result::fail ("Not a multi.");
         if (json.isVoid() || json.getProperty ("format", {}).toString() != kMultiFormat)
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika multi.");
+        if (! validNativeObject (json, Kind::Multi))
+            return juce::Result::fail ("Invalid or incomplete MULTI parameters or version.");
         const auto* parts = json.getProperty ("parts", {}).getArray();
-        if (parts == nullptr)
-            return juce::Result::fail ("\"" + file.getFileName() + "\" has no parts.");
 
         const juce::ScopedLock infoGuard (infoLock);
         for (int part = 0; part < kNumParts; ++part)
         {
             auto& c = current[(size_t) part];
             scoped[(size_t) part] = {};
-            if (part >= parts->size())
-            {
-                initialise (part);
-                continue;
-            }
             const auto& entry = parts->getReference (part);
             applyValues (part, valuesFromJson (entry.getProperty ("parameters", {})));
             c.name = entry.getProperty ("name", "Init").toString();
@@ -1010,25 +1734,7 @@ namespace ambika_plugin
             c.comment = entry.getProperty ("comment", {}).toString();
             c.snapshot = captureValues (part);  // filter snapshot below, after the routing
         }
-        const auto multi = json.getProperty ("multi", {});
-        const auto defaults = userExtrasDefaults();
-        for (const auto& id : multiParameterIds())
-        {
-            if (auto* parameter = state.getParameter (id))
-            {
-                // Multis saved before part channels existed: all channels, as
-                // then. Multis saved before the EXTRAS switches: the per-user
-                // default.
-                bool extra = false;
-                const float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
-                                    : id.endsWith ("_channel")    ? 0.0f
-                                    : defaults.valueOf (id, extra) ? (extra ? 1.0f : 0.0f)
-                                                                   : parameter->getDefaultValue();
-                parameter->beginChangeGesture();
-                parameter->setValueNotifyingHost (value);
-                parameter->endChangeGesture();
-            }
-        }
+        applyPreparedGlobals (nativeMultiGlobals (json.getProperty ("multi", {})));
         // The multi's own voice cards and routing are the reference now.
         for (int part = 0; part < kNumParts; ++part)
             current[(size_t) part].filterSnapshot = captureFilterSnapshot (part);
@@ -1097,53 +1803,22 @@ namespace ambika_plugin
 
         if (bundle.isMulti())
         {
-            // A multi replaces everything: each part's patch and settings
-            // (a part the file leaves out is initialised, as the hardware
-            // multi always holds all six), then the routing.
+            // All entry points validate the complete six-part object before
+            // mutation. Never interpret an addressed patch as a multi.
+            Kind kind;
+            if (! classifyImport (bundle, kind) || kind != Kind::Multi)
+                return juce::Result::fail ("Incomplete Ambika multi.");
             for (int p = 0; p < kNumParts; ++p)
             {
                 const auto* patch = bundle.find (kPatch, p + 1);
                 const auto* settings = bundle.find (kPart, p + 1);
-                if (patch == nullptr)
-                {
-                    initialise (p);
-                    continue;
-                }
-                applyValues (p, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr), settings == nullptr);
+                jassert (patch != nullptr && settings != nullptr);
+                applyValues (p, toEngineValues (patch->data.data(), settings->data.data(), bundle.yam));
                 remember (p, bundle.name + " " + juce::String (p + 1));
             }
             if (const auto* multi = bundle.find (kMulti, 0))
             {
-                // PartMapping x6: midi channel, key low, key high, voice
-                // allocation bits. A voice belongs to the first part
-                // claiming it, as on the hardware.
-                std::array<int, kNumVoices> owner;
-                owner.fill (0);
-                for (int p = kNumParts - 1; p >= 0; --p)
-                {
-                    const auto* mapping = multi->data.data() + p * 4;
-                    setParameter (partKeyLowId (p), (float) juce::jlimit (0, 127, (int) mapping[1]));
-                    setParameter (partKeyHighId (p), (float) juce::jlimit (0, 127, (int) mapping[2]));
-                    setParameter (partChannelId (p), (float) juce::jlimit (0, 16, (int) mapping[0]));
-                    for (int v = 0; v < kNumVoices; ++v)
-                        if (mapping[3] & (1 << v))
-                            owner[(size_t) v] = p + 1;
-                }
-                for (int v = 0; v < kNumVoices; ++v)
-                    setParameter (voicePartId (v), (float) owner[(size_t) v]);
-                setParameter (kVoiceModeId, 0.0f);  // Per part, like the hardware.
-                setParameter (kUnisonId, 1.0f);
-                // Byte 24: the internal clock in BPM; below 40 the hardware
-                // follows external clock, which leaves the knob as it is.
-                if (multi->data.size() > 24 && multi->data[24] >= 40)
-                    setParameter (kTempoId, (float) juce::jmin (240, (int) multi->data[24]));
-                // Bytes 25-27: groove template, groove amount, clock release.
-                if (multi->data.size() > 27)
-                {
-                    setParameter (kGrooveTemplateId, (float) juce::jmin (5, (int) multi->data[25]));
-                    setParameter (kGrooveAmountId, (float) juce::jmin (127, (int) multi->data[26]));
-                    setParameter (kClockReleaseId, (float) juce::jmin (8, (int) multi->data[27]));
-                }
+                applyPreparedGlobals (hardwareMultiGlobals (*multi));
             }
             const juce::ScopedLock infoGuard (infoLock);
             for (int p = 0; p < kNumParts; ++p)
@@ -1194,7 +1869,7 @@ namespace ambika_plugin
         }
         // A .PAT or SysEx patch dump replaces the patch only and leaves the
         // part settings, as on the hardware.
-        applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr),
+        applyValues (part, toEngineValues (patch->data.data(), settings != nullptr ? settings->data.data() : nullptr, bundle.yam),
                      settings == nullptr);
         if (settings != nullptr) remember (part, bundle.name);
         else
@@ -1208,7 +1883,7 @@ namespace ambika_plugin
         return juce::Result::ok();
     }
 
-    int PresetManager::importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors)
+    int PresetManager::importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors, bool yamHardware)
     {
         using namespace ambika_format;
         const auto folder = directory.getChildFile ("Imported");
@@ -1232,7 +1907,7 @@ namespace ambika_plugin
             {
                 Bundle bundle;
                 juce::MemoryBlock bytes;
-                Kind kind;
+                Kind kind = Kind::Program; // classifyImport must succeed before use
                 if (! file.loadFileAsData (bytes)
                     || ambika_format::parse (bytes, file.getFileNameWithoutExtension(), bundle).failed()
                     || ! classifyImport (bundle, kind))
@@ -1251,6 +1926,7 @@ namespace ambika_plugin
                 root->setProperty ("tags", toVar ({ "Ambika" }));
                 root->setProperty ("comment", "Imported from " + file.getFileName());
                 root->setProperty ("sourceData", juce::Base64::toBase64 (bytes.getData(), bytes.getSize()));
+                root->setProperty ("yamHardware", yamHardware);
                 if (destination.replaceWithText (juce::JSON::toString (juce::var (root), false))) ++written;
                 else errors.add ("Could not write " + destination.getFullPathName());
             }
@@ -1272,7 +1948,18 @@ namespace ambika_plugin
             return juce::Result::fail ("\"" + file.getFileName() + "\" is not a Shambika preset.");
         const auto originalName = json.getProperty (
             "name", file.getFileNameWithoutExtension()).toString();
-        const auto target = newName.trim() == originalName
+        // A numbered MIDI bank slot has a stable address. EDIT can change
+        // display metadata, but must not move the file to a named path.
+        const auto stem = file.getFileNameWithoutExtension();
+        const auto letter = file.getParentDirectory().getFileName();
+        bool fixedSlot = false;
+        if (stem.length() == 3 && stem.containsOnly ("0123456789")
+            && letter.length() == 1 && letter[0] >= 'A' && letter[0] <= 'Z')
+        {
+            const int bank = (int) letter[0] - 'A' + (file.hasFileExtension (multiExtension) ? 26 : 0);
+            fixedSlot = file == midiBankFile (bank, stem.getIntValue());
+        }
+        const auto target = fixedSlot || newName.trim() == originalName
             ? file
             : file.getParentDirectory().getChildFile (
                 sanitiseFileName (newName) + file.getFileExtension());
@@ -1448,12 +2135,22 @@ namespace ambika_plugin
             const auto reference = captureMultiSnapshot();
             const auto saved = juce::JSON::parse (multi.getProperty ("snapshotV1", {}).toString());
             const auto* array = saved.getArray();
-            if (array != nullptr && (size_t) array->size() == reference.size())
+            if (array != nullptr && ((size_t) array->size() == reference.size()
+                || (size_t) array->size() + 2 * kNumParts == reference.size()))
             {
+                const bool legacyYam = (size_t) array->size() != reference.size();
+                const int oldStride = ambika::plugin::NumParameters() - 2;
+                int i = 0;
                 for (const auto& value : *array)
                 {
                     if (! value.isInt()) { currentMulti.snapshot.clear(); break; }
                     currentMulti.snapshot.push_back ((int) value);
+                    ++i;
+                    if (legacyYam && i <= oldStride * kNumParts && i % oldStride == 0)
+                    {
+                        currentMulti.snapshot.push_back (0);
+                        currentMulti.snapshot.push_back (0);
+                    }
                 }
             }
             // Old projects did not store a multi baseline; retain their prior
@@ -1482,7 +2179,10 @@ namespace ambika_plugin
                 auto& item = scoped[(size_t) part][scopedIndex (type)];
                 const auto saved = juce::JSON::parse (entry.getProperty ("snapshotV1", {}).toString());
                 const auto* values = saved.getArray();
-                if (values == nullptr || (size_t) values->size() != captureScoped (part, type).size()) continue;
+                const auto expectedSize = captureScoped (part, type).size();
+                if (values == nullptr) continue;
+                const bool legacyYam = type == ScopedPresetType::Patch && (size_t) values->size() + 2 == expectedSize;
+                if ((size_t) values->size() != expectedSize && ! legacyYam) continue;
                 bool valid = true;
                 for (const auto& value : *values)
                 {
@@ -1490,6 +2190,11 @@ namespace ambika_plugin
                     item.snapshot.push_back ((int) value);
                 }
                 if (! valid) { item = {}; continue; }
+                if (legacyYam)
+                {
+                    item.snapshot.push_back (0);
+                    item.snapshot.push_back (0);
+                }
                 item.info.name = entry.getProperty ("name", {}).toString();
                 item.info.file = storedFile (entry.getProperty ("file", {}).toString());
                 item.info.tags = toStringArray (juce::JSON::parse (entry.getProperty ("tags", {}).toString()));

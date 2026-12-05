@@ -6,6 +6,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "AmbikaImport.h"
@@ -43,6 +44,79 @@ namespace ambika_plugin
     };
 
     enum class ScopedPresetType { Patch, Sequence };
+
+
+    // Numeric-only, off-thread prepared MIDI payload. INT_MIN means preserve
+    // an existing engine value; -1.f means preserve a normalized choice.
+    // Global indices are in PresetManager::multiParameterIds() order.
+    struct PreparedMidiSlot
+    {
+        bool multi = false;
+        std::array<std::vector<int>, kNumParts> parts;
+        std::vector<std::array<float, 3>> relativeFilters;
+        std::vector<std::pair<size_t, float>> globals;
+    };
+
+    // Pre-sized image; no strings, file handles or ValueTree ownership.
+    struct MidiParameterImage
+    {
+        std::array<std::vector<int>, kNumParts> parts;
+        std::vector<float> globals;
+    };
+
+
+
+    // Off-audio metadata associated with exactly the decoded bank payload.
+    struct PreparedMidiIdentity
+    {
+        PresetInfo program, multi;
+        std::array<PresetInfo, kNumParts> parts;
+    };
+
+    struct PreparedMidiPartBaseline
+    {
+        std::vector<int> values;
+        std::array<std::array<int, 4>, kNumVoices> filters {};
+    };
+
+    // Bounded last-writer record, not an event FIFO. A multi replaces all
+    // part identities; later programs replace only their addressed parts.
+    struct PreparedMidiCommit
+    {
+        std::array<int, kNumParts> partAddresses {};
+        int multiAddress = -1;
+        std::array<PreparedMidiPartBaseline, kNumParts> partBaselines;
+        MidiParameterImage multiBaseline;
+        void clearAddresses() noexcept { partAddresses.fill(-1); multiAddress = -1; }
+    };
+
+    enum class PreparedMidiSlotStatus : uint8_t { Missing, Invalid, Ready, Unsupported };
+
+    // One immutable, explicitly prepared bank generation. The owner must
+    // retain this object for the whole render session; lookup never owns or
+    // destroys anything. Do not construct/destroy generations on the audio thread.
+    class PreparedMidiBank
+    {
+    public:
+        static constexpr int bankCount = 52, slotsPerBank = 128;
+        static constexpr size_t addressCount = bankCount * slotsPerBank;
+        PreparedMidiSlotStatus status (int bank, int slot) const noexcept;
+        const PreparedMidiSlot* lookup (int bank, int slot) const noexcept;
+        const PreparedMidiIdentity* identity(int address) const noexcept;
+        size_t readyCount() const noexcept { return ready; }
+        size_t invalidCount() const noexcept { return invalid; }
+
+    private:
+        friend class PresetManager;
+        static constexpr size_t index (int bank, int slot) noexcept
+        {
+            return (size_t)bank * slotsPerBank + (size_t)slot;
+        }
+        std::array<std::unique_ptr<const PreparedMidiSlot>, addressCount> entries {};
+        std::array<std::unique_ptr<const PreparedMidiIdentity>, addressCount> identities {};
+        std::array<PreparedMidiSlotStatus, addressCount> statuses {};
+        size_t ready = 0, invalid = 0;
+    };
 
     class PresetManager
     {
@@ -103,14 +177,35 @@ namespace ambika_plugin
         // Loads a eureka! preset, a factory program, or an Ambika file
         // (.PAT/.PRO/.syx into the part; a .MUL multi into all six parts with
         // its key ranges and voice assignment).
-        juce::Result load (int part, const juce::File& file);
+        juce::Result load (int part, const juce::File& file, bool yamHardware = false);
+        // Stable MIDI addresses, independent of browser sorting or filtering.
+        juce::File midiBankFile (int bank, int program) const;
+        // Copy a saved PROGRAM/MULTI (including ROM or preserved imports) to
+        // a stable address, without loading it or changing any current identity.
+        juce::Result assignMidiSlot (const juce::File& source, int bank, int program, bool overwrite = false);
+        static juce::String midiSlotLabel (int bank, int program);
+        juce::String midiSlotLabelForFile (const juce::File& file) const;
+        juce::Result loadMidiProgram (int bank, int program, uint8_t partMask);
+        // Non-audio preparation and test/reference capture. The prepared
+        // payload can then be applied to an already sized numeric image
+        // without disk access, allocation, locks or parameter callbacks.
+        juce::Result prepareMidiSlot (int bank, int program, PreparedMidiSlot& out, PreparedMidiIdentity* identity=nullptr) const;
+        juce::Result commitPreparedMidiState (const PreparedMidiBank&, const MidiParameterImage&, const MidiParameterImage&, const PreparedMidiCommit&);
+        void writePreparedMidiState(juce::ValueTree&,const PreparedMidiBank&,const MidiParameterImage&,const MidiParameterImage&,const PreparedMidiCommit&) const;
+        // Explicit non-realtime, owner-thread snapshot preparation. Reads
+        // the observed files, not an atomic transaction across the filesystem.
+        std::unique_ptr<const PreparedMidiBank> prepareMidiBank() const;
+        MidiParameterImage captureMidiParameterImage() const;
+        static juce::StringArray multiParameterIds();
+        static bool applyPreparedMidiSlot (const PreparedMidiSlot&, uint8_t partMask, MidiParameterImage&) noexcept;
+
         // A multi file also loads through load(), whatever the part.
         juce::Result loadMulti (const juce::File& file);
         juce::Result loadAmbika (int part, const ambika_format::Bundle& bundle, const juce::File& source);
 
         // Preserves complete Ambika source objects in <directory>/Imported.
         // One library entry per source file. Returns how many were written.
-        int importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors);
+        int importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors, bool yamHardware = false);
         juce::Result save (int part, const juce::String& name, const juce::StringArray& tags,
                            const juce::String& author, const juce::String& comment, bool overwrite);
         juce::Result saveMulti (const juce::String& name, const juce::StringArray& tags, const juce::String& author,
@@ -180,6 +275,7 @@ namespace ambika_plugin
         void readState (const juce::ValueTree& tree);
 
     private:
+        MidiParameterImage reconcilePreparedMidiImage (const MidiParameterImage&, const MidiParameterImage&, const juce::ValueTree&) const;
         struct Current
         {
             juce::String name { "Init" };
@@ -245,7 +341,13 @@ namespace ambika_plugin
         void applyValues (int part, const std::vector<int>& values, bool patchOnly = false);
         static juce::String sanitiseFileName (const juce::String& name);
         static std::vector<int> valuesFromJson (const juce::var& parameters);
-        static juce::StringArray multiParameterIds();
+        juce::Result resolveMidiProgramFile (int bank, int program, juce::File&) const;
+        static std::vector<int> nativeProgramValues (const juce::var& parameters);
+        std::vector<std::array<float, 3>> preparedFilterChoices (const juce::var&) const;
+        std::vector<std::pair<size_t, float>> nativeMultiGlobals (const juce::var&) const;
+        std::vector<std::pair<size_t, float>> hardwareMultiGlobals (const ambika_format::Object&) const;
+        void applyPreparedGlobals (const std::vector<std::pair<size_t, float>>&);
+
 
         juce::AudioProcessorValueTreeState& state;
         juce::File directory;

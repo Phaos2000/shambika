@@ -1,10 +1,14 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "PluginProcessor.h"
+#include <cstring>
 
 #include "PluginEditor.h"
 
+#include <algorithm>
 #include <climits>
+#include <functional>
+#include <cmath>
 
 namespace ambika_plugin
 {
@@ -43,18 +47,27 @@ namespace ambika_plugin
 
     juce::File AmbikaAudioProcessor::defaultUserSettingsFile()
     {
+       #if defined (AMBIKA_TEST_ISOLATED_PATHS)
+        return juce::File (AMBIKA_TEST_DATA_ROOT).getChildFile ("AppData").getChildFile ("Shambika")
+            .getChildFile ("Shambika.settings");
+       #else
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
             .getChildFile ("Shambika")
             .getChildFile ("Shambika.settings");
+       #endif
     }
 
     juce::File AmbikaAudioProcessor::legacyUserSettingsFile()
     {
+       #if defined (AMBIKA_TEST_ISOLATED_PATHS)
+        return juce::File (AMBIKA_TEST_DATA_ROOT).getChildFile ("AppData").getChildFile ("eureka")
+            .getChildFile ("eureka.settings");
+       #else
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
             .getChildFile ("eureka")
             .getChildFile ("eureka.settings");
+       #endif
     }
-
     juce::File& AmbikaAudioProcessor::userSettingsFile()
     {
         static juce::File file = defaultUserSettingsFile();
@@ -188,9 +201,11 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setAllExtras (bool on)
     {
-        setExtrasMaster (on);
+        // HARDWARE clears every flag, but leaves BYPASS ALL disengaged.
+        if (! on) setExtrasMaster (false);
         for (int i = 0; i < kNumAdditions; ++i)
             setExtra (additionAt (i), on);
+        setExtrasMaster (true);
     }
 
     ExtrasDefaults AmbikaAudioProcessor::extrasDefaults() const
@@ -300,6 +315,7 @@ namespace ambika_plugin
             for (int i = 0; i < count; ++i)
                 raw.push_back (state.getRawParameterValue (partParameterId (part, ambika::plugin::GetParameter (i))));
             appliedValues[(size_t) part].assign ((size_t) count, INT_MIN);
+            appliedRawValues[(size_t) part].resize ((size_t) count);
             rawKeyRange[(size_t) part] = { state.getRawParameterValue (partKeyLowId (part)),
                                            state.getRawParameterValue (partKeyHighId (part)),
                                            state.getRawParameterValue (partChannelId (part)) };
@@ -314,12 +330,45 @@ namespace ambika_plugin
             appliedVoiceCards[(size_t) voice] = { -1, -1, -1 };
         }
         outputGain = state.getRawParameterValue (kOutputGainId);
+        outputGainParameter = state.getParameter (kOutputGainId);
         voiceMode = state.getRawParameterValue (kVoiceModeId);
         unison = state.getRawParameterValue (kUnisonId);
         tempo = state.getRawParameterValue (kTempoId);
         grooveTemplate = state.getRawParameterValue (kGrooveTemplateId);
         grooveAmount = state.getRawParameterValue (kGrooveAmountId);
         clockRelease = state.getRawParameterValue (kClockReleaseId);
+
+        partParameterCount = (size_t) count;
+        const auto globalIds = PresetManager::multiParameterIds();
+        globalParameterCount = (size_t) globalIds.size();
+        outputGainTargetIndex = (size_t) kNumParts * partParameterCount + globalParameterCount;
+        preparedParameterTouched.assign (outputGainTargetIndex + 1, 0);
+        parameterPoints.resize (maxVST3ParameterPoints);
+        parameterTargetsByPointer.reserve (preparedParameterTouched.size());
+        for (int part = 0; part < kNumParts; ++part)
+            for (int k = 0; k < count; ++k)
+            {
+                const auto id = partParameterId (part, ambika::plugin::GetParameter (k));
+                if (auto* parameter = state.getParameter (id))
+                    parameterTargetsByPointer.push_back ({ parameter, (size_t) part * partParameterCount + (size_t) k });
+            }
+        for (int k = 0; k < globalIds.size(); ++k)
+            if (auto* parameter = state.getParameter (globalIds[k]))
+                parameterTargetsByPointer.push_back ({ parameter, (size_t) kNumParts * partParameterCount + (size_t) k });
+        if (outputGainParameter != nullptr)
+            parameterTargetsByPointer.push_back ({ outputGainParameter, outputGainTargetIndex });
+        std::sort (parameterTargetsByPointer.begin(), parameterTargetsByPointer.end(),
+                   [] (const ParameterTarget& a, const ParameterTarget& b)
+                   {
+                       return std::less<juce::AudioProcessorParameter*> {} (a.parameter, b.parameter);
+                   });
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const auto i = (size_t) p;
+            renderFrame.parts[i].resize (rawParameters[i].size());
+            captureFrame.parts[i].resize (rawParameters[i].size());
+        }
+        captureRenderParameters();
 
         // Engine needs a rate before the host calls prepareToPlay (some hosts
         // query state or open the editor first).
@@ -329,6 +378,30 @@ namespace ambika_plugin
             owner = 0;
         for (auto& step : currentSteps)
             step = 0xff;
+        startTimer (10);
+    }
+
+    AmbikaAudioProcessor::~AmbikaAudioProcessor()
+    {
+        stopTimer();
+        if (preparedRenderActive.load (std::memory_order_acquire))
+            finishOfflineProcessing();
+    }
+
+    void AmbikaAudioProcessor::releaseResources()
+    {
+        if (! finishOfflineProcessing())
+            return;
+        const juce::ScopedLock transaction (programTransaction);
+        preparedRenderBank.reset();
+        preparedBankReady.store (false, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::reset()
+    {
+        // VST3 setProcessing(false) is followed by the wrapper's explicit
+        // finishOfflineProcessing bridge. Do not destroy the active image here:
+        // hosts may stop and restart processing without deactivating the unit.
     }
 
     bool AmbikaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -351,13 +424,16 @@ namespace ambika_plugin
         engine->Init (sampleRate);
         midiClock.reset (sampleRate);
         sampleClock = 0;
+        expectedHostSampleValid = false;
         // Engine::Init restores the defaults; push every parameter again.
         for (auto& values : appliedValues)
             std::fill (values.begin(), values.end(), INT_MIN);
+        appliedRawValid.fill (false);
         appliedVoiceParts.fill (INT_MIN);
         appliedVoiceMode = appliedUnison = -1;
         for (auto& range : appliedKeyRange)
             range.fill (INT_MIN);
+        captureRenderParameters();
         applyParameters();
         setLatencySamples (engine->latency_samples());
 
@@ -365,7 +441,598 @@ namespace ambika_plugin
         right.assign (left.size(), 0.0f);
         voiceScratch.assign (left.size() * 2 * kNumVoices, 0.0f);
         gainSmoothed.reset (sampleRate, 0.02);
-        gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outputGainDb()));
+        gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (renderFrame.gainDb));
+    }
+
+
+    void AmbikaAudioProcessor::beginRenderTransaction()
+    {
+        if (renderTransactionDepth++ == 0)
+        {
+            renderParameterEpoch.fetch_add (1, std::memory_order_relaxed);
+            // Publish the odd marker before any subsequent atomic payload write.
+            std::atomic_thread_fence (std::memory_order_release);
+        }
+    }
+
+    void AmbikaAudioProcessor::endRenderTransaction()
+    {
+        jassert (renderTransactionDepth > 0);
+        if (--renderTransactionDepth == 0)
+            renderParameterEpoch.fetch_add (1, std::memory_order_release);
+    }
+
+
+
+    void AmbikaAudioProcessor::publishPreparedRender() noexcept
+    {
+        // Audio is the only writer after initial preparation. Never wait for
+        // the UI/host: one serialized reader can pin at most one of three slots.
+        const int previous=preparedPublished.load(std::memory_order_acquire);
+        for(int i=0;i<(int)preparedPublications.size();++i)
+        {
+            if(i==previous) continue;
+            auto& dst=preparedPublications[(size_t)i];
+            unsigned free=0;
+            if(!dst.owned.compare_exchange_strong(free,1,std::memory_order_acq_rel)) continue;
+            const auto copyImage=[](const MidiParameterImage& from,MidiParameterImage& to)
+            {
+                for(size_t p=0;p<kNumParts;++p)
+                    std::copy(from.parts[p].begin(),from.parts[p].end(),to.parts[p].begin());
+                std::copy(from.globals.begin(),from.globals.end(),to.globals.begin());
+            };
+            copyImage(preparedImage,dst.image);
+            copyImage(observedImage,dst.observed);
+            dst.commit.partAddresses=preparedCommit.partAddresses;
+            dst.commit.multiAddress=preparedCommit.multiAddress;
+            for(size_t p=0;p<kNumParts;++p)
+            {
+                const auto& from=preparedCommit.partBaselines[p];
+                auto& to=dst.commit.partBaselines[p];
+                std::copy(from.values.begin(),from.values.end(),to.values.begin());
+                to.filters=from.filters;
+            }
+            copyImage(preparedCommit.multiBaseline,dst.commit.multiBaseline);
+            dst.epoch=preparedEpoch;
+            preparedPublished.store(i,std::memory_order_release);
+            dst.owned.store(0,std::memory_order_release);
+            return;
+        }
+    }
+
+    bool AmbikaAudioProcessor::copyPreparedRender(MidiParameterImage& image,
+        MidiParameterImage& observed,PreparedMidiCommit& commit,uint64_t& epoch)
+    {
+        // Caller holds programTransaction, serializing readers and lifecycle.
+        // Only this non-audio reader may retry. A pinned slot remains intact
+        // even if newer snapshots are published concurrently.
+        for(;;)
+        {
+            const int index=preparedPublished.load(std::memory_order_acquire);
+            if(index<0) return false;
+            auto& src=preparedPublications[(size_t)index];
+            unsigned free=0;
+            if(!src.owned.compare_exchange_strong(free,1,std::memory_order_acq_rel))
+            {
+                std::this_thread::yield();
+                continue;
+            }
+            const juce::ScopeGuard release{[&]{src.owned.store(0,std::memory_order_release);}};
+            // If the slot was recycled between reading the index and pinning
+            // it, the ownership CAS still guarantees a complete newer frame.
+            image=src.image;
+            observed=src.observed;
+            commit=src.commit;
+            epoch=src.epoch;
+            return true;
+        }
+    }
+
+    bool AmbikaAudioProcessor::preparePreparedMidiStorageLocked()
+    {
+        if (! preparedRenderBank)
+            preparedRenderBank = presetManager.prepareMidiBank();
+        if (! preparedRenderBank)
+            return false;
+
+        const auto ids = PresetManager::multiParameterIds();
+        if (preparedGlobalParams.size() != (size_t) ids.size())
+        {
+            preparedGlobalParams.clear();
+            preparedGlobalRaw.clear();
+            preparedGlobalParams.reserve ((size_t) ids.size());
+            preparedGlobalRaw.reserve ((size_t) ids.size());
+            for (const auto& id : ids)
+            {
+                auto* parameter = state.getParameter (id);
+                auto* raw = state.getRawParameterValue (id);
+                if (parameter == nullptr || raw == nullptr)
+                    return false;
+                preparedGlobalParams.push_back (parameter);
+                preparedGlobalRaw.push_back (raw);
+            }
+        }
+
+        preparedImage = presetManager.captureMidiParameterImage();
+        observedImage = preparedImage;
+        preparedCommit.clearAddresses();
+        preparedCommit.multiBaseline = preparedImage;
+        for (size_t p = 0; p < kNumParts; ++p)
+            preparedCommit.partBaselines[p].values.resize (preparedImage.parts[p].size());
+        capturedGlobals.resize (preparedGlobalParams.size());
+        for (size_t k = 0; k < capturedGlobals.size(); ++k)
+            capturedGlobals[k] = preparedGlobalParams[k]->convertTo0to1 (preparedGlobalRaw[k]->load());
+        preparedOutputGain = outputGainParameter != nullptr ? outputGainParameter->getValue() : 0.f;
+        observedOutputGain = preparedOutputGain;
+        preparedObserved = false;
+        preparedEpoch = renderParameterEpoch.load (std::memory_order_acquire);
+        preparedPublished.store (-1, std::memory_order_relaxed);
+        for (auto& slot : preparedPublications)
+        {
+            slot.image = preparedImage;
+            slot.observed = observedImage;
+            slot.commit = preparedCommit;
+            slot.epoch = preparedEpoch;
+            slot.owned.store (0, std::memory_order_relaxed);
+        }
+        publishPreparedRender();
+        preparedBankReady.store (true, std::memory_order_release);
+        return true;
+    }
+
+    bool AmbikaAudioProcessor::prepareOfflineMidiBank() noexcept
+    {
+        try
+        {
+            const juce::ScopedLock transaction (programTransaction);
+            if (preparedRenderActive.load (std::memory_order_acquire))
+                return true;
+            if (preparedBankReady.load (std::memory_order_acquire) && preparedRenderBank)
+                return true;
+            if (! preparePreparedMidiStorageLocked())
+            {
+                preparedRenderBank.reset();
+                preparedBankReady.store (false, std::memory_order_release);
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                return false;
+            }
+            offlinePreparationUnavailable.store (false, std::memory_order_release);
+            return true;
+        }
+        catch (...)
+        {
+            preparedRenderBank.reset();
+            preparedBankReady.store (false, std::memory_order_release);
+            offlinePreparationUnavailable.store (true, std::memory_order_release);
+            return false;
+        }
+    }
+
+    bool AmbikaAudioProcessor::beginOfflineProcessing() noexcept
+    {
+        if (! prepareOfflineMidiBank())
+            return false;
+        try
+        {
+            return beginPreparedMidiRender();
+        }
+        catch (...)
+        {
+            offlinePreparationUnavailable.store (true, std::memory_order_release);
+            return false;
+        }
+    }
+
+    bool AmbikaAudioProcessor::finishOfflineProcessing() noexcept
+    {
+        try
+        {
+            if (preparedRenderActive.load (std::memory_order_acquire))
+            {
+                const auto result = commitPreparedMidiRender();
+                if (! result.wasOk())
+                {
+                    offlinePreparationUnavailable.store (true, std::memory_order_release);
+                    return false;
+                }
+            }
+            else if (offlineTransitionPending.exchange (false, std::memory_order_acq_rel))
+            {
+                const juce::ScopedLock transaction (programTransaction);
+                advanceMidiGeneration (false);
+                finishMidiGeneration();
+            }
+            offlinePreparationUnavailable.store (false, std::memory_order_release);
+            return true;
+        }
+        catch (...)
+        {
+            offlinePreparationUnavailable.store (true, std::memory_order_release);
+            return false;
+        }
+    }
+
+    bool AmbikaAudioProcessor::beginPreparedMidiRender()
+    {
+        if (! prepareOfflineMidiBank())
+            return false;
+        const juce::ScopedLock transaction (programTransaction);
+        if (preparedRenderActive.load())
+            return false;
+        if (! preparePreparedMidiStorageLocked())
+            return false;
+
+        // Preserve a root selector announced before setProcessing(true), but
+        // invalidate older asynchronous FIFO deliveries from the realtime path.
+        const auto pending = pendingHostProgram.load (std::memory_order_acquire);
+        const bool hasPendingRoot = (pending & (1u << 24))
+            && generation (pending) == generation (midiSelection.load (std::memory_order_acquire));
+        const auto rootPayload = (uint32_t) pending;
+        advanceMidiGeneration (false);
+        finishMidiGeneration();
+        if (hasPendingRoot)
+            publishHostProgram (generation (midiSelection.load (std::memory_order_acquire)), rootPayload);
+
+        preparedRenderActive.store (true, std::memory_order_release);
+        offlineTransitionPending.store (true, std::memory_order_release);
+        offlinePreparationUnavailable.store (false, std::memory_order_release);
+        return true;
+    }
+    void AmbikaAudioProcessor::endPreparedMidiRender()
+    {
+        const juce::ScopedLock transaction (programTransaction);
+        preparedRenderActive.store(false, std::memory_order_release);
+        advanceMidiGeneration(false);
+        finishMidiGeneration();
+        preparedPublished.store(-1,std::memory_order_release);
+        preparedRenderBank.reset();
+        preparedBankReady.store (false, std::memory_order_release);
+        offlineTransitionPending.store (false, std::memory_order_release);
+        offlinePreparationUnavailable.store (false, std::memory_order_release);
+        preparedObserved = false;
+    }
+
+    juce::Result AmbikaAudioProcessor::commitPreparedMidiRender()
+    {
+        const juce::ScopedLock transaction(programTransaction);
+        if(!preparedRenderActive.load()) return juce::Result::fail("No prepared render session");
+        if(captureRenderParameters()) mergePreparedHostFrame();
+        beginRenderTransaction();
+        const juce::ScopeGuard finish{[this]{endRenderTransaction();}};
+        const auto result=presetManager.commitPreparedMidiState (*preparedRenderBank, preparedImage, observedImage, preparedCommit);
+        if(result.wasOk()) endPreparedMidiRender();
+        return result;
+    }
+
+    void AmbikaAudioProcessor::mergePreparedHostFrame()
+    {
+        const auto epoch = acceptedRenderEpoch;
+        // A completed state replacement wins over the whole local image.
+        // Explicit VST3 points are excluded here and replayed at their offsets.
+        const bool reset = ! preparedObserved || epoch != preparedEpoch;
+        if (reset)
+            preparedCommit.clearAddresses();
+        for (size_t p = 0; p < kNumParts; ++p)
+            for (size_t k = 0; k < preparedImage.parts[p].size(); ++k)
+            {
+                const int value = toEngineValue (ambika::plugin::GetParameter ((int) k), renderFrame.parts[p][k]);
+                const size_t target = p * partParameterCount + k;
+                if (target >= preparedParameterTouched.size() || ! preparedParameterTouched[target])
+                    if (reset || value != observedImage.parts[p][k])
+                        preparedImage.parts[p][k] = value;
+                observedImage.parts[p][k] = value;
+            }
+        const size_t globalBase = (size_t) kNumParts * partParameterCount;
+        for (size_t k = 0; k < capturedGlobals.size(); ++k)
+        {
+            const float value = capturedGlobals[k];
+            const size_t target = globalBase + k;
+            if (target >= preparedParameterTouched.size() || ! preparedParameterTouched[target])
+                if (reset || value != observedImage.globals[k])
+                    preparedImage.globals[k] = value;
+            observedImage.globals[k] = value;
+        }
+        if (outputGainTargetIndex >= preparedParameterTouched.size()
+            || ! preparedParameterTouched[outputGainTargetIndex])
+            if (reset || capturedOutputGain != observedOutputGain)
+                preparedOutputGain = capturedOutputGain;
+        observedOutputGain = capturedOutputGain;
+        preparedObserved = true;
+        preparedEpoch = epoch;
+    }
+    void AmbikaAudioProcessor::projectPreparedFrame()
+    {
+        const auto raw = [&](size_t index)
+        {
+            return preparedGlobalParams[index]->convertFrom0to1(preparedImage.globals[index]);
+        };
+        const auto choice = [&](size_t index) { return juce::roundToInt(raw(index)); };
+        for (size_t p = 0; p < kNumParts; ++p)
+            for (size_t k = 0; k < preparedImage.parts[p].size(); ++k)
+            {
+                const auto& info = ambika::plugin::GetParameter((int)k);
+                const int value = preparedImage.parts[p][k];
+                renderFrame.parts[p][k] = (float)(info.choices != nullptr ? value - info.min_value : value);
+            }
+        renderFrame.mode = choice(0);
+        renderFrame.unison = choice(1);
+        renderFrame.bpm = raw(2);
+        renderFrame.groove = choice(3);
+        renderFrame.grooveDepth = choice(4);
+        renderFrame.release = choice(5);
+        for (size_t v = 0; v < kNumVoices; ++v)
+        {
+            const auto base = 6 + 5*v;
+            renderFrame.owners[v] = choice(base);
+            renderFrame.outputs[v] = choice(base+1);
+            for(size_t k=0; k<3; ++k) renderFrame.cards[v][k] = choice(base+2+k);
+        }
+        constexpr size_t rangeBase = 6 + 5*kNumVoices;
+        for (size_t p = 0; p < kNumParts; ++p)
+            for(size_t k=0; k<3; ++k) renderFrame.ranges[p][k] = choice(rangeBase+3*p+k);
+        constexpr size_t extrasBase = rangeBase + 3*kNumParts;
+        renderFrame.extras = 0;
+        if (raw(extrasBase) >= .5f)
+            for (int k=0; k<kNumAdditions; ++k)
+                if (raw(extrasBase+1+(size_t)k)>=.5f)
+                    renderFrame.extras |= additionBit(additionAt(k));
+        renderFrame.gainDb = (renderFrame.extras & additionBit(AdditionId::OutputGain))
+            ? (outputGainParameter != nullptr ? outputGainParameter->convertFrom0to1 (preparedOutputGain)
+                                              : outputGain->load (std::memory_order_relaxed))
+            : 0.f;
+    }
+
+    void AmbikaAudioProcessor::activatePreparedMidiRenderNoAlloc() noexcept
+    {
+        if (! preparedBankReady.load (std::memory_order_acquire) || ! preparedRenderBank)
+        {
+            offlinePreparationUnavailable.store (true, std::memory_order_release);
+            return;
+        }
+        for (size_t p = 0; p < kNumParts; ++p)
+        {
+            if (preparedImage.parts[p].size() != renderFrame.parts[p].size()
+                || observedImage.parts[p].size() != renderFrame.parts[p].size())
+            {
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                return;
+            }
+            for (size_t k = 0; k < renderFrame.parts[p].size(); ++k)
+            {
+                const int value = toEngineValue (ambika::plugin::GetParameter ((int) k), renderFrame.parts[p][k]);
+                preparedImage.parts[p][k] = value;
+                observedImage.parts[p][k] = value;
+            }
+        }
+        if (preparedImage.globals.size() != preparedGlobalParams.size()
+            || observedImage.globals.size() != preparedGlobalParams.size()
+            || capturedGlobals.size() != preparedGlobalParams.size())
+        {
+            offlinePreparationUnavailable.store (true, std::memory_order_release);
+            return;
+        }
+        for (size_t k = 0; k < preparedGlobalParams.size(); ++k)
+        {
+            const float value = preparedGlobalParams[k]->convertTo0to1 (preparedGlobalRaw[k]->load());
+            preparedImage.globals[k] = value;
+            observedImage.globals[k] = value;
+            capturedGlobals[k] = value;
+        }
+        preparedOutputGain = outputGainParameter != nullptr ? outputGainParameter->getValue() : 0.f;
+        observedOutputGain = preparedOutputGain;
+        preparedCommit.clearAddresses();
+        for (size_t p = 0; p < kNumParts; ++p)
+        {
+            if (preparedCommit.partBaselines[p].values.size() != preparedImage.parts[p].size())
+            {
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                return;
+            }
+            std::copy (preparedImage.parts[p].begin(), preparedImage.parts[p].end(),
+                       preparedCommit.partBaselines[p].values.begin());
+        }
+        for (size_t p = 0; p < kNumParts; ++p)
+        {
+            std::copy (preparedImage.parts[p].begin(), preparedImage.parts[p].end(),
+                       preparedCommit.multiBaseline.parts[p].begin());
+        }
+        std::copy (preparedImage.globals.begin(), preparedImage.globals.end(),
+                   preparedCommit.multiBaseline.globals.begin());
+        preparedObserved = true;
+        preparedEpoch = acceptedRenderEpoch;
+        preparedPublished.store (-1, std::memory_order_relaxed);
+        for (auto& slot : preparedPublications)
+        {
+            slot.image = preparedImage;
+            slot.observed = observedImage;
+            slot.commit = preparedCommit;
+            slot.epoch = preparedEpoch;
+            slot.owned.store (0, std::memory_order_relaxed);
+        }
+        publishPreparedRender();
+        preparedRenderActive.store (true, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::beginVST3ParameterChanges (bool flush) noexcept
+    {
+        currentParameterBatchIsFlush = flush;
+        if (! flush)
+        {
+            const auto pending = pendingFlushPointCount.load (std::memory_order_acquire);
+            parameterPointCount.store (pending, std::memory_order_release);
+        }
+    }
+
+    void AmbikaAudioProcessor::addVST3ParameterPoint (juce::AudioProcessorParameter* parameter,
+                                                       float normalizedValue,
+                                                       int sampleOffset) noexcept
+    {
+        if (parameter == nullptr || ! std::isfinite (normalizedValue))
+            return;
+        const auto found = std::lower_bound (
+            parameterTargetsByPointer.begin(), parameterTargetsByPointer.end(), parameter,
+            [] (const ParameterTarget& target, const juce::AudioProcessorParameter* value)
+            {
+                return std::less<const juce::AudioProcessorParameter*> {} (target.parameter, value);
+            });
+        if (found == parameterTargetsByPointer.end() || found->parameter != parameter)
+            return;
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (parameter);
+        if (ranged == nullptr)
+            return;
+
+        const auto count = parameterPointCount.load (std::memory_order_relaxed);
+        if (count >= maxVST3ParameterPoints)
+        {
+            parameterPointOverflow.store (true, std::memory_order_release);
+            return;
+        }
+        parameterPoints[count] = { found->targetIndex, ranged, juce::jlimit (0.f, 1.f, normalizedValue),
+                                   juce::jlimit (0, INT_MAX, currentParameterBatchIsFlush ? 0 : sampleOffset),
+                                   nextParameterPointSequence++, renderParameterEpoch.load (std::memory_order_acquire) };
+        parameterPointCount.store (count + 1, std::memory_order_release);
+        if (currentParameterBatchIsFlush)
+            pendingFlushPointCount.store (count + 1, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::clearVST3ParameterPoints() noexcept
+    {
+        parameterPointCount.store (0, std::memory_order_release);
+        pendingFlushPointCount.store (0, std::memory_order_release);
+        parameterPointOverflow.store (false, std::memory_order_release);
+        std::fill (preparedParameterTouched.begin(), preparedParameterTouched.end(), (uint8_t) 0);
+    }
+
+    bool AmbikaAudioProcessor::applyVST3ParameterPointsAt (int sampleOffset,
+                                                            size_t& index,
+                                                            size_t count) noexcept
+    {
+        bool changed = false;
+        const size_t partTargets = (size_t) kNumParts * partParameterCount;
+        while (index < count && parameterPoints[index].sampleOffset == sampleOffset)
+        {
+            const auto& point = parameterPoints[index++];
+            if (point.projectEpoch != acceptedRenderEpoch
+                || renderParameterEpoch.load (std::memory_order_acquire) != acceptedRenderEpoch
+                || (acceptedRenderEpoch & 1u) != 0
+                || point.parameter == nullptr || point.targetIndex >= preparedParameterTouched.size())
+                continue;
+            const auto target = point.targetIndex;
+            if (target < partTargets)
+            {
+                const size_t part = target / partParameterCount;
+                const size_t parameterIndex = target % partParameterCount;
+                const auto& info = ambika::plugin::GetParameter ((int) parameterIndex);
+                const float raw = point.parameter->convertFrom0to1 (point.normalizedValue);
+                preparedImage.parts[part][parameterIndex] = toEngineValue (info, raw);
+            }
+            else if (target < outputGainTargetIndex)
+            {
+                const size_t globalIndex = target - partTargets;
+                if (globalIndex < preparedImage.globals.size())
+                    preparedImage.globals[globalIndex] = point.normalizedValue;
+            }
+            else if (target == outputGainTargetIndex)
+                preparedOutputGain = point.normalizedValue;
+            changed = true;
+        }
+        return changed;
+    }
+    bool AmbikaAudioProcessor::applyPreparedProgram (uint8_t channel, uint8_t slot)
+    {
+        const auto selection = midiSelection.load(std::memory_order_acquire);
+        const auto epoch = generation(selection);
+        if ((epoch & 1u) || !receivesPrograms()) return false;
+        const auto bank = (int)(selection & 0xffu);
+        if (channel == 0)
+            selectMidiField(epoch, 0xff00u, uint64_t(slot)<<8);
+        const auto* payload = preparedRenderBank->lookup(bank,slot);
+        if (!payload) return false;
+        uint8_t mask = 0;
+        for (size_t p=0;p<kNumParts;++p)
+        {
+            const auto receive=renderFrame.ranges[p][2];
+            if (!receive || receive==channel+1) mask |= (uint8_t)(1u<<p);
+        }
+        if (!payload->multi && !mask) return false;
+        if (!PresetManager::applyPreparedMidiSlot(*payload,mask,preparedImage)) return false;
+        projectPreparedFrame();
+        const int address=bank*PreparedMidiBank::slotsPerBank+slot;
+        for(size_t p=0;p<kNumParts;++p)
+        {
+            if(!payload->multi && !(mask&(1u<<p))) continue;
+            preparedCommit.partAddresses[p]=address;
+            auto& baseline=preparedCommit.partBaselines[p];
+            std::copy(preparedImage.parts[p].begin(),preparedImage.parts[p].end(),baseline.values.begin());
+            for(size_t v=0;v<kNumVoices;++v)
+                baseline.filters[v]={renderFrame.owners[v]==(int)p+1?1:0,renderFrame.cards[v][0],renderFrame.cards[v][1],renderFrame.cards[v][2]};
+        }
+        if(payload->multi)
+        {
+            preparedCommit.multiAddress=address;
+            for(size_t p=0;p<kNumParts;++p)
+                std::copy(preparedImage.parts[p].begin(),preparedImage.parts[p].end(),preparedCommit.multiBaseline.parts[p].begin());
+            std::copy(preparedImage.globals.begin(),preparedImage.globals.end(),preparedCommit.multiBaseline.globals.begin());
+        }
+        applyParameters();
+        return true;
+    }
+
+    bool AmbikaAudioProcessor::captureRenderParameters()
+    {
+        const auto epoch = renderParameterEpoch.load (std::memory_order_acquire);
+        if (epoch & 1u)
+            return false;
+
+        auto& f = captureFrame;
+        const auto read = [] (const std::atomic<float>* p)
+        {
+            return p->load (std::memory_order_relaxed);
+        };
+        const auto choice = [&] (const std::atomic<float>* p)
+        {
+            return juce::roundToInt (read (p));
+        };
+        for (int v = 0; v < kNumVoices; ++v)
+        {
+            const auto i = (size_t) v;
+            f.owners[i] = choice (rawVoiceParts[i]);
+            f.outputs[i] = choice (rawVoiceOutputs[i]);
+            for (size_t k = 0; k < 3; ++k)
+                f.cards[i][k] = choice (rawVoiceCards[i][k]);
+        }
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const auto i = (size_t) p;
+            for (size_t k = 0; k < rawParameters[i].size(); ++k)
+                f.parts[i][k] = read (rawParameters[i][k]);
+            for (size_t k = 0; k < 3; ++k)
+                f.ranges[i][k] = choice (rawKeyRange[i][k]);
+        }
+        f.extras = extrasMask();
+        f.mode = choice (voiceMode);
+        f.unison = choice (unison);
+        f.bpm = read (tempo);
+        f.groove = choice (grooveTemplate);
+        f.grooveDepth = choice (grooveAmount);
+        f.release = choice (clockRelease);
+        f.gainDb = (f.extras & additionBit (AdditionId::OutputGain)) ? read (outputGain) : 0.f;
+        capturedOutputGain = outputGainParameter != nullptr
+            ? outputGainParameter->convertTo0to1 (read (outputGain)) : 0.f;
+
+        if (preparedRenderActive.load(std::memory_order_relaxed))
+            for (size_t k=0;k<capturedGlobals.size();++k)
+                capturedGlobals[k]=preparedGlobalParams[k]->convertTo0to1(read(preparedGlobalRaw[k]));
+
+        // Pair with the writer's release fence if any sampled atomic value
+        // came from an in-flight transaction. The epoch check then rejects
+        // that frame. A completed writer also changes the epoch. The raw
+        // parameters themselves are atomic; no concurrent non-atomic reads.
+        std::atomic_thread_fence (std::memory_order_acquire);
+        if (renderParameterEpoch.load (std::memory_order_relaxed) != epoch) return false;
+        std::swap (renderFrame, captureFrame);
+        acceptedRenderEpoch = epoch;
+        return true;
     }
 
     void AmbikaAudioProcessor::applyParameters()
@@ -376,7 +1043,7 @@ namespace ambika_plugin
         for (int v = 0; v < kNumVoices; ++v)
         {
             // Choice index: 0 = off, 1..6 = part.
-            const int owner = juce::roundToInt (rawVoiceParts[(size_t) v]->load (std::memory_order_relaxed));
+            const int owner = renderFrame.owners[(size_t) v];
             voiceParts[v] = owner == 0 ? ambika::plugin::kNoPart : (uint8_t) (owner - 1);
             if (owner != appliedVoiceParts[(size_t) v])
             {
@@ -392,11 +1059,9 @@ namespace ambika_plugin
         // 4P MODES extra is off.
         for (int v = 0; v < kNumVoices; ++v)
         {
-            const auto& raw = rawVoiceCards[(size_t) v];
+            const auto& values = renderFrame.cards[(size_t) v];
             auto& applied = appliedVoiceCards[(size_t) v];
-            const int card = juce::roundToInt (raw[0]->load (std::memory_order_relaxed));
-            const int mix = juce::roundToInt (raw[1]->load (std::memory_order_relaxed));
-            const int flavour = juce::roundToInt (raw[2]->load (std::memory_order_relaxed));
+            const int card = values[0], mix = values[1], flavour = values[2];
             if (card != applied[0])
                 engine->SetVoiceCard ((uint8_t) v, (uint8_t) juce::jmin (card, 2), card == 3);
             if (mix != applied[1] || flavour != applied[2])
@@ -408,7 +1073,7 @@ namespace ambika_plugin
         // unison) first releases every note, so none hangs on a card the new
         // allocation no longer knows about. VOICE ROUTING only picks the INIT ALL
         // layout, so it releases nothing.
-        const uint32_t mask = extrasMask();
+        const uint32_t mask = renderFrame.extras;
         if (appliedExtrasMask != (int64_t) mask)
         {
             const uint32_t allocation = additionBit (AdditionId::VoiceModes) | additionBit (AdditionId::Unison);
@@ -422,9 +1087,9 @@ namespace ambika_plugin
         // VOICE MODES off: voicing per part, as on the hardware. UNISON off:
         // one card per note.
         const int mode = (mask & additionBit (AdditionId::VoiceModes)) != 0
-                             ? juce::roundToInt (voiceMode->load (std::memory_order_relaxed)) : 0;
+                             ? renderFrame.mode : 0;
         const int voices = (mask & additionBit (AdditionId::Unison)) != 0
-                               ? juce::roundToInt (unison->load (std::memory_order_relaxed)) : 1;
+                               ? renderFrame.unison : 1;
         if (mode != appliedVoiceMode || voices != appliedUnison)
         {
             appliedVoiceMode = mode;
@@ -437,34 +1102,40 @@ namespace ambika_plugin
             auto& enginePart = engine->part ((uint8_t) part);
             auto settings = enginePart.settings();
             bool settingsChanged = false;
-            const auto& raw = rawParameters[(size_t) part];
+            const auto& raw = renderFrame.parts[(size_t) part];
             auto& applied = appliedValues[(size_t) part];
 
-            for (size_t i = 0; i < raw.size(); ++i)
+            auto& prior = appliedRawValues[(size_t) part];
+            const bool valid = appliedRawValid[(size_t) part];
+            if (!valid || std::memcmp(raw.data(), prior.data(), raw.size() * sizeof(float)) != 0)
             {
-                const auto& info = ambika::plugin::GetParameter ((int) i);
-                const int value = toEngineValue (info, raw[i]->load (std::memory_order_relaxed));
-                if (value == applied[i])
-                    continue;
-                applied[i] = value;
-
-                if (info.target == ambika::plugin::TARGET_PATCH)
+                for (size_t i = 0; i < raw.size(); ++i)
                 {
-                    enginePart.SetPatchValue (info.address, (uint8_t) (int8_t) value);
+                    if (valid && std::memcmp(&raw[i], &prior[i], sizeof(float)) == 0) continue;
+                    const auto& info = ambika::plugin::GetParameter ((int) i);
+                    const int value = toEngineValue (info, raw[i]);
+                    if (value == applied[i])
+                        continue;
+                    applied[i] = value;
+    
+                    if (info.target == ambika::plugin::TARGET_PATCH)
+                    {
+                        enginePart.SetPatchValue (info.address, (uint8_t) (int8_t) value);
+                    }
+                    else
+                    {
+                        ambika::plugin::SetPartField (&settings, info.address, value);
+                        settingsChanged = true;
+                    }
                 }
-                else
-                {
-                    ambika::plugin::SetPartField (&settings, info.address, value);
-                    settingsChanged = true;
-                }
+                std::memcpy(prior.data(), raw.data(), raw.size() * sizeof(float));
+                appliedRawValid[(size_t) part] = true;
             }
             if (settingsChanged)
                 enginePart.SetSettings (settings);
 
             // MIDI channel and keyboard split.
-            const std::array<int, 3> range { juce::roundToInt (rawKeyRange[(size_t) part][0]->load (std::memory_order_relaxed)),
-                                             juce::roundToInt (rawKeyRange[(size_t) part][1]->load (std::memory_order_relaxed)),
-                                             juce::roundToInt (rawKeyRange[(size_t) part][2]->load (std::memory_order_relaxed)) };
+            const auto& range = renderFrame.ranges[(size_t) part];
             if (range != appliedKeyRange[(size_t) part])
             {
                 appliedKeyRange[(size_t) part] = range;
@@ -478,6 +1149,165 @@ namespace ambika_plugin
         }
     }
 
+    uint8_t AmbikaAudioProcessor::midiProgramPartMask (uint8_t channel) const
+    {
+        uint8_t mask = 0;
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const int receive = juce::roundToInt (rawKeyRange[(size_t) p][2]->load (std::memory_order_relaxed));
+            if (receive == 0 || receive == channel + 1)
+                mask |= (uint8_t) (1 << p);
+        }
+        return mask;
+    }
+
+    bool AmbikaAudioProcessor::selectMidiField (uint32_t epoch, uint64_t mask, uint64_t value)
+    {
+        auto word = midiSelection.load (std::memory_order_acquire);
+        while (generation (word) == epoch && (epoch & 1u) == 0)
+            if (midiSelection.compare_exchange_weak (word, (word & ~mask) | value,
+                                                    std::memory_order_acq_rel))
+                return true;
+        return false;
+    }
+
+    void AmbikaAudioProcessor::selectMidiBank (uint8_t bank)
+    {
+        const auto word = midiSelection.load (std::memory_order_acquire);
+        selectMidiField (generation (word), 0xffu, bank);
+    }
+
+    void AmbikaAudioProcessor::advanceMidiGeneration (bool resetSelection)
+    {
+        // Only under programTransaction. CAS preserves concurrent bank or
+        // selector updates that occurred before the invalidation boundary.
+        auto word = midiSelection.load (std::memory_order_acquire);
+        uint64_t next;
+        do {
+            next = (uint64_t (generation (word) + 1u) << 32)
+                | (resetSelection ? (128u << 8) : (word & 0xffffu));
+        } while (! midiSelection.compare_exchange_weak (word, next, std::memory_order_acq_rel));
+        pendingHostProgram.store (next & 0xffffffff00000000ull, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::finishMidiGeneration()
+    {
+        const auto word = midiSelection.load (std::memory_order_acquire);
+        const auto next = (uint64_t (generation (word) + 1u) << 32) | (word & 0xffffu);
+        // Initialize the mailbox before admitting the new producers.
+        pendingHostProgram.store (next & 0xffffffff00000000ull, std::memory_order_release);
+        midiSelection.store (next, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::publishHostProgram (uint32_t epoch, uint32_t payload)
+    {
+        auto word = pendingHostProgram.load (std::memory_order_acquire);
+        while (generation (word) == epoch && (epoch & 1u) == 0)
+            if (pendingHostProgram.compare_exchange_weak (word, (uint64_t(epoch) << 32) | payload,
+                                                          std::memory_order_acq_rel))
+                return;
+    }
+
+    void AmbikaAudioProcessor::setReceivesPrograms (bool on)
+    {
+        const juce::ScopedLock transaction (programTransaction);
+        if (receivesPrograms() == on) return;
+        advanceMidiGeneration (false);
+        receivePrograms.store (on, std::memory_order_release);
+        finishMidiGeneration();
+    }
+
+    void AmbikaAudioProcessor::enqueueMidiProgram (uint8_t channel, uint8_t slot)
+    {
+        const auto selection = midiSelection.load (std::memory_order_acquire);
+        const auto epoch = generation (selection);
+        if ((epoch & 1u) || ! receivesPrograms()) return;
+        const int bank = (int) (selection & 0xff);
+        if (channel == 0)
+        {
+            if (! selectMidiField (epoch, 0xff00u, uint64_t(slot) << 8)) return;
+
+        }
+        if (bank >= 52) return;
+        const auto parts = midiProgramPartMask (channel);
+        if (bank < 26 && ! parts) return;
+        const auto write = midiProgramFifo.write (1);
+        if (write.blockSize1)
+            midiProgramQueue[(size_t) write.startIndex1] =
+                { epoch, (uint8_t) bank, slot, parts };
+        // ScopedWrite commits only the available element; a full queue drops
+        // the incoming request rather than blocking the audio thread.
+    }
+
+    const juce::String AmbikaAudioProcessor::getProgramName (int index)
+    {
+        if (index == 128) return "Current setup";
+        if (index < 0 || index >= 128) return {};
+        return "MIDI slot " + juce::String (index).paddedLeft ('0', 3);
+    }
+
+    void AmbikaAudioProcessor::setCurrentProgram (int index)
+    {
+        const auto selection = midiSelection.load (std::memory_order_acquire);
+        const auto epoch = generation (selection);
+        if (index < 0 || index > 128 || (epoch & 1u) || ! receivesPrograms()) return;
+        if (! selectMidiField (epoch, 0xff00u, uint64_t(index) << 8)) return;
+        if (index == 128)
+        {
+            publishHostProgram (epoch, 0);
+            return;
+        }
+        const auto bank = (uint32_t) (selection & 0xff);
+        // VST3's root program selector has no channel; use MIDI channel 1.
+        publishHostProgram (epoch, (1u << 24) | (bank << 16)
+                            | ((uint32_t) index << 8) | midiProgramPartMask (0));
+    }
+
+    void AmbikaAudioProcessor::timerCallback()
+    {
+        if (offlineTransitionPending.load (std::memory_order_acquire)
+            || preparedRenderActive.load (std::memory_order_acquire))
+            return;
+        bool expected = false;
+        if (! timerDeliveryActive.compare_exchange_strong (expected, true, std::memory_order_acq_rel))
+            return;
+        const juce::ScopeGuard deliveryDone { [this] { timerDeliveryActive.store (false, std::memory_order_release); } };
+        if (offlineTransitionPending.load (std::memory_order_acquire)
+            || preparedRenderActive.load (std::memory_order_acquire))
+            return;
+        const juce::ScopedLock transaction (programTransaction);
+        if (offlineTransitionPending.load (std::memory_order_acquire)
+            || preparedRenderActive.load (std::memory_order_acquire))
+            return;
+        const auto deliver = [this] (const MidiProgramRequest& r)
+        {
+            if (receivesPrograms() && (r.epoch & 1u) == 0
+                && r.epoch == generation (midiSelection.load (std::memory_order_acquire)))
+            {
+                beginRenderTransaction();
+                const juce::ScopeGuard end { [this] { endRenderTransaction(); } };
+                presetManager.loadMidiProgram (r.bank, r.slot, r.parts);
+            }
+        };
+        // Bounded drain: heavy file parsing / parameter notification stays on
+        // the message thread, just like a manual library load.
+        for (int i = 0; i < 4; ++i)
+        {
+            MidiProgramRequest request;
+            {
+                const auto read = midiProgramFifo.read (1);
+                if (! read.blockSize1) break;
+                request = midiProgramQueue[(size_t) read.startIndex1];
+            }
+            deliver (request);
+        }
+        auto host = pendingHostProgram.load (std::memory_order_acquire);
+        if ((host & (1u << 24)) &&
+            pendingHostProgram.compare_exchange_strong (host, host & 0xffffffff00000000ull,
+                                                        std::memory_order_acq_rel))
+            deliver ({ generation (host), (uint8_t) (host >> 16), (uint8_t) (host >> 8), (uint8_t) host });
+    }
+
     void AmbikaAudioProcessor::handleMidi (const juce::MidiMessage& message)
     {
         const auto channel = (uint8_t) juce::jlimit (0, 15, message.getChannel() - 1);
@@ -487,9 +1317,16 @@ namespace ambika_plugin
             engine->NoteOff (channel, (uint8_t) message.getNoteNumber());
         else if (message.isPitchWheel())
             engine->PitchBend (channel, (uint16_t) message.getPitchWheelValue());
+        else if (message.isProgramChange())
+            enqueueMidiProgram (channel, (uint8_t) message.getProgramChangeNumber());
         else if (message.isController())
-            engine->ControlChange (channel, (uint8_t) message.getControllerNumber(),
-                                   (uint8_t) message.getControllerValue());
+        {
+            if (message.getControllerNumber() == 0)
+                selectMidiBank ((uint8_t) message.getControllerValue());
+            else if (message.getControllerNumber() != 32)
+                engine->ControlChange (channel, (uint8_t) message.getControllerNumber(),
+                                       (uint8_t) message.getControllerValue());
+        }
         else if (message.isChannelPressure())
             engine->ChannelPressure (channel, (uint8_t) message.getChannelPressureValue());
         else if (message.isAftertouch())
@@ -508,6 +1345,73 @@ namespace ambika_plugin
             voiceScratch.resize ((size_t) numSamples * 2 * kNumVoices);
         }
 
+        const bool offline = isNonRealtime();
+        bool prepared = preparedRenderActive.load (std::memory_order_acquire);
+        if (offline && ! prepared)
+            offlineTransitionPending.store (true, std::memory_order_release);
+        const bool captured = captureRenderParameters();
+
+        if (offline && ! prepared)
+        {
+            if (offlinePreparationUnavailable.load (std::memory_order_acquire)
+                || ! captured
+                || ! preparedBankReady.load (std::memory_order_acquire)
+                || timerDeliveryActive.load (std::memory_order_acquire)
+                || parameterPointOverflow.load (std::memory_order_acquire))
+            {
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                clearVST3ParameterPoints();
+                buffer.clear();
+                midi.clear();
+                return; // Never fall back to the asynchronous message-thread loader.
+            }
+            activatePreparedMidiRenderNoAlloc();
+            prepared = preparedRenderActive.load (std::memory_order_acquire);
+            if (! prepared)
+            {
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                clearVST3ParameterPoints();
+                buffer.clear();
+                midi.clear();
+                return;
+            }
+        }
+
+        size_t parameterPointCountForBlock = 0;
+        if (prepared)
+        {
+            const bool parameterEpochCurrent = captured
+                && renderParameterEpoch.load (std::memory_order_acquire) == acceptedRenderEpoch
+                && (acceptedRenderEpoch & 1u) == 0;
+            parameterPointCountForBlock = parameterEpochCurrent
+                ? parameterPointCount.load (std::memory_order_acquire) : 0;            if (parameterPointOverflow.load (std::memory_order_acquire))
+            {
+                offlinePreparationUnavailable.store (true, std::memory_order_release);
+                clearVST3ParameterPoints();
+                buffer.clear();
+                midi.clear();
+                return;
+            }
+            std::fill (preparedParameterTouched.begin(), preparedParameterTouched.end(), (uint8_t) 0);
+            for (size_t i = 0; i < parameterPointCountForBlock; ++i)
+            {
+                auto& point = parameterPoints[i];
+                point.sampleOffset = juce::jlimit (0, numSamples, point.sampleOffset);
+                if (point.projectEpoch == acceptedRenderEpoch && point.targetIndex < preparedParameterTouched.size())
+                    preparedParameterTouched[point.targetIndex] = 1;
+            }
+            std::sort (parameterPoints.begin(), parameterPoints.begin() + parameterPointCountForBlock,
+                       [] (const ParameterPoint& a, const ParameterPoint& b)
+                       {
+                           return a.sampleOffset != b.sampleOffset ? a.sampleOffset < b.sampleOffset
+                                                                  : a.sequence < b.sequence;
+                       });
+            if (captured)
+                mergePreparedHostFrame();
+            projectPreparedFrame();
+        }
+        else
+            clearVST3ParameterPoints();
         applyParameters();
 
         // A voice set to "own output" plays there only while the host has
@@ -518,84 +1422,276 @@ namespace ambika_plugin
             if (auto* bus = getBus (false, kVoiceBusOffset + v); bus != nullptr && bus->isEnabled()
                                                                   && bus->getNumberOfChannels() > 0)
                 busMask |= 1 << v;
-            if (juce::roundToInt (rawVoiceOutputs[(size_t) v]->load (std::memory_order_relaxed)) == 1
-                && (busMask & (1 << v)) && extraOn (AdditionId::OwnOutputs))
+            if (renderFrame.outputs[(size_t) v] == 1
+                && (busMask & (1 << v)) && (renderFrame.extras & additionBit (AdditionId::OwnOutputs)))
                 directMask |= 1 << v;
         }
         engine->SetDirectOutputs ((uint8_t) directMask);
         voiceBusMask.store (busMask, std::memory_order_relaxed);
         voiceDirectMask.store (directMask, std::memory_order_relaxed);
 
-        // Tempo and transport for synced LFOs, the arpeggiator and the
-        // sequencers. The host's tempo and song position win; without them
-        // (as in the standalone app) incoming MIDI clock, else the BPM knob,
-        // with the clock running free from the first note.
-        for (const auto metadata : midi)
-            midiClock.handle (metadata.getMessage(), sampleClock + metadata.samplePosition);
-        bool playing = false, hostTempo = false;
+        // Host transport wins when playing. Otherwise external MIDI clock
+        // is delivered in event order below, not pre-scanned from the future.
+        // With neither source, the BPM knob/host tempo drives the internal clock.
+        bool playing = false, hostTempo = false, discontinuity = false, nextHostSampleValid = false;
         double ppq = 0.0;
         if (auto* host = getPlayHead())
         {
             if (auto position = host->getPosition())
             {
-                if (auto bpm = position->getBpm())
+                if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
                 {
                     engine->SetTempo (*bpm);
                     hostTempo = true;
                 }
-                if (auto songPosition = position->getPpqPosition(); songPosition && position->getIsPlaying())
+                if (auto songPosition = position->getPpqPosition(); songPosition && std::isfinite (*songPosition)
+                    && std::abs (*songPosition) <= 1.0e9 && position->getIsPlaying())
                 {
                     playing = true;
                     ppq = *songPosition;
+                    if (auto sample = position->getTimeInSamples(); sample && *sample <= INT64_MAX - numSamples)
+                    {
+                        discontinuity = expectedHostSampleValid && *sample != expectedHostSample;
+                        expectedHostSample = *sample + numSamples;
+                        nextHostSampleValid = true;
+                    }
                 }
             }
         }
-        const bool clockIn = ! playing && midiClock.present (sampleClock + numSamples);
+        expectedHostSampleValid = nextHostSampleValid;
         if (! hostTempo)
-            engine->SetTempo (clockIn ? midiClock.bpm() : (double) tempo->load (std::memory_order_relaxed));
-        if (clockIn && midiClock.running() && midiClock.ppq (sampleClock) >= 0.0)
-        {
-            playing = true;
-            ppq = midiClock.ppq (sampleClock);
-        }
-        engine->SetClockGroove ((uint8_t) juce::roundToInt (grooveTemplate->load (std::memory_order_relaxed)),
-                                (uint8_t) juce::roundToInt (grooveAmount->load (std::memory_order_relaxed)),
-                                (uint8_t) juce::roundToInt (clockRelease->load (std::memory_order_relaxed)));
-        engine->SetTransport (playing, ppq);
-        sampleClock += numSamples;
+            engine->SetTempo ((double) renderFrame.bpm);
+        if (playing) midiClock.takePosition();
+        // After explicit Stop and loss of the external stream, permit internal
+        // auditioning again. A running external clock pauses on missing pulses;
+        // never manufacture ticks or restart its sequence on a dropout.
+        if (playing || (engine->external_clock() && ! engine->external_running()
+                         && ! midiClock.present (sampleClock)))
+            engine->SetExternalClock (false);
+        engine->SetClockGroove ((uint8_t) renderFrame.groove,
+                                (uint8_t) renderFrame.grooveDepth,
+                                (uint8_t) renderFrame.release);
+        engine->SetTransport (playing, ppq, discontinuity);
 
         const size_t stride = left.size();
+        int writtenDirect = directMask;
+        if (prepared)
+            for (int c=0;c<2*kNumVoices;++c)
+                std::fill_n(voiceScratch.data()+(size_t)c*stride,numSamples,0.f);
+        const auto refreshPreparedRouting = [&]
+        {
+            directMask = 0;
+            for(int v=0;v<kNumVoices;++v)
+                if(renderFrame.outputs[(size_t)v]==1 && (busMask&(1<<v))
+                    && (renderFrame.extras&additionBit(AdditionId::OwnOutputs)))
+                    directMask |= 1<<v;
+            writtenDirect |= directMask;
+            engine->SetDirectOutputs((uint8_t)directMask);
+            voiceDirectMask.store(directMask,std::memory_order_relaxed);
+            if(!hostTempo) engine->SetTempo((double)renderFrame.bpm);
+            engine->SetClockGroove((uint8_t)renderFrame.groove,(uint8_t)renderFrame.grooveDepth,
+                                  (uint8_t)renderFrame.release);
+        };
         auto renderTo = [&] (int from, int to)
         {
             float* voiceOutputs[2 * kNumVoices];
             for (int c = 0; c < 2 * kNumVoices; ++c)
                 voiceOutputs[c] = voiceScratch.data() + (size_t) c * stride + (size_t) from;
             engine->Render (left.data() + from, right.data() + from, to - from, voiceOutputs);
+            if (prepared)
+            {
+                gainSmoothed.setTargetValue(juce::Decibels::decibelsToGain(renderFrame.gainDb));
+                if (!gainSmoothed.isSmoothing())
+                {
+                    const float gain=gainSmoothed.getTargetValue();
+                    const int count=to-from;
+                    juce::FloatVectorOperations::multiply(left.data()+from,gain,count);
+                    juce::FloatVectorOperations::multiply(right.data()+from,gain,count);
+                    for (int v=0;v<kNumVoices;++v)
+                        if (directMask&(1<<v))
+                            for (int c=0;c<2;++c)
+                                juce::FloatVectorOperations::multiply(voiceScratch.data()+(size_t)(2*v+c)*stride+from,gain,count);
+                }
+                else
+                for (int i=from;i<to;++i)
+                {
+                    const auto gain=gainSmoothed.getNextValue();
+                    left[(size_t)i]*=gain;
+                    right[(size_t)i]*=gain;
+                    for(int v=0;v<kNumVoices;++v)
+                        if(directMask&(1<<v))
+                            for(int c=0;c<2;++c)
+                                voiceScratch[(size_t)(2*v+c)*stride+(size_t)i]*=gain;
+                }
+            }
         };
 
-        // Render between MIDI events so that note timing is sample-accurate.
+        // Merge timestamped VST3 parameter points with MIDI at each sample
+        // position. At equal offsets the accepted contract is bank, PROGRAM/
+        // MULTI, ordinary automation, other MIDI, then notes.
         int rendered = 0;
-        for (const auto metadata : midi)
+        auto handleClockOrMidi = [&] (const juce::MidiMessage& message, int position)
         {
-            const int position = juce::jlimit (0, numSamples, metadata.samplePosition);
-            if (position > rendered)
+            if (midiClock.handle (message, sampleClock + position))
             {
-                renderTo (rendered, position);
-                rendered = position;
+                if (! playing)
+                {
+                    engine->SetExternalClock (true);
+                    if (message.isMidiStart() || message.isMidiContinue())
+                        engine->ExternalClockStart (midiClock.takePosition());
+                    else if (message.isMidiStop())
+                        engine->ExternalClockStop();
+                    else if (message.isMidiClock())
+                        engine->ExternalClockTick();
+                    else if (message.isSongPositionPointer() && engine->external_running())
+                        engine->ExternalClockStart (midiClock.takePosition());
+                }
+                else
+                    midiClock.takePosition();
             }
-            handleMidi (metadata.getMessage());
+            else
+                handleMidi (message);
+        };
+
+        if (prepared)
+        {
+            // Direct root calls have block-boundary timing. Do not infer a
+            // duplicate from matching MIDI program numbers: these are distinct
+            // event sources and must both retain their provenance.
+            int rootSlot = -1;
+            auto host = pendingHostProgram.load (std::memory_order_acquire);
+            if ((host & (1u << 24))
+                && generation (host) == generation (midiSelection.load (std::memory_order_acquire))
+                && pendingHostProgram.compare_exchange_strong (host, host & 0xffffffff00000000ull,
+                                                               std::memory_order_acq_rel))
+                rootSlot = (uint8_t) (host >> 8);
+
+            const auto deliverRoot = [&]
+            {
+                if (rootSlot >= 0)
+                {
+                    if (applyPreparedProgram (0, (uint8_t) rootSlot))
+                        refreshPreparedRouting();
+                    rootSlot = -1;
+                }
+            };
+
+            auto midiIt = midi.begin();
+            const auto midiEnd = midi.end();
+            size_t parameterIndex = 0;
+            while (midiIt != midiEnd || parameterIndex < parameterPointCountForBlock || rootSlot >= 0)
+            {
+                const int midiPosition = midiIt != midiEnd
+                    ? juce::jlimit (0, numSamples, (*midiIt).samplePosition) : numSamples + 1;
+                const int parameterPosition = parameterIndex < parameterPointCountForBlock
+                    ? parameterPoints[parameterIndex].sampleOffset : numSamples + 1;
+                const int position = rootSlot >= 0 ? 0 : juce::jmin (midiPosition, parameterPosition);
+                if (position > rendered)
+                {
+                    renderTo (rendered, position);
+                    rendered = position;
+                }
+
+                const auto groupBegin = midiIt;
+                auto groupEnd = midiIt;
+                while (groupEnd != midiEnd
+                       && juce::jlimit (0, numSamples, (*groupEnd).samplePosition) == position)
+                    ++groupEnd;
+
+                // 1. All bank selections at this offset precede program loads.
+                for (auto it = groupBegin; it != groupEnd; ++it)
+                {
+                    const auto message = (*it).getMessage();
+                    if (message.isController() && message.getControllerNumber() == 0)
+                        handleMidi (message);
+                }
+
+                // 2. The untimestamped root selector is anchored at sample zero.
+                if (rootSlot >= 0 && position == 0)
+                    deliverRoot();
+
+                // 3. Timestamped MIDI PROGRAM/MULTI events retain source order.
+                for (auto it = groupBegin; it != groupEnd; ++it)
+                {
+                    const auto message = (*it).getMessage();
+                    if (message.isProgramChange())
+                        if (applyPreparedProgram ((uint8_t) (message.getChannel() - 1),
+                                                  (uint8_t) message.getProgramChangeNumber()))
+                            refreshPreparedRouting();
+                }
+
+                // 4. Explicit automation points, including repeated values.
+                if (applyVST3ParameterPointsAt (position, parameterIndex, parameterPointCountForBlock))
+                {
+                    projectPreparedFrame();
+                    applyParameters();
+                    refreshPreparedRouting();
+                }
+
+                // 5. Other non-note MIDI (clock, controllers, pressure, bend).
+                for (auto it = groupBegin; it != groupEnd; ++it)
+                {
+                    const auto message = (*it).getMessage();
+                    if (message.isProgramChange()
+                        || (message.isController() && message.getControllerNumber() == 0)
+                        || message.isNoteOn() || message.isNoteOff())
+                        continue;
+                    handleClockOrMidi (message, position);
+                }
+
+                // 6. Notes see the completed bank/program/automation state.
+                for (auto it = groupBegin; it != groupEnd; ++it)
+                {
+                    const auto message = (*it).getMessage();
+                    if (message.isNoteOn() || message.isNoteOff())
+                        handleClockOrMidi (message, position);
+                }
+
+                midiIt = groupEnd;
+            }
         }
+        else
+        {
+            // Preserve the established realtime path and its existing event
+            // semantics; timestamped APVTS points are only consumed offline.
+            for (const auto metadata : midi)
+            {
+                const int position = juce::jlimit (0, numSamples, metadata.samplePosition);
+                const auto message = metadata.getMessage();
+                if (position > rendered)
+                {
+                    renderTo (rendered, position);
+                    rendered = position;
+                }
+                handleClockOrMidi (message, position);
+            }
+        }
+
         if (rendered < numSamples)
             renderTo (rendered, numSamples);
-
+        sampleClock += numSamples;
+        if (prepared)
+            publishPreparedRender();
+        clearVST3ParameterPoints();
         // Output gain, on the mix and on every voice output.
+        if (!prepared)
+        {
         float* direct[kNumVoices * 2];
         int numDirect = 0;
         for (int v = 0; v < kNumVoices; ++v)
             if (directMask & (1 << v))
                 for (int c = 0; c < 2; ++c)
                     direct[numDirect++] = voiceScratch.data() + (size_t) (2 * v + c) * stride;
-        gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outputGainDb()));
+        gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (renderFrame.gainDb));
+        if (!gainSmoothed.isSmoothing())
+        {
+            const float gain = gainSmoothed.getTargetValue();
+            juce::FloatVectorOperations::multiply(left.data(),gain,numSamples);
+            juce::FloatVectorOperations::multiply(right.data(),gain,numSamples);
+            for (int c=0;c<numDirect;++c)
+                juce::FloatVectorOperations::multiply(direct[c],gain,numSamples);
+        }
+        else
         for (int i = 0; i < numSamples; ++i)
         {
             const float gain = gainSmoothed.getNextValue();
@@ -605,6 +1701,7 @@ namespace ambika_plugin
                 direct[c][i] *= gain;
         }
 
+        }
         // Every channel the host gave us is written: the mix, the voice
         // outputs, and silence everywhere else.
         buffer.clear();
@@ -625,7 +1722,7 @@ namespace ambika_plugin
         writePair (getBusBuffer (buffer, false, 0), left.data(), right.data());
         for (int v = 0; v < kNumVoices; ++v)
         {
-            if (! (directMask & (1 << v)))
+            if (! (writtenDirect & (1 << v)))
                 continue;
             const float* l = voiceScratch.data() + (size_t) (2 * v) * stride;
             const float* r = voiceScratch.data() + (size_t) (2 * v + 1) * stride;
@@ -663,11 +1760,23 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
+        const juce::ScopedLock transaction (programTransaction);
         auto tree = state.copyState();
         tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("editedPart", editedPart(), nullptr);
         tree.setProperty ("oversampling", oversampling(), nullptr);
+        tree.setProperty ("receivePrograms", receivesPrograms(), nullptr);
+        tree.setProperty ("yamImport", importsYam(), nullptr);
         presetManager.writeState (tree);
+        if(preparedRenderActive.load(std::memory_order_acquire))
+        {
+            MidiParameterImage image,observed;
+            PreparedMidiCommit commit;
+            uint64_t epoch=0;
+            if(copyPreparedRender(image,observed,commit,epoch)
+                && epoch==renderParameterEpoch.load(std::memory_order_acquire))
+                presetManager.writePreparedMidiState(tree,*preparedRenderBank,image,observed,commit);
+        }
         if (auto xml = tree.createXml())
             copyXmlToBinary (*xml, destData);
     }
@@ -678,6 +1787,11 @@ namespace ambika_plugin
         {
             if (xml->hasTagName (state.state.getType()))
             {
+                const juce::ScopedLock transaction (programTransaction);
+                beginRenderTransaction();
+                const juce::ScopeGuard endRender { [this] { endRenderTransaction(); } };
+                advanceMidiGeneration (true);
+                const juce::ScopeGuard reopen { [this] { finishMidiGeneration(); } };
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
                 // The project's oversampling, so that it renders the same on
@@ -695,7 +1809,7 @@ namespace ambika_plugin
                 {
                     const bool beforeSwitches = (int) tree.getProperty ("stateVersion", 1) < 4;
                     const auto user = extrasDefaults();
-                    const ExtrasDefaults factory;
+                    const auto factory = ExtrasDefaults::legacy();
                     for (const auto& id : extrasHostIds())
                     {
                         if (tree.getChildWithProperty ("id", id).isValid())
@@ -747,6 +1861,17 @@ namespace ambika_plugin
                     keep (voicePoleMixId (v), 0);
                     keep (voiceFlavourId (v), 0);
                 }
+                receivePrograms.store ((bool) tree.getProperty ("receivePrograms", true), std::memory_order_relaxed);
+                yamImport.store ((bool) tree.getProperty ("yamImport", false), std::memory_order_relaxed);
+                tree.removeProperty ("receivePrograms", nullptr);
+                tree.removeProperty ("yamImport", nullptr);
+                for (int p = 0; p < kNumParts; ++p)
+                {
+                    keep (partParameterId (p, "yam_filter_velocity"), 0);
+                    keep (partParameterId (p, "yam_filter_tracking"), 0);
+                }
+                // The generation remains closed until parameters and
+                // preset identities have both been restored.
                 state.replaceState (tree);
                 presetManager.readState (tree);
             }

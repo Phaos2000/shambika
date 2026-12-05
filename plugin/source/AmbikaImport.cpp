@@ -29,12 +29,14 @@ namespace ambika_plugin::ambika_format
         {
             if (size < 12 || memcmp (d + 8, "MBKS", 4) != 0)
                 return juce::Result::fail ("not an Ambika file (expected RIFF MBKS)");
+            if (readLE32 (d + 4) != size - 8)
+                return juce::Result::fail ("Invalid RIFF length");
             size_t i = 12;
             while (i + 8 <= size)
             {
                 const auto chunkSize = (size_t) readLE32 (d + i + 4);
-                if (i + 8 + chunkSize > size)
-                    break;  // Truncated: keep what was complete.
+                if (chunkSize > size - i - 8)
+                    return juce::Result::fail ("Truncated Ambika RIFF chunk");
                 const auto* body = d + i + 8;
                 if (memcmp (d + i, "name", 4) == 0)
                 {
@@ -43,18 +45,20 @@ namespace ambika_plugin::ambika_format
                         name += (body[c] >= 32 && body[c] < 127) ? (juce::juce_wchar) body[c] : (juce::juce_wchar) ' ';
                     out.name = name.trim();
                 }
-                else if (memcmp (d + i, "obj ", 4) == 0 && chunkSize >= 4)
+                else if (memcmp (d + i, "obj ", 4) == 0)
                 {
+                    if (chunkSize < 4 || expectedSize (body[0] - 1) == 0
+                        || chunkSize - 4 != expectedSize (body[0] - 1))
+                        return juce::Result::fail ("Invalid Ambika object size or type");
                     Object object;
                     object.type = body[0] - 1;
                     object.alias = body[1];
                     object.data.assign (body + 4, body + chunkSize);
-                    if (object.data.size() == expectedSize (object.type))
-                        out.objects.push_back (std::move (object));
+                    out.objects.push_back (std::move (object));
                 }
                 i += 8 + chunkSize;
             }
-            return juce::Result::ok();
+            return i == size ? juce::Result::ok() : juce::Result::fail ("Truncated RIFF header");
         }
 
         juce::Result parseSysEx (const uint8_t* d, size_t size, Bundle& out)
@@ -69,17 +73,24 @@ namespace ambika_plugin::ambika_format
                 while (end < size && d[end] != 0xf7)
                     ++end;
                 if (end >= size)
-                    break;
+                    return juce::Result::fail ("Unterminated SysEx message");
                 const size_t length = end - i + 1;
-                if (length >= 11 && memcmp (d + i, header, sizeof (header)) == 0)
+                if (length >= sizeof (header) && memcmp (d + i, header, sizeof (header)) == 0)
                 {
+                    if (length < 9)
+                        return juce::Result::fail ("Truncated Ambika SysEx command");
                     const int command = d[i + 6];
                     const int argument = d[i + 7];
                     const int type = command - 1;
                     const size_t objectSize = expectedSize (type);
                     // Nibbles for the data and the checksum, then F7.
-                    if (command >= 1 && command <= 5 && objectSize > 0 && length == 8 + (objectSize + 1) * 2 + 1)
+                    if (command >= 1 && command <= 5)
                     {
+                        if (objectSize == 0 || length != 8 + (objectSize + 1) * 2 + 1)
+                            return juce::Result::fail ("Invalid Ambika SysEx length");
+                        for (size_t p = i + 8; p < end; ++p)
+                            if (d[p] > 15)
+                                return juce::Result::fail ("Invalid Ambika SysEx nibble");
                         Object object;
                         object.type = type;
                         object.alias = argument;
@@ -103,9 +114,10 @@ namespace ambika_plugin::ambika_format
                 }
                 i = end;
             }
+            if (bad > 0)
+                return juce::Result::fail ("the SysEx data failed its checksum");
             if (messages == 0)
-                return juce::Result::fail (bad > 0 ? "the SysEx data failed its checksum"
-                                                   : "no Ambika patch, part or multi dump found");
+                return juce::Result::fail ("no Ambika patch, part or multi dump found");
             return juce::Result::ok();
         }
     }
@@ -121,7 +133,7 @@ namespace ambika_plugin::ambika_format
     bool Bundle::isMulti() const
     {
         for (const auto& o : objects)
-            if (o.type == kMulti || (o.type == kPatch && o.alias > 0))
+            if (o.type == kMulti)
                 return true;
         return false;
     }
@@ -161,7 +173,7 @@ namespace ambika_plugin::ambika_format
         return parse (data, file.getFileNameWithoutExtension(), out);
     }
 
-    std::vector<int> toEngineValues (const uint8_t* patch, const uint8_t* part)
+    std::vector<int> toEngineValues (const uint8_t* patch, const uint8_t* part, bool yam)
     {
         using namespace ambika::plugin;
         std::vector<int> values;
@@ -171,8 +183,23 @@ namespace ambika_plugin::ambika_format
             int value = info.default_value;
             if (info.target == TARGET_PATCH && patch != nullptr && info.address < kPatchSize)
             {
-                const uint8_t byte = patch[info.address];
-                value = info.min_value < 0 ? (int) (int8_t) byte : (int) byte;
+                // YAM hardware replaces stock 1,2,3 and appends 38..42.
+                // Preserve stock files and legacy native Shambika parameter numbers.
+                if (info.address == kPatchYamVelocity || info.address == kPatchYamTracking)
+                    value = ! yam ? 0 : (int) (int8_t) patch[info.address == kPatchYamVelocity ? 104 : 105];
+                else if (yam && (info.address == 0 || info.address == 4))
+                {
+                    const uint8_t shape = patch[info.address];
+                    constexpr int map[] = { 1, 41, 42, 43, 44 }; // 38 old saw, 39 QPWM, 40 FMFB, 41 CSAW, 42 vowel2
+                    value = shape == 1 ? 39 : shape == 2 ? 38 : shape == 3 ? 40
+                          : shape >= 38 && shape <= 42 ? map[shape - 38]
+                          : shape <= 37 ? shape : 0;
+                }
+                else
+                {
+                    const uint8_t byte = patch[info.address];
+                    value = info.min_value < 0 ? (int) (int8_t) byte : (int) byte;
+                }
             }
             else if (info.target == TARGET_PART && part != nullptr)
             {

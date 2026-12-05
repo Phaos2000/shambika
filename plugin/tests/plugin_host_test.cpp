@@ -10,7 +10,12 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <algorithm>
 #include <chrono>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <vector>
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <psapi.h>
@@ -18,6 +23,7 @@
 #endif
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace
 {
@@ -229,6 +235,704 @@ int main (int argc, char** argv)
                  plugin->getParameters().size(), plugin->getLatencySamples());
     check (plugin->getParameters().size() > 100, "exposes the patch parameters");
 
+
+    // Production module regression: host parameter changes must not drop the
+    // note-off for a key that was admitted before the raga changed.
+    if (argc >= 3 && juce::String (argv[2]) == "--raga-check")
+    {
+        auto* raga = findParameter (*plugin, "P1 Raga");
+        auto* cutoff = findParameter (*plugin, "P1 Cutoff");
+        check (raga && cutoff, "raga and cutoff host parameters exist");
+        if (!raga || !cutoff) return 1;
+        if (auto* extras = findParameter (*plugin, "Extras"))
+            extras->setValueNotifyingHost (0.0f);
+        cutoff->setValueNotifyingHost (1.0f);
+        for (int v = 1; v <= 6; ++v)
+        {
+            auto* owner = findParameter (*plugin, "Voice " + juce::String (v) + " Part");
+            check (owner != nullptr, "voice routing parameter exists");
+            if (owner) owner->setValueNotifyingHost (owner->getValueForText (v == 1 ? "part 1" : "off"));
+        }
+        auto event = [&] (const juce::MidiMessage& message, int blocks)
+        {
+            juce::MidiBuffer midi;
+            midi.addEvent (message, 0);
+            return render (*plugin, blocks, blockSize, midi);
+        };
+        for (bool sustain : {false, true})
+        {
+            raga->setValueNotifyingHost (0.0f);
+            render (*plugin, 10, blockSize);
+            if (sustain) event (juce::MidiMessage::controllerEvent (1, 64, 127), 1);
+            auto start = event (juce::MidiMessage::noteOn (1, 62, (juce::uint8) 100), 40);
+            check (start.finite && start.rms > 0.001, "equal temperament admits D");
+            const float bhairav = 6.0f / 31.0f;
+            raga->setValueNotifyingHost (bhairav);
+            auto held = render (*plugin, 20, blockSize);
+            std::printf ("RAGA HOST sustain=%d selection=%s held rms=%.8f\n",
+                         (int) sustain, raga->getCurrentValueAsText().toRawUTF8(), held.rms);
+            check (held.finite && held.rms > 0.001, "raga edit preserves already sounding D");
+            event (juce::MidiMessage::noteOff (1, 62), 20);
+            if (sustain)
+            {
+                auto pedalHeld = render (*plugin, 20, blockSize);
+                check (pedalHeld.finite && pedalHeld.rms > 0.001, "sustain keeps excluded D sounding until pedal-up");
+                event (juce::MidiMessage::controllerEvent (1, 64, 0), 1);
+            }
+            render (*plugin, 200, blockSize);
+            auto tail = render (*plugin, 20, blockSize);
+            check (tail.finite && tail.peak < 0.001, juce::String::formatted (
+                "raga transition releases D (sustain=%d, tail peak %.8f)", (int) sustain, tail.peak));
+            auto rejected = event (juce::MidiMessage::noteOn (1, 62, (juce::uint8) 100), 40);
+            check (rejected.finite && rejected.peak < 0.001, "Bhairav rejects a new D");
+            event (juce::MidiMessage::noteOff (1, 62), 1);
+            auto accepted = event (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 40);
+            check (accepted.finite && accepted.rms > 0.001, "Bhairav admits C");
+            event (juce::MidiMessage::noteOff (1, 60), 200);
+            auto finalTail = render (*plugin, 20, blockSize);
+            check (finalTail.finite && finalTail.peak < 0.001, "C releases normally");
+        }
+        plugin->releaseResources();
+        plugin.reset();
+        std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return failures ? 1 : 0;
+    }
+
+    // Optional acceptance test for the offline MIDI delivery architecture.
+    // Both runs use the same host render mode, saved state and event timeline;
+    // only the opportunity to dispatch message-thread work differs.
+    if (argc >= 3 && juce::String (argv[2]) == "--offline-program-check")
+    {
+        auto pump = [] {
+            for (int i=0; i<30; ++i)
+            {
+               #if JUCE_WINDOWS
+                MSG msg;
+                while (PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessage (&msg);
+                }
+               #endif
+                juce::Thread::sleep (10);
+                juce::Timer::callPendingTimersSynchronously();
+            }
+        };
+        auto componentState = [] (juce::AudioPluginInstance& p) {
+            juce::MemoryBlock outerBytes, innerBytes;
+            p.getStateInformation (outerBytes);
+            auto outer = juce::AudioProcessor::getXmlFromBinary (outerBytes.getData(), (int)outerBytes.getSize());
+            if (outer)
+                if (auto* component = outer->getChildByName ("IComponent"))
+                    innerBytes.fromBase64Encoding (component->getAllSubText());
+            auto inner = juce::AudioProcessor::getXmlFromBinary (innerBytes.getData(), (int)innerBytes.getSize());
+            return inner ? juce::ValueTree::fromXml (*inner) : juce::ValueTree();
+        };
+        juce::MemoryBlock initial;
+        auto set = [&](const juce::String& name,float value) {
+            auto* p=findParameter(*plugin,name);
+            check(p!=nullptr,name+" exists");
+            if(p) p->setValueNotifyingHost(value);
+        };
+        set("Extras",0);
+        set("P1 Cutoff",1);
+        set("P1 Noise",.5f);
+        for(int v=1;v<=6;++v) set("Voice "+juce::String(v)+" Part",1.f/6);
+        plugin->getStateInformation(initial);
+        struct Run {
+            std::vector<float> samples;
+            bool loaded=false, finite=true, ready=false;
+            double energy=0;
+        };
+        for(double fs : {44100.,48000.,96000.})
+        for(bool root : {false,true})
+        {
+            auto run = [&](bool dispatch) {
+                Run result;
+                auto p=formats.createPluginInstance(description,fs,512,error);
+                if(!p) return result;
+                p->setStateInformation(initial.getData(),(int)initial.getSize());
+                p->setNonRealtime(true);
+                p->setPlayConfigDetails(0,2,fs,512);
+                p->prepareToPlay(fs,512);
+                result.ready=p->isNonRealtime();
+                constexpr int blocks=48, change=8;
+                result.samples.reserve(blocks*512*2);
+                for(int i=0;i<blocks;++i)
+                {
+                    juce::AudioBuffer<float> audio(2,512);
+                    audio.clear();
+                    juce::MidiBuffer midi;
+                    if(i==0) midi.addEvent(juce::MidiMessage::noteOn(1,60,(juce::uint8)100),0);
+                    if(i==change)
+                    {
+                        midi.addEvent(juce::MidiMessage::noteOff(1,60),0);
+                        if(root) p->setCurrentProgram(7);
+                        else
+                        {
+                            midi.addEvent(juce::MidiMessage::controllerEvent(1,0,0),0);
+                            midi.addEvent(juce::MidiMessage::programChange(1,7),17);
+                        }
+                    }
+                    if(i==change+1) midi.addEvent(juce::MidiMessage::noteOn(1,64,(juce::uint8)100),0);
+                    if(i==40) midi.addEvent(juce::MidiMessage::noteOff(1,64),0);
+                    p->processBlock(audio,midi);
+                    for(int c=0;c<2;++c)for(int j=0;j<512;++j)
+                    {
+                        const auto x=audio.getSample(c,j);
+                        result.finite &= std::isfinite(x);
+                        result.energy+=double(x)*x;
+                        result.samples.push_back(x);
+                    }
+                    if(dispatch && i==change) pump();
+                }
+                const auto state=componentState(*p);
+                const auto cutoff=state.getChildWithProperty("id","filter_cutoff");
+                result.loaded=state.isValid() && cutoff.isValid()
+                    && (float)cutoff.getProperty("value")==0.f
+                    && state.getChildWithName("Presets").getChildWithProperty("index",0)
+                            .getProperty("file").toString().endsWithIgnoreCase("007.PRO");
+                std::printf("OFFLINE STATE %s %s: file %s cutoff %.9g selector %d\n",
+                            root?"root":"MIDI", dispatch?"dispatch":"fast",
+                            state.getChildWithName("Presets").getChildWithProperty("index",0)
+                                .getProperty("file").toString().toRawUTF8(),
+                            cutoff.isValid()?double((float)cutoff.getProperty("value")):-1.,
+                            p->getCurrentProgram());
+                // Destroy before the other run, so the message pump cannot
+                // deliver requests to both test instances simultaneously.
+                p->releaseResources();
+                p.reset();
+                return result;
+            };
+            const auto dispatched=run(true), accelerated=run(false);
+            double maxError=0, prefixError=0;
+            const auto count=(std::min)(dispatched.samples.size(),accelerated.samples.size());
+            for(size_t i=0;i<count;++i)
+            {
+                const double delta=std::abs(double(dispatched.samples[i])-accelerated.samples[i]);
+                maxError=juce::jmax(maxError,delta);
+                if(i<8u*512u*2u) prefixError=juce::jmax(prefixError,delta);
+            }
+            std::printf("OFFLINE PROGRAM %.0fHz %s: dispatched %d fast %d samples %lld energies %.9g %.9g prefix %.9g max %.9g\n",
+                        fs,root?"root":"MIDI",(int)dispatched.loaded,(int)accelerated.loaded,
+                        (long long)count,dispatched.energy,accelerated.energy,prefixError,maxError);
+            check(dispatched.ready && accelerated.ready && dispatched.finite && accelerated.finite
+                && dispatched.energy>1e-5 && accelerated.energy>1e-5
+                && count==48u*512u*2u && dispatched.samples.size()==accelerated.samples.size()
+                && prefixError==0 && maxError==0 && dispatched.loaded && accelerated.loaded,
+                "offline program delivery independent of message-thread dispatch");
+        }
+        plugin->releaseResources();
+        plugin.reset();
+        std::printf("%s (%d failures)\n",failures?"FAILED":"OK",failures);
+        return failures?1:0;
+    }
+
+    if (argc >= 3 && juce::String (argv[2]) == "--offline-check")
+    {
+        struct Head : juce::AudioPlayHead
+        {
+            double bpm = 120, ppq = 0;
+            juce::int64 sample = 0;
+            bool playing = true, looping = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo p;
+                p.setBpm(bpm);p.setPpqPosition(ppq);p.setTimeInSamples(sample);
+                p.setIsPlaying(playing);p.setIsLooping(looping);
+                p.setLoopPoints(LoopPoints{0,4});
+                return p;
+            }
+        };
+        bool all = true;
+        for (double fs : {44100.,48000.,96000.})
+        {
+            auto online = formats.createPluginInstance(description,fs,512,error);
+            auto offline = formats.createPluginInstance(description,fs,512,error);
+            if(!online || !offline){check(false,"offline test instantiation");return 1;}
+            Head h1,h2;
+            online->setPlayHead(&h1);offline->setPlayHead(&h2);
+            auto setup = [&](juce::AudioPluginInstance& p, bool nonRealtime) {
+                p.setNonRealtime(nonRealtime);
+                p.setPlayConfigDetails(0,2,fs,512);
+                p.prepareToPlay(fs,512);
+            };
+            setup(*online,false);
+            auto set=[&](const juce::String& name,float value){
+                auto* p=findParameter(*online,name);
+                check(p!=nullptr,name+" exists");
+                if(p)p->setValueNotifyingHost(value);
+            };
+            set("Extras",0);
+            set("P1 Arp/Seq Mode",1);
+            set("P1 Arp/Seq Step",10.f/14);
+            set("P1 Pattern Length",3.f/31);
+            for(int n=1;n<=4;++n){
+                set("P1 Pattern Note "+juce::String(n),(48.f+5*n)/127);
+                set("P1 Pattern Velocity "+juce::String(n),100.f/127);
+                set("P1 Pattern Gate "+juce::String(n),1);
+            }
+            set("P1 Cutoff",.8f);
+            for(int v=1;v<=6;++v)set("Voice "+juce::String(v)+" Part",1.f/6);
+            juce::MemoryBlock saved;online->getStateInformation(saved);
+            offline->setStateInformation(saved.getData(),(int)saved.getSize());
+            setup(*offline,true);
+            check(!online->isNonRealtime() && offline->isNonRealtime(),"host render mode set");
+            double energy=0,maxError=0,tailPeak=0;
+            bool finite=true;
+            int loops=0,tempoChanges=0;
+            int64_t total=0;
+            for(int i=0;i<640;++i){
+                const int n=(i%3==0)?64:512;
+                if(i==100 || i==220 || i==360){h1.bpm=i==100?87:i==220?163:119; ++tempoChanges;}
+                if(i==180 || i==320){h1.ppq=0;h1.sample=0;++loops;}
+                if(i==420){h1.playing=false;h1.looping=false;}
+                h2=h1;
+                juce::MidiBuffer midi;
+                if(i==0||i==180||i==320) midi.addEvent(juce::MidiMessage::noteOn(1,60,(juce::uint8)100),0);
+                if(i==419)midi.addEvent(juce::MidiMessage::noteOff(1,60),0);
+                auto otherMidi=midi;
+                juce::AudioBuffer<float> a(2,n),b(2,n);
+                a.clear();b.clear();
+                online->processBlock(a,midi);offline->processBlock(b,otherMidi);
+                for(int c=0;c<2;++c)for(int j=0;j<n;++j){
+                    const float x=a.getSample(c,j),y=b.getSample(c,j);
+                    finite &= std::isfinite(x)&&std::isfinite(y);
+                    energy+=double(x)*x;maxError=juce::jmax(maxError,double(std::abs(x-y)));
+                    if(i>600)tailPeak=juce::jmax(tailPeak,double(std::abs(x)));
+                }
+                if(h1.playing){h1.sample+=n;h1.ppq+=n*h1.bpm/(60*fs);}
+                total+=2*n;
+            }
+            std::printf("OFFLINE %.0fHz: %lld sample values, %d tempo changes, %d loops, energy %.9g, max error %.9g, tail %.9g\n",
+                        fs,(long long)total,tempoChanges,loops,energy,maxError,tailPeak);
+            const bool ok=finite&&energy>1e-5&&maxError==0&&tailPeak<1e-3;
+            all &= ok;
+            check(ok,"offline and realtime render identical with tempo changes/loops");
+            online->releaseResources();offline->releaseResources();
+            online->setPlayHead(nullptr);offline->setPlayHead(nullptr);
+        }
+        plugin->releaseResources();plugin.reset();
+        std::printf("%s (%d failures)\n",failures?"FAILED":"OK",failures);
+        return all && !failures ? 0 : 1;
+    }
+
+
+    if (argc >= 3 && juce::String (argv[2]) == "--instance-stress")
+    {
+        // Actual VST3 instances, independent audio workers, and deterministic
+        // migration between persistent threads at quiescent block boundaries.
+        // Project recall is done only while the workers are idle.
+        bool all = true;
+        for (double fs : {44100., 48000., 96000.})
+        {
+            auto reference = formats.createPluginInstance(description, fs, 512, error);
+            auto migrating = formats.createPluginInstance(description, fs, 512, error);
+            auto distractor = formats.createPluginInstance(description, fs, 512, error);
+            if (!reference || !migrating || !distractor)
+            {
+                check(false, "stress instances created");
+                return 1;
+            }
+            auto configure = [&](juce::AudioPluginInstance& p)
+            {
+                p.setPlayConfigDetails(0, 2, fs, 512);
+                p.prepareToPlay(fs, 512);
+                auto set = [&](const juce::String& name, float value)
+                {
+                    auto* param = findParameter(p, name);
+                    check(param != nullptr, name + " exists");
+                    if (param) param->setValueNotifyingHost(value);
+                };
+                set("Extras", 0);
+                set("P1 Noise", 1);
+                set("P1 Cutoff", .9f);
+                for (int v = 1; v <= 6; ++v)
+                    set("Voice " + juce::String(v) + " Part", 1.f / 6);
+            };
+            configure(*reference);
+            configure(*migrating);
+            configure(*distractor);
+            juce::MemoryBlock states[2];
+            reference->getStateInformation(states[0]);
+            auto* cutoff = findParameter(*reference, "P1 Cutoff");
+            if (!cutoff) return 1;
+            cutoff->setValueNotifyingHost(.45f);
+            reference->getStateInformation(states[1]);
+            auto restore = [&](juce::AudioPluginInstance& p, int s)
+            {
+                p.setStateInformation(states[s].getData(), (int) states[s].getSize());
+            };
+            restore(*reference, 0);
+            restore(*migrating, 0);
+            constexpr int epochs = 256, blocksPerEpoch = 16;
+            const std::array<int, 4> sizes {64, 127, 256, 512};
+            auto chunk = [&](juce::AudioPluginInstance& p, int start, int count,
+                             std::vector<float>* output)
+            {
+                if (output) output->clear();
+                for (int i = start; i < start + count; ++i)
+                {
+                    const int n = sizes[(size_t) i % sizes.size()];
+                    juce::AudioBuffer<float> audio(2, n);
+                    audio.clear();
+                    juce::MidiBuffer midi;
+                    if (i % 24 == 0)
+                        for (int note : {48, 55, 60})
+                            midi.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8) 100), 13);
+                    if (i % 24 == 16)
+                        for (int note : {48, 55, 60})
+                            midi.addEvent(juce::MidiMessage::noteOff(1, note), 31);
+                    p.processBlock(audio, midi);
+                    if (output)
+                        for (int c = 0; c < 2; ++c)
+                            for (int j = 0; j < n; ++j)
+                                output->push_back(audio.getSample(c, j));
+                }
+            };
+            std::mutex mutex;
+            std::condition_variable cv;
+            int epoch = -1, finished = 0;
+            bool stop = false;
+            std::vector<float> expected, actual;
+            expected.reserve(blocksPerEpoch * 1024);
+            actual.reserve(blocksPerEpoch * 1024);
+            auto worker = [&](int index)
+            {
+                int last = -1;
+                for (;;)
+                {
+                    int e;
+                    {
+                        std::unique_lock<std::mutex> lock(mutex);
+                        cv.wait(lock, [&] { return stop || epoch != last; });
+                        if (stop) return;
+                        e = epoch;
+                    }
+                    if ((e & 1) == index)
+                        chunk(*migrating, e * blocksPerEpoch, blocksPerEpoch, &actual);
+                    else
+                        chunk(*distractor, e * blocksPerEpoch * 2, blocksPerEpoch * 2, nullptr);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        last = e;
+                        ++finished;
+                    }
+                    cv.notify_all();
+                }
+            };
+            std::thread first(worker, 0), second(worker, 1);
+            const bool distinct = first.get_id() != second.get_id()
+                && first.get_id() != std::this_thread::get_id()
+                && second.get_id() != std::this_thread::get_id();
+            double energy = 0, maxError = 0;
+            bool finite = true, sameSize = true;
+            long long compared = 0;
+            int recalls = 0;
+            for (int e = 0; e < epochs; ++e)
+            {
+                if (e > 0 && e % 64 == 0)
+                {
+                    const int s = (e / 64) & 1;
+                    restore(*reference, s);
+                    restore(*migrating, s);
+                    ++recalls;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    finished = 0;
+                    epoch = e;
+                }
+                cv.notify_all();
+                chunk(*reference, e * blocksPerEpoch, blocksPerEpoch, &expected);
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    cv.wait(lock, [&] { return finished == 2; });
+                }
+                sameSize &= expected.size() == actual.size();
+                const auto count = (std::min)(expected.size(), actual.size());
+                for (size_t j = 0; j < count; ++j)
+                {
+                    const float x = expected[j], y = actual[j];
+                    finite &= std::isfinite(x) && std::isfinite(y);
+                    energy += double(x) * x;
+                    maxError = juce::jmax(maxError, double(std::abs(x - y)));
+                }
+                compared += (long long) count;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stop = true;
+            }
+            cv.notify_all();
+            first.join();
+            second.join();
+            const long long required = (long long) epochs * blocksPerEpoch / 4
+                * 2 * (64 + 127 + 256 + 512);
+            std::printf("STRESS %.0fHz: %lld sample values, %d thread migrations, %d recalls, energy %.9g, max error %.9g\n",
+                        fs, compared, epochs - 1, recalls, energy, maxError);
+            const bool ok = distinct && sameSize && compared == required
+                && finite && energy > 1e-5 && maxError == 0;
+            check(ok, "concurrent independent VST3s with alternating audio threads and quiescent project recalls");
+            all &= ok;
+            reference->releaseResources();
+            migrating->releaseResources();
+            distractor->releaseResources();
+        }
+        plugin->releaseResources();
+        plugin.reset();
+        std::printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return all && !failures ? 0 : 1;
+    }
+
+    if (argc >= 3 && juce::String (argv[2]) == "--instance-check")
+    {
+        auto second = formats.createPluginInstance(description, rate, blockSize, error);
+        auto third = formats.createPluginInstance(description, rate, blockSize, error);
+        if (!second || !third) { check(false,"instantiate two additional VST3s"); return 1; }
+        auto configure = [&] (juce::AudioPluginInstance& p) {
+            auto set = [&] (const juce::String& name, float value) {
+                auto* param = findParameter(p,name);
+                check(param != nullptr, name + " exists");
+                if(param) param->setValueNotifyingHost(value);
+            };
+            p.setPlayConfigDetails(0,2,rate,blockSize);
+            p.prepareToPlay(rate,blockSize);
+            set("Extras",0);
+            set("P1 Noise",1);
+            set("P1 Cutoff",1);
+            for(int v=1;v<=6;++v) set("Voice "+juce::String(v)+" Part",1.f/6);
+        };
+        configure(*plugin); configure(*second); configure(*third);
+        // Exercise project recall with a deliberately different parameter.
+        juce::MemoryBlock state;
+        plugin->getStateInformation(state);
+        if(auto* noise=findParameter(*second,"P1 Noise")) noise->setValueNotifyingHost(0);
+        second->setStateInformation(state.getData(),(int)state.getSize());
+        check(findParameter(*second,"P1 Noise") && findParameter(*second,"P1 Noise")->getValue()>.99f,
+              "noise patch restored on independent instance");
+        juce::AudioBuffer<float> a(2,blockSize),b(2,blockSize),c(2,blockSize);
+        auto process=[&](juce::AudioPluginInstance& p,juce::AudioBuffer<float>& audio,int block) {
+            audio.clear();juce::MidiBuffer midi;
+            if(block%24==0) for(int n:{48,55,60})midi.addEvent(juce::MidiMessage::noteOn(1,n,(juce::uint8)100),13);
+            if(block%24==16)for(int n:{48,55,60})midi.addEvent(juce::MidiMessage::noteOff(1,n),31);
+            p.processBlock(audio,midi);
+        };
+        double energy=0,maxError=0;bool finite=true;
+        for(int i=0;i<192;++i) {
+            process(*plugin,a,i);
+            process(*third,c,2*i);process(*third,c,2*i+1);
+            process(*second,b,i);
+            for(int ch=0;ch<2;++ch)for(int j=0;j<blockSize;++j) {
+                auto x=a.getSample(ch,j),y=b.getSample(ch,j);
+                finite &= std::isfinite(x)&&std::isfinite(y);
+                energy+=double(x)*x;maxError=juce::jmax(maxError,double(std::abs(x-y)));
+            }
+        }
+        std::printf("INSTANCE: 196608 stereo samples compared, energy %.9g, max error %.9g\n",energy,maxError);
+        check(finite && energy>1e-5 && maxError==0,"actual VST3 noisy patch independent of another instance's render schedule");
+        third->releaseResources();second->releaseResources();plugin->releaseResources();
+        third.reset();second.reset();plugin.reset();
+        std::printf("%s (%d failures)\n",failures?"FAILED":"OK",failures);
+        return failures?1:0;
+    }
+
+    if (argc >= 3 && (juce::String (argv[2]) == "--src-check" || juce::String (argv[2]) == "--src-baseline"))
+    {
+        const bool baseline = juce::String (argv[2]) == "--src-baseline";
+        juce::MemoryBlock original;
+        plugin->getStateInformation (original);
+        auto readInner = [&] {
+            juce::MemoryBlock outerBytes, innerBytes;
+            plugin->getStateInformation (outerBytes);
+            auto outer = juce::AudioProcessor::getXmlFromBinary (outerBytes.getData(), (int) outerBytes.getSize());
+            if (outer)
+                if (auto* component = outer->getChildByName ("IComponent"))
+                    innerBytes.fromBase64Encoding (component->getAllSubText());
+            return juce::AudioProcessor::getXmlFromBinary (innerBytes.getData(), (int) innerBytes.getSize());
+        };
+        auto restoreAtQuality = [&] (int os) {
+            auto outer = juce::AudioProcessor::getXmlFromBinary (original.getData(), (int) original.getSize());
+            if (! outer) return false;
+            auto* component = outer->getChildByName ("IComponent");
+            juce::MemoryBlock bytes, state;
+            if (! component || ! bytes.fromBase64Encoding (component->getAllSubText())) return false;
+            auto inner = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+            if (! inner) return false;
+            inner->setAttribute ("oversampling", os);
+            juce::AudioProcessor::copyXmlToBinary (*inner, bytes);
+            component->deleteAllChildElements();
+            component->addTextElement (bytes.toBase64Encoding());
+            juce::AudioProcessor::copyXmlToBinary (*outer, state);
+            plugin->setStateInformation (state.getData(), (int) state.getSize());
+            return true;
+        };
+        for (int os : { 2, 4 })
+            for (double host : { 44100.0, 48000.0, 96000.0 })
+            {
+                plugin->releaseResources();
+                check (restoreAtQuality (os), "host project quality state applied");
+                plugin->setPlayConfigDetails (0, 2, host, blockSize);
+                plugin->prepareToPlay (host, blockSize);
+                auto inner = readInner();
+                check (inner && inner->getIntAttribute ("oversampling") == os, "host quality round-trip");
+                const int expected = baseline ? (host == 96000.0 && os == 2 ? 22 : 18)
+                    : host == 44100.0 ? 71 : host == 48000.0 ? 40 : os == 2 ? 55 : 44;
+                check (plugin->getLatencySamples() == expected,
+                       juce::String::formatted ("%dx %.0f Hz latency %d expected %d",
+                                                os, host, plugin->getLatencySamples(), expected));
+                if (auto* extras = findParameter (*plugin, "Extras")) extras->setValueNotifyingHost (0.0f);
+                bool routing = true;
+                for (int v = 1; v <= 6; ++v)
+                {
+                    auto* p = findParameter (*plugin, "Voice " + juce::String (v) + " Part");
+                    if (! p) { routing = false; continue; }
+                    p->setValueNotifyingHost (1.0f / 6.0f);
+                }
+                check (routing, "six voice routing parameters present");
+                for (int card : { 0, 2, 3 })
+                {
+                    bool cards = true;
+                    for (int v = 1; v <= 6; ++v)
+                    {
+                        auto* p = findParameter (*plugin, "Voice " + juce::String (v) + " Filter Card");
+                        if (! p) { cards = false; continue; }
+                        p->setValueNotifyingHost ((float) card / 3.0f);
+                    }
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+                    for (int note : { 48, 52, 55, 60, 64, 67 })
+                        midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 1);
+                    render (*plugin, 12, blockSize, midi);
+                    // Inspect actual processor state after parameters crossed VST3.
+                    auto state = readInner();
+                    for (int v = 1; v <= 6; ++v)
+                    {
+                        const auto voice = "multi_voice" + juce::String (v);
+                        const auto owner = state ? state->getChildByAttribute ("id", voice + "_part") : nullptr;
+                        const auto type = state ? state->getChildByAttribute ("id", voice + "_card") : nullptr;
+                        cards &= owner && type && owner->getDoubleAttribute ("value") == 1.0
+                                 && type->getDoubleAttribute ("value") == card;
+                    }
+                    juce::AudioBuffer<float> buffer (2, blockSize);
+                    std::vector<double> micros;
+                    bool finite = true; double energy = 0;
+                    for (int block = 0; block < 96; ++block)
+                    {
+                        juce::MidiBuffer empty;
+                        buffer.clear();
+                        const auto start = std::chrono::steady_clock::now();
+                        plugin->processBlock (buffer, empty);
+                        micros.push_back (std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - start).count());
+                        for (int i = 0; i < blockSize; ++i)
+                            for (int ch = 0; ch < 2; ++ch)
+                            {
+                                const float x = buffer.getSample (ch, i);
+                                finite &= std::isfinite (x);
+                                energy += double (x) * x;
+                            }
+                    }
+                    std::sort (micros.begin(), micros.end());
+                    const double rms = std::sqrt (energy / (2 * 96 * blockSize));
+                    check (cards && finite && rms > 1e-6, "six-voice render and processor routing/card state");
+                    std::printf ("SRC HOST %dx %.0fHz card%d latency%d median %.2fus p95 %.2fus rms %.6f\n",
+                                 os, host, card, plugin->getLatencySamples(), micros[48], micros[91], rms);
+                }
+            }
+        plugin->releaseResources();
+        plugin->setStateInformation (original.getData(), (int) original.getSize());
+        plugin.reset();
+        std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[2]) == "--program-check")
+    {
+        check (plugin->getNumPrograms() == 129, "VST3 exposes 128 numbered slots plus current setup");
+        auto* cutoff = findParameter (*plugin, "P1 Cutoff");
+        check (cutoff != nullptr, "VST3 cutoff parameter available");
+        if (cutoff == nullptr) return 1;
+        auto pump = [&] {
+            for (int i = 0; i < 30; ++i)
+            {
+               #if JUCE_WINDOWS
+                MSG msg;
+                while (PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessage (&msg);
+                }
+               #endif
+                juce::Thread::sleep (10);
+                juce::Timer::callPendingTimersSynchronously();
+                render (*plugin, 1, blockSize);
+            }
+        };
+        juce::MemoryBlock original;
+        plugin->getStateInformation (original);
+        auto getProcessorState = [&] {
+            juce::MemoryBlock actual, component;
+            plugin->getStateInformation (actual);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (actual.getData(), (int) actual.getSize());
+            if (xml != nullptr)
+                if (auto* child = xml->getChildByName ("IComponent"))
+                    component.fromBase64Encoding (child->getAllSubText());
+            auto inner = juce::AudioProcessor::getXmlFromBinary (component.getData(), (int) component.getSize());
+            return inner != nullptr ? juce::ValueTree::fromXml (*inner) : juce::ValueTree();
+        };
+        auto hasProgram = [] (const juce::ValueTree& state, int part, const char* file) {
+            return state.isValid() && state.getChildWithName ("Presets").getChildWithProperty ("index", part)
+                        .getProperty ("file").toString().endsWithIgnoreCase (file);
+        };
+        // Make the starting cutoff different from the known firmware value
+        // in 007.PRO (zero), and inspect the processor's own serialized state.
+        cutoff->setValueNotifyingHost (1.0f);
+        render (*plugin, 1, blockSize);
+        plugin->setCurrentProgram (7);
+        pump();
+        auto state = getProcessorState();
+        auto stateCutoff = state.getChildWithProperty ("id", "filter_cutoff");
+        check (hasProgram (state, 0, "007.PRO") && plugin->getCurrentProgram() == 7
+               && stateCutoff.isValid() && (float) stateCutoff.getProperty ("value") == 0.0f
+               && cutoff->getValue() < 1e-6f, "VST3 host selector loads exact factory identity and cutoff");
+        auto send = [&] (std::initializer_list<juce::MidiMessage> messages) {
+            juce::MidiBuffer midi;
+            int offset = 0;
+            for (const auto& message : messages) midi.addEvent (message, offset++);
+            render (*plugin, 1, blockSize, midi);
+            pump();
+        };
+        send ({ juce::MidiMessage::programChange (2, 11) });
+        state = getProcessorState();
+        check (hasProgram (state, 0, "007.PRO") && hasProgram (state, 1, "011.PRO"),
+               "VST3 raw program change preserves channel routing");
+        send ({ juce::MidiMessage::controllerEvent (3, 0, 127),
+                juce::MidiMessage::programChange (1, 8) });
+        state = getProcessorState();
+        check (hasProgram (state, 0, "007.PRO"), "VST3 invalid bank leaves current program intact");
+        send ({ juce::MidiMessage::controllerEvent (3, 0, 0),
+                juce::MidiMessage::programChange (1, 8) });
+        state = getProcessorState();
+        check (hasProgram (state, 0, "008.PRO") && hasProgram (state, 1, "011.PRO"),
+               "VST3 same-block bank and program messages use the new bank");
+        // Root selector and bank CC at the same sample: mapped CCs must be
+        // reconstructed before the root event even if queues are unordered.
+        send ({ juce::MidiMessage::controllerEvent (3, 0, 127) });
+        plugin->setCurrentProgram (9);
+        juce::MidiBuffer selectBank;
+        selectBank.addEvent (juce::MidiMessage::controllerEvent (3, 0, 0), 0);
+        render (*plugin, 1, blockSize, selectBank);
+        pump();
+        check (hasProgram (getProcessorState(), 0, "009.PRO"),
+               "VST3 same-block mapped CC0 and root selector use the new bank");
+        plugin->setStateInformation (original.getData(), (int) original.getSize());
+        pump();
+        plugin->releaseResources();
+        plugin.reset();
+        std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return failures ? 1 : 0;
+    }
+
     // Silence, then a chord.
     auto silence = render (*plugin, 20, blockSize);
     check (silence.finite && silence.peak < 1e-4, "silent without notes");
@@ -273,6 +977,71 @@ int main (int argc, char** argv)
         check (std::abs (cutoff->getValue() - savedValue) < 1e-6f, "state restores parameter values");
     }
 
+    // LEVEL MATCH must change actual VST3 output, including while a note is held.
+    {
+        auto* master = findParameter (*plugin, "Extras");
+        auto* match = findParameter (*plugin, "Extra level match");
+        auto* resonance = findParameter (*plugin, "P1 Resonance");
+        check (master && match && resonance && cutoff, "LEVEL MATCH host parameters exist");
+        if (master && match && resonance && cutoff)
+        {
+            for (auto* p : plugin->getParameters())
+                if (p->getName (64).startsWith ("Extra "))
+                    p->setValueNotifyingHost (0.0f);
+            master->setValueNotifyingHost (1.0f);
+            cutoff->setValueNotifyingHost (96.0f / 127.0f);
+            resonance->setValueNotifyingHost (1.0f);
+            for (int v = 1; v <= 6; ++v)
+            {
+                auto* p = findParameter (*plugin, "Voice " + juce::String (v) + " Filter Card");
+                check (p != nullptr, "filter card parameter exists");
+                if (p) p->setValueNotifyingHost (2.0f / 3.0f);
+            }
+            juce::MidiBuffer note;
+            note.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            render (*plugin, 30, blockSize, note);
+            const auto off = render (*plugin, 16, blockSize);
+            match->setValueNotifyingHost (1.0f);
+            render (*plugin, 4, blockSize);
+            const auto on = render (*plugin, 16, blockSize);
+            master->setValueNotifyingHost (0.0f);
+            render (*plugin, 4, blockSize);
+            const auto bypass = render (*plugin, 16, blockSize);
+            check (off.finite && on.finite && bypass.finite && off.rms > 1e-5
+                   && on.rms > off.rms * 1.25 && on.rms > bypass.rms * 1.25,
+                   juce::String::formatted ("LEVEL MATCH affects held SMR4 note; off %.6f on %.6f bypass %.6f",
+                                           off.rms, on.rms, bypass.rms));
+            juce::MidiBuffer end;
+            end.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+            render (*plugin, 200, blockSize, end);
+            // Verify the other half of the common target on a held SVF LP note.
+            master->setValueNotifyingHost (1.0f);
+            match->setValueNotifyingHost (0.0f);
+            for (int v = 1; v <= 6; ++v)
+                if (auto* p = findParameter (*plugin, "Voice " + juce::String (v) + " Filter Card"))
+                    p->setValueNotifyingHost (0.0f);
+            render (*plugin, 50, blockSize, note);
+            const auto svfOff = render (*plugin, 24, blockSize);
+            match->setValueNotifyingHost (1.0f);
+            render (*plugin, 4, blockSize);
+            const auto svfOn = render (*plugin, 24, blockSize);
+            master->setValueNotifyingHost (0.0f);
+            render (*plugin, 4, blockSize);
+            const auto svfBypass = render (*plugin, 24, blockSize);
+            // SVF LP trim: -9 dB with the production clamp (AMBIKA_PAIR_LAW=0),
+            // -2.6 dB with the pair law, which is itself quieter; matched level is the same.
+            const char* pairEnv = std::getenv ("AMBIKA_PAIR_LAW");
+            const double svfRatio = (pairEnv != nullptr && pairEnv[0] == '0') ? 0.55 : 0.80;
+            check (svfOff.finite && svfOn.finite && svfBypass.finite
+                   && svfOff.rms > 1e-5 && svfOn.rms < svfOff.rms * svfRatio
+                   && svfOn.rms < svfBypass.rms * svfRatio,
+                   juce::String::formatted ("LEVEL MATCH attenuates held SVF LP; off %.6f on %.6f bypass %.6f",
+                                           svfOff.rms, svfOn.rms, svfBypass.rms));
+            render (*plugin, 200, blockSize, end);
+            plugin->setStateInformation (saved.getData(), (int) saved.getSize());
+        }
+    }
+
     // Separate outputs: the main mix plus one optional stereo bus per voice.
     check (plugin->getBusCount (false) == 7, juce::String::formatted ("1 + 6 output buses (%d)", plugin->getBusCount (false)));
     if (auto* voiceOutput = findParameter (*plugin, "Voice 1 Output"); voiceOutput != nullptr && plugin->getBusCount (false) == 7)
@@ -304,6 +1073,20 @@ int main (int argc, char** argv)
         };
         if (cutoff != nullptr)
             cutoff->setValueNotifyingHost (1.0f);
+        // Isolate card 1; repeated notes must not rotate through other cards.
+        for (int v = 1; v <= 6; ++v)
+        {
+            auto* owner = findParameter (*plugin, "Voice " + juce::String (v) + " Part");
+            check (owner != nullptr, "voice routing parameter exists");
+            if (owner != nullptr)
+                owner->setValueNotifyingHost (owner->getValueForText (v == 1 ? "part 1" : "off"));
+        }
+        // OWN OUTS is now opt-in, independently of a user's saved defaults.
+        auto* extras = findParameter (*plugin, "Extras");
+        auto* ownOuts = findParameter (*plugin, "Extra own outs");
+        check (extras != nullptr && ownOuts != nullptr, "EXTRAS and OWN OUTS parameters exist");
+        if (extras != nullptr) extras->setValueNotifyingHost (1.0f);
+        if (ownOuts != nullptr) ownOuts->setValueNotifyingHost (1.0f);
         voiceOutput->setValueNotifyingHost (1.0f);  // "own output"
 
         // Bus off: the voice falls back to the main mix.
@@ -318,6 +1101,11 @@ int main (int argc, char** argv)
         plugin->setPlayConfigDetails (0, plugin->getTotalNumOutputChannels(), rate, blockSize);
         const int channels = plugin->getTotalNumOutputChannels();
         check (channels == 4, juce::String::formatted ("main + voice 1 = 4 channels (%d)", channels));
+        if (extras != nullptr) extras->setValueNotifyingHost (0.0f);
+        auto bypassed = playOnce (juce::jmax (channels, 2));
+        check (bypassed[0] > 1.0 && bypassed[1] < 1e-9,
+               "EXTRAS off keeps the voice on the main mix even when its bus is enabled");
+        if (extras != nullptr) extras->setValueNotifyingHost (1.0f);
         auto routed = playOnce (juce::jmax (channels, 2));
         check (routed[1] > 1.0 && routed[0] < routed[1] * 1e-6,
                juce::String::formatted ("voice 1 plays on its own output only (main %.3g, voice %.3g)", routed[0], routed[1]));

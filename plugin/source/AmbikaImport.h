@@ -46,6 +46,7 @@ namespace ambika_plugin
         {
             juce::String name;
             std::vector<Object> objects;
+            bool yam = false; // explicit source firmware selection; never guessed from patch bytes
 
             const Object* find (int type, int alias) const;
             bool isMulti() const;
@@ -64,7 +65,7 @@ namespace ambika_plugin
         // (e.g. pan, the filter model: Ambika patches use the Ambika SVF).
         // Part settings include the arpeggiator, the two step sequences and
         // the note pattern.
-        std::vector<int> toEngineValues (const uint8_t* patch, const uint8_t* part);
+        std::vector<int> toEngineValues (const uint8_t* patch, const uint8_t* part, bool yam = false);
 
         // Part settings with a sequence object's data in place of the part's
         // own (part may be null).

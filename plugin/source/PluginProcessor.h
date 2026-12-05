@@ -13,18 +13,35 @@
 #include "MidiClock.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
+#include "PluginParameterEventSink.h"
 #include "engine.h"
 
 namespace ambika_plugin
 {
-    class AmbikaAudioProcessor final : public juce::AudioProcessor
+    class AmbikaAudioProcessor final : public juce::AudioProcessor, private juce::Timer, public VST3ParameterEventSink
     {
     public:
         AmbikaAudioProcessor();
-        ~AmbikaAudioProcessor() override = default;
+        ~AmbikaAudioProcessor() override;
 
         void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-        void releaseResources() override {}
+        void releaseResources() override;
+        void reset() override;
+        // Development-only render-session entry points. Called with audio
+        // processing stopped; not enabled by the shipped host lifecycle.
+        // The bank remains owned until endPreparedMidiRender or destruction.
+        bool prepareOfflineMidiBank() noexcept override;
+        bool beginOfflineProcessing() noexcept override;
+        bool finishOfflineProcessing() noexcept override;
+        bool offlinePreparationAvailable() const noexcept override
+        {
+            return ! offlinePreparationUnavailable.load (std::memory_order_acquire);
+        }
+        void beginVST3ParameterChanges (bool flush) noexcept override;
+        void addVST3ParameterPoint (juce::AudioProcessorParameter*, float, int) noexcept override;        bool beginPreparedMidiRender();
+        void endPreparedMidiRender();
+        juce::Result commitPreparedMidiRender();
+
         bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
         void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
         using AudioProcessor::processBlock;
@@ -38,10 +55,12 @@ namespace ambika_plugin
         bool isMidiEffect() const override { return false; }
         double getTailLengthSeconds() const override { return 0.0; }
 
-        int getNumPrograms() override { return 1; }
-        int getCurrentProgram() override { return 0; }
-        void setCurrentProgram (int) override {}
-        const juce::String getProgramName (int) override { return {}; }
+        // VST3 exposes a root-unit program selector, without a MIDI channel.
+        // 128 is a no-op "current setup" slot to avoid replacing the initial patch.
+        int getNumPrograms() override { return 129; }
+        int getCurrentProgram() override { return (int) ((midiSelection.load (std::memory_order_acquire) >> 8) & 0xff); }
+        void setCurrentProgram (int) override;
+        const juce::String getProgramName (int) override;
         void changeProgramName (int, const juce::String&) override {}
 
         void getStateInformation (juce::MemoryBlock& destData) override;
@@ -105,6 +124,10 @@ namespace ambika_plugin
         // Saved with the project; a change from the editor is also the per-user
         // default ("oversampling") for new instances. Applied at once; the
         // audio pauses for a moment while it changes.
+        bool receivesPrograms() const { return receivePrograms.load(std::memory_order_relaxed); }
+        void setReceivesPrograms(bool on);
+        bool importsYam() const { return yamImport.load(std::memory_order_relaxed); }
+        void setImportsYam(bool on) { yamImport.store(on, std::memory_order_relaxed); }
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
         // EXTRAS: the features eureka adds to the hardware (see Extras.h),
@@ -152,7 +175,114 @@ namespace ambika_plugin
     private:
         static BusesProperties makeBuses();
         void applyParameters();
+        // Audio owns these two preallocated frames. Bulk writers publish an
+        // odd epoch before changing APVTS values and an even epoch afterwards.
+        // A racing capture is discarded; the previous complete frame remains
+        // valid without waiting for a writer or acquiring its transaction lock.
+        struct RenderParameterFrame
+        {
+            std::array<std::vector<float>, kNumParts> parts;
+            std::array<int, kNumVoices> owners {}, outputs {};
+            std::array<std::array<int, 3>, kNumVoices> cards {};
+            std::array<std::array<int, 3>, kNumParts> ranges {};
+            uint32_t extras = 0;
+            int mode = 0, unison = 1, groove = 0, grooveDepth = 0, release = 0;
+            float bpm = 120.f, gainDb = 0.f;
+        };
+        RenderParameterFrame renderFrame, captureFrame;
+        std::atomic<uint64_t> renderParameterEpoch { 0 };
+        unsigned renderTransactionDepth = 0; // protected by programTransaction
+        void beginRenderTransaction();
+        void endRenderTransaction();
+        bool captureRenderParameters();
+        // Explicitly prepared experimental session. No bank access or
+        // destruction outside the stopped lifecycle / audio reader contract.
+        std::unique_ptr<const PreparedMidiBank> preparedRenderBank;
+        std::atomic<bool> preparedRenderActive { false };
+        MidiParameterImage preparedImage, observedImage;
+        PreparedMidiCommit preparedCommit;
+        // Single audio publisher, serialized non-audio state readers.
+        // Each slot is pre-sized; ownership protects every non-atomic byte.
+        struct PreparedPublication
+        {
+            MidiParameterImage image, observed;
+            PreparedMidiCommit commit;
+            uint64_t epoch = 0;
+            std::atomic<unsigned> owned { 0 };
+        };
+        std::array<PreparedPublication,3> preparedPublications;
+        std::atomic<int> preparedPublished { -1 };
+        void publishPreparedRender() noexcept;
+        bool copyPreparedRender(MidiParameterImage&, MidiParameterImage&, PreparedMidiCommit&, uint64_t&);
+
+        struct ParameterTarget
+        {
+            juce::AudioProcessorParameter* parameter = nullptr;
+            size_t targetIndex = 0;
+        };
+        struct ParameterPoint
+        {
+            size_t targetIndex = 0;
+            juce::RangedAudioParameter* parameter = nullptr;
+            float normalizedValue = 0.f;
+            int sampleOffset = 0;
+            uint32_t sequence = 0;
+            uint64_t projectEpoch = 0;
+        };
+        static constexpr size_t maxVST3ParameterPoints = 4096;
+        std::vector<ParameterTarget> parameterTargetsByPointer;
+        std::vector<uint8_t> preparedParameterTouched;
+        std::vector<ParameterPoint> parameterPoints;
+        std::atomic<size_t> parameterPointCount { 0 };
+        std::atomic<size_t> pendingFlushPointCount { 0 };
+        std::atomic<bool> parameterPointOverflow { false };
+        bool currentParameterBatchIsFlush = false; // VST3 process/flush calls are serialized by the host.
+        uint32_t nextParameterPointSequence = 0;
+        size_t partParameterCount = 0, globalParameterCount = 0, outputGainTargetIndex = 0;
+        juce::RangedAudioParameter* outputGainParameter = nullptr;
+        float capturedOutputGain = 0.f, preparedOutputGain = 0.f, observedOutputGain = 0.f;
+        std::atomic<bool> preparedBankReady { false };
+        std::atomic<bool> offlinePreparationUnavailable { false };
+        std::atomic<bool> offlineTransitionPending { false };
+        std::atomic<bool> timerDeliveryActive { false };
+        bool preparePreparedMidiStorageLocked();
+        void activatePreparedMidiRenderNoAlloc() noexcept;
+        bool applyVST3ParameterPointsAt (int sampleOffset, size_t& index, size_t count) noexcept;
+        void clearVST3ParameterPoints() noexcept;        std::vector<juce::RangedAudioParameter*> preparedGlobalParams;
+        std::vector<std::atomic<float>*> preparedGlobalRaw;
+        std::vector<float> capturedGlobals;
+        uint64_t preparedEpoch = 0, acceptedRenderEpoch = 0;
+        bool preparedObserved = false;
+        void mergePreparedHostFrame();
+        void projectPreparedFrame();
+        bool applyPreparedProgram (uint8_t channel, uint8_t slot);
+
+
         void handleMidi (const juce::MidiMessage& message);
+        void timerCallback() override;
+        uint8_t midiProgramPartMask (uint8_t channel) const;
+        struct MidiProgramRequest { uint32_t epoch = 0; uint8_t bank = 0, slot = 0, parts = 0; };
+        void enqueueMidiProgram (uint8_t channel, uint8_t slot);
+        // Audio thread writes, message thread drains. No allocation, file I/O,
+        // or host callbacks from the audio-thread program-change path.
+        static constexpr int midiQueueCapacity = 65;
+        juce::AbstractFifo midiProgramFifo { midiQueueCapacity };
+        std::array<MidiProgramRequest, midiQueueCapacity> midiProgramQueue {};
+        // Even generations accept requests; odd generations invalidate
+        // producers during recall. Bank and host selection share that
+        // generation, so a delayed writer cannot modify a restored setup.
+        std::atomic<uint64_t> midiSelection { (uint64_t(2) << 32) | (128u << 8) };
+        juce::CriticalSection programTransaction;
+        static uint32_t generation (uint64_t word) { return (uint32_t) (word >> 32); }
+        bool selectMidiField (uint32_t epoch, uint64_t mask, uint64_t value);
+        void advanceMidiGeneration (bool resetSelection);
+        void finishMidiGeneration();
+        void publishHostProgram (uint32_t epoch, uint32_t payload);
+        void selectMidiBank (uint8_t bank);
+        std::atomic<bool> receivePrograms { true }, yamImport { false };
+        // Separate mailbox: the VST3 root selector can be called by either thread.
+        // Bit 24 denotes a pending request; empty mailbox retains generation.
+        std::atomic<uint64_t> pendingHostProgram { uint64_t(2) << 32 };
         void loadPresetFolderSetting (const juce::PropertiesFile& settings);
 
         juce::AudioProcessorValueTreeState state;
@@ -163,6 +293,8 @@ namespace ambika_plugin
         // Engine parameters per part, in engine table order.
         std::array<std::vector<std::atomic<float>*>, kNumParts> rawParameters;
         std::array<std::vector<int>, kNumParts> appliedValues;
+        std::array<std::vector<float>, kNumParts> appliedRawValues;
+        std::array<bool, kNumParts> appliedRawValid {};
         std::array<std::atomic<float>*, kNumVoices> rawVoiceParts {};
         std::array<std::atomic<float>*, kNumVoices> rawVoiceOutputs {};
         std::vector<float> voiceScratch;  // Direct outputs the host gave no room for.
@@ -194,6 +326,8 @@ namespace ambika_plugin
         std::atomic<float>* clockRelease = nullptr;
         MidiClockFollower midiClock;
         int64_t sampleClock = 0;  // samples since prepareToPlay, for MIDI clock timing
+        int64_t expectedHostSample = 0;
+        bool expectedHostSampleValid = false;
         int appliedVoiceMode = -1, appliedUnison = -1;
         juce::SmoothedValue<float> gainSmoothed;
 

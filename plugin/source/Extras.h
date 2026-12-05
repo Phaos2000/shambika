@@ -71,6 +71,7 @@ namespace ambika_plugin
         bool allVoicesOnPart1 = false;
 
         ExtrasDefaults();
+        static ExtrasDefaults legacy();  // versions before individual switches
         // The value for a host ID from extrasHostIds(); false if not one.
         bool valueOf (const juce::String& hostId, bool& value) const;
     };

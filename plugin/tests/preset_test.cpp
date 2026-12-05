@@ -10,6 +10,8 @@
 #include <array>
 #include <cstdio>
 #include <functional>
+#include <thread>
+#include <atomic>
 
 #include "PluginProcessor.h"
 #include "PresetSort.h"
@@ -27,6 +29,62 @@ namespace
         if (! condition)
             ++failures;
     }
+
+    // Report semantic XML/ValueTree differences before the existing strict assertion.
+    void describeStateDifference (const juce::ValueTree& a, const juce::ValueTree& b,
+                                  const juce::String& path, int& differences)
+    {
+        if (a.isEquivalentTo (b)) return;
+        auto report = [&] (const juce::String& detail)
+        {
+            if (++differences <= 40)
+                std::printf ("ACTIVE STATE DIFF %s: %s\n", path.toRawUTF8(), detail.toRawUTF8());
+        };
+        if (a.getType() != b.getType())
+            report ("node type: " + a.getType().toString() + " != " + b.getType().toString());
+        for (int i = 0; i < a.getNumProperties(); ++i)
+        {
+            const auto key = a.getPropertyName (i);
+            if (! b.hasProperty (key))
+                report ("unexpected property " + key.toString());
+            else if (a.getProperty (key) != b.getProperty (key))
+            {
+                if (key.toString() == "snapshotV1")
+                {
+                    const auto av = juce::JSON::parse (a.getProperty (key).toString());
+                    const auto bv = juce::JSON::parse (b.getProperty (key).toString());
+                    const auto* aa = av.getArray();
+                    const auto* bb = bv.getArray();
+                    if (aa != nullptr && bb != nullptr)
+                    {
+                        if (aa->size() != bb->size())
+                            report ("snapshot length " + juce::String (aa->size()) + " != " + juce::String (bb->size()));
+                        for (int k = 0; k < juce::jmin (aa->size(), bb->size()); ++k)
+                            if ((*aa)[k] != (*bb)[k])
+                            {
+                                report ("snapshotV1[" + juce::String (k) + "]: "
+                                        + (*aa)[k].toString() + " != " + (*bb)[k].toString());
+                                break;
+                            }
+                    }
+                }
+                report (key.toString() + ": " + a.getProperty (key).toString().substring (0, 160)
+                        + " != " + b.getProperty (key).toString().substring (0, 160));
+            }
+        }
+        for (int i = 0; i < b.getNumProperties(); ++i)
+            if (! a.hasProperty (b.getPropertyName (i)))
+                report ("missing property " + b.getPropertyName (i).toString());
+        if (a.getNumChildren() != b.getNumChildren())
+            report ("child count " + juce::String (a.getNumChildren()) + " != " + juce::String (b.getNumChildren()));
+        for (int i = 0; i < juce::jmin (a.getNumChildren(), b.getNumChildren()); ++i)
+        {
+            const auto ac = a.getChild (i), bc = b.getChild (i);
+            describeStateDifference (ac, bc, path + "/" + ac.getType().toString() + "["
+                                     + ac.getProperty ("id", ac.getProperty ("index", i)).toString() + "]", differences);
+        }
+    }
+
 
     void set (AmbikaAudioProcessor& p, const juce::String& id, float value)
     {
@@ -224,6 +282,97 @@ int main()
         listed += info.factory ? 1 : 0;
     check (listed == 128, "the browser lists the factory programs");
 
+    // Verify all embedded factory resources against the original SD files,
+    // including independently decoded PartData offsets and packed gate/tie
+    // bits. Do not use the production importer as the expected-value oracle.
+    {
+        using namespace ambika::plugin;
+        int programs = 0, fields = 0, mismatches = 0;
+        for (int n = 0; n < 128; ++n)
+        {
+            const auto filename = juce::String (n).paddedLeft ('0', 3) + ".PRO";
+            Bundle bundle;
+            if (parseFile (juce::File (AMBIKA_PROGRAMS_DIR).getChildFile (filename), bundle).failed()
+                || bundle.objects.size() != 2 || ! bundle.find (kPatch, 0) || ! bundle.find (kPart, 0))
+            {
+                ++mismatches;
+                continue;
+            }
+            const auto found = std::find_if (factory.begin(), factory.end(),
+                [&] (const PresetInfo& info) { return info.file.getFileName() == filename; });
+            if (found == factory.end() || presets.load (5, found->file, true).failed())
+            {
+                ++mismatches;
+                continue;
+            }
+            const auto& patch = bundle.find (kPatch, 0)->data;
+            const auto& part = bundle.find (kPart, 0)->data;
+            for (int i = 0; i < NumParameters(); ++i)
+            {
+                const auto& p = GetParameter (i);
+                int expected = p.default_value;
+                if (p.target == TARGET_PATCH)
+                {
+                    if (p.address < 104)
+                        expected = p.min_value < 0 ? (int) (int8_t) patch[p.address] : patch[p.address];
+                    else if (p.address == kPatchYamVelocity || p.address == kPatchYamTracking)
+                        expected = 0;
+                }
+                else
+                {
+                    // Map the controller/part.h wire layout by field, not
+                    // the engine's unrelated PartField numeric ordering.
+                    switch (p.address)
+                    {
+                        case PART_VOLUME: expected = part[0]; break;
+                        case PART_OCTAVE: expected = (int8_t) part[1]; break;
+                        case PART_TUNING: expected = (int8_t) part[2]; break;
+                        case PART_SPREAD: expected = part[3]; break;
+                        case PART_RAGA: expected = part[4]; break;
+                        case PART_LEGATO: expected = part[5]; break;
+                        case PART_PORTAMENTO: expected = part[6]; break;
+                        case PART_POLYPHONY_MODE: expected = part[15] <= 3 ? part[15] : 1; break;
+                        case PART_ARP_MODE: expected = part[7]; break;
+                        case PART_ARP_DIRECTION: expected = part[8]; break;
+                        case PART_ARP_OCTAVE: expected = part[9]; break;
+                        case PART_ARP_PATTERN: expected = part[10]; break;
+                        case PART_ARP_DIVIDER: expected = part[11]; break;
+                        default:
+                            if (p.address >= PART_SEQUENCE_LENGTH && p.address < PART_SEQUENCE_LENGTH + 3)
+                                expected = part[12 + p.address - PART_SEQUENCE_LENGTH];
+                            else if (p.address >= PART_SEQ1_STEP && p.address < PART_PATTERN_NOTE)
+                                expected = part[16 + p.address - PART_SEQ1_STEP];
+                            else if (p.address >= PART_PATTERN_NOTE && p.address < PART_FIELD_LAST)
+                            {
+                                const int index = (p.address - PART_PATTERN_NOTE) % kNumSteps;
+                                const int column = (p.address - PART_PATTERN_NOTE) / kNumSteps;
+                                const uint8_t nbyte = part[48 + index * 2], vbyte = part[49 + index * 2];
+                                const int expectedColumn[] = { nbyte & 127, vbyte & 127, nbyte >> 7, vbyte >> 7 };
+                                expected = expectedColumn[column];
+                            }
+                    }
+                }
+                expected = juce::jlimit<int> (p.min_value, p.max_value, expected);
+                const auto actual = get (processor, partParameterId (5, p));
+                // APVTS's float normalisation can differ by a few ULPs.
+                // Compare the integer wire value without a false exact-float failure.
+                if (! std::isfinite (actual)
+                    || std::abs (actual - (float) (p.choices ? expected - p.min_value : expected)) > 0.0001f)
+                {
+                    if (mismatches < 12)
+                        std::printf ("factory %s %s actual %.2f expected %d\n", filename.toRawUTF8(), p.id, actual, expected);
+                    ++mismatches;
+                }
+                ++fields;
+            }
+            if (presets.presetFile (5) != found->file || presets.isModified (5)) ++mismatches;
+            ++programs;
+        }
+        check (programs == 128 && mismatches == 0 && fields == 128 * NumParameters(),
+               "all factory programs: " + juce::String (programs) + " resources, " + juce::String (fields) + " independently decoded fields");
+        presets.initialise (5);
+    }
+
     // Load a factory program into part 2 and compare with the raw file.
     const juce::File programsDir (AMBIKA_PROGRAMS_DIR);
     Bundle raw;
@@ -303,6 +452,63 @@ int main()
     static_cast<uint8_t*> (corrupt.getData())[20] ^= 0x01;
     syxFile.replaceWithData (corrupt.getData(), corrupt.getSize());
     check (presets.load (3, syxFile).failed(), "a SysEx dump with a bad checksum is rejected");
+    // The addressed dump must affect only the selected patch scope; a
+    // source alias is not a command to initialise every other part.
+    {
+        set (processor, "filter_cutoff", 23);
+        set (processor, "p2_filter_cutoff", 44);
+        set (processor, "p4_part_volume", 53);
+        const auto name0 = presets.presetName (0);
+        const auto name1 = presets.presetName (1);
+        const auto multiName = presets.multiName();
+        for (int alias = 0; alias <= kNumParts; ++alias)
+        {
+            auto dump = sysex (1, alias, rawPatch->data);
+            syxFile.replaceWithData (dump.getData(), dump.getSize());
+            check (presets.load (3, syxFile).wasOk()
+                   && get (processor, "filter_cutoff") == 23
+                   && get (processor, "p2_filter_cutoff") == 44
+                   && get (processor, "p4_part_volume") == 53
+                   && get (processor, "p4_filter_cutoff") == rawPatch->data[16]
+                   && presets.presetName (0) == name0 && presets.presetName (1) == name1
+                   && presets.multiName() == multiName, "addressed SysEx PATCH alias " + juce::String (alias) + " only loads selected part");
+        }
+        auto program = sysex (1, 5, rawPatch->data);
+        auto settings = sysex (5, 5, rawPart->data);
+        program.append (settings.getData(), settings.getSize());
+        syxFile.replaceWithData (program.getData(), program.getSize());
+        check (presets.load (3, syxFile).wasOk() && get (processor, "p4_part_volume") == rawPart->data[0]
+               && get (processor, "filter_cutoff") == 23 && get (processor, "p2_filter_cutoff") == 44,
+               "addressed SysEx PROGRAM loads patch and settings into selected part only");
+
+        auto reject = [&] (const juce::MemoryBlock& data, const juce::String& label)
+        {
+            syxFile.replaceWithData (data.getData(), data.getSize());
+            juce::MemoryBlock before, after;
+            processor.getStateInformation (before);
+            const auto loaded = presets.load (3, syxFile);
+            processor.getStateInformation (after);
+            check (loaded.failed() && before == after, label + " rejected without state changes");
+        };
+        auto malformed = sysex (1, 0, rawPatch->data);
+        static_cast<uint8_t*> (malformed.getData())[8] |= 0x10;
+        reject (malformed, "non-nibble SysEx payload with unchanged masked checksum");
+        auto partial = sysex (1, 0, rawPatch->data);
+        partial.setSize (partial.getSize() - 1);
+        reject (partial, "unterminated SysEx");
+        auto mixed = sysex (1, 0, rawPatch->data);
+        mixed.append (corrupt.getData(), corrupt.getSize());
+        reject (mixed, "good patch followed by bad checksum");
+        auto duplicate = sysex (1, 0, rawPatch->data);
+        auto second = sysex (1, 0, rawPatch->data);
+        duplicate.append (second.getData(), second.getSize());
+        reject (duplicate, "duplicate PATCH messages");
+        reject (sysex (1, 7, rawPatch->data), "out-of-range alias");
+        auto mismatch = sysex (1, 3, rawPatch->data);
+        auto different = sysex (5, 4, rawPart->data);
+        mismatch.append (different.getData(), different.getSize());
+        reject (mismatch, "mismatched PROGRAM aliases");
+    }
     // A patch on its own replaces the patch only, as on the hardware: the
     // part's settings, arpeggiator and sequences stay (bug 5).
     {
@@ -359,8 +565,23 @@ int main()
     mul.write (body.getData(), body.getDataSize());
     const auto mulFile = dir.getChildFile ("SPLIT.MUL");
     mulFile.replaceWithData (mul.getData(), mul.getDataSize());
+    // Preserve the incomplete file as a rejection fixture. A real firmware
+    // multi contains all six parts, including parts without voice cards.
+    juce::MemoryOutputStream fullBody;
+    fullBody.write (body.getData(), body.getDataSize());
+    for (int p = 3; p <= kNumParts; ++p)
+    {
+        riffObject (fullBody, kPatch, p, rawPatch->data);
+        riffObject (fullBody, kPart, p, rawPart->data);
+    }
+    juce::MemoryOutputStream fullMul;
+    fullMul.write ("RIFF", 4);
+    fullMul.writeInt ((int) fullBody.getDataSize());
+    fullMul.write (fullBody.getData(), fullBody.getDataSize());
+    const auto fullMulFile = dir.getChildFile ("SPLIT-FULL.MUL");
+    check (fullMulFile.replaceWithData (fullMul.getData(), fullMul.getDataSize()), "complete split MULTI fixture");
     presets.initialiseAll();
-    result = presets.load (0, mulFile);
+    result = presets.load (0, fullMulFile);
     check (result.wasOk() && get (processor, voicePartId (0)) == 1.0f && get (processor, voicePartId (1)) == 2.0f
                && get (processor, voicePartId (4)) == 1.0f && get (processor, voicePartId (5)) == 2.0f,
            "a .MUL multi sets the voice cards (1,3,5 -> part 1; 2,4,6 -> part 2)");
@@ -371,11 +592,47 @@ int main()
            "a .MUL multi loads each part's patch");
     presets.load (4, programsDir.getChildFile ("005.PRO"));
     set (processor, "p5_filter_cutoff", 5.0f);
+    juce::MemoryBlock beforeIncomplete, afterIncomplete;
+    processor.getStateInformation (beforeIncomplete);
     result = presets.load (0, mulFile);
-    check (get (processor, "p5_filter_cutoff") == 96.0f && presets.presetName (4) == "Init",
-           "a .MUL multi initialises the parts it leaves out");
+    processor.getStateInformation (afterIncomplete);
+    check (result.failed() && beforeIncomplete == afterIncomplete,
+           "incomplete direct MULTI rejected without altering any parameter or identity");
     check (presets.multiName().startsWith ("split test") && presets.multiFile() == juce::File(),
            "a .MUL multi names the multi and is not saved over: " + presets.multiName());
+
+    // Malformed RIFF data must never be salvaged as a smaller valid object.
+    {
+        const auto damaged = dir.getChildFile ("damaged.MUL");
+        const auto good = fullMul.getMemoryBlock();
+        auto reject = [&] (const juce::MemoryBlock& data, const juce::String& label)
+        {
+            damaged.replaceWithData (data.getData(), data.getSize());
+            juce::MemoryBlock before, after;
+            processor.getStateInformation (before);
+            const auto loaded = presets.load (0, damaged);
+            processor.getStateInformation (after);
+            juce::StringArray errs;
+            check (loaded.failed() && before == after
+                   && presets.importToLibrary ({ damaged }, errs) == 0 && errs.size() == 1,
+                   label + " rejected consistently by direct and library import");
+        };
+        auto truncated = good;
+        truncated.setSize (truncated.getSize() - 1);
+        reject (truncated, "truncated MULTI");
+        auto wrongLength = good;
+        static_cast<uint8_t*> (wrongLength.getData())[4] ^= 1;
+        reject (wrongLength, "wrong RIFF length");
+        auto oversized = good;
+        // First object follows the 12-byte header and 24-byte name chunk.
+        auto* bytes = static_cast<uint8_t*> (oversized.getData());
+        for (int i = 40; i < 44; ++i) bytes[i] = 255;
+        reject (oversized, "oversized RIFF object chunk");
+        auto wrongType = good;
+        static_cast<uint8_t*> (wrongType.getData())[44] = 3; // no standalone PROGRAM wire object
+        reject (wrongType, "unsupported RIFF object type");
+        damaged.deleteFile();
+    }
 
     // The patches for the hardware test protocol (tests/data/hardware-test-patches,
     // written by make.js): INIT with the protocol's edits, as SysEx dumps that
@@ -575,6 +832,18 @@ int main()
     check (! importedAlt.isEmpty() && presets.load (5, importedAlt[0]).wasOk()
                && presets.presetFile (5) == importedAlt[0], "imported PROGRAM loads with library identity");
     const auto importedPatch = folder.getChildFile ("independent.eurekapatch");
+    if (! importedAlt.isEmpty())
+    {
+        const auto slot = presets.midiBankFile (2, 18);
+        const auto sourceBytes = importedAlt[0].loadFileAsString();
+        check (presets.assignMidiSlot (importedAlt[0], 2, 18).wasOk()
+               && slot.loadFileAsString() == sourceBytes && presets.presetFile (5) == importedAlt[0],
+               "MIDI: imported PROGRAM payload and identity preserved byte for byte");
+        check (presets.assignMidiSlot (importedPatch, 2, 18, true).failed()
+               && slot.loadFileAsString() == sourceBytes,
+               "MIDI: PATCH cannot replace a complete PROGRAM slot");
+        check (slot.deleteFile(), "MIDI: remove temporary imported slot");
+    }
     const auto beforeName = presets.presetName (5);
     const auto beforeFile = presets.presetFile (5);
     set (processor, "p6_seq1_step1", 73.0f);
@@ -848,10 +1117,41 @@ int main()
         uint32_t factoryMask = 0;
         for (int i = 0; i < kNumAdditions; ++i)
             factoryMask |= factory.flags[(size_t) i] ? additionBit (additionAt (i)) : 0u;
-        check (a.extrasMasterOn() && a.extrasMask() == factoryMask && ! a.extraOn (AdditionId::TunedWhistle),
-               "a new instance has the factory EXTRAS: all on but the tuned whistle");
+        check (a.extrasMasterOn() && a.extrasMask() == 0u && factoryMask == 0u && flags (a) == juce::String ("M").paddedRight ('0', 1 + kNumAdditions),
+               "a new instance starts with every EXTRA off and bypass disengaged");
+        bool hostDefaultsOff = true;
+        for (const auto& id : extrasHostIds())
+            hostDefaultsOff = hostDefaultsOff && a.parameters().getParameter (id)->getDefaultValue() == (id == kExtrasMasterId ? 1.0f : 0.0f);
+        check (hostDefaultsOff, "EXTRAS host defaults off, master on");
+        juce::PropertySet emptySettings;
+        const auto freshDefaults = readExtrasDefaults (emptySettings);
+        check (freshDefaults.master && freshDefaults.flags == factory.flags,
+               "empty settings start with all EXTRAS off");
+        juce::PropertySet oldSettings;
+        oldSettings.setValue ("additions", true);
+        const auto oldDefaults = readExtrasDefaults (oldSettings);
+        check (oldDefaults.master && oldDefaults.flags == ExtrasDefaults::legacy().flags,
+               "old single-switch settings keep the historical enabled flags");
+        oldSettings.setValue ("additions", false);
+        check (! readExtrasDefaults (oldSettings).master &&
+               readExtrasDefaults (oldSettings).flags == oldDefaults.flags,
+               "old master-off settings retain historical switches");
+        a.setAllExtras (true);
+        a.presets().initialiseAll();
+        check (flags (a) == juce::String ("M").paddedRight ('0', 1 + kNumAdditions),
+               "INIT ALL restores factory EXTRAS off");
 
-        // Host sync, both ways.
+        a.setExtra (AdditionId::LevelMatch, true);
+        check (a.extrasMask() == additionBit (AdditionId::LevelMatch), "LEVEL MATCH alone activates from factory defaults");
+        a.setAllExtras (false);
+        check (a.extrasMasterOn() && a.extrasMask() == 0u, "HARDWARE clears all switches without engaging bypass");
+        a.setExtra (AdditionId::TunedWhistle, true);
+        check (a.extrasMask() == additionBit (AdditionId::TunedWhistle), "RESO TUNE alone activates after HARDWARE");
+        a.setAllExtras (false);
+
+        // Host sync, both ways. Opt in before testing on/off interactions.
+        a.setAllExtras (true);
+        a.setExtra (AdditionId::TunedWhistle, false);
         a.setExtra (AdditionId::Pan, false);
         check (get (a, additionHostId (AdditionId::Pan)) == 0.0f && ! a.extraOn (AdditionId::Pan),
                "setExtra moves the host parameter");
@@ -868,7 +1168,7 @@ int main()
         // An editor click changes this instance only.
         {
             AmbikaAudioProcessor b;
-            check (flags (b) == flags (AmbikaAudioProcessor()) && b.extraSwitch (AdditionId::Pan),
+            check (flags (b) == flags (AmbikaAudioProcessor()) && ! b.extraSwitch (AdditionId::Pan) && b.extrasMasterOn(),
                    "an editor click does not change the per-user default");
         }
 
@@ -881,6 +1181,25 @@ int main()
             AmbikaAudioProcessor b;
             b.setStateInformation (project.getData(), (int) project.getSize());
             check (flags (b) == saved, "a project restores every EXTRA switch and the master");
+        }
+
+        // YAM fallback is derived, not written into the host state.
+        {
+            const auto shape = partParameterId (0, "osc1_shape");
+            set (a, shape, 39.0f); // YAM saw
+            a.setExtra (AdditionId::Yam, false);
+            juce::MemoryBlock yamProject;
+            a.getStateInformation (yamProject);
+            AmbikaAudioProcessor b;
+            b.setStateInformation (yamProject.getData(), (int) yamProject.getSize());
+            check (get (b, shape) == 39.0f && ! b.extraOn (AdditionId::Yam), "YAM disabled project retains selected YAM shape");
+            b.setExtra (AdditionId::Yam, true);
+            check (get (b, shape) == 39.0f && b.extraOn (AdditionId::Yam), "YAM re-enable restores original selection");
+            b.setExtrasMaster (false);
+            check (get (b, shape) == 39.0f && ! b.extraOn (AdditionId::Yam), "BYPASS ALL retains YAM selection");
+            set (b, shape, 2.0f);
+            b.setExtrasMaster (true);
+            check (get (b, shape) == 2.0f, "explicit stock choice replaces stored YAM selection");
         }
 
         // SAVE AS DEFAULT: new instances, and a project without the switches.
@@ -911,11 +1230,12 @@ int main()
             AmbikaAudioProcessor::copyXmlToBinary (*v3.createXml(), old);
             AmbikaAudioProcessor b;
             b.setStateInformation (old.getData(), (int) old.getSize());
+            const auto legacy = ExtrasDefaults::legacy();
             juce::String expected ("M");
             for (int i = 0; i < kNumAdditions; ++i)
-                expected << (factory.flags[(size_t) i] ? "1" : "0");
+                expected << (legacy.flags[(size_t) i] ? "1" : "0");
             check (saved != expected && flags (b) == expected,
-                   "a project saved before the EXTRAS (version 3) loads with the factory switches");
+                   "a version 3 project loads with the historical extras, not new defaults");
         }
         // The old single switch ("additions") becomes the master.
         tree.setProperty ("additions", false, nullptr);
@@ -991,6 +1311,7 @@ int main()
         const auto tail = [] (bool toggle, AdditionId id)
         {
             AmbikaAudioProcessor p;
+            p.setAllExtras (true);
             p.prepareToPlay (48000.0, 256);
             juce::AudioBuffer<float> buffer (2, 256);
             juce::MidiBuffer midi;
@@ -1020,6 +1341,22 @@ int main()
     // but a project that uses it still loads and plays through it.
     {
         namespace pm = ambika_plugin::page_model;
+        check (pm::fitValue (pm::smr4PoleName (pm::storedCard (pm::kSmr4Card, false)), 5) == "SMR4P"
+                   && pm::fitValue (pm::smr4PoleName (pm::storedCard (pm::kSmr4Card, true)), 5) == "SMR2P",
+               "collapsed SMR4 labels distinguish both pole settings");
+        const auto cardsFor = [] (int first, int second) {
+            return pm::partCards (0, [&] (const juce::String& id) {
+                if (id == voicePartId (0) || id == voicePartId (1)) return 1;
+                if (id == voiceCardId (0)) return first;
+                if (id == voiceCardId (1)) return second;
+                return 0;
+            });
+        };
+        check (cardsFor (2, 2).value[pm::kPartCard] == 2
+                   && cardsFor (3, 3).value[pm::kPartCard] == 3
+                   && cardsFor (2, 3).value[pm::kPartCard] == -1
+                   && cardsFor (0, 3).value[pm::kPartCard] == -1,
+               "part-card aggregation retains the jumper and reports mixed pole settings");
         check (! pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 2 && pm::offeredCard (1) == pm::kSmr4Card
                    && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::kSmr4Card && pm::stepStoredCard (2, -1, kNumVoiceCards) == 0
                    && ! pm::extraOffered (AdditionId::FourPoleModes),
@@ -1577,6 +1914,1272 @@ int main()
             check (saveAs (presets, 0, type, name, {}, "dispatch author", {}, false).wasOk()
                    && writableCurrent (presets, 0, type) && overwriteCurrent (presets, 0, type).wasOk(), "library native save dispatch: " + name);
         }
+    }
+
+
+    // Hold MIDI delivery inside a parameter listener while an audio worker
+    // renders the same notes as an untouched reference. A bulk load must not
+    // expose a half-written patch to the engine.
+    {
+        AmbikaAudioProcessor candidate, reference;
+        auto& library = candidate.presets();
+        library.setDirectory(dir.getChildFile("render-transaction"));
+        candidate.setExtrasMaster(false);
+        for (int v = 0; v < kNumVoices; ++v)
+            set(candidate, voicePartId(v), 1.f);
+        set(candidate, partChannelId(0), 1.f);
+        set(candidate, "filter_cutoff", 12.f);
+        set(candidate, "filter_resonance", 48.f);
+        check(library.save(0, "Transaction fixture", {}, {}, {}, false).wasOk()
+            && library.assignMidiSlot(library.presetFile(0), 1, 42).wasOk(),
+            "RENDER TRANSACTION: create isolated MIDI slot");
+        juce::MemoryBlock target, initial;
+        candidate.getStateInformation(target);
+        set(candidate, "filter_cutoff", 110.f);
+        set(candidate, "filter_resonance", 0.f);
+        candidate.getStateInformation(initial);
+        reference.setStateInformation(initial.getData(), (int)initial.getSize());
+        candidate.prepareToPlay(48000.,512);
+        reference.prepareToPlay(48000.,512);
+        auto process = [](AmbikaAudioProcessor& p, juce::AudioBuffer<float>& audio,
+                          bool note, bool program)
+        {
+            audio.clear();
+            juce::MidiBuffer midi;
+            if (note) midi.addEvent(juce::MidiMessage::noteOn(1,60,(juce::uint8)100),0);
+            if (program)
+            {
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,0,1),0);
+                midi.addEvent(juce::MidiMessage::programChange(1,42),0);
+            }
+            p.processBlock(audio,midi);
+        };
+        juce::AudioBuffer<float> a(2,512), b(2,512);
+        for (int i=0;i<8;++i)
+        {
+            process(candidate,a,i==0,i==7);
+            process(reference,b,i==0,false);
+        }
+        struct RenderBarrier final : juce::AudioProcessorParameter::Listener
+        {
+            juce::WaitableEvent entered, rendered;
+            std::atomic<bool> first {true}, completed {false};
+            void parameterValueChanged(int,float) override
+            {
+                if (!first.exchange(false)) return;
+                entered.signal();
+                completed.store(rendered.wait(4000));
+            }
+            void parameterGestureChanged(int,bool) override {}
+        };
+        auto* resonance = candidate.parameters().getParameter("filter_resonance");
+        for (int phase=0;phase<2;++phase)
+        {
+            RenderBarrier barrier;
+            resonance->addListener(&barrier);
+            double energy=0,maxError=0;
+            bool finite=true, partial=false, entered=false;
+            std::thread audioWorker([&] {
+                entered=barrier.entered.wait(3000);
+                if (entered)
+                {
+                    partial=get(candidate,"filter_cutoff")==12.f;
+                    for(int i=0;i<8;++i)
+                    {
+                        process(candidate,a,false,false);
+                        process(reference,b,false,false);
+                        for(int c=0;c<2;++c)for(int j=0;j<512;++j)
+                        {
+                            const float x=a.getSample(c,j), y=b.getSample(c,j);
+                            finite &= std::isfinite(x)&&std::isfinite(y);
+                            energy+=double(y)*y;
+                            maxError=juce::jmax(maxError,double(std::abs(x-y)));
+                        }
+                    }
+                }
+                barrier.rendered.signal();
+            });
+            if (phase==0)
+            {
+                for(int i=0;i<5;++i)
+                {
+                    juce::Thread::sleep(20);
+                    juce::Timer::callPendingTimersSynchronously();
+                }
+            }
+            else
+                candidate.setStateInformation(target.getData(),(int)target.getSize());
+            audioWorker.join();
+            resonance->removeListener(&barrier);
+            std::printf("RENDER TRANSACTION phase %d: entered %d partial %d completed %d energy %.9g max error %.9g\n",
+                        phase,(int)entered,(int)partial,(int)barrier.completed.load(),energy,maxError);
+            check(entered && partial && barrier.completed.load() && finite && energy>1e-5
+                && maxError==0 && get(candidate,"filter_cutoff")==12.f
+                && get(candidate,"filter_resonance")==48.f,
+                phase==0 ? "RENDER TRANSACTION: MIDI delivery never exposes a partial patch"
+                         : "RENDER TRANSACTION: project recall never exposes a partial patch");
+            // On the next block both engines must accept the entire new patch,
+            // not merely keep the old frame forever.
+            reference.setStateInformation(target.getData(),(int)target.getSize());
+            double committedError=0, committedEnergy=0;
+            for(int i=0;i<8;++i)
+            {
+                process(candidate,a,false,false);
+                process(reference,b,false,false);
+                for(int c=0;c<2;++c)for(int j=0;j<512;++j)
+                {
+                    const float x=a.getSample(c,j), y=b.getSample(c,j);
+                    committedError=juce::jmax(committedError,double(std::abs(x-y)));
+                    committedEnergy+=double(y)*y;
+                }
+            }
+            std::printf("RENDER TRANSACTION phase %d: committed energy %.9g max error %.9g\n",
+                        phase,committedEnergy,committedError);
+            check(committedEnergy>1e-5 && committedError==0,
+                "RENDER TRANSACTION: completed patch applied with identical continuation");
+            // Restore both to the original patch and recreate equivalent engine
+            // history so the second phase independently tests state recall.
+            candidate.setStateInformation(initial.getData(),(int)initial.getSize());
+            reference.setStateInformation(initial.getData(),(int)initial.getSize());
+            candidate.prepareToPlay(48000.,512);
+            reference.prepareToPlay(48000.,512);
+            for(int i=0;i<8;++i)
+            {
+                process(candidate,a,i==0,false);
+                process(reference,b,i==0,false);
+            }
+        }
+    }
+
+
+    // Prepared numeric MIDI payloads must match the existing loader, with
+    // no dependency on live APVTS values during preparation or application.
+    {
+        AmbikaAudioProcessor p;
+        auto& library = p.presets();
+        library.setDirectory(dir.getChildFile("prepared-midi"));
+        const auto equal = [](const MidiParameterImage& a, const MidiParameterImage& b)
+        {
+            return a.parts == b.parts && a.globals == b.globals;
+        };
+        int comparisons=0, failuresBefore=failures;
+        long long parameterComparisons=0;
+        const auto compare = [&](int bank, int slot, uint8_t mask)
+        {
+            auto image=library.captureMidiParameterImage();
+            const auto original=image;
+            PreparedMidiSlot prepared;
+            const auto result=library.prepareMidiSlot(bank,slot,prepared);
+            bool ok=result.wasOk() && equal(original,library.captureMidiParameterImage());
+            std::array<const int*,kNumParts> pointers{};
+            for(int i=0;i<kNumParts;++i) pointers[(size_t)i]=image.parts[(size_t)i].data();
+            const auto* globals=image.globals.data();
+            ok = ok && PresetManager::applyPreparedMidiSlot(prepared,mask,image);
+            for(int i=0;i<kNumParts;++i) ok &= pointers[(size_t)i]==image.parts[(size_t)i].data();
+            ok &= globals==image.globals.data();
+            const auto loaded=library.loadMidiProgram(bank,slot,mask);
+            const auto actual=library.captureMidiParameterImage();
+            if(!ok || loaded.failed() || !equal(image,actual))
+            {
+                std::printf("PREPARED MIDI discrepancy bank %d slot %d mask %u: prepare %s load %s\n",
+                            bank,slot,(unsigned)mask,result.getErrorMessage().toRawUTF8(),loaded.getErrorMessage().toRawUTF8());
+                for(size_t k=0;k<image.globals.size() && k<actual.globals.size();++k)
+                    if(image.globals[k]!=actual.globals[k])
+                        std::printf("  global %lld expected %.9g actual %.9g\n",(long long)k,image.globals[k],actual.globals[k]);
+                check(false,"PREPARED MIDI: payload matches normal load");
+            }
+            ++comparisons;
+            for(const auto& part:image.parts) parameterComparisons+=(long long)part.size();
+            parameterComparisons+=(long long)image.globals.size();
+        };
+        for(int v=0;v<kNumVoices;++v)
+        {
+            set(p,voicePartId(v),(float)(v%3+1));
+            set(p,voiceCardId(v),(float)(v%4));
+            set(p,voicePoleMixId(v),(float)(v%3));
+        }
+        for(const auto& info:PresetManager::factoryPresets())
+        {
+            const int slot=info.file.getFileNameWithoutExtension().getIntValue();
+            compare(0,slot,(uint8_t)(1u<<(slot%6)));
+        }
+        check(comparisons==128 && failures==failuresBefore,"PREPARED MIDI: all 128 ROM programs match");
+        // Native legacy PROGRAM: absent sequence values and filter fields
+        // retain the current values; relative entries wrap over owned cards.
+        const auto legacy=library.midiBankFile(1,42);
+        legacy.getParentDirectory().createDirectory();
+        check(legacy.replaceWithText(R"json({"format":"eureka-preset","version":1,"name":"Legacy","parameters":{"filter_cutoff":17},"filter":[{"card":2},{"mode":1,"flavour":2}]})json"),
+            "PREPARED MIDI: create legacy fixture");
+        for(int v=0;v<kNumVoices;++v) set(p,voicePartId(v),v%2==0?1.f:3.f);
+        set(p,"seq1_step1",73.f);
+        set(p,"p3_seq1_step1",91.f);
+        compare(1,42,5);
+        check(get(p,"seq1_step1")==73.f && get(p,"p3_seq1_step1")==91.f
+            && get(p,voiceCardId(0))==2.f && get(p,voiceCardId(1))==2.f,
+            "PREPARED MIDI: missing sequence values and relative filters preserved");
+        compare(1,42,0);
+        check(library.assignMidiSlot(legacy,0,7).wasOk(),"PREPARED MIDI: native override of ROM");
+        compare(0,7,1);
+        check(get(p,"filter_cutoff")==17.f,"PREPARED MIDI: override wins");
+        const auto overrideFile=library.midiBankFile(0,7);
+        check(overrideFile.replaceWithText("invalid JSON"),"PREPARED MIDI: malformed override fixture");
+        auto unchanged=library.captureMidiParameterImage();
+        PreparedMidiSlot invalid;
+        check(library.prepareMidiSlot(0,7,invalid).failed()
+            && library.loadMidiProgram(0,7,1).failed()
+            && equal(unchanged,library.captureMidiParameterImage()),
+            "PREPARED MIDI: malformed override is not ROM fallback");
+        check(overrideFile.deleteFile(),"PREPARED MIDI: remove override");
+        compare(0,7,1);
+        check(get(p,"filter_cutoff")==0.f,"PREPARED MIDI: ROM fallback restored");
+        check(library.prepareMidiSlot(52,0,invalid).failed()
+            && library.prepareMidiSlot(1,128,invalid).failed()
+            && library.prepareMidiSlot(1,43,invalid).failed()
+            && library.prepareMidiSlot(26,43,invalid).failed(),
+            "PREPARED MIDI: invalid addresses and empty slots rejected");
+
+        if(!importedAlt.isEmpty())
+        {
+            check(library.assignMidiSlot(importedAlt[0],2,18).wasOk(),"PREPARED MIDI: imported PROGRAM slot");
+            compare(2,18,0x2a);
+        }
+        else check(false,"PREPARED MIDI: imported PROGRAM fixture present");
+        check(library.assignMidiSlot(importedMulti,26,9).wasOk(),"PREPARED MIDI: imported MULTI slot");
+        set(p,kTempoId,112.f);
+        compare(26,9,0);
+        check(get(p,kTempoId)==133.f && get(p,partKeyHighId(0))==59.f,
+            "PREPARED MIDI: hardware MULTI tempo and split");
+
+        set(p,kTempoId,156.f);
+        set(p,voicePartId(4),6.f);
+        set(p,voiceCardId(4),3.f);
+        set(p,partChannelId(4),12.f);
+        set(p,"p6_filter_cutoff",36.f);
+        check(library.saveMulti("Native prepared multi",{}, {}, {},false).wasOk()
+            && library.assignMidiSlot(library.multiFile(),51,127).wasOk(),"PREPARED MIDI: native MULTI slot");
+        set(p,kTempoId,90.f);
+        set(p,voicePartId(4),1.f);
+        set(p,voiceCardId(4),0.f);
+        set(p,partChannelId(4),0.f);
+        set(p,"p6_filter_cutoff",115.f);
+        compare(51,127,0x3f);
+        check(get(p,kTempoId)==156.f && get(p,voicePartId(4))==6.f && get(p,"p6_filter_cutoff")==36.f,
+            "PREPARED MIDI: native MULTI restores global and part values");
+
+        const auto oldMulti=library.midiBankFile(27,4);
+        auto json=juce::JSON::parse(library.midiBankFile(51,127).loadFileAsString());
+        auto multi=json.getProperty("multi",{});
+        if(auto* obj=multi.getDynamicObject())
+        {
+            obj->removeProperty(partChannelId(4));
+            obj->removeProperty(kTempoId);
+            obj->removeProperty(kExtrasMasterId);
+        }
+        oldMulti.getParentDirectory().createDirectory();
+        check(oldMulti.replaceWithText(juce::JSON::toString(json)),"PREPARED MIDI: legacy MULTI fixture");
+        compare(27,4,0);
+        check(get(p,partChannelId(4))==0.f && get(p,kTempoId)==120.f,
+            "PREPARED MIDI: legacy MULTI defaults");
+
+
+        // Build two immutable bank generations from the observed files.
+        // Old readers keep their generation alive while a replacement is
+        // prepared on the owner thread, with no refcounting in lookup.
+        const auto badSlot=library.midiBankFile(1,43);
+        check(badSlot.replaceWithText("bad JSON"),"PREPARED BANK: malformed user slot");
+        check(overrideFile.replaceWithText("bad JSON"),"PREPARED BANK: malformed ROM override");
+        const auto unrelated=badSlot.getSiblingFile("999.eurekapreset");
+        check(unrelated.replaceWithText("ignored"),"PREPARED BANK: invalid filename fixture");
+        auto firstBank=library.prepareMidiBank();
+        using SlotStatus=PreparedMidiSlotStatus;
+        check(firstBank && firstBank->readyCount()==132 && firstBank->invalidCount()==2
+            && firstBank->status(0,7)==SlotStatus::Invalid && !firstBank->lookup(0,7)
+            && firstBank->status(1,43)==SlotStatus::Invalid && !firstBank->lookup(1,43)
+            && firstBank->status(1,44)==SlotStatus::Missing && firstBank->status(52,0)==SlotStatus::Unsupported
+            && firstBank->status(1,128)==SlotStatus::Unsupported,
+            "PREPARED BANK: exact address inventory and invalid override semantics");
+        auto beforeBank=library.captureMidiParameterImage();
+        auto referenceBank=beforeBank;
+        const auto* cachedLegacy=firstBank->lookup(1,42);
+        check(cachedLegacy && PresetManager::applyPreparedMidiSlot(*cachedLegacy,5,referenceBank),
+            "PREPARED BANK: apply frozen native payload");
+        check(overrideFile.deleteFile() && badSlot.deleteFile()
+            && legacy.replaceWithText(R"json({"format":"eureka-preset","version":1,"name":"Updated","parameters":{"filter_cutoff":88}})json"),
+            "PREPARED BANK: change on-disk bank generation");
+        std::atomic<bool> go{false}, readersOk{true};
+        std::array<std::thread,4> readers;
+        for(auto& reader:readers)
+            reader=std::thread([&]{
+                auto image=beforeBank;
+                while(!go.load(std::memory_order_acquire)) std::this_thread::yield();
+                for(int i=0;i<1024;++i)
+                {
+                    const auto* slot=firstBank->lookup(1,42);
+                    if(slot!=cachedLegacy || !slot || !PresetManager::applyPreparedMidiSlot(*slot,5,image)
+                        || !equal(image,referenceBank))
+                        readersOk.store(false,std::memory_order_relaxed);
+                }
+            });
+        go.store(true,std::memory_order_release);
+        const auto secondBank=library.prepareMidiBank();
+        for(auto& reader:readers) reader.join();
+        auto newImage=beforeBank;
+        const auto* updated=secondBank->lookup(1,42);
+        check(readersOk.load() && secondBank->readyCount()==133 && secondBank->invalidCount()==0
+            && firstBank->status(0,7)==SlotStatus::Invalid
+            && secondBank->status(0,7)==SlotStatus::Ready
+            && secondBank->status(1,43)==SlotStatus::Missing
+            && updated && updated!=cachedLegacy
+            && PresetManager::applyPreparedMidiSlot(*updated,5,newImage)
+            && !equal(newImage,referenceBank)
+            && equal(beforeBank,library.captureMidiParameterImage()),
+            "PREPARED BANK: 4096 concurrent frozen applications across replacement preparation");
+        check(library.loadMidiProgram(1,42,5).wasOk()
+            && equal(newImage,library.captureMidiParameterImage()),
+            "PREPARED BANK: replacement matches live loader");
+        std::printf("PREPARED BANK TOTAL: %lld addresses, %lld first ready, %lld second ready, 4096 concurrent applications\n",
+                    (long long)PreparedMidiBank::addressCount,(long long)firstBank->readyCount(),(long long)secondBank->readyCount());
+
+        PreparedMidiSlot frozen;
+        auto oldImage=library.captureMidiParameterImage(), expectedImage=oldImage;
+        check(library.prepareMidiSlot(1,42,frozen).wasOk()
+            && PresetManager::applyPreparedMidiSlot(frozen,1,expectedImage)
+            && legacy.deleteFile()
+            && PresetManager::applyPreparedMidiSlot(frozen,1,oldImage)
+            && equal(oldImage,expectedImage)
+            && library.prepareMidiSlot(1,42,invalid).failed(),
+            "PREPARED MIDI: frozen payload remains valid after file removal");
+        auto malformed=oldImage;
+        malformed.parts[0].clear();
+        const auto beforeMalformed=malformed;
+        check(!PresetManager::applyPreparedMidiSlot(frozen,1,malformed)
+            && equal(malformed,beforeMalformed),"PREPARED MIDI: invalid image rejected before mutation");
+        std::printf("PREPARED MIDI TOTAL: %d comparisons, %lld numeric values, %d failures\n",
+                    comparisons,parameterComparisons,failures-failuresBefore);
+        check(failures==failuresBefore,"PREPARED MIDI: complete equivalence suite");
+    }
+
+
+    // Prepared render-session path: compare timestamped MIDI
+    // to an explicit ordinary preset load at exactly the same boundary.
+    // The VST3 wrapper now prewarms and enters this session at lifecycle boundaries.
+    {
+        for(double fs : {44100.,48000.,96000.})
+        {
+            AmbikaAudioProcessor candidate, reference;
+            const auto folder=dir.getChildFile("prepared-render");
+            candidate.presets().setDirectory(folder);
+            reference.presets().setDirectory(folder);
+            candidate.setExtrasMaster(false);
+            for(int v=0;v<kNumVoices;++v) set(candidate,voicePartId(v),1.f);
+            set(candidate,partChannelId(0),1.f);
+            set(candidate,"filter_cutoff",23.f);
+            check(candidate.presets().save(0,"Prepared Render User",{}, {}, {},true).wasOk()
+                && candidate.presets().assignMidiSlot(candidate.presets().presetFile(0),1,42,true).wasOk(),
+                "PREPARED RENDER: create user program");
+            set(candidate,"filter_cutoff",89.f);
+            set(candidate,kTempoId,143.f);
+            check(candidate.presets().saveMulti("Prepared Render Multi",{}, {}, {},true).wasOk()
+                && candidate.presets().assignMidiSlot(candidate.presets().multiFile(),26,4,true).wasOk(),
+                "PREPARED RENDER: create user multi");
+            set(candidate,"filter_cutoff",127.f);
+            set(candidate,kTempoId,120.f);
+            juce::MemoryBlock initial;
+            candidate.getStateInformation(initial);
+            reference.setStateInformation(initial.getData(),(int)initial.getSize());
+            candidate.prepareToPlay(fs,512);
+            reference.prepareToPlay(fs,512);
+            check(candidate.beginPreparedMidiRender(),"PREPARED RENDER: explicit quiescent preparation");
+            bool valid=true;
+            double energy=0,maxError=0;
+            long long compared=0;
+            auto render = [](AmbikaAudioProcessor& p,int count,
+                             std::initializer_list<std::pair<int,juce::MidiMessage>> events)
+            {
+                juce::AudioBuffer<float> audio(2,count);
+                audio.clear();
+                juce::MidiBuffer midi;
+                for(const auto& event:events) midi.addEvent(event.second,event.first);
+                p.processBlock(audio,midi);
+                return audio;
+            };
+            auto compare = [&](const juce::AudioBuffer<float>& a, int offset,
+                               const juce::AudioBuffer<float>& b)
+            {
+                for(int c=0;c<2;++c)for(int i=0;i<b.getNumSamples();++i)
+                {
+                    const float x=a.getSample(c,i+offset),y=b.getSample(c,i);
+                    valid &= std::isfinite(x)&&std::isfinite(y);
+                    energy+=double(y)*y;
+                    maxError=juce::jmax(maxError,double(std::abs(x-y)));
+                    ++compared;
+                }
+            };
+            const auto note=juce::MidiMessage::noteOn(1,60,(juce::uint8)100);
+            auto a=render(candidate,512,{{0,note}});
+            compare(a,0,render(reference,512,{{0,note}}));
+            for(int i=0;i<5;++i)
+            {
+                a=render(candidate,512,{});
+                compare(a,0,render(reference,512,{}));
+            }
+            // Two program changes in one block, both with nonzero offsets.
+            a=render(candidate,512,{{17,juce::MidiMessage::programChange(1,7)},
+                {301,juce::MidiMessage::controllerEvent(1,0,1)},
+                {301,juce::MidiMessage::programChange(1,42)}});
+            compare(a,0,render(reference,17,{}));
+            check(reference.presets().loadMidiProgram(0,7,1).wasOk(),"PREPARED RENDER: reference ROM");
+            compare(a,17,render(reference,284,{}));
+            check(reference.presets().loadMidiProgram(1,42,1).wasOk(),"PREPARED RENDER: reference user slot");
+            compare(a,301,render(reference,211,{}));
+            for(int i=0;i<8;++i)
+            {
+                a=render(candidate,512,{});
+                compare(a,0,render(reference,512,{}));
+            }
+            // Explicit VST3 parameter points retain offsets and repeated-value
+            // writes. At sample 256, bank/program must be applied before the
+            // automation point, even though APVTS already contains that value.
+            auto* cutoffParameter = candidate.parameters().getParameter ("filter_cutoff");
+            check (cutoffParameter != nullptr, "PREPARED AUTOMATION: cutoff parameter exists");
+            if (cutoffParameter != nullptr)
+            {
+                candidate.beginVST3ParameterChanges (false);
+                candidate.addVST3ParameterPoint (cutoffParameter,
+                                                  cutoffParameter->convertTo0to1 (127.f), 256);
+                a = render (candidate, 512, {
+                    {256, juce::MidiMessage::controllerEvent (1, 0, 0)},
+                    {256, juce::MidiMessage::programChange (1, 7)} });
+                compare (a, 0, render (reference, 256, {}));
+                check (reference.presets().loadMidiProgram (0, 7, 1).wasOk(),
+                       "PREPARED AUTOMATION: reference same-offset PROGRAM");
+                set (reference, "filter_cutoff", 127.f);
+                compare (a, 256, render (reference, 256, {}));
+                check (maxError == 0, "PREPARED AUTOMATION: bank/PROGRAM precede repeated-value automation at same offset");
+
+                // A parameter-only flush is carried to the next audio block
+                // and is applied at offset zero, irrespective of point offset.
+                candidate.beginVST3ParameterChanges (true);
+                candidate.addVST3ParameterPoint (cutoffParameter,
+                                                  cutoffParameter->convertTo0to1 (77.f), 400);
+                candidate.beginVST3ParameterChanges (false);
+                a = render (candidate, 512, {});
+                set (reference, "filter_cutoff", 77.f);
+                compare (a, 0, render (reference, 512, {}));
+                check (maxError == 0, "PREPARED AUTOMATION: parameter-only flush applies at next block boundary");
+            }
+            // A later, changed APVTS value must win without reverting all
+            // the other render-local program values.
+            set(candidate,"filter_cutoff",42.f);
+            set(reference,"filter_cutoff",42.f);
+            a=render(candidate,512,{});
+            compare(a,0,render(reference,512,{}));
+            // Multi load changes all six parts and clock configuration.
+            a=render(candidate,512,{{127,juce::MidiMessage::controllerEvent(1,0,26)},
+                {127,juce::MidiMessage::programChange(1,4)}});
+            compare(a,0,render(reference,127,{}));
+            check(reference.presets().loadMidiProgram(26,4,0).wasOk(),"PREPARED RENDER: reference multi");
+            compare(a,127,render(reference,385,{}));
+            // Root selector has no timestamp; same-offset bank must win.
+            candidate.setCurrentProgram(7);
+            check(reference.presets().loadMidiProgram(0,7,1).wasOk(),"PREPARED RENDER: reference root");
+            a=render(candidate,512,{{0,juce::MidiMessage::controllerEvent(1,0,0)}});
+            compare(a,0,render(reference,512,{}));
+            // Current setup is non-destructive; invalid slot remains no-op.
+            candidate.setCurrentProgram(128);
+            a=render(candidate,512,{{0,juce::MidiMessage::controllerEvent(1,0,1)},
+                {91,juce::MidiMessage::programChange(1,99)}});
+            compare(a,0,render(reference,512,{}));
+            // Stop the audio reader and reconcile the final image, including
+            // a host edit after the final block. The multi file is deliberately
+            // deleted: the frozen metadata/baselines must survive.
+            set(candidate,"filter_cutoff",51.f);
+            set(reference,"filter_cutoff",51.f);
+            check(candidate.presets().midiBankFile(26,4).deleteFile(),
+                  "PREPARED COMMIT: remove previously loaded slot");
+            juce::MemoryBlock activeState, activeReference;
+            candidate.getStateInformation(activeState);
+            reference.getStateInformation(activeReference);
+            auto ax=juce::AudioProcessor::getXmlFromBinary(activeState.getData(),(int)activeState.getSize());
+            auto ar=juce::AudioProcessor::getXmlFromBinary(activeReference.getData(),(int)activeReference.getSize());
+            if (ax && ar)
+            {
+                int differences = 0;
+                describeStateDifference (juce::ValueTree::fromXml (*ax), juce::ValueTree::fromXml (*ar), "project", differences);
+                std::printf ("ACTIVE STATE DIFF %.0f Hz: %d differences\n", fs, differences);
+            }
+
+            check(ax && ar && juce::ValueTree::fromXml(*ax).isEquivalentTo(juce::ValueTree::fromXml(*ar)),
+                  "ACTIVE STATE: frozen identities, post-block automation and serialized MULTI baseline");
+            check(candidate.commitPreparedMidiRender().wasOk(),"PREPARED COMMIT: quiescent writeback");
+            const auto candidateImage=candidate.presets().captureMidiParameterImage();
+            const auto referenceImage=reference.presets().captureMidiParameterImage();
+            bool identities=candidateImage.parts==referenceImage.parts && candidateImage.globals==referenceImage.globals;
+            for(int p=0;p<kNumParts;++p)
+                identities &= candidate.presets().presetFile(p)==reference.presets().presetFile(p)
+                    && candidate.presets().presetName(p)==reference.presets().presetName(p)
+                    && candidate.presets().presetTags(p)==reference.presets().presetTags(p)
+                    && candidate.presets().presetAuthor(p)==reference.presets().presetAuthor(p)
+                    && candidate.presets().isModified(p)==reference.presets().isModified(p);
+            identities &= candidate.presets().multiName()==reference.presets().multiName()
+                && candidate.presets().multiFile()==reference.presets().multiFile()
+                && candidate.presets().multiTags()==reference.presets().multiTags()
+                && candidate.presets().isMultiModified()==reference.presets().isMultiModified();
+            check(identities && candidate.presets().isModified(0) && candidate.presets().isMultiModified(),
+                  "PREPARED COMMIT: all parameters, identities and modification baselines match");
+            juce::MemoryBlock candidateState,referenceState;
+            candidate.getStateInformation(candidateState);
+            reference.getStateInformation(referenceState);
+            auto cx=juce::AudioProcessor::getXmlFromBinary(candidateState.getData(),(int)candidateState.getSize());
+            auto rx=juce::AudioProcessor::getXmlFromBinary(referenceState.getData(),(int)referenceState.getSize());
+            check(cx && rx && juce::ValueTree::fromXml(*cx).isEquivalentTo(juce::ValueTree::fromXml(*rx)),
+                  "PREPARED COMMIT: serialized project state matches ordinary loader");
+
+            check(candidate.beginPreparedMidiRender(),"PREPARED COMMIT: begin second session");
+            a=render(candidate,512,{{0,juce::MidiMessage::controllerEvent(1,0,0)},
+                {0,juce::MidiMessage::programChange(1,7)}});
+            check(reference.presets().loadMidiProgram(0,7,1).wasOk(),"PREPARED COMMIT: reference second session");
+            compare(a,0,render(reference,512,{}));
+            candidate.setStateInformation(initial.getData(),(int)initial.getSize());
+            reference.setStateInformation(initial.getData(),(int)initial.getSize());
+            a=render(candidate,512,{});
+            compare(a,0,render(reference,512,{}));
+            for(int i=0;i<8;++i)
+            {
+                a=render(candidate,512,{});
+                compare(a,0,render(reference,512,{}));
+            }
+            check(candidate.commitPreparedMidiRender().wasOk(),"PREPARED COMMIT: commit after recall");
+            candidate.getStateInformation(candidateState);
+            reference.getStateInformation(referenceState);
+            cx=juce::AudioProcessor::getXmlFromBinary(candidateState.getData(),(int)candidateState.getSize());
+            rx=juce::AudioProcessor::getXmlFromBinary(referenceState.getData(),(int)referenceState.getSize());
+            check(cx && rx && juce::ValueTree::fromXml(*cx).isEquivalentTo(juce::ValueTree::fromXml(*rx)),
+                  "PREPARED COMMIT: recall invalidates old identities");
+            std::printf("PREPARED RENDER %.0f Hz: %lld samples energy %.9g max error %.9g\n",
+                        fs,compared,energy,maxError);
+            check(valid && energy>1e-5 && maxError==0,
+                "PREPARED RENDER: exact audio at explicit event boundaries, automation and recall");
+        }
+    }
+
+
+    // VST3 lifecycle bridge: preparation is a control-thread operation,
+    // processing uses the prepared session, and stop commits before restart.
+    {
+        AmbikaAudioProcessor p;
+        const auto folder = dir.getChildFile ("prepared-lifecycle");
+        p.presets().setDirectory (folder);
+        p.setExtrasMaster (false);
+        for (int v = 0; v < kNumVoices; ++v)
+            set (p, voicePartId (v), 1.f);
+        set (p, partChannelId (0), 1.f);
+        set (p, "filter_cutoff", 33.f);
+        check (p.presets().save (0, "Lifecycle Program", {}, {}, {}, true).wasOk()
+               && p.presets().assignMidiSlot (p.presets().presetFile (0), 1, 12, true).wasOk(),
+               "OFFLINE LIFECYCLE: create isolated slot");
+        p.prepareToPlay (48000., 256);
+        check (p.prepareOfflineMidiBank() && p.offlinePreparationAvailable(),
+               "OFFLINE LIFECYCLE: prewarm immutable bank outside processing");
+        check (p.beginOfflineProcessing(), "OFFLINE LIFECYCLE: begin from prepared bank");
+        juce::AudioBuffer<float> audio (2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 1), 64);
+        midi.addEvent (juce::MidiMessage::programChange (1, 12), 64);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 64);
+        p.processBlock (audio, midi);
+        check (p.finishOfflineProcessing(), "OFFLINE LIFECYCLE: stop reconciles and commits");
+        check (p.presets().presetName (0) == "Lifecycle Program" && get (p, "filter_cutoff") == 33.f,
+               "OFFLINE LIFECYCLE: committed identity and effective image survive stop");
+        check (p.beginOfflineProcessing(), "OFFLINE LIFECYCLE: restart prepares a fresh generation");
+        audio.clear();
+        midi.clear();
+        p.processBlock (audio, midi);
+        check (p.finishOfflineProcessing(), "OFFLINE LIFECYCLE: second stop commits");
+        check (p.presets().presetName (0) == "Lifecycle Program" && get (p, "filter_cutoff") == 33.f,
+               "OFFLINE LIFECYCLE: stop/restart does not revert to stale APVTS state");
+        p.releaseResources();
+        check (p.prepareOfflineMidiBank(), "OFFLINE LIFECYCLE: deactivate/reactivate can prewarm again");
+        p.releaseResources();
+    }
+    // MULTI can change direct routing and the gain enable at a nonzero
+    // sample offset. Verify main and enabled direct bus, including the
+    // portions where the direct bus was not routed.
+    {
+        AmbikaAudioProcessor candidate,reference;
+        const auto folder=dir.getChildFile("prepared-render-direct");
+        candidate.presets().setDirectory(folder);
+        reference.presets().setDirectory(folder);
+        auto layout=candidate.getBusesLayout();
+        layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+        const bool buses=candidate.setBusesLayout(layout) && reference.setBusesLayout(layout);
+        check(buses && candidate.getTotalNumOutputChannels()==4,"PREPARED DIRECT: enable one stereo voice bus");
+        if(buses)
+        {
+            candidate.setAllExtras(false);
+            for(int v=0;v<kNumVoices;++v) set(candidate,voicePartId(v),v==0?1.f:0.f);
+            set(candidate,partChannelId(0),1.f);
+            set(candidate,voiceOutputId(0),0.f);
+            set(candidate,kOutputGainId,-12.f);
+            check(candidate.presets().saveMulti("Main only",{}, {}, {},false).wasOk()
+                && candidate.presets().assignMidiSlot(candidate.presets().multiFile(),26,1).wasOk(),
+                "PREPARED DIRECT: main-only MULTI");
+            candidate.setExtra(AdditionId::OwnOutputs,true);
+            candidate.setExtra(AdditionId::OutputGain,true);
+            set(candidate,voiceOutputId(0),1.f);
+            check(candidate.presets().saveMulti("Direct",{}, {}, {},false).wasOk()
+                && candidate.presets().assignMidiSlot(candidate.presets().multiFile(),26,2).wasOk(),
+                "PREPARED DIRECT: direct/gain MULTI");
+            check(candidate.presets().loadMidiProgram(26,1,0).wasOk(),"PREPARED DIRECT: initial main");
+            juce::MemoryBlock initial;
+            candidate.getStateInformation(initial);
+            reference.setStateInformation(initial.getData(),(int)initial.getSize());
+            candidate.prepareToPlay(48000.,512);
+            reference.prepareToPlay(48000.,512);
+            check(candidate.beginPreparedMidiRender(),"PREPARED DIRECT: prepare");
+            auto render=[](AmbikaAudioProcessor& p,int count,
+                std::initializer_list<std::pair<int,juce::MidiMessage>> events)
+            {
+                juce::AudioBuffer<float> audio(4,count);
+                audio.clear();
+                juce::MidiBuffer midi;
+                for(const auto& event:events) midi.addEvent(event.second,event.first);
+                p.processBlock(audio,midi);
+                return audio;
+            };
+            double maxError=0,mainEnergy=0,directEnergy=0;
+            bool finite=true;
+            long long compared=0;
+            auto compare=[&](const juce::AudioBuffer<float>& a,int offset,const juce::AudioBuffer<float>& b)
+            {
+                for(int c=0;c<4;++c)for(int j=0;j<b.getNumSamples();++j)
+                {
+                    const float x=a.getSample(c,j+offset),y=b.getSample(c,j);
+                    maxError=juce::jmax(maxError,double(std::abs(x-y)));
+                    finite &= std::isfinite(x)&&std::isfinite(y);
+                    (c<2?mainEnergy:directEnergy)+=double(y)*y;
+                    ++compared;
+                }
+            };
+            const auto note=juce::MidiMessage::noteOn(1,60,(juce::uint8)100);
+            auto a=render(candidate,512,{{0,note}});
+            compare(a,0,render(reference,512,{{0,note}}));
+            for(int i=0;i<8;++i)
+            {
+                a=render(candidate,512,{});
+                compare(a,0,render(reference,512,{}));
+            }
+            a=render(candidate,512,{{101,juce::MidiMessage::controllerEvent(1,0,26)},
+                {101,juce::MidiMessage::programChange(1,2)},
+                {389,juce::MidiMessage::programChange(1,1)}});
+            compare(a,0,render(reference,101,{}));
+            check(reference.presets().loadMidiProgram(26,2,0).wasOk(),"PREPARED DIRECT: reference direct");
+            compare(a,101,render(reference,288,{}));
+            check(reference.presets().loadMidiProgram(26,1,0).wasOk(),"PREPARED DIRECT: reference main");
+            compare(a,389,render(reference,123,{}));
+            bool outsideSilent=true;
+            for(int c=2;c<4;++c)for(int j=0;j<512;++j)
+                if(j<101 || j>=389) outsideSilent &= a.getSample(c,j)==0.f;
+            for(int i=0;i<8;++i)
+            {
+                a=render(candidate,512,{});
+                compare(a,0,render(reference,512,{}));
+            }
+            candidate.endPreparedMidiRender();
+            std::printf("PREPARED DIRECT: %lld values, main %.9g direct %.9g max error %.9g outside silent %d\n",
+                        compared,mainEnergy,directEnergy,maxError,(int)outsideSilent);
+            check(finite && mainEnergy>1e-5 && directEnergy>1e-5 && maxError==0 && outsideSilent,
+                "PREPARED DIRECT: segment routing/gain exact and no stale bus samples");
+        }
+    }
+
+
+    // Active-state publication: concurrent host saves must observe one
+    // complete render boundary, never a mixture of two program identities.
+    {
+        AmbikaAudioProcessor p;
+        auto& library=p.presets();
+        library.setDirectory(dir.getChildFile("prepared-active-state"));
+        p.setExtrasMaster(false);
+        for(int v=0;v<kNumVoices;++v) set(p,voicePartId(v),1.f);
+        set(p,partChannelId(0),1.f);
+        set(p,"filter_cutoff",21.f); set(p,"filter_resonance",31.f);
+        check(library.save(0,"A state",{}, {}, {},true).wasOk()
+            && library.assignMidiSlot(library.presetFile(0),1,21,true).wasOk(),"ACTIVE STATE: first slot");
+        set(p,"filter_cutoff",82.f); set(p,"filter_resonance",57.f);
+        check(library.save(0,"B state",{}, {}, {},true).wasOk()
+            && library.assignMidiSlot(library.presetFile(0),1,82,true).wasOk(),"ACTIVE STATE: second slot");
+        check(library.loadMidiProgram(1,21,1).wasOk(),"ACTIVE STATE: initial slot");
+        juce::MemoryBlock original;
+        p.getStateInformation(original);
+        p.prepareToPlay(48000.,128);
+        check(p.beginPreparedMidiRender(),"ACTIVE STATE: prepared session");
+        std::atomic<bool> done{false},go{false};
+        std::atomic<int> blocks{0};
+        std::thread worker([&]{
+            while(!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            for(int i=0;i<2048;++i)
+            {
+                juce::AudioBuffer<float> audio(2,128);
+                audio.clear();
+                juce::MidiBuffer midi;
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,0,1),0);
+                midi.addEvent(juce::MidiMessage::programChange(1,i%2?21:82),17);
+                p.processBlock(audio,midi);
+                blocks.fetch_add(1,std::memory_order_release);
+            }
+            done.store(true,std::memory_order_release);
+        });
+        go.store(true,std::memory_order_release);
+        int saves=0,first=0,second=0,overlap=0;
+        bool coherent=true;
+        while(!done.load(std::memory_order_acquire) || saves<128)
+        {
+            const auto before=blocks.load(std::memory_order_acquire);
+            juce::MemoryBlock bytes;
+            p.getStateInformation(bytes);
+            const auto after=blocks.load(std::memory_order_acquire);
+            overlap+=after>before?1:0;
+            const auto xml=juce::AudioProcessor::getXmlFromBinary(bytes.getData(),(int)bytes.getSize());
+            const auto tree=xml?juce::ValueTree::fromXml(*xml):juce::ValueTree();
+            const auto a=tree.getChildWithProperty("id","filter_cutoff");
+            const auto b=tree.getChildWithProperty("id","filter_resonance");
+            const auto file=tree.getChildWithName("Presets").getChildWithProperty("index",0)
+                                .getProperty("file").toString();
+            const bool isA=file.endsWithIgnoreCase("021.eurekapreset") && (float)a.getProperty("value")==21.f && (float)b.getProperty("value")==31.f;
+            const bool isB=file.endsWithIgnoreCase("082.eurekapreset") && (float)a.getProperty("value")==82.f && (float)b.getProperty("value")==57.f;
+            coherent &= tree.isValid() && (isA||isB);
+            first+=isA?1:0; second+=isB?1:0; ++saves;
+        }
+        worker.join();
+        check(coherent && first>0 && second>0 && overlap>0 && blocks.load()==2048,
+              "ACTIVE STATE: concurrent saves have coherent identity and parameters");
+        check(get(p,"filter_cutoff")==21.f && get(p,"filter_resonance")==31.f
+            && library.presetFile(0).getFileName()=="021.eurekapreset",
+            "ACTIVE STATE: saving never changes live APVTS or preset identity");
+        p.setStateInformation(original.getData(),(int)original.getSize());
+        juce::MemoryBlock recalled;
+        p.getStateInformation(recalled);
+        auto ox=juce::AudioProcessor::getXmlFromBinary(original.getData(),(int)original.getSize());
+        auto rx=juce::AudioProcessor::getXmlFromBinary(recalled.getData(),(int)recalled.getSize());
+        check(ox && rx && juce::ValueTree::fromXml(*ox).isEquivalentTo(juce::ValueTree::fromXml(*rx)),
+              "ACTIVE STATE: recall immediately rejects older publication");
+        p.endPreparedMidiRender();
+        std::printf("ACTIVE STATE: %d saves, %d A, %d B, %d overlapping, %d blocks\n",
+                    saves,first,second,overlap,blocks.load());
+    }
+
+    // MIDI bank/program selection through the real processor, with delivery
+    // on the message thread and exact original factory program numbers.
+    {
+        AmbikaAudioProcessor midiProcessor;
+        auto& library = midiProcessor.presets();
+        library.setDirectory (dir.getChildFile ("midi-test"));
+        midiProcessor.prepareToPlay (48000.0, 512);
+        for (int p = 0; p < kNumParts; ++p)
+            set (midiProcessor, partChannelId (p), (float) (p + 1));
+        set (midiProcessor, partChannelId (2), 2.0f); // two parts receive ch2
+        auto tick = [] {
+            // The timer thread may not have posted its first callback yet.
+            for (int attempt = 0; attempt < 5; ++attempt)
+            {
+                juce::Thread::sleep (20);
+                juce::Timer::callPendingTimersSynchronously();
+            }
+        };
+        auto send = [&] (std::initializer_list<juce::MidiMessage> messages) {
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            int at = 0;
+            for (const auto& m : messages) midi.addEvent (m, at++);
+            midiProcessor.processBlock (audio, midi);
+        };
+        check (midiProcessor.getNumPrograms() == 129 && midiProcessor.getCurrentProgram() == 128,
+               "MIDI: VST3 root program selector has a non-destructive current-setup entry");
+        send ({ juce::MidiMessage::programChange (2, 7) });
+        check (library.presetName (1) == "Init" && library.presetName (2) == "Init",
+               "MIDI: audio callback only queues program load");
+        tick();
+        std::printf ("MIDI first delivery: P1=%s P2=%s P3=%s\n", library.presetName (0).toRawUTF8(), library.presetFile (1).getFileName().toRawUTF8(), library.presetFile (2).getFileName().toRawUTF8());
+        check (library.presetFile (1).getFileName() == "007.PRO"
+               && library.presetFile (2).getFileName() == "007.PRO"
+               && library.presetName (0) == "Init", "MIDI: factory slot 007 routes to both matching parts only");
+        check (! library.isModified (1) && ! library.isModified (2), "MIDI: loaded factory identities are clean");
+        set (midiProcessor, "filter_cutoff", 23.0f);
+        check (library.save (0, "Bank Test", {}, {}, {}, false).wasOk(), "MIDI: save source program");
+        const auto source = library.presetFile (0);
+        const auto bankSlot = library.midiBankFile (1, 42);
+        const auto sourceBefore = source.loadFileAsString();
+        juce::MemoryBlock beforeAssign, afterAssign;
+        midiProcessor.getStateInformation (beforeAssign);
+        check (library.assignMidiSlot (source, 1, 42).wasOk()
+               && bankSlot.loadFileAsString() == sourceBefore
+               && library.presetFile (0) == source,
+               "MIDI: copy saved PROGRAM to explicit B042 without changing identity");
+        midiProcessor.getStateInformation (afterAssign);
+        check (beforeAssign == afterAssign && source.loadFileAsString() == sourceBefore,
+               "MIDI: assignment leaves project state and original source unchanged");
+        check (library.midiSlotLabelForFile (bankSlot) == "PROGRAM B 042"
+               && library.midiSlotLabelForFile (source).isEmpty(), "MIDI: stable display addresses");
+        check (library.assignMidiSlot (source, -1, 42).failed()
+               && library.assignMidiSlot (source, 52, 42).failed()
+               && library.assignMidiSlot (source, 1, 128).failed()
+               && library.assignMidiSlot (source, 26, 0).failed(),
+               "MIDI: invalid addresses and cross-type assignments rejected");
+        const auto& rom = PresetManager::factoryPresets();
+        const auto factory = std::find_if (rom.begin(), rom.end(), [] (const auto& p) { return p.file.getFileName() == "007.PRO"; });
+        check (factory != rom.end(), "MIDI: ROM source available");
+        if (factory != rom.end())
+        {
+            check (library.assignMidiSlot (factory->file, 1, 42).failed()
+                   && bankSlot.loadFileAsString() == sourceBefore,
+                   "MIDI: occupied user slot is protected without overwrite");
+            const auto romSlot = library.midiBankFile (25, 127);
+            check (library.assignMidiSlot (factory->file, 25, 127).wasOk(),
+                   "MIDI: copy ROM into last PROGRAM bank and slot");
+            PresetInfo info;
+            check (PresetManager::readInfo (romSlot, info) && info.imported && ! info.factory
+                   && info.name == factory->name, "MIDI: ROM copy retains source payload and name");
+            check (library.assignMidiSlot (romSlot, 25, 127).wasOk(),
+                   "MIDI: assigning a slot to itself is non-destructive");
+            check (library.loadMidiProgram (25, 127, 2).wasOk()
+                   && get (midiProcessor, partParameterId (1, "filter_cutoff")) == 0,
+                   "MIDI: copied ROM loads through the normal MIDI path");
+            const auto overrideSlot = library.midiBankFile (0, 7);
+            check (library.assignMidiSlot (source, 0, 7).wasOk()
+                   && library.loadMidiProgram (0, 7, 1).wasOk()
+                   && get (midiProcessor, "filter_cutoff") == 23,
+                   "MIDI: user PROGRAM A override takes precedence over ROM");
+            library.setUseTrash (false);
+            check (library.remove (overrideSlot).wasOk()
+                   && library.loadMidiProgram (0, 7, 1).wasOk()
+                   && library.presetFile (0) == factory->file,
+                   "MIDI: deleting override restores ROM fallback");
+            check (library.assignMidiSlot (factory->file, 25, 127, true).wasOk()
+                   && library.assignMidiSlot (source, 25, 127, true).wasOk()
+                   && romSlot.loadFileAsString() == sourceBefore,
+                   "MIDI: explicit replacement copies exact source bytes");
+        }
+        set (midiProcessor, "filter_cutoff", 91.0f);
+        send ({ juce::MidiMessage::controllerEvent (2, 0, 1), juce::MidiMessage::controllerEvent (1, 32, 0),
+                juce::MidiMessage::programChange (1, 42) });
+        tick();
+        check (get (midiProcessor, "filter_cutoff") == 23.0f && library.presetFile (0) == bankSlot,
+               "MIDI: global CC0 selects stable user bank, CC32 does not override it");
+        juce::File renamedSlot;
+        check (library.rename (bankSlot, "Renamed bank sound", &renamedSlot).wasOk()
+               && renamedSlot == bankSlot && bankSlot.existsAsFile(),
+               "MIDI: editing a bank slot name preserves the numbered address");
+        send ({ juce::MidiMessage::programChange (1, 42) });
+        tick();
+        check (library.presetName (0) == "Renamed bank sound" && library.presetFile (0) == bankSlot,
+               "MIDI: renamed program remains selectable by the same slot");
+        send ({ juce::MidiMessage::programChange (1, 43) });
+        tick();
+        check (library.presetFile (0) == bankSlot && get (midiProcessor, "filter_cutoff") == 23.0f,
+               "MIDI: empty slot is non-destructive");
+        set (midiProcessor, "filter_cutoff", 57.0f);
+        check (library.saveMulti ("Bank Multi", {}, {}, {}, false).wasOk(), "MIDI: save source multi");
+        const auto multiSlot = library.midiBankFile (26, 9);
+        const auto multiSource = library.multiFile();
+        check (library.assignMidiSlot (multiSource, 26, 9).wasOk()
+               && multiSlot.loadFileAsString() == multiSource.loadFileAsString()
+               && library.multiFile() == multiSource
+               && library.midiSlotLabelForFile (multiSlot) == "MULTI A 009",
+               "MIDI: copy MULTI into stable slot without changing identity");
+        check (library.assignMidiSlot (multiSource, 0, 9).failed()
+               && library.assignMidiSlot (multiSource, 51, 127).wasOk(),
+               "MIDI: MULTI bank type and last address validated");
+        set (midiProcessor, "filter_cutoff", 12.0f);
+        send ({ juce::MidiMessage::controllerEvent (16, 0, 26), juce::MidiMessage::programChange (16, 9) });
+        tick();
+        check (get (midiProcessor, "filter_cutoff") == 57.0f && library.multiFile() == multiSlot,
+               "MIDI: multi loads on any channel");
+        send ({ juce::MidiMessage::controllerEvent (1, 0, 127), juce::MidiMessage::programChange (1, 0) });
+        tick();
+        check (get (midiProcessor, "filter_cutoff") == 57.0f, "MIDI: unsupported bank is non-destructive");
+        send ({ juce::MidiMessage::controllerEvent (1, 0, 0) });
+        midiProcessor.setCurrentProgram (11);
+        tick();
+        check (library.presetFile (0).getFileName() == "011.PRO" && midiProcessor.getCurrentProgram() == 11,
+               "MIDI: host root program changes use channel 1");
+        juce::MemoryBlock recalled;
+        midiProcessor.getStateInformation (recalled);
+        send ({ juce::MidiMessage::programChange (1, 12) });
+        midiProcessor.setStateInformation (recalled.getData(), (int) recalled.getSize());
+        tick();
+        check (library.presetFile (0).getFileName() == "011.PRO" && midiProcessor.getCurrentProgram() == 128,
+               "MIDI: project recall invalidates old queued requests");
+        // Force a recall to overlap delivery, rather than merely queueing
+        // before recall. The listener runs inside the timer's preset load.
+        // Wait boundedly so the old implementation can finish too.
+        struct DeliveryBarrier final : juce::AudioProcessorParameter::Listener
+        {
+            juce::WaitableEvent entered, recallStarted, recallFinished;
+            std::atomic<bool> first { true }, overlapped { false }, earlyFinish { false };
+            void parameterValueChanged (int, float) override
+            {
+                if (! first.exchange (false)) return;
+                entered.signal();
+                overlapped.store (recallStarted.wait (2000));
+                earlyFinish.store (recallFinished.wait (80));
+            }
+            void parameterGestureChanged (int, bool) override {}
+        } barrier;
+        // Set a known distinct parameter so the MIDI load must notify.
+        set (midiProcessor, "filter_cutoff", 57.0f);
+        midiProcessor.getStateInformation (recalled);
+        auto* cutoff = midiProcessor.parameters().getParameter ("filter_cutoff");
+        cutoff->addListener (&barrier);
+        std::thread recallThread ([&] {
+            if (! barrier.entered.wait (3000)) return;
+            barrier.recallStarted.signal();
+            midiProcessor.setStateInformation (recalled.getData(), (int) recalled.getSize());
+            barrier.recallFinished.signal();
+        });
+        send ({ juce::MidiMessage::programChange (1, 7) });
+        tick();
+        recallThread.join();
+        cutoff->removeListener (&barrier);
+        tick();
+        check (barrier.overlapped.load() && ! barrier.earlyFinish.load()
+               && get (midiProcessor, "filter_cutoff") == 57.0f
+               && library.presetFile (0).getFileName() == "011.PRO"
+               && midiProcessor.getCurrentProgram() == 128,
+               "MIDI: concurrent recall wins over a program already delivering");
+        // Saturate the bounded FIFO with pre-recall requests and a mailbox
+        // request, then prove both are invalidated by a recall.
+        for (int i = 0; i < 80; ++i)
+            send ({ juce::MidiMessage::programChange (1, i % 16) });
+        midiProcessor.setCurrentProgram (12);
+        midiProcessor.setStateInformation (recalled.getData(), (int) recalled.getSize());
+        for (int i = 0; i < 20; ++i) tick();
+        check (library.presetFile (0).getFileName() == "011.PRO"
+               && get (midiProcessor, "filter_cutoff") == 57.0f
+               && midiProcessor.getCurrentProgram() == 128,
+               "MIDI: saturated FIFO and root mailbox cannot overwrite recall");
+        midiProcessor.setReceivesPrograms (false);
+        send ({ juce::MidiMessage::controllerEvent (1, 0, 0), juce::MidiMessage::programChange (1, 7) });
+        midiProcessor.setCurrentProgram (8);
+        tick();
+        check (library.presetFile (0).getFileName() == "011.PRO", "PROGRAM RX off ignores raw and host program selection");
+        juce::MemoryBlock rxOff;
+        midiProcessor.getStateInformation (rxOff);
+        midiProcessor.setReceivesPrograms (true);
+        midiProcessor.setStateInformation (rxOff.getData(), (int) rxOff.getSize());
+        check (! midiProcessor.receivesPrograms(), "PROGRAM RX setting restores per project");
+        midiProcessor.setReceivesPrograms (true);
+        send ({ juce::MidiMessage::programChange (1, 7) });
+        midiProcessor.setReceivesPrograms (false);
+        tick();
+        check (library.presetFile (0).getFileName() == "011.PRO", "PROGRAM RX off invalidates pending changes");
+        midiProcessor.setReceivesPrograms (true);
+        send ({ juce::MidiMessage::programChange (1, 7) });
+        tick();
+        check (library.presetFile (0).getFileName() == "007.PRO", "PROGRAM RX re-enables program selection");
+        midiProcessor.releaseResources();
+    }
+
+    // Hardware YAM uses overlapping oscillator numbers and two bytes that
+    // must not be interpreted as the retired native filter-model parameters.
+    {
+        std::vector<uint8_t> bytes = rawPatch->data;
+        bytes[104] = 61;
+        bytes[105] = static_cast<uint8_t> (-47);
+        bytes[106] = 15;
+        bytes[107] = 28;
+        const int expected[43] = { 0,39,38,40,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,
+                                  22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,1,41,42,43,44 };
+        bool mapped = true;
+        for (int shape = 0; shape < 43; ++shape)
+        {
+            bytes[0] = bytes[4] = (uint8_t) shape;
+            const auto values = ambika_format::toEngineValues (bytes.data(), nullptr, true);
+            for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
+            {
+                const auto& info = ambika::plugin::GetParameter (i);
+                if (juce::String (info.id) == "osc1_shape" || juce::String (info.id) == "osc2_shape")
+                    mapped &= values[(size_t) i] == expected[shape];
+                if (juce::String (info.id) == "yam_filter_velocity") mapped &= values[(size_t) i] == 61;
+                if (juce::String (info.id) == "yam_filter_tracking") mapped &= values[(size_t) i] == -47;
+            }
+        }
+        check (mapped, "YAM import: all 43 oscillator numbers and signed cutoff modulations");
+        bytes[0] = 1; bytes[4] = 38;
+        const auto dump = sysex (1, 0, bytes);
+        const auto file = dir.getChildFile ("yam-hardware.syx");
+        check (file.replaceWithData (dump.getData(), dump.getSize()), "YAM hardware test dump written");
+        check (presets.load (0, file, true).wasOk()
+               && get (processor, partParameterId (0, "osc1_shape")) == 39 && get (processor, partParameterId (0, "osc2_shape")) == 1
+               && get (processor, "yam_filter_velocity") == 61 && get (processor, "yam_filter_tracking") == -47,
+               "YAM direct hardware import translates both oscillators and cutoff modulation");
+        check (presets.load (0, file, false).wasOk() && get (processor, partParameterId (0, "osc1_shape")) == 1
+               && get (processor, "yam_filter_velocity") == 0 && get (processor, "yam_filter_tracking") == 0,
+               "Stock import never consumes YAM bytes or replaces stock saw");
+        juce::StringArray yamErrors;
+        check (presets.importToLibrary ({file}, yamErrors, true) == 1 && yamErrors.isEmpty(), "YAM import preserves source with firmware flag");
+        auto imported = dir.getChildFile ("Imported/yam-hardware.eurekapatch");
+        check (presets.load (0, imported).wasOk() && get (processor, partParameterId (0, "osc1_shape")) == 39
+               && get (processor, "yam_filter_tracking") == -47,
+               "Stored YAM import reloads independently of global import selection");
+        processor.setImportsYam (true);
+        juce::MemoryBlock saved;
+        processor.getStateInformation (saved);
+        set (processor, "yam_filter_tracking", 0);
+        processor.setImportsYam (false);
+        processor.setStateInformation (saved.getData(), (int) saved.getSize());
+        check (processor.importsYam() && get (processor, "yam_filter_tracking") == -47,
+               "YAM project state restores filter and import setting");
+        auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+        auto tree = juce::ValueTree::fromXml (*xml);
+        for (int p = 0; p < kNumParts; ++p)
+            for (const auto* id : { "yam_filter_velocity", "yam_filter_tracking" })
+                tree.removeChild (tree.getChildWithProperty ("id", partParameterId (p, id)), nullptr);
+        auto older = tree.createXml();
+        juce::AudioProcessor::copyXmlToBinary (*older, saved);
+        processor.setStateInformation (saved.getData(), (int) saved.getSize());
+        check (get (processor, "yam_filter_velocity") == 0 && get (processor, "yam_filter_tracking") == 0,
+               "Older projects reset missing YAM fields instead of inheriting a previous patch");
+        const auto patchType = ScopedPresetType::Patch;
+        check (presets.saveScoped (0, patchType, "Legacy YAM fields", {}, {}, false).wasOk(),
+               "YAM compatibility: native PATCH saved");
+        const auto native = presets.scopedInfo (0, patchType).file;
+        auto json = juce::JSON::parse (native.loadFileAsString());
+        if (auto* params = json.getProperty ("parameters", {}).getDynamicObject())
+        {
+            params->removeProperty ("yam_filter_velocity");
+            params->removeProperty ("yam_filter_tracking");
+        }
+        check (native.replaceWithText (juce::JSON::toString (json)), "YAM compatibility: legacy PATCH fixture");
+        set (processor, "yam_filter_velocity", 44);
+        set (processor, "yam_filter_tracking", -31);
+        check (presets.load (0, native).wasOk()
+               && get (processor, "yam_filter_velocity") == 0 && get (processor, "yam_filter_tracking") == 0,
+               "Legacy native PATCH loads with neutral YAM modulation");
+        set (processor, "filter_cutoff", get (processor, "filter_cutoff") == 0 ? 1 : 0);
+        check (presets.isScopedModified (0, patchType), "Legacy migration fixture is dirty");
+        processor.getStateInformation (saved);
+        xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+        tree = juce::ValueTree::fromXml (*xml);
+        auto node = tree.getChildWithName ("Presets").getChildWithProperty ("index", 0).getChildWithName ("Patch");
+        auto snapshot = juce::JSON::parse (node.getProperty ("snapshotV1").toString());
+        if (auto* a = snapshot.getArray()) { a->removeLast (2); }
+        node.setProperty ("snapshotV1", juce::JSON::toString (snapshot, true), nullptr);
+        older = tree.createXml();
+        juce::AudioProcessor::copyXmlToBinary (*older, saved);
+        processor.setStateInformation (saved.getData(), (int) saved.getSize());
+        check (presets.scopedInfo (0, patchType).file == native && presets.isScopedModified (0, patchType),
+               "Older project keeps PATCH identity and dirty baseline after YAM fields added");
+    }
+
+    // Native legacy multi migration: remove the two appended YAM fields
+    // per part from a dirty baseline, not merely from the current values.
+    // A clean recall must keep its identity; restoring the original
+    // baseline values after a dirty recall must become clean again.
+    {
+        using ambika::plugin::NumParameters;
+        AmbikaAudioProcessor migration;
+        auto& library = migration.presets();
+        library.setDirectory (dir.getChildFile ("legacy-multi"));
+        for (int p = 0; p < kNumParts; ++p)
+            set (migration, partParameterId (p, "filter_cutoff"), 20.0f + p * 10.0f);
+        check (library.saveMulti ("Legacy Multi", {}, {}, {}, false).wasOk(), "legacy MULTI migration source saved");
+        const auto native = library.multiFile();
+        auto root = juce::JSON::parse (native);
+        if (auto* parts = root.getProperty ("parts", {}).getArray())
+            for (auto& entry : *parts)
+                if (auto* params = entry.getProperty ("parameters", {}).getDynamicObject())
+                {
+                    params->removeProperty ("yam_filter_velocity");
+                    params->removeProperty ("yam_filter_tracking");
+                }
+        check (native.replaceWithText (juce::JSON::toString (root)), "legacy MULTI file without YAM fields written");
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            set (migration, partParameterId (p, "yam_filter_velocity"), 44);
+            set (migration, partParameterId (p, "yam_filter_tracking"), -31);
+        }
+        bool neutral = library.load (0, native).wasOk() && ! library.isMultiModified();
+        for (int p = 0; p < kNumParts; ++p)
+            neutral &= get (migration, partParameterId (p, "yam_filter_velocity")) == 0
+                    && get (migration, partParameterId (p, "yam_filter_tracking")) == 0
+                    && get (migration, partParameterId (p, "filter_cutoff")) == 20.0f + p * 10.0f;
+        check (neutral, "legacy native MULTI restores all six parts with neutral YAM fields");
+        set (migration, partParameterId (4, "filter_cutoff"), 11);
+        juce::MemoryBlock saved, legacy;
+        migration.getStateInformation (saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+        auto tree = juce::ValueTree::fromXml (*xml);
+        auto multi = tree.getChildWithName ("Presets").getChildWithName ("Multi");
+        auto snapshot = juce::JSON::parse (multi.getProperty ("snapshotV1").toString());
+        auto* values = snapshot.getArray();
+        bool removed = values != nullptr && values->size() >= kNumParts * NumParameters();
+        if (removed)
+            for (int p = kNumParts - 1; p >= 0; --p)
+                values->removeRange ((p + 1) * NumParameters() - 2, 2);
+        for (int p = 0; p < kNumParts; ++p)
+            for (const auto* id : { "yam_filter_velocity", "yam_filter_tracking" })
+                tree.removeChild (tree.getChildWithProperty ("id", partParameterId (p, id)), nullptr);
+        multi.setProperty ("snapshotV1", juce::JSON::toString (snapshot, true), nullptr);
+        juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), legacy);
+        migration.setStateInformation (legacy.getData(), (int) legacy.getSize());
+        check (removed && library.multiFile() == native && library.isMultiModified()
+               && get (migration, partParameterId (4, "filter_cutoff")) == 11,
+               "legacy MULTI project preserves dirty baseline and original identity");
+        set (migration, partParameterId (4, "filter_cutoff"), 60);
+        check (! library.isMultiModified(), "migrated MULTI baseline is correctly aligned for all six parts");
+
+        // Native file shape validation, including a future-format version,
+        // must run before any mutation of the loaded multi or program.
+        auto reject = [&] (const juce::File& file, const juce::String& label)
+        {
+            juce::MemoryBlock before, after;
+            migration.getStateInformation (before);
+            const auto loaded = library.load (0, file);
+            migration.getStateInformation (after);
+            const auto listed = library.scan();
+            check (loaded.failed() && before == after && std::none_of (listed.begin(), listed.end(),
+                [&] (const PresetInfo& i) { return i.file == file; }), label + " rejected without changing state or appearing in library");
+        };
+        const auto badMulti = native.getSiblingFile ("Broken.eurekamulti");
+        auto broken = juce::JSON::parse (native);
+        if (auto* parts = broken.getProperty ("parts", {}).getArray()) parts->removeLast (1);
+        badMulti.replaceWithText (juce::JSON::toString (broken));
+        reject (badMulti, "native MULTI missing one part");
+        broken = juce::JSON::parse (native);
+        if (auto* parts = broken.getProperty ("parts", {}).getArray())
+            if (auto* part = parts->getReference (5).getDynamicObject())
+                part->setProperty ("parameters", "not a parameter object");
+        badMulti.replaceWithText (juce::JSON::toString (broken));
+        reject (badMulti, "native MULTI invalid last part");
+        const auto badProgram = native.getSiblingFile ("Broken.eurekapreset");
+        badProgram.replaceWithText (R"({"format":"eureka-preset","version":1,"name":"Broken","parameters":{"filter_cutoff":"not a number"}})");
+        reject (badProgram, "native PROGRAM non-numeric parameter");
+        badProgram.replaceWithText (R"({"format":"eureka-preset","version":2,"name":"Future","parameters":{"filter_cutoff":42}})");
+        reject (badProgram, "future native PROGRAM format version");
+        badProgram.replaceWithText (R"({"format":"eureka-preset","version":1,"name":"Large","parameters":{"filter_cutoff":4294967297}})");
+        check (library.load (0, badProgram).wasOk() && get (migration, "filter_cutoff") == 127,
+               "oversized legacy numeric parameter clamps without integer overflow");
+    }
+
+    // Real processor: MIDI event order, transport arbitration, and precise
+    // host seeks. Exercise clock messages without relying on a VST3 host to
+    // expose system realtime messages (VST3 does not guarantee this).
+    {
+        struct Head final : juce::AudioPlayHead {
+            double bpm = 120.0, ppq = 0.0;
+            juce::int64 sample = 0;
+            bool playing = false;
+            juce::Optional<PositionInfo> getPosition() const override {
+                PositionInfo p;
+                p.setBpm (bpm); p.setPpqPosition (ppq);
+                p.setTimeInSamples (sample); p.setIsPlaying (playing);
+                return p;
+            }
+        };
+        bool exact = true;
+        for (double rate : {44100.,48000.,96000.})
+        {
+            AmbikaAudioProcessor p;
+            Head head;
+            p.setPlayHead (&head);
+            p.prepareToPlay (rate, 1024);
+            set (p, "arp_divider", 10.0f);
+            set (p, "seq1_steps", 16.0f);
+            int checkpoint = 0;
+            auto expect = [&] (int want) {
+                const int actual = p.currentStep (0,0);
+                ++checkpoint;
+                if (actual != want)
+                    std::printf ("CLOCK %.0f checkpoint %d expected %d actual %d\n", rate, checkpoint, want, actual);
+                exact &= actual == want;
+            };
+            auto block = [&] (int n, std::initializer_list<std::pair<int, juce::MidiMessage>> events = {}) {
+                juce::AudioBuffer<float> audio (2, n);
+                juce::MidiBuffer midi;
+                for (const auto& [at,m] : events) midi.addEvent (m, at);
+                p.processBlock (audio, midi);
+            };
+            block (1024, {{900,juce::MidiMessage::midiStart()}});
+            expect (-1);
+            block (1024, {{800,juce::MidiMessage::midiClock()}});
+            expect (0);
+            // Four pulses are insufficient to advance a six-tick step.
+            block (1024, {{20,juce::MidiMessage::midiClock()},{40,juce::MidiMessage::midiClock()},
+                          {60,juce::MidiMessage::midiClock()},{80,juce::MidiMessage::midiClock()}});
+            for (int n=0;n<100;++n) block (1024);
+            expect (0); // long dropout does not fabricate ticks
+            block (1024, {{20,juce::MidiMessage::midiClock()},{999,juce::MidiMessage::midiClock()}});
+            expect (1);
+            block (1024, {{100,juce::MidiMessage::midiStop()},{900,juce::MidiMessage::midiClock()}});
+            expect (1);
+            block (1024, {{100,juce::MidiMessage::midiContinue()},{900,juce::MidiMessage::midiClock()}});
+            expect (0); // stock Continue calls Start()
+            block (1024, {{100,juce::MidiMessage::midiStop()},{200,juce::MidiMessage::songPositionPointer (5)},
+                          {300,juce::MidiMessage::midiContinue()},{900,juce::MidiMessage::midiClock()}});
+            expect (5); // explicit SPP compatibility
+            head.playing = true; head.ppq = 1.; head.sample = (juce::int64) (rate*.5);
+            block (128, {{10,juce::MidiMessage::midiStop()},{20,juce::MidiMessage::midiStart()},
+                         {30,juce::MidiMessage::midiClock()}});
+            expect (4); // host wins
+            // Seek a fraction of a tick forward, with a sample-position
+            // discontinuity. The sequencer must reset, not keep step 4 lit.
+            head.sample += (juce::int64) (rate / 480.0);
+            head.ppq = 1. + 1. / 240.;
+            block (128);
+            expect (-1);
+            head.sample = (juce::int64) (rate*.5); head.ppq = 1.;
+            block (128);
+            expect (4);
+            head.playing = false;
+            block (128);
+            head.playing = true; head.ppq = 0; head.sample = 0;
+            block (128);
+            expect (0);
+            p.releaseResources();
+            p.prepareToPlay (rate,1024);
+            head.playing = false;
+            block (128);
+            expect (-1); // no stale internal clock after re-init
+            p.setPlayHead (nullptr);
+        }
+        check (exact, "CLOCK: exact MIDI pulses, dropout, Start/Stop/Continue/SPP, host precedence and reset at three sample rates");
+
+        // Identical event stream split at different host block boundaries.
+        // At the previous pre-scan implementation, future clock messages
+        // influence audio before their event positions.
+        auto renderClock = [&] (int chunk) {
+            AmbikaAudioProcessor p;
+            p.prepareToPlay (48000.,chunk);
+            set (p,"arp_divider",14.0f);
+            set (p,"arp_mode",(float) ambika::plugin::ARP_SEQUENCER_MODE_NOTE);
+            set (p,"pattern_steps",4.0f);
+            std::vector<std::pair<int,juce::MidiMessage>> events {
+                {0,juce::MidiMessage::midiStart()},
+                {17,juce::MidiMessage::noteOn(1,60,(juce::uint8)100)}
+            };
+            for (int i=0;i<20;++i) events.emplace_back (333+i*911,juce::MidiMessage::midiClock());
+            events.emplace_back (19213,juce::MidiMessage::midiStop());
+            std::vector<float> result;
+            for (int at=0;at<24000;at+=chunk) {
+                int n=std::min(chunk,24000-at);
+                juce::AudioBuffer<float> audio (2,n);
+                juce::MidiBuffer midi;
+                for (const auto& [time,m] : events) if(time>=at&&time<at+n) midi.addEvent(m,time-at);
+                p.processBlock(audio,midi);
+                for(int i=0;i<n;++i)result.push_back(audio.getSample(0,i));
+            }
+            p.releaseResources();
+            return result;
+        };
+        const auto a=renderClock(64), b=renderClock(1024);
+        double energy=0,maxError=0;
+        for(size_t i=0;i<a.size();++i) {
+            energy+=double(a[i])*a[i];
+            maxError=std::max(maxError,double(std::abs(a[i]-b[i])));
+        }
+        std::printf("CLOCK partition: energy %.9g, max error %.9g\n",energy,maxError);
+        check (energy>1e-8 && maxError==0, "CLOCK: identical audio with 64/1024-sample partitions");
     }
 
     PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);

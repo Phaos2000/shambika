@@ -15,6 +15,10 @@
  #include <windows.h>
  #include <psapi.h>
  #pragma comment(lib, "psapi.lib")
+#elif JUCE_MAC
+ #include <mach/mach.h>
+#elif JUCE_LINUX
+ #include <unistd.h>
 #endif
 #include <cmath>
 #include <cstdio>
@@ -86,6 +90,21 @@ namespace
         PROCESS_MEMORY_COUNTERS counters {};
         if (GetProcessMemoryInfo (GetCurrentProcess(), &counters, sizeof (counters)))
             return (double) counters.WorkingSetSize / (1024.0 * 1024.0);
+       #elif JUCE_MAC
+        mach_task_basic_info info {};
+        mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+        if (task_info (mach_task_self(), MACH_TASK_BASIC_INFO,
+                       reinterpret_cast<task_info_t> (&info), &count) == KERN_SUCCESS)
+            return (double) info.resident_size / (1024.0 * 1024.0);
+       #elif JUCE_LINUX
+        if (auto* file = std::fopen ("/proc/self/statm", "r"))
+        {
+            unsigned long size = 0, resident = 0;
+            const int read = std::fscanf (file, "%lu %lu", &size, &resident);
+            std::fclose (file);
+            if (read == 2)
+                return (double) resident * sysconf (_SC_PAGESIZE) / (1024.0 * 1024.0);
+        }
        #endif
         return 0.0;
     }
@@ -101,6 +120,8 @@ namespace
         const auto start = clock::now();
         const double windowSeconds = juce::jmin (30.0, seconds / 4.0);
         long blocksDone = 0, blocksInWindow = 0, framesInWindow = 0;
+        bool finite = true;
+        double peak = 0.0;
         double audioMicros = 0.0, paintMillis = 0.0, nextWindow = windowSeconds, nextFrame = 0.0;
         int note = 0, window = 0;
         std::array<int, 4> held {};
@@ -131,6 +152,13 @@ namespace
                 const auto t0 = clock::now();
                 plugin.processBlock (buffer, midi);
                 audioMicros += std::chrono::duration<double, std::micro> (clock::now() - t0).count();
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                    for (int i = 0; i < blockSize; ++i)
+                    {
+                        const double s = buffer.getSample (ch, i);
+                        finite = finite && std::isfinite (s);
+                        peak = juce::jmax (peak, std::abs (s));
+                    }
                 ++blocksDone;
                 ++blocksInWindow;
             }
@@ -151,6 +179,8 @@ namespace
                 TranslateMessage (&msg);
                 DispatchMessage (&msg);
             }
+           #else
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
            #endif
             juce::Thread::sleep (1);
             if (now >= nextWindow)
@@ -174,7 +204,104 @@ namespace
         // Growth: allow 50 % (and 0.3 ms of paint, 20 MB) of noise between the first and last window.
         check (lastAudio <= firstAudio * 1.5 + 5.0, juce::String::formatted ("audio time per block does not grow (%.1f -> %.1f us)", firstAudio, lastAudio));
         check (lastPaint <= firstPaint * 1.5 + 0.3, juce::String::formatted ("paint time per frame does not grow (%.2f -> %.2f ms)", firstPaint, lastPaint));
+        check (finite && peak > 1e-4 && peak < 2.0, "soak output stays finite, non-silent and bounded");
+        check (window >= 3, "soak completed at least three measurement windows");
+        check (firstMemory > 0.0 && lastMemory > 0.0, "resident memory measurement is available");
         check (lastMemory <= firstMemory + 20.0, juce::String::formatted ("memory does not grow (%.1f -> %.1f MB)", firstMemory, lastMemory));
+        return failures ? 1 : 0;
+    }
+}
+
+
+namespace
+{
+    // Exercise real host instances, not the statically linked engine. Each
+    // sample rate gets a fresh instance, two activation cycles, variable block
+    // lengths, offset MIDI events, editor recreation and state transfer.
+    int stressMatrix (juce::AudioPluginFormatManager& formats,
+                      const juce::PluginDescription& description)
+    {
+        constexpr std::array<int, 9> sizes { 1, 7, 31, 64, 127, 256, 511, 1024, 2048 };
+        for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+        {
+            const auto label = juce::String (rate, 0) + " Hz: ";
+            juce::String error;
+            auto instance = formats.createPluginInstance (description, rate, 2048, error);
+            check (instance != nullptr, label + "fresh instance " + error);
+            if (instance == nullptr)
+                continue;
+            instance->setPlayConfigDetails (0, 2, rate, 2048);
+            juce::MemoryBlock original;
+            instance->getStateInformation (original);
+            check (original.getSize() > 0, label + "initial state");
+            for (int cycle = 0; cycle < 2; ++cycle)
+            {
+                instance->prepareToPlay (rate, 2048);
+                bool finite = true;
+                double energy = 0.0, peak = 0.0;
+                int total = 0;
+                for (int b = 0; total < (int) (rate * 1.5); ++b)
+                {
+                    const int n = sizes[(size_t) b % sizes.size()];
+                    juce::AudioBuffer<float> audio (2, n);
+                    audio.clear();
+                    juce::MidiBuffer midi;
+                    if (b % 11 == 0)
+                    {
+                        for (int note : { 48, 55, 60, 64, 67, 72 })
+                            midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 96), n / 2);
+                    }
+                    if (b % 11 == 7)
+                    {
+                        for (int note : { 48, 55, 60, 64, 67, 72 })
+                            midi.addEvent (juce::MidiMessage::noteOff (1, note), n - 1);
+                    }
+                    instance->processBlock (audio, midi);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const double sample = audio.getSample (ch, i);
+                            finite = finite && std::isfinite (sample);
+                            energy += sample * sample;
+                            peak = juce::jmax (peak, std::abs (sample));
+                        }
+                    total += n;
+                }
+                check (finite && energy > 0.01 && peak < 2.0,
+                       label + "variable blocks, offset MIDI and polyphony (cycle " + juce::String (cycle + 1) + ")");
+                juce::MidiBuffer off;
+                for (int note : { 48, 55, 60, 64, 67, 72 })
+                    off.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+                render (*instance, (int) (rate * 3 / 512), 512, off);
+                auto tail = render (*instance, 8, 512);
+                check (tail.finite && tail.peak < 1e-3, label + "no stuck notes after release");
+                if (auto* cutoff = findParameter (*instance, "P1 Cutoff"))
+                {
+                    cutoff->setValueNotifyingHost (0.25f);
+                    juce::MemoryBlock edited;
+                    instance->getStateInformation (edited);
+                    cutoff->setValueNotifyingHost (0.75f);
+                    instance->setStateInformation (edited.getData(), (int) edited.getSize());
+                    check (std::abs (cutoff->getValue() - 0.25f) < 0.01f, label + "state restore");
+                }
+                else
+                    check (false, label + "cutoff parameter missing");
+                for (int i = 0; i < 3; ++i)
+                {
+                    std::unique_ptr<juce::AudioProcessorEditor> editor (instance->createEditorIfNeeded());
+                    check (editor != nullptr && editor->getWidth() > 0 && editor->getHeight() > 0,
+                           label + "editor recreation " + juce::String (i + 1));
+                    if (editor)
+                    {
+                        auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+                        check (image.isValid(), label + "editor snapshot");
+                        instance->editorBeingDeleted (editor.get());
+                    }
+                }
+                instance->setStateInformation (original.getData(), (int) original.getSize());
+                instance->releaseResources();
+            }
+        }
         return failures ? 1 : 0;
     }
 }
@@ -204,6 +331,9 @@ int main (int argc, char** argv)
     check (description.isInstrument, "plug-in reports itself as an instrument");
     std::printf ("      name: %s, %d in / %d out\n", description.name.toRawUTF8(),
                  description.numInputChannels, description.numOutputChannels);
+
+    if (argc >= 3 && juce::String (argv[2]) == "--matrix")
+        return stressMatrix (formats, description);
 
     const double rate = 48000.0;
     const int blockSize = 512;

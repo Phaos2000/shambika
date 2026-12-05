@@ -8,11 +8,15 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   linux:
     name: Linux x86_64 (VST3, standalone)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +28,8 @@ jobs:
       - name: Configure
         run: cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - name: Build plugins and tests
-        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test
+        id: build
+        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test ambika_ui_test
       - name: Package build artifacts
         run: |
           mkdir -p dist
@@ -39,12 +44,43 @@ jobs:
           path: Shambika-Linux-x86_64.tar.gz
           if-no-files-found: error
       - name: Run tests
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+        run: xvfb-run -a ctest --test-dir build --output-on-failure 2>&1 | tee ctest.log
+      - name: VST3 stress matrix
+        if: always() && steps.build.outcome == 'success'
+        run: xvfb-run -a build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --matrix 2>&1 | tee vst3-matrix.log
+      - name: VST3 editor/audio soak
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 8
+        run: xvfb-run -a build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --soak 180 2>&1 | tee soak.log
+      - name: Standalone startup smoke
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          set +e
+          timeout 20s xvfb-run -a build/AmbikaPlugin_artefacts/Release/Standalone/Shambika > standalone.log 2>&1
+          status=$?
+          cat standalone.log
+          test "$status" -eq 124
+      - name: Exhaustive UI interactions and layout (strict)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 70
+        run: xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test 2>&1 | tee ui.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Linux-test-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
 
   macos:
-    name: macOS universal (VST3, AU, standalone)
-    runs-on: macos-15
-    timeout-minutes: 90
+    name: macOS universal on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +88,8 @@ jobs:
       - name: Configure
         run: cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
       - name: Build plugins and tests
-        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_AU AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test
+        id: build
+        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_AU AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test ambika_ui_test
       - name: Verify architectures and codesigning
         run: |
           for bundle in build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 build/AmbikaPlugin_artefacts/Release/AU/Shambika.component build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app; do
@@ -69,8 +106,43 @@ jobs:
           ditto -c -k --sequesterRsrc dist Shambika-macOS-universal.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Shambika-macOS-universal
+          name: Shambika-macOS-universal-${{ matrix.runner }}
           path: Shambika-macOS-universal.zip
           if-no-files-found: error
       - name: Run tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure 2>&1 | tee ctest.log
+      - name: VST3 stress matrix
+        if: always() && steps.build.outcome == 'success'
+        run: build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --matrix 2>&1 | tee vst3-matrix.log
+      - name: VST3 editor/audio soak
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 8
+        run: build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --soak 180 2>&1 | tee soak.log
+      - name: Native Audio Unit validation
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto build/AmbikaPlugin_artefacts/Release/AU/Shambika.component "$HOME/Library/Audio/Plug-Ins/Components/Shambika.component"
+          auval -v aumu Shb1 Akvs 2>&1 | tee auval.log
+          grep -q 'AU VALIDATION SUCCEEDED' auval.log
+      - name: Standalone startup smoke
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app/Contents/MacOS/Shambika > standalone.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 20
+          cat standalone.log
+          kill -0 "$pid"
+      - name: Exhaustive UI interactions and layout (strict)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 70
+        run: build/ambika_ui_test_artefacts/Release/ambika_ui_test 2>&1 | tee ui.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macOS-test-logs-${{ matrix.runner }}
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn

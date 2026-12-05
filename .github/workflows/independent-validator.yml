@@ -1,0 +1,61 @@
+name: Independent VST3 validation
+on:
+  push:
+    branches: [build/independent-validator]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcomposite1 libxcursor1 libxext6 libxinerama1 libxrandr2 libxrender1 libgl1 libglu1-mesa xvfb xauth unzip
+      - name: Retrieve exact Linux candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47476756713 --repo "${{ github.repository }}" --name Shambika-Linux-x86_64 --dir candidate
+          mkdir -p extracted
+          tar -xzf candidate/Shambika-Linux-x86_64.tar.gz -C extracted
+          test -d extracted/Shambika.vst3
+          test -x extracted/Shambika
+          module=$(find extracted/Shambika.vst3 -type f -name '*.so' -print -quit)
+          test -n "$module"
+          file "$module" extracted/Shambika
+          ldd "$module" | tee vst3-dependencies.log
+          ldd extracted/Shambika | tee standalone-dependencies.log
+          ! grep -q 'not found' vst3-dependencies.log standalone-dependencies.log
+      - name: Fetch pinned independent validator
+        run: |
+          curl --fail --location --retry 3 https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip -o pluginval.zip
+          unzip -q pluginval.zip -d validator
+          test -f validator/pluginval
+          chmod +x validator/pluginval
+          file validator/pluginval
+      - name: Standard host compatibility (level 5)
+        id: standard
+        run: |
+          mkdir -p validator-logs/level5
+          xvfb-run -a validator/pluginval --validate-in-process --strictness-level 5 --output-dir validator-logs/level5 extracted/Shambika.vst3 2>&1 | tee pluginval-level5.log
+      - name: Maximum strictness (level 10)
+        if: success() || steps.standard.outcome == 'failure'
+        timeout-minutes: 15
+        run: |
+          mkdir -p validator-logs/level10
+          xvfb-run -a validator/pluginval --validate-in-process --strictness-level 10 --output-dir validator-logs/level10 extracted/Shambika.vst3 2>&1 | tee pluginval-level10.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-Linux-x64-validator-logs
+          path: |
+            *.log
+            validator-logs/
+          if-no-files-found: warn

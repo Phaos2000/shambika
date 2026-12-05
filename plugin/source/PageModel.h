@@ -72,6 +72,9 @@ namespace ambika_plugin::page_model
         const char* title;
         int first, count;
     };
+    // Shared presentation of the actual oscillator selection; raw state remains unchanged.
+    bool isOscillatorShape (const juce::String& engineId);
+    int effectiveOscillatorValue (const juce::String& engineId, int raw, bool yamOn);
     const std::vector<ListGroup>& modSourceGroups();
     std::vector<ListGroup> modDestinationGroups (bool pan);  // pan: the PAN MOD extra's target at the end
     // Drop-down lists with heads: the oscillator and LFO shapes. Other
@@ -113,6 +116,8 @@ namespace ambika_plugin::page_model
     inline constexpr int kSmr4Card = 2;
     inline int cardOf (int stored) { return stored < kSmr4Card ? stored : kSmr4Card; }
     inline bool jumperOf (int stored) { return stored > kSmr4Card; }
+    // Full selected SMR4 name. Compact selectors use fitValue(..., 5).
+    inline const char* smr4PoleName (int stored) { return jumperOf (stored) ? "SMR4 2-POLE" : "SMR4 4-POLE"; }
     inline int storedCard (int card, bool jumper) { return card == kSmr4Card && jumper ? kSmr4Card + 1 : card; }
     // The 4P card is hidden for now (its whistle is still rough): no card
     // choice offers it, and the 4P MODES extra and the POLE MIX and FLAVOUR

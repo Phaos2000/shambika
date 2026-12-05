@@ -221,6 +221,8 @@ class Part {
 
   // Called on every MIDI clock tick (24 per quarter note).
   void Clock();
+  void set_smooth_sync_lfos(bool on) { smooth_sync_lfos_ = on; }
+  bool smooth_sync_lfos() const { return smooth_sync_lfos_; }
 
   // Transport. Start() puts the sequencers where they would be at a given
   // clock tick (24 per quarter note from the song start), so that the next
@@ -288,6 +290,10 @@ class Part {
   uint8_t controller_values_[kNumModulationSources];
   // Estimate of the MIDI clock tick duration in LFO refresh periods.
   uint16_t midi_clock_tick_duration_ = 0;
+  // Plug-in addition (kExtraSmoothSyncLfos): every clock-synced LFO sweeps.
+  // Off, as in the firmware, the 2nd and later synced LFOs step once per tick.
+  // Survives Init().
+  bool smooth_sync_lfos_ = false;
 
   // Arpeggiator and sequencer state (controller/part.h).
   uint8_t index_ = 0;

@@ -259,6 +259,23 @@ namespace ambika_plugin
 
 
         void handleMidi (const juce::MidiMessage& message);
+        // NRPN receive, as the hardware (controller/part.cc ControlChange):
+        // CC99/98 select an 8-bit address, CC6 latches the value's top bit,
+        // CC38 sets the value, CC96/97 step it. Audio-thread state, per part.
+        struct NrpnState { uint8_t addressMsb = 0, address = 0, dataMsb = 0; };
+        std::array<NrpnState, kNumParts> nrpn {};
+        // Hardware address -> engine parameter index, -1 where the hardware
+        // rejects the address. Pattern bytes carry a second parameter in
+        // their top bit (note + gate, velocity + tie).
+        std::array<int16_t, 256> nrpnParameter {}, nrpnFlagParameter {};
+        // Values applied by NRPN, waiting for the timer to tell the host
+        // (INT_MIN = none). Indexed part * parameter count + parameter.
+        std::unique_ptr<std::atomic<int>[]> nrpnPending;
+        std::atomic<bool> nrpnPendingAny { false };
+        bool handleNrpn (uint8_t channel, int controller, uint8_t value);
+        void applyNrpnValue (int part, int parameter, int value, bool prepared);
+        void publishNrpnToHost();
+        void clearNrpnPending();
         void timerCallback() override;
         uint8_t midiProgramPartMask (uint8_t channel) const;
         struct MidiProgramRequest { uint32_t epoch = 0; uint8_t bank = 0, slot = 0, parts = 0; };

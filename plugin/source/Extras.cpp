@@ -42,6 +42,9 @@ namespace ambika_plugin
                 { AdditionId::LevelMatch, "level_match", "LEVEL MATCH",
                   "Balances SVF low-pass and SMR4 filter levels, reducing excessive resonance peaks. Off: original modeled levels", false,
                   "Balance SVF LP and SMR4 levels" },
+                { AdditionId::SmoothSyncLfos, "smooth_sync_lfos", "SMOOTH LFOS",
+                  "Clock-synced LFOs after the first one in a patch sweep smoothly. Off: as on the hardware, they jump once per MIDI clock tick (24 per beat)", false,
+                  "Synced LFOs sweep. Off: hardware steps" },
             } };
             return infos;
         }

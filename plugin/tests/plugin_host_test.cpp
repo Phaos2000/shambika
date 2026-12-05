@@ -956,6 +956,31 @@ int main (int argc, char** argv)
         auto closed = render (*plugin, 20, blockSize);
         check (closed.rms < playing.rms * 0.5,
                juce::String::formatted ("closing the filter reduces level (%.4f -> %.4f)", playing.rms, closed.rms));
+
+        // NRPN receive, as on the hardware: address 16 is the cutoff byte.
+        // The new value must reach the engine and survive later blocks.
+        juce::MidiBuffer nrpn;
+        nrpn.addEvent (juce::MidiMessage::controllerEvent (1, 99, 0), 0);
+        nrpn.addEvent (juce::MidiMessage::controllerEvent (1, 98, 16), 0);
+        nrpn.addEvent (juce::MidiMessage::controllerEvent (1, 6, 0), 0);
+        nrpn.addEvent (juce::MidiMessage::controllerEvent (1, 38, 127), 0);
+        render (*plugin, 10, blockSize, nrpn);
+        auto opened = render (*plugin, 20, blockSize);
+        check (opened.finite && opened.rms > closed.rms * 2.0,
+               juce::String::formatted ("NRPN opens the filter (%.4f -> %.4f)", closed.rms, opened.rms));
+        // An address the hardware rejects (30) changes nothing.
+        juce::MidiBuffer rejected;
+        rejected.addEvent (juce::MidiMessage::controllerEvent (1, 98, 30), 0);
+        rejected.addEvent (juce::MidiMessage::controllerEvent (1, 38, 0), 0);
+        render (*plugin, 10, blockSize, rejected);
+        auto still = render (*plugin, 20, blockSize);
+        check (still.finite && still.rms > closed.rms * 2.0, "rejected NRPN address is ignored");
+        // Close the filter again for the tests below (the host value may
+        // still read 0 if no message loop published the NRPN edit).
+        cutoff->setValueNotifyingHost (1.0f);
+        render (*plugin, 1, blockSize);
+        cutoff->setValueNotifyingHost (0.0f);
+        render (*plugin, 1, blockSize);
     }
 
     juce::MidiBuffer release;

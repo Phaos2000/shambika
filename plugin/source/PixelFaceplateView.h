@@ -6,6 +6,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -36,7 +37,9 @@ namespace ambika_plugin
         ~PixelFaceplateView() override;
 
         juce::String themeId() const override { return themes::pixel; }
-        juce::Point<int> preferredSize() const override { return { scaled (canvasWidth), scaled (canvasHeight) }; }
+        juce::Point<int> preferredSize() const override { return logicalSizeAt (zoomHalves); }
+        juce::Point<int> rasterSize() const override { return { scaled (canvasWidth), scaled (canvasHeight) }; }
+        void setHostPixelScale (float) override;
         void tick() override;
         const pixel::Palette& currentPalette() const { return palette; }
 
@@ -56,7 +59,6 @@ namespace ambika_plugin
         void showPage (int index);       // 0 synth, 1 mod, 2 multi, 3 presets, 4 seq, 5 extras (page_model::Page)
         int currentPage() const { return page; }
         void toggleExtras();             // EXTRAS key: in, or back to the page it was pressed on
-        void showMatrixPage (int page);  // 0 slots 1-8, 1 slots 9-14
         void editPart (int part);
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
@@ -95,7 +97,8 @@ namespace ambika_plugin
         void fitToScreen() override;
         int largestFittingZoom (int halves) const;  // halves, or the largest smaller zoom that fits the screen
         int zoom() const { return zoomHalves; }
-        int scaled (int canvasPixels) const { return canvasPixels * zoomHalves / 2; }
+        int scaled (int canvasPixels) const { return canvasPixels * rasterHalves / 2; }
+        int rasterZoomHalves() const { return rasterHalves; }
         // Section header look: see Canvas::headerBand for the styles.
         void setHeaderStyle (int style);
         // Logo treatment: 0 letters on a panel in the header colour (red and silver
@@ -105,7 +108,7 @@ namespace ambika_plugin
         // Touches a control as if it had been clicked (the display follows it);
         // engine id for part parameters, host id otherwise.
         void focusParameter (const juce::String& id, bool asEdit = false);  // asEdit: show the detailed line
-        void selectSlot (int slot);  // modulation slot 0..15
+        void selectSlot (int slot);  // modulation slot 0..13
         // Draws the current state at 1x and returns it.
         const pixel::Canvas& renderCanvas();
 
@@ -155,13 +158,17 @@ namespace ambika_plugin
         void handleAsyncUpdate() override;
         // Hash of everything outside the editor that the panel shows, plus the
         // timed messages; the timer redraws only when it changes.
+        struct TimerParameter { juce::AudioProcessorParameter* parameter; std::atomic<float>* raw; juce::uint32 bits; };
+        std::vector<TimerParameter> timerParameters;
+        static juce::uint32 timerParameterBits (const TimerParameter&);
+        bool timerParametersMatch() const;
         juce::uint64 shownStateHash() const;
         void refresh();
         void render();
         void renderOnce();
         void buildPlate();
         const Hit* hitAt (juce::Point<int> p) const;
-        juce::Point<int> toCanvas (juce::Point<int> p) const { return { p.x * 2 / zoomHalves, p.y * 2 / zoomHalves }; }
+        juce::Point<int> toCanvas (juce::Point<int> p) const { return { p.x * 2 / rasterHalves, p.y * 2 / rasterHalves }; }
         void addHit (juce::Rectangle<int> area, std::function<void()> onClick);
         void addBackdrop (std::function<void()> close);
         // The key or cell the open overlay was opened from: a press on it only closes it.
@@ -268,6 +275,7 @@ namespace ambika_plugin
         void listLayer (int x, int y, int w, int h);
         void listEntry (const ListLine& l, int x, int y, int w, bool highlighted);
         // What this frame drew, for collectLayout (canvas pixels).
+        int layoutLayer = 0;
         mutable std::vector<LayoutItem> layoutItems;
         void layoutItem (LayoutItem::Kind kind, juce::Rectangle<int> box, const juce::String& id = {},
                          const juce::String& group = {}, juce::Rectangle<int> content = {});
@@ -362,11 +370,18 @@ namespace ambika_plugin
         std::vector<uint8_t> shownPixels;
         juce::Image image;
         int zoomHalves = 4;
+        int rasterHalves = 4;
+        float hostPixelScale = 1.0f;
+        juce::Point<int> logicalSizeAt (int halves) const
+        {
+            const int physical = dpi::pixelRasterHalves (halves, hostPixelScale);
+            return { dpi::logicalPixels (canvasWidth * physical / 2, hostPixelScale),
+                     dpi::logicalPixels (canvasHeight * physical / 2, hostPixelScale) };
+        }
         int headerStyle = 5;
         int logoVariant = 3;
         int page = 0;
         int pageBeforeExtras = 0;  // where a second press of EXTRAS returns to
-        int matrixPage = 0;
         int selectedSlot = 0;
         std::vector<Hit> hits;
         std::vector<Knob> knobs;

@@ -3,9 +3,20 @@
 #include "PageModel.h"
 
 #include "PluginParameters.h"
+#include "yam_oscillator.h"
 
 namespace ambika_plugin::page_model
 {
+    bool isOscillatorShape (const juce::String& id)
+    {
+        return id == "osc1_shape" || id == "osc2_shape";
+    }
+
+    int effectiveOscillatorValue (const juce::String& id, int raw, bool yamOn)
+    {
+        return isOscillatorShape (id) ? ambika::plugin::EffectiveOscillatorShape ((uint8_t) raw, yamOn) : raw;
+    }
+
     const std::vector<PageKey>& pageKeys()
     {
         static const std::vector<PageKey> keys {
@@ -167,7 +178,7 @@ namespace ambika_plugin::page_model
             { "2x unison", "2XUNI" }, { "main", "MIX" }, { "own output", "OWN" }, { "triangle", "TRI" },
             { "square", "SQR" }, { "ztriangle", "ZTRI" }, { "female", "FEMAL" }, { "metallic", "METAL" },
             { "wavquence", "WAVQ" }, { "tampura", "TAMPR" }, { "digital", "DIGIT" }, { "velocity", "VELO" },
-            { "pythagorean", "PYTHG" }, { "aftertouch", "AFTRT" }, { "smr4 2-pole", "SMR2P" }, { "wobbly", "WOBLY" },
+            { "pythagorean", "PYTHG" }, { "aftertouch", "AFTRT" }, { "smr4 2-pole", "SMR2P" }, { "smr4 4-pole", "SMR4P" }, { "wobbly", "WOBLY" },
         };
         for (const auto& d : declared)
             if (s == d.first && juce::String (d.second).length() <= room)

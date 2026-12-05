@@ -5,6 +5,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <cmath>
+#include <limits>
 #include <vector>
 
 namespace ambika_plugin
@@ -47,8 +49,50 @@ namespace ambika_plugin
         juce::Rectangle<int> content;     // for frames/popups/plates/text: the bounds of what is inside
         juce::Rectangle<int> anchor;      // for popups: the trigger it opened from
         bool hasClosingLine = true;       // tables only
+        int layer = 0;                    // drawing layer; overlays never belong to background frames
         bool onGrid = true;               // false: deliberately exempt from the column-grid check
     };
+
+    namespace dpi
+    {
+        inline float validScale (float scale)
+        {
+            return std::isfinite (scale) && scale > 0.0f ? juce::jlimit (0.5f, 4.0f, scale) : 1.0f;
+        }
+        inline bool near (float a, float b) { return std::abs (a - b) < 0.001f; }
+        inline int pixelRasterHalves (int requestedHalves, float hostScale)
+        {
+            hostScale = validScale (hostScale);
+            // UA-038: exact physical blocks for the Windows 125/175% cases.
+            // At 150% nearest half-steps preserve distinct 1x and 1.5x choices.
+            // At ordinary DPI the approved 1.5x raster is unchanged.
+            if (near (hostScale, 1.25f) || near (hostScale, 1.75f))
+                return 2 * juce::jmax (1, (int) std::floor (requestedHalves * hostScale / 2.0f + 0.5f));
+            return juce::jmax (2, (int) std::floor (requestedHalves * hostScale + 0.5f));
+        }
+        inline int logicalPixels (int rasterPixels, float hostScale)
+        {
+            return (int) std::ceil (rasterPixels / validScale (hostScale) - 0.0001f);
+        }
+        // Panel has four approved raster modes (0.75, 1, 1.5 and 2x).
+        // Return a physical raster mode only when its size differs by at most
+        // 12% from the requested logical zoom times the host scale. Larger
+        // jumps keep the approved mode and let the host scale it fractionally.
+        inline int panelRasterQuarters (int requested, float hostScale)
+        {
+            hostScale = validScale (hostScale);
+            if (near (hostScale, 1.0f)) return 0;
+            constexpr int supported[] { 3, 4, 6, 8 };
+            const float desired = (float) requested * hostScale;
+            int best = 0; float error = std::numeric_limits<float>::max();
+            for (const int candidate : supported)
+            {
+                const float e = std::abs ((float) candidate - desired);
+                if (e < error - 0.0001f) { error = e; best = candidate; }
+            }
+            return best > 0 && error / desired <= 0.12f ? best : 0;
+        }
+    }
 
     class ThemeView;
 
@@ -59,6 +103,11 @@ namespace ambika_plugin
     // request in testFolderChooserRequests and never opens a file chooser.
     inline bool testNoFileChooser = false;
     inline int testFolderChooserRequests = 0;
+    // Test-only result injection: no native chooser is created. The completion
+    // is the same SafePointer-protected callback used by the real chooser.
+    enum class TestChooserKind { folder, load, import };
+    using ChooserCompletion = std::function<void (const juce::Array<juce::File>&)>;
+    inline std::function<void (TestChooserKind, ChooserCompletion)> testChooserResult;
 }
 
 namespace ambika_plugin
@@ -75,6 +124,10 @@ namespace ambika_plugin
 
         virtual juce::String themeId() const = 0;
         virtual juce::Point<int> preferredSize() const = 0;
+        // A compensated view's local coordinates are its raster pixels; JUCE
+        // transforms the child back to logical host coordinates exactly once.
+        virtual juce::Point<int> rasterSize() const { return preferredSize(); }
+        virtual void setHostPixelScale (float) {}
         // Called by the shell's timer, 30 times a second.
         virtual void tick() = 0;
 

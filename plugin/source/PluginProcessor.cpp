@@ -320,6 +320,44 @@ namespace ambika_plugin
                                            state.getRawParameterValue (partKeyHighId (part)),
                                            state.getRawParameterValue (partChannelId (part)) };
         }
+        {
+            // NRPN address map (controller/parameter.cc midi_nrpn_map):
+            // 0..103 patch bytes (30, 38, 46 rejected), 104..111 rejected,
+            // 112..127 part bytes 0..15, 128..191 the sequence data, 192.. rejected.
+            using namespace ambika::plugin;
+            nrpnParameter.fill (-1);
+            nrpnFlagParameter.fill (-1);
+            const auto find = [count] (ambika::plugin::ParameterTarget target, int address)
+            {
+                for (int i = 0; i < count; ++i)
+                    if (GetParameter (i).target == target && GetParameter (i).address == address)
+                        return (int16_t) i;
+                return (int16_t) -1;
+            };
+            for (int a = 0; a < 104; ++a)
+                if (a != 30 && a != 38 && a != 46)
+                    nrpnParameter[(size_t) a] = find (TARGET_PATCH, a);
+            constexpr int partBytes[16] = { PART_VOLUME, PART_OCTAVE, PART_TUNING, PART_SPREAD,
+                                            PART_RAGA, PART_LEGATO, PART_PORTAMENTO, PART_ARP_MODE,
+                                            PART_ARP_DIRECTION, PART_ARP_OCTAVE, PART_ARP_PATTERN,
+                                            PART_ARP_DIVIDER, PART_SEQUENCE_LENGTH,
+                                            PART_SEQUENCE_LENGTH + 1, PART_SEQUENCE_LENGTH + 2,
+                                            PART_POLYPHONY_MODE };
+            for (int b = 0; b < 16; ++b)
+                nrpnParameter[(size_t) (112 + b)] = find (TARGET_PART, partBytes[b]);
+            for (int s = 0; s < 2 * kNumSteps; ++s)
+                nrpnParameter[(size_t) (128 + s)] = find (TARGET_PART, PART_SEQ1_STEP + s);
+            for (int s = 0; s < kNumSteps; ++s)
+            {
+                nrpnParameter[(size_t) (160 + 2 * s)] = find (TARGET_PART, PART_PATTERN_NOTE + s);
+                nrpnFlagParameter[(size_t) (160 + 2 * s)] = find (TARGET_PART, PART_PATTERN_GATE + s);
+                nrpnParameter[(size_t) (161 + 2 * s)] = find (TARGET_PART, PART_PATTERN_VELOCITY + s);
+                nrpnFlagParameter[(size_t) (161 + 2 * s)] = find (TARGET_PART, PART_PATTERN_LEGATO + s);
+            }
+            nrpnPending.reset (new std::atomic<int>[(size_t) (kNumParts * count)]);
+            for (int i = 0; i < kNumParts * count; ++i)
+                nrpnPending[(size_t) i].store (INT_MIN, std::memory_order_relaxed);
+        }
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             rawVoiceParts[(size_t) voice] = state.getRawParameterValue (voicePartId (voice));
@@ -1083,6 +1121,12 @@ namespace ambika_plugin
         }
         if (engine->additions() != mask)
             engine->SetAdditions (mask);
+        // SMOOTH LFOS: set on the parts directly every block (survives Init).
+        {
+            const bool smooth = (mask & additionBit (AdditionId::SmoothSyncLfos)) != 0;
+            for (uint8_t p = 0; p < ambika::plugin::kNumParts; ++p)
+                engine->part (p).set_smooth_sync_lfos (smooth);
+        }
 
         // VOICE MODES off: voicing per part, as on the hardware. UNISON off:
         // one card per note.
@@ -1279,6 +1323,8 @@ namespace ambika_plugin
         if (offlineTransitionPending.load (std::memory_order_acquire)
             || preparedRenderActive.load (std::memory_order_acquire))
             return;
+        // NRPN edits first: they arrived before any program change queued now.
+        publishNrpnToHost();
         const auto deliver = [this] (const MidiProgramRequest& r)
         {
             if (receivesPrograms() && (r.epoch & 1u) == 0
@@ -1323,6 +1369,9 @@ namespace ambika_plugin
         {
             if (message.getControllerNumber() == 0)
                 selectMidiBank ((uint8_t) message.getControllerValue());
+            else if (handleNrpn (channel, message.getControllerNumber(),
+                                 (uint8_t) message.getControllerValue()))
+                return;
             else if (message.getControllerNumber() != 32)
                 engine->ControlChange (channel, (uint8_t) message.getControllerNumber(),
                                        (uint8_t) message.getControllerValue());
@@ -1332,6 +1381,126 @@ namespace ambika_plugin
         else if (message.isAftertouch())
             engine->PolyPressure (channel, (uint8_t) message.getNoteNumber(),
                                   (uint8_t) message.getAfterTouchValue());
+    }
+
+    bool AmbikaAudioProcessor::handleNrpn (uint8_t channel, int controller, uint8_t value)
+    {
+        enum { kDataEntryMsb = 6, kDataEntryLsb = 38, kIncrement = 96, kDecrement = 97,
+               kNrpnLsb = 98, kNrpnMsb = 99 };
+        if (controller != kDataEntryMsb && controller != kDataEntryLsb && controller != kIncrement
+            && controller != kDecrement && controller != kNrpnLsb && controller != kNrpnMsb)
+            return false;
+        using namespace ambika::plugin;
+        const bool prepared = preparedRenderActive.load (std::memory_order_acquire);
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const int receive = appliedKeyRange[(size_t) p][2];
+            if (receive < 0 || (receive != 0 && receive != channel + 1))
+                continue;
+            auto& s = nrpn[(size_t) p];
+            switch (controller)
+            {
+                case kNrpnMsb: s.addressMsb = value ? 128 : 0; s.dataMsb = 0; continue;
+                case kNrpnLsb: s.address = (uint8_t) (value | s.addressMsb); s.addressMsb = 0; s.dataMsb = 0; continue;
+                case kDataEntryMsb: s.dataMsb = value ? 128 : 0; continue;
+                default: break;
+            }
+            const int index = nrpnParameter[s.address];
+            if (index < 0)
+                continue;
+            const int flagIndex = nrpnFlagParameter[s.address];
+            const auto& applied = appliedValues[(size_t) p];
+            const auto& info = GetParameter (index);
+            const auto current = [&] (int i)
+            {
+                return applied[(size_t) i] != INT_MIN ? applied[(size_t) i] : GetParameter (i).default_value;
+            };
+            const int entered = value | s.dataMsb;
+            if (flagIndex >= 0)
+            {
+                // A pattern byte: 7-bit value plus a flag in the top bit, edited
+                // as one unsigned byte (the firmware's raw sequence parameter).
+                int byte = (current (index) & 0x7f) | (current (flagIndex) ? 0x80 : 0);
+                if (controller == kDataEntryLsb)
+                    byte = entered;
+                else if (const int next = byte + (controller == kIncrement ? 1 : -1); next >= 0 && next <= 255)
+                    byte = next;
+                applyNrpnValue (p, index, juce::jlimit<int> (info.min_value, info.max_value, byte & 0x7f), prepared);
+                applyNrpnValue (p, flagIndex, byte >> 7, prepared);
+                continue;
+            }
+            int next = current (index);
+            if (controller == kDataEntryLsb)
+            {
+                // Parameter::Clamp: signed parameters read the byte as int8.
+                int v = info.min_value < 0 ? (int) (int8_t) entered : entered;
+                if (info.target == TARGET_PART && info.address == PART_POLYPHONY_MODE && v == 4)
+                    v = 1;  // CHAIN has no meaning in a plug-in: poly, as on import.
+                next = juce::jlimit<int> (info.min_value, info.max_value, v);
+            }
+            else if (const int stepped = next + (controller == kIncrement ? 1 : -1);
+                     stepped >= info.min_value && stepped <= info.max_value)
+                next = stepped;  // Parameter::Increment: no change at either end.
+            applyNrpnValue (p, index, next, prepared);
+        }
+        return true;
+    }
+
+    void AmbikaAudioProcessor::applyNrpnValue (int part, int index, int value, bool prepared)
+    {
+        using namespace ambika::plugin;
+        auto& applied = appliedValues[(size_t) part][(size_t) index];
+        if (value == applied)
+            return;
+        applied = value;
+        const auto& info = GetParameter (index);
+        auto& enginePart = engine->part ((uint8_t) part);
+        if (info.target == TARGET_PATCH)
+            enginePart.SetPatchValue (info.address, (uint8_t) (int8_t) value);
+        else
+        {
+            auto settings = enginePart.settings();
+            SetPartField (&settings, info.address, value);
+            enginePart.SetSettings (settings);
+        }
+        if (prepared)
+        {
+            // Offline render: the prepared image is what the render commits
+            // to the project afterwards; keep the frame in step with it.
+            if ((size_t) index < preparedImage.parts[(size_t) part].size())
+                preparedImage.parts[(size_t) part][(size_t) index] = value;
+            renderFrame.parts[(size_t) part][(size_t) index]
+                = (float) (info.choices != nullptr ? value - info.min_value : value);
+            return;
+        }
+        nrpnPending[(size_t) (part * ambika::plugin::NumParameters() + index)].store (value, std::memory_order_relaxed);
+        nrpnPendingAny.store (true, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::publishNrpnToHost()
+    {
+        if (! nrpnPendingAny.exchange (false, std::memory_order_acq_rel))
+            return;
+        const int count = ambika::plugin::NumParameters();
+        for (int p = 0; p < kNumParts; ++p)
+            for (int i = 0; i < count; ++i)
+            {
+                const int value = nrpnPending[(size_t) (p * count + i)].exchange (INT_MIN, std::memory_order_acq_rel);
+                if (value == INT_MIN)
+                    continue;
+                const auto& info = ambika::plugin::GetParameter (i);
+                if (auto* parameter = state.getParameter (partParameterId (p, info)))
+                    parameter->setValueNotifyingHost (parameter->convertTo0to1 (
+                        (float) (info.choices != nullptr ? value - info.min_value : value)));
+            }
+    }
+
+    void AmbikaAudioProcessor::clearNrpnPending()
+    {
+        nrpnPendingAny.store (false, std::memory_order_release);
+        const int total = kNumParts * ambika::plugin::NumParameters();
+        for (int i = 0; i < total; ++i)
+            nrpnPending[(size_t) i].store (INT_MIN, std::memory_order_relaxed);
     }
 
     void AmbikaAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -1792,6 +1961,7 @@ namespace ambika_plugin
                 const juce::ScopeGuard endRender { [this] { endRenderTransaction(); } };
                 advanceMidiGeneration (true);
                 const juce::ScopeGuard reopen { [this] { finishMidiGeneration(); } };
+                clearNrpnPending();  // The restored project wins over unpublished NRPN edits.
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
                 // The project's oversampling, so that it renders the same on

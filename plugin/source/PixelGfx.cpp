@@ -187,7 +187,7 @@ namespace ambika_plugin::pixel
         LogoMask makeLogo()
         {
             LogoMask l;
-            constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 2, G = 1, top = H - xh, Q = MK / 2;
+            constexpr int H = kLogoH, MK = H, xh = H / 2, W = xh, Wm = xh, P = 2, G = 1, top = H - xh;
             auto set = [&l] (int x, int y, uint8_t v) { if (x >= 0 && x < kLogoMaxW && y >= 0 && y < H) l.px[y][x] = v; };
             // Direct monochrome resampling of the approved panel emblem.
             const char* mark[MK] = {
@@ -441,7 +441,7 @@ namespace ambika_plugin::pixel
         }
     }
 
-    void Canvas::text7 (const juce::String& s, int x, int y, int ink)
+    void Canvas::text7 (const juce::String& s, int x, int y, int ink, int gap)
     {
         for (auto c : s)
         {
@@ -450,14 +450,14 @@ namespace ambika_plugin::pixel
                 for (int b = 0; b < g.width; ++b)
                     if ((g.rows[(size_t) i] >> b) & 1)
                         put (x + b, y + i, ink);
-            x += g.width + 2;
+            x += g.width + gap;
         }
     }
 
     void Canvas::text7Box (const juce::String& s, int x, int y,
-                           int boxWidth, int boxHeight, int ink)
+                           int boxWidth, int boxHeight, int ink, int gap)
     {
-        int minX = width7 (s), maxX = -1;
+        int minX = width7 (s, gap), maxX = -1;
         int minY = 7, maxY = -1, advance = 0;
 
         for (auto c : s)
@@ -472,7 +472,7 @@ namespace ambika_plugin::pixel
                         minY = std::min (minY, i);
                         maxY = std::max (maxY, i);
                     }
-            advance += g.width + 2;
+            advance += g.width + gap;
         }
 
         if (maxX < minX || maxY < minY)
@@ -481,15 +481,15 @@ namespace ambika_plugin::pixel
         text7 (s,
                x + (boxWidth - (maxX - minX + 1)) / 2 - minX,
                y + (boxHeight - (maxY - minY + 1)) / 2 - minY,
-               ink);
+               ink, gap);
     }
 
-    int Canvas::width7 (const juce::String& s)
+    int Canvas::width7 (const juce::String& s, int gap)
     {
         int width = 0;
         for (auto c : s)
-            width += glyph7 (c).width + 2;
-        return std::max (0, width - 2);
+            width += glyph7 (c).width + gap;
+        return std::max (0, width - gap);
     }
 
     void Canvas::vfd (int x, int y, const juce::String& line0, const juce::String& line1, int columns, int k)
@@ -567,16 +567,16 @@ namespace ambika_plugin::pixel
 
     void Canvas::plate()
     {
-        // Spun metal: grain in rings around the centre (squashed a little
-        // vertically to suit the wide panel), catching the light in a soft
-        // cross, over the top-to-bottom shading.
+        // Spun metal: restrained grain in rings around the centre (squashed a
+        // little vertically to suit the wide panel), catching the light in a
+        // soft cross, over the top-to-bottom shading.
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
             {
                 const double dx = x - w * 0.5, dy = (y - h * 0.5) * 1.2;
                 const double ring = hash (std::floor (std::sqrt (dx * dx + dy * dy)));
                 const double sheen = 0.05 * std::cos (2.0 * std::atan2 (dy, dx));
-                const double f = 0.55 - 0.45 * y / h + 0.08 * (ring - 0.5) + sheen;
+                const double f = 0.55 - 0.45 * y / h + 0.03 * (ring - 0.5) + sheen;
                 put (x, y, ramp ({ BLK, D1, D2, D3 }, f, x, y));
             }
         fill (0, 0, w, 1, MID);
@@ -693,51 +693,122 @@ namespace ambika_plugin::pixel
             put (jsRound (x0 + (double) (x1 - x0) * i / n), jsRound (y0 + (double) (y1 - y0) * i / n), ink);
     }
 
-    void Canvas::knob (int cx, int cy, int r, float value, bool enabled)
+    static void drawKnobBody (Canvas& canvas, int cx, int cy, int r, int capR, bool enabled)
     {
         const bool large = r >= 15;
         const int tickR = r + (large ? 4 : 3);
-        const int capR = large ? 7 : r >= 13 ? 6 : 5;
         const double pi = juce::MathConstants<double>::pi;
         for (int k = 0; k <= 10; ++k)
         {
             const double a = (-135.0 + 27.0 * k) * pi / 180.0;
-            put (cx + jsRound (std::sin (a) * tickR), cy - jsRound (std::cos (a) * tickR), enabled ? MID : D3);
+            canvas.put (cx + jsRound (std::sin (a) * tickR), cy - jsRound (std::cos (a) * tickR), enabled ? MID : D3);
         }
-        circle (cx + 1, cy + 1, r, [] (int, int, int) { return (int) BLK; });
-        circle (cx, cy, r, [&] (int dx, int dy, int d)
+        canvas.circle (cx + 1, cy + 1, r, [] (int, int, int) { return (int) BLK; });
+        canvas.circle (cx, cy, r, [&] (int dx, int dy, int d)
         {
-            return d > (r - 1) * (r - 1) ? (int) BLK : ramp ({ BLK, D1, D2, D3, MID }, 0.42 - (dx + dy) / (2.6 * r), cx + dx, cy + dy);
+            return d > (r - 1) * (r - 1) ? (int) BLK : Canvas::ramp ({ BLK, D1, D2, D3, MID }, 0.42 - (dx + dy) / (2.6 * r), cx + dx, cy + dy);
         });
         const double capScale = 15.0 * capR / 7.0;
         // Cap: a symmetric pixel disc (radius capR + 0.5) with a 1px dark rim, so it
         // reads as a round circle in the middle of the knob.
         const double capIn = (capR - 0.5) * (capR - 0.5), capOut = (capR + 0.5) * (capR + 0.5);
-        circle (cx, cy, capR + 1, [&] (int dx, int dy, int d)
+        canvas.circle (cx, cy, capR + 1, [&] (int dx, int dy, int d)
         {
             if (d > capOut)
                 return -1;
             if (d > capIn)
                 return (int) BLK;
-            return enabled ? ramp ({ D3, MID, LT, WH }, 0.5 - (dx + dy) / capScale, cx + dx, cy + dy)
-                           : ramp ({ D2, D3, MID }, 0.5 - (dx + dy) / capScale, cx + dx, cy + dy);
+            return enabled ? Canvas::ramp ({ D3, MID, LT, WH }, 0.5 - (dx + dy) / capScale, cx + dx, cy + dy)
+                           : Canvas::ramp ({ D2, D3, MID }, 0.5 - (dx + dy) / capScale, cx + dx, cy + dy);
         });
+    }
+
+    void Canvas::knob (int cx, int cy, int r, float value, bool enabled)
+    {
+        const int capR = r >= 15 ? 7 : r >= 13 ? 6 : 5;
+        constexpr int cachedRadius = 13;
+        constexpr int padding = cachedRadius + 3;
+        constexpr int side = 2 * padding + 1;
+        if (r == cachedRadius)
+        {
+            // The face is independent of the pointer. Each 4x4 dither phase
+            // and enabled state has its own indexed sprite.
+            struct Sprite
+            {
+                struct Span { uint8_t x, y, length; };
+                std::array<uint8_t, side * side> pixels;
+                std::vector<Span> spans;
+            };
+            static const auto sprites = []
+            {
+                constexpr int transparent = 255;
+                std::array<Sprite, 32> result;
+                Canvas art (side + 3, side + 3);
+                for (int i = 0; i < (int) result.size(); ++i)
+                {
+                    const int phaseX = i & 3, phaseY = (i >> 2) & 3;
+                    art.fill (0, 0, art.width(), art.height(), transparent);
+                    drawKnobBody (art, padding + phaseX, padding + phaseY, cachedRadius, 6, i >= 16);
+                    auto& sprite = result[(size_t) i];
+                    for (int y = 0; y < side; ++y)
+                    {
+                        const auto* row = art.pixels().data() + (y + phaseY) * art.width() + phaseX;
+                        std::copy_n (row, side, sprite.pixels.data() + y * side);
+                        int x = 0;
+                        while (x < side)
+                        {
+                            if (row[x] == transparent)
+                            {
+                                ++x;
+                                continue;
+                            }
+                            const int start = x;
+                            while (x < side && row[x] != transparent)
+                                ++x;
+                            sprite.spans.push_back ({ (uint8_t) start, (uint8_t) y, (uint8_t) (x - start) });
+                        }
+                    }
+                }
+                return result;
+            }();
+            const auto& sprite = sprites[(size_t) ((enabled ? 16 : 0) + (cy & 3) * 4 + (cx & 3))];
+            const int left = cx - padding, top = cy - padding;
+            for (const auto span : sprite.spans)
+            {
+                const int y = top + span.y;
+                if (y >= cy0 && y < cy1)
+                {
+                    const int x = left + span.x;
+                    const int start = std::max (x, cx0), end = std::min (x + span.length, cx1);
+                    if (start < end)
+                        std::memcpy (px.data() + y * w + start,
+                                     sprite.pixels.data() + span.y * side + start - left,
+                                     (size_t) (end - start));
+                }
+            }
+        }
+        else
+        {
+            drawKnobBody (*this, cx, cy, r, capR, enabled);
+        }
+
+        const double pi = juce::MathConstants<double>::pi;
         const double a = (-135.0 + 270.0 * juce::jlimit (0.0f, 1.0f, value)) * pi / 180.0;
         line (cx + jsRound (std::sin (a) * (capR + 1)), cy - jsRound (std::cos (a) * (capR + 1)),
               cx + jsRound (std::sin (a) * (r - 2)), cy - jsRound (std::cos (a) * (r - 2)), enabled ? WH : MID);
     }
 
-    void Canvas::bandLabel (const juce::String& s, int cx, int bandY, bool reversed, bool enabled)
+    void Canvas::bandLabel (const juce::String& s, int cx, int bandY, bool reversed, bool enabled, int gap)
     {
-        const int tw = width7 (s);
+        const int tw = width7 (s, gap);
         if (reversed)
         {
             fill (cx - (tw >> 1) - 1, bandY, tw + 2, bandHeight - 1, LT);  // 1 px pad: clear of every section frame
-            text7c (s, cx, bandY + 2, D1);
+            text7 (s, cx - (tw >> 1), bandY + 2, D1, gap);
         }
         else
         {
-            text7c (s, cx, bandY + 2, enabled ? LT : D3);
+            text7 (s, cx - (tw >> 1), bandY + 2, enabled ? LT : D3, gap);
         }
     }
 

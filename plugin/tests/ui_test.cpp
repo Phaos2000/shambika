@@ -98,6 +98,10 @@ namespace
     };
 
     Failures fails;
+    bool releaseLayout = false, releaseSelfTest = false, releaseInteractions = false, releaseInteractionSlice = false;
+    juce::String boundedMode;
+    int verifiedFaultCases = 0, verifiedInteractionStates = 0, verifiedResets = 0;
+    int checkedBounds = 0, checkedInk = 0, checkedSizeGroups = 0, checkedSelections = 0;
 
     //==========================================================================
     // Counts value changes and gestures of every parameter while switched on.
@@ -270,22 +274,25 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run()
+        void run (bool layoutOnly = false)
         {
+            if (boundedMode.isNotEmpty()) { runBounded(); return; }
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
             {
                 currentSize = size;
+                if (releaseSelfTest && size.label != "1x") continue;
                 seenOverlays.clear();
                 for (int pageIndex = 0; pageIndex < (int) driver.pages.size(); ++pageIndex)
                 {
+                    if ((releaseSelfTest || releaseInteractions) && pageIndex != 0) continue;
                     std::deque<State> queue;
                     queue.push_back ({ pageIndex, {}, driver.pages[(size_t) pageIndex].name, 0 });
                     while (! queue.empty())
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue))
+                        if (! testState (state, queue, layoutOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -509,7 +516,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue)
+        bool testState (const State& s, std::deque<State>& queue, bool layoutOnly)
         {
             recreate();
             restoreProcessor();
@@ -533,7 +540,11 @@ namespace
                 reportedDebug = true;
             }
 
-            checkLayout (s, items);
+            if (releaseLayout || releaseSelfTest || releaseInteractions) checkReleaseLayout (s, items);
+            else checkLayout (s, items);
+            if (releaseSelfTest) { verifyReleaseFaults (s); return true; }
+            if (releaseInteractions) { verifyReleaseInteractions (s, items); return true; }
+            if (layoutOnly) return true; // closed pages only; no synthetic clicks
 
             // Which items to press: on a page all of them; in an open list only
             // what lies in the list (spread over its entries).
@@ -777,6 +788,828 @@ namespace
         //----------------------------------------------------------------------
         // Layout (M90).
 
+        // Physical containment and comparable-size checks, independent of the
+        // legacy global grid and uniform-section design assumptions.
+
+        // Bounded independent acceptance: raw category ranges are intentionally
+        // declared here, not obtained from the renderer's PageModel.
+        void runBounded()
+        {
+            const bool pixel = driver.name == themes::pixel;
+
+            if (boundedMode.startsWith ("--release-interactions-"))
+            {
+                const bool wantsPixel = boundedMode.contains ("-pixel-");
+                if (wantsPixel != pixel) return;
+                const auto token = boundedMode.fromLastOccurrenceOf ("-", false, false);
+                const juce::String wanted = token == "075x" ? "0.75x" : token == "15x" ? "1.5x" : token;
+                bool foundSize = false;
+                for (const auto& size : driver.sizes)
+                    if (size.label == wanted) { currentSize = size; foundSize = true; break; }
+                if (! foundSize) { std::printf ("FAIL: unknown interaction slice size %s\n", wanted.toRawUTF8()); ++fails.total; return; }
+                const State state { 0, {}, boundedMode, 0 };
+                std::deque<State> queue { state };
+                seenOverlays.clear();
+                testState (state, queue, false);
+                std::printf ("INTERACTION SLICE %s: states=%d resets=%d selections=%d failures=%d\n",
+                             boundedMode.toRawUTF8(), verifiedInteractionStates, verifiedResets, checkedSelections, fails.total);
+                return;
+            }
+            if ((pixel && ! boundedMode.endsWith ("-pixel")) || (! pixel && ! boundedMode.endsWith ("-panel")))
+                return;
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            for (const auto& size : driver.sizes)
+                if (size.label == "1x") currentSize = size;
+            const bool mod = boundedMode.startsWith ("--selectors-mod") || boundedMode.startsWith ("--mod-bindings");
+            const State s { mod ? 1 : 0, {}, boundedMode, 0 };
+            auto setup = [&]
+            {
+                recreate();
+                driver.pages[(size_t) s.page].setup (*view);
+                layout();
+            };
+            auto raw = [] (juce::RangedAudioParameter* p) { return juce::roundToInt (p->convertFrom0to1 (p->getValue())); };
+            auto setRaw = [] (juce::RangedAudioParameter* p, int value)
+            {
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+            };
+            auto parameter = [&] (const juce::String& id)
+            {
+                return processor.parameters().getParameter (partParameterId (processor.editedPart(), id));
+            };
+            auto allValues = [&]
+            {
+                std::vector<float> values;
+                for (auto* p : watch.params) values.push_back (p->getValue());
+                return values;
+            };
+            auto checkMutation = [&] (juce::RangedAudioParameter* p, const std::vector<float>& before, const juce::String& label)
+            {
+                bool good = watch.begins == 1 && watch.ends == 1 && watch.gesturesWithChange == 1 && watch.changesOutside == 0;
+                for (size_t i = 0; i < before.size(); ++i)
+                    if (watch.params[i] != p && before[i] != watch.params[i]->getValue()) good = false;
+                if (! good) fail (s, nullptr, "gesture/isolation", label);
+            };
+            auto key = [&] (int k) { return view->keyPressed (juce::KeyPress (k)); };
+
+            auto findControl = [&] (juce::RangedAudioParameter* p, Item::Kind kind){
+                Item result {};
+                for (const auto& item : layout())
+                    if (item.kind == kind && p != nullptr && (item.id == p->paramID || partParameterId (processor.editedPart(), item.id) == p->paramID)) result = item;
+                return result.box;
+            };
+            auto modPoint = [&] (int slot, int column)
+            {
+                // Independent, 1x coordinates; x is inside the intended cell,
+                // y alternates towards the top and bottom of each row.
+                const int x = pixel ? (column == 0 ? 80 : column == 1 ? 180 : 300)
+                                    : (column == 0 ? 150 : column == 1 ? 330 : 470);
+                return juce::Point<int> (x, pixel ? 133 + slot * 13 + (slot % 2 ? 7 : -2) : 175 + slot * 24);
+            };
+            struct Group { const char* name; int first, count; };
+            const std::vector<Group> oscillator { {"CLASSIC",0,5},{"DIGITAL",5,14},{"NOISE",19,1},{"WAVETABLE",20,18},{"YAM",38,7} };
+            const std::vector<Group> lfo { {"BASIC",0,4},{"WAVETABLE",4,16} };
+            const std::vector<Group> sources { {"ENVELOPES",0,3},{"LFOS",3,4},{"MODIFIERS",7,4},{"SEQUENCER",11,3},{"PERFORMANCE",14,6},{"VOICE",20,4},{"CONSTANT",24,1} };
+            const std::vector<Group> destinations { {"OSCILLATORS",0,6},{"MIXER",6,6},{"FILTER",12,2},{"ENVELOPES",14,3},{"LFO & VCA",17,2},{"EXTRA",19,1} };
+            int selections = 0, bindings = 0, drags = 0, cancellations = 0;
+            auto choose = [&] (const juce::String& id, const Group& group, int target, juce::Point<int> at, bool requireNoExtra)
+            {
+                auto* p = parameter (id);
+                if (p == nullptr || at == juce::Point<int>()) { fail (s, nullptr, "binding", "missing " + id); return; }
+                const int initial = group.count == 1 ? (target == 0 ? 1 : 0)
+                                                   : (target == group.first ? target + 1 : target - 1);
+                setRaw (p, initial);
+                const auto before = allValues();
+                const int part = processor.editedPart();
+                layout();
+                click (at, false, false);
+                auto items = layout();
+                const auto debug = view->debugState();
+                if (! debug.contains ("list=" + id + " ") && ! debug.contains ("list=" + p->paramID + " "))
+                {
+                    fail (s, nullptr, "binding", "wrong open list for " + id + ": " + debug);
+                    key (juce::KeyPress::escapeKey);
+                    return;
+                }
+                Item category {};
+                int categories = 0;
+                for (const auto& item : items)
+                    if (item.kind == Item::popupEntry)
+                    {
+                        if (item.id.equalsIgnoreCase (group.name)) { category = item; ++categories; }
+                        if (requireNoExtra && (item.id.equalsIgnoreCase ("YAM") || item.id.equalsIgnoreCase ("EXTRA")))
+                            fail (s, &item, "gating", "unexpected extra category for " + id);
+                    }
+                if (categories != 1 || category.box.isEmpty())
+                {
+                    fail (s, nullptr, "category", id + ": " + group.name);
+                    key (juce::KeyPress::escapeKey);
+                    return;
+                }
+                click (category.box.getCentre(), false, true);
+                items = layout();
+                if (allValues() != before) fail (s, nullptr, "category", "opening changed values");
+                // Current value is adjacent to the target except singleton
+                // categories, whose first entry is highlighted on opening.
+                if (group.count != 1)
+                    key (initial < target ? juce::KeyPress::downKey : juce::KeyPress::upKey);
+                items = layout();
+                const auto expected = p->getText (p->convertTo0to1 ((float) target), 32);
+                bool visible = false;
+                for (const auto& item : items)
+                    if (item.kind == Item::popupEntry && item.id.equalsIgnoreCase (expected)) visible = true;
+                if (! visible) fail (s, nullptr, "selector", "target not rendered: " + id + " " + expected);
+                watch.reset(); watch.on = true;
+                key (juce::KeyPress::returnKey);
+                watch.on = false;
+                layout();
+                ++selections;
+                if (raw (p) != target || processor.editedPart() != part || ! view->debugState().contains ("list=none"))
+                    fail (s, nullptr, "selector", id + " expected raw " + juce::String (target) + ": " + view->debugState());
+                checkMutation (p, before, id + " " + expected);
+            };
+            auto allGroups = [&] (const juce::String& id, const std::vector<Group>& groups, int limit, juce::Point<int> at, bool noExtra)
+            {
+                for (const auto& g : groups)
+                    for (int i = 0; i < g.count && g.first + i < limit; ++i)
+                        choose (id, g, g.first + i, at, noExtra);
+            };
+            auto extra = [&] (AdditionId id, bool on)
+            {
+                auto* master = processor.parameters().getParameter (kExtrasMasterId);
+                auto* p = processor.parameters().getParameter (additionHostId (id));
+                if (master != nullptr && p != nullptr) { setRaw (master, 1); setRaw (p, on ? 1 : 0); }
+                else fail (s, nullptr, "gating", "missing extras parameters");
+            };
+            auto drag = [&] (juce::RangedAudioParameter* p, juce::Point<int> at, bool horizontal, bool positive, bool interrupt)
+            {
+                if (p == nullptr || at == juce::Point<int>()) { fail (s, nullptr, "drag", "missing control"); return; }
+                const auto before = allValues();
+                const auto initial = raw (p);
+                clock += 5000;
+                const auto downTime = juce::Time (clock);
+                auto make = [&] (juce::Point<int> point, bool moved)
+                {
+                    return juce::MouseEvent { juce::Desktop::getInstance().getMainMouseSource(), point.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                        juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                        juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                        view.get(), view.get(), downTime, at.toFloat(), downTime, 1, moved };
+                };
+                watch.reset(); watch.on = true;
+                view->mouseDown (make (at, false));
+                auto end = at;
+                for (int d = 5; d <= 45; d += 5)
+                {
+                    end = at + (horizontal ? juce::Point<int> (positive ? d : -d, 0) : juce::Point<int> (0, positive ? -d : d));
+                    view->mouseDrag (make (end, true));
+                }
+                if (interrupt) view.reset();
+                else view->mouseUp (make (end, true));
+                watch.on = false;
+                ++drags;
+                if (positive ? raw (p) <= initial : raw (p) >= initial)
+                    fail (s, nullptr, "drag", "wrong direction for " + p->paramID);
+                checkMutation (p, before, p->paramID);
+                if (interrupt) setup(); else layout();
+            };
+            setup();
+            auto eventAt = [&] (juce::Point<int> at)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent { juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys(),
+                    juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                    juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
+                    juce::MouseInputSource::defaultTiltY, view.get(), view.get(), now, at.toFloat(), now, 1, false };
+            };
+            auto wheelAt = [&] (juce::Point<int> at, float direction = 1.0f)
+            {
+                juce::MouseWheelDetails wheel;
+                wheel.deltaY = direction;
+                view->mouseWheelMove (eventAt (at), wheel);
+            };
+            auto popupEntryIds = [&] (const std::vector<Item>& items)
+            {
+                juce::StringArray ids;
+                for (const auto& item : items)
+                    if (item.kind == Item::popupEntry && item.group == "list-entries") ids.add (item.id);
+                return ids;
+            };
+            if (boundedMode.startsWith ("--navigation"))
+            {
+                int selectors = 0, keyboardSequences = 0, outsideDismissals = 0, scrollChecks = 0;
+                bool scrollChecked = false;
+                for (int pageIndex = 0; pageIndex < (int) driver.pages.size(); ++pageIndex)
+                {
+                    recreate();
+                    driver.pages[(size_t) pageIndex].setup (*view);
+                    auto items = layout();
+                    const int visibleLayer = items.empty() ? 0
+                        : std::max_element (items.begin(), items.end(), [] (const Item& a, const Item& b)
+                            { return a.layer < b.layer; })->layer;
+                    std::set<juce::String> seen;
+                    std::vector<Item> controls;
+                    for (const auto& item : items)
+                        if (item.layer == visibleLayer && item.kind == Item::listCell && ! item.box.isEmpty()
+                            && parameterOf (item) != nullptr && seen.insert (item.id).second)
+                            controls.push_back (item);
+                    for (const auto& opener : controls)
+                    {
+                        auto* p = parameterOf (opener);
+                        if (p == nullptr) continue;
+                        if ((pixel && (opener.id.endsWith ("osc1_waveform") || opener.id.endsWith ("osc2_waveform")
+                            || opener.id.contains ("mix_operator") || opener.id.contains ("mix_sub_shape")
+                            || opener.id.contains ("lfo1_shape") || opener.id.contains ("lfo2_shape")
+                            || opener.id.contains ("lfo3_shape") || opener.id.contains ("voice_lfo_shape")
+                            || opener.id.contains ("part_polyphony")))
+                            || (! pixel && (opener.id.contains ("osc1_shape") || opener.id.contains ("osc2_shape")
+                            || opener.id.contains ("mix_operator") || opener.id.contains ("mix_sub_shape")))) continue;
+                        if (! pixel && opener.id.contains ("multi_voice_mode"))
+                        {
+                            const auto disabledBefore = allValues();
+                            click (opener.box.getCentre(), false, false);
+                            layout();
+                            if (! view->debugState().contains ("list=none") || allValues() != disabledBefore)
+                                fail (s, &opener, "disabled", "disabled multi voice selector accepted input");
+                            continue;
+                        }
+                        const auto before = allValues();
+                        click (opener.box.getCentre(), false, false);
+                        items = layout();
+                        if (! view->debugState().contains ("list=") || view->debugState().contains ("list=none"))
+                        {
+                            fail (s, &opener, "navigation", "selector did not open: " + view->debugState());
+                            continue;
+                        }
+                        for (int keyCode : { juce::KeyPress::downKey, juce::KeyPress::upKey }) key (keyCode);
+                        items = layout();
+                        ++keyboardSequences;
+                        if (allValues() != before || view->debugState().contains ("list=none"))
+                            fail (s, &opener, "navigation", "arrow navigation changed a value or dismissed the list");
+                        const auto openState = view->debugState();
+                        const int maxAt = openState.indexOf ("max=");
+                        const int scrollMax = maxAt >= 0 ? openState.substring (maxAt + 4).upToFirstOccurrenceOf (";", false, false).getIntValue() : 0;
+                        if (! scrollChecked && scrollMax > 0)
+                        {
+                            const auto beforeScroll = openState.substring (openState.indexOf ("scroll=") + 7).upToFirstOccurrenceOf (" ", false, false);
+                            auto afterState = openState;
+                            auto afterScroll = beforeScroll;
+                            if (pixel)
+                            {
+                                for (int n = 0; n < scrollMax + 2; ++n) key (juce::KeyPress::downKey);
+                                afterState = view->debugState();
+                                afterScroll = afterState.substring (afterState.indexOf ("scroll=") + 7).upToFirstOccurrenceOf (" ", false, false);
+                                if (afterScroll == beforeScroll)
+                                {
+                                    for (int n = 0; n < scrollMax + 2; ++n) key (juce::KeyPress::upKey);
+                                    afterState = view->debugState();
+                                    afterScroll = afterState.substring (afterState.indexOf ("scroll=") + 7).upToFirstOccurrenceOf (" ", false, false);
+                                }
+                            }
+                            else
+                            {
+                                const auto entriesBefore = popupEntryIds (items);
+                                const auto entry = std::find_if (items.begin(), items.end(),
+                                    [] (const Item& i) { return i.kind == Item::popupEntry && i.group == "list-entries"; });
+                                if (entry != items.end())
+                                {
+                                    wheelAt (entry->box.getCentre(), 1.0f);
+                                    auto afterItems = layout();
+                                    afterState = view->debugState();
+                                    afterScroll = afterState.substring (afterState.indexOf ("scroll=") + 7).upToFirstOccurrenceOf (" ", false, false);
+                                    if (afterScroll == beforeScroll && popupEntryIds (afterItems) != entriesBefore) afterScroll = "entries-changed";
+                                }
+                            }
+                            if (afterScroll == beforeScroll)
+                                fail (s, &opener, "scroll", "long selector did not scroll");
+                            else ++scrollChecks;
+                            if (allValues() != before || view->debugState().contains ("list=none"))
+                                fail (s, &opener, "scroll", "scroll changed a parameter or dismissed the selector");
+                            scrollChecked = true; items = layout();
+                        }
+                        key (juce::KeyPress::escapeKey);
+                        items = layout();
+                        if (! view->debugState().contains ("list=none") || allValues() != before)
+                            fail (s, &opener, "dismiss", "Escape did not cancel the selector cleanly");
+                        ++selectors;
+                        click (opener.box.getCentre(), false, false);
+                        items = layout();
+                        if (! view->debugState().contains ("list=none"))
+                        {
+                            click ({ 1, 1 }, false, true);
+                            items = layout();
+                            ++outsideDismissals;
+                            if (! view->debugState().contains ("list=none") || allValues() != before)
+                                fail (s, &opener, "dismiss", "outside click did not cancel cleanly");
+                        }
+                    }
+                }
+                if (selectors == 0 || keyboardSequences != selectors || outsideDismissals != selectors)
+                    fail (s, nullptr, "inventory", "selector navigation inventory incomplete");
+                if (! scrollChecked || scrollChecks != 1)
+                    fail (s, nullptr, "scroll", "no long-list scroll case was verified");
+                std::printf ("NAVIGATION %s: selectors=%d keyboard=%d outside-dismiss=%d scroll=%d failures=%d\n",
+                             boundedMode.toRawUTF8(), selectors, keyboardSequences, outsideDismissals, scrollChecks, fails.total);
+            }
+            else if (boundedMode.startsWith ("--sync-wheel"))
+            {
+                std::printf ("SYNC STEP 0 %s\n", boundedMode.toRawUTF8()); std::fflush (stdout);
+                auto* rate = parameter ("lfo1_rate");
+                if (rate == nullptr) { fail (s, nullptr, "sync", "missing lfo1_rate"); }
+                else
+                {
+                    std::printf ("SYNC STEP 1 rate=%p\n", (void*) rate); std::fflush (stdout);
+                    std::printf ("SYNC STEP 1A initial setup complete\n"); std::fflush (stdout);
+                    auto findSync = [&]
+                    {
+                        Item found {};
+                        for (const auto& item : layout())
+                            if (item.kind == Item::button
+                                && (pixel ? item.id.endsWith ("lfo1_rate-sync") : item.id == "SYNC"))
+                            {
+                                if (found.box.isEmpty() || item.box.getY() < found.box.getY()) found = item;
+                            }
+                        return found;
+                    };
+                    auto sync = findSync();
+                    if (sync.box.isEmpty()) fail (s, nullptr, "sync", "missing LFO 1 SYNC control");
+                    else
+                    {
+                        setRaw (rate, 3); setup();
+                        sync = findSync();
+                        std::printf ("SYNC STEP 2 setup and relayout\n"); std::fflush (stdout);
+                        sync = findSync();
+                        const auto before = allValues();
+                        watch.reset(); watch.on = true;
+                        std::printf ("SYNC STEP 3 click in\n"); std::fflush (stdout);
+                        click (sync.box.getCentre(), false, false);
+                        std::printf ("SYNC STEP 4 clicked in\n"); std::fflush (stdout);
+                        watch.on = false;
+                        if (raw (rate) < knob_feel::kLfoSynced || watch.begins != 1 || watch.ends != 1
+                            || watch.gesturesWithChange != 1 || watch.changesOutside != 0)
+                            fail (s, &sync, "sync", "SYNC-in transition or gesture balance failed");
+                        watch.reset(); watch.on = true;
+                        sync = findSync();
+                        std::printf ("SYNC STEP 5 click out\n"); std::fflush (stdout);
+                        click (sync.box.getCentre(), false, false);
+                        std::printf ("SYNC STEP 6 clicked out\n"); std::fflush (stdout);
+                        watch.on = false;
+                        if (raw (rate) != 3 || watch.begins != 1 || watch.ends != 1 || watch.changesOutside != 0)
+                            fail (s, &sync, "sync", "SYNC-out did not restore the remembered free rate");
+                        juce::ignoreUnused (before);
+                    }
+                    setup();
+                    auto rateBox = findControl (rate, Item::knob);
+                    if (rateBox.isEmpty()) fail (s, nullptr, "wheel", "missing LFO 1 rate knob");
+                    else
+                    {
+                        for (int mode : { 3, knob_feel::kLfoSynced + 5 })
+                        {
+                            setRaw (rate, mode); setup();
+                            rateBox = findControl (rate, Item::knob);
+                            const auto prior = allValues();
+                            watch.reset(); watch.on = true;
+                            std::printf ("SYNC STEP 7 wheel mode=%d\n", mode); std::fflush (stdout);
+                            wheelAt (rateBox.getCentre());
+                            std::printf ("SYNC STEP 8 wheeled\n"); std::fflush (stdout);
+                            view->mouseDown (eventAt ({ 1, 1 }));
+                            view->mouseUp (eventAt ({ 1, 1 }));
+                            if (juce::MessageManager::getInstance() != nullptr) juce::MessageManager::getInstance()->runDispatchLoopUntil (350);
+                            // The product editor's timer calls tick(), but the
+                            // headless view is not owned by that editor. Pump
+                            // the same timeout explicitly after the quiet span.
+                            view->tick();
+                            watch.on = false;
+                            const int after = raw (rate);
+                            int debugRateIndex = -1; for (int i = 0; i < (int) watch.params.size(); ++i) if (watch.params[(size_t) i] == rate) debugRateIndex = i;
+                            std::printf ("SYNC WHEEL RESULT mode=%d after=%d begins=%d ends=%d changed=%d outside=%d depth=%d\n", mode, after, watch.begins, watch.ends, watch.gesturesWithChange, watch.changesOutside, debugRateIndex >= 0 ? watch.depth[(size_t) debugRateIndex] : -1); std::fflush (stdout);
+                            const bool correctZone = mode < knob_feel::kLfoSynced
+                                ? after >= 0 && after < knob_feel::kLfoSynced
+                                : after >= knob_feel::kLfoSynced;
+                            if (! correctZone || after == mode || watch.begins != 1 || watch.ends != 1
+                                || watch.gesturesWithChange != 1 || watch.changesOutside != 0)
+                                fail (s, nullptr, "wheel", "LFO wheel escaped its rate zone or gesture was unbalanced");
+                            for (size_t i = 0; i < prior.size(); ++i)
+                                if (watch.params[i] != rate && prior[i] != watch.params[i]->getValue())
+                                    fail (s, nullptr, "wheel", "LFO wheel changed another parameter");
+                        }
+                        // Destroying a view with an open wheel burst must end
+                        // the one host gesture before the parameter listener leaves.
+                        setRaw (rate, 3); setup();
+                        sync = findSync();
+                        std::printf ("SYNC STEP 2 setup and relayout\n"); std::fflush (stdout);
+                        rateBox = findControl (rate, Item::knob);
+                        watch.reset(); watch.on = true;
+                        std::printf ("SYNC STEP 9 interrupt wheel\n"); std::fflush (stdout);
+                        wheelAt (rateBox.getCentre());
+                        std::printf ("SYNC STEP 10 reset view\n"); std::fflush (stdout);
+                        view.reset();
+                        std::printf ("SYNC STEP 11 view reset\n"); std::fflush (stdout);
+                        watch.on = false;
+                        int rateIndex = -1;
+                        for (int i = 0; i < (int) watch.params.size(); ++i) if (watch.params[(size_t) i] == rate) rateIndex = i;
+                        if (watch.begins != 1 || watch.ends != 1 || rateIndex < 0 || watch.depth[(size_t) rateIndex] != 0)
+                            fail (s, nullptr, "lifecycle", "editor destruction left the LFO wheel gesture open");
+                        setup();
+                    }
+                }
+                // PAN is a real disabled-control case in both renderers when
+                // its EXTRA is off: clicks, wheel and double-click reset do nothing.
+                extra (AdditionId::Pan, false);
+                setup();
+                auto* pan = parameter ("part_pan");
+                Item disabled {};
+                for (const auto& item : layout())
+                    if (pan != nullptr && (item.kind == Item::knob || item.kind == Item::cell)
+                        && (item.id == pan->paramID || partParameterId (processor.editedPart(), item.id) == pan->paramID))
+                    { disabled = item; break; }
+                if (pan == nullptr || disabled.box.isEmpty())
+                    fail (s, nullptr, "disabled", "PAN disabled control not rendered");
+                else
+                {
+                    const float value = pan->getValue();
+                    watch.reset(); watch.on = true;
+                    wheelAt (disabled.box.getCentre());
+                    click (disabled.box.getCentre(), false, false);
+                    click (disabled.box.getCentre(), true, false);
+                    watch.on = false;
+                    if (pan->getValue() != value || watch.begins != 0 || watch.ends != 0
+                        || watch.changesOutside != 0)
+                        fail (s, &disabled, "disabled", "disabled PAN control accepted input");
+                }
+                std::printf ("SYNC/WHEEL %s: sync transitions, 2 wheel zones, interrupted wheel, disabled PAN; failures=%d\n",
+                             boundedMode.toRawUTF8(), fails.total);
+            }
+
+            if (boundedMode.startsWith ("--selectors-synth"))
+            {
+                for (bool yam : { false, true })
+                {
+                    extra (AdditionId::Yam, yam);
+                    setup();
+                    for (const char* id : { "osc1_shape", "osc2_shape" })
+                        allGroups (id, oscillator, yam ? 45 : 38, findControl (parameter (id), Item::listCell).getCentre(), ! yam);
+                }
+                for (const char* id : { "lfo1_shape", "lfo2_shape", "lfo3_shape" })
+                    allGroups (id, lfo, 20, findControl (parameter (id), Item::listCell).getCentre(), false);
+                if (selections != 226) fail (s, nullptr, "inventory", "expected 226 selections");
+            }
+            else if (boundedMode.startsWith ("--selectors-mod"))
+            {
+                allGroups ("mod1_source", sources, 25, modPoint (0, 0), false);
+                for (bool pan : { false, true })
+                {
+                    extra (AdditionId::PanMod, pan);
+                    setRaw (parameter ("mod1_destination"), 0);
+                    setup();
+                    allGroups ("mod1_destination", destinations, pan ? 20 : 19, modPoint (0, 1), ! pan);
+                }
+                extra (AdditionId::PanMod, false);
+                setRaw (parameter ("mod1_destination"), 19);
+                setup();
+                const auto before = allValues();
+                click (modPoint (0, 1), false, false);
+                bool retained = false;
+                for (const auto& item : layout())
+                    if (item.kind == Item::popupEntry && item.id.equalsIgnoreCase ("EXTRA")) retained = true;
+                key (juce::KeyPress::escapeKey);
+                layout();
+                ++cancellations;
+                if (! retained || allValues() != before || ! view->debugState().contains ("list=none"))
+                    fail (s, nullptr, "gating", "retained PAN or Escape failed");
+                if (selections != 64) fail (s, nullptr, "inventory", "expected 64 selections");
+            }
+            else if (boundedMode.startsWith ("--mod-bindings"))
+            {
+                extra (AdditionId::PanMod, false);
+                for (int part = 0; part < 6; ++part)
+                {
+                    processor.setEditedPart (part);
+                    setup();
+                    for (int slot = 0; slot < 14; ++slot)
+                    {
+                        const auto prefix = "mod" + juce::String (slot + 1);
+                        choose (prefix + "_source", sources[0], 1, modPoint (slot, 0), true);
+                        choose (prefix + "_destination", destinations[0], 1, modPoint (slot, 1), true);
+                        auto* amount = parameter (prefix + "_amount");
+                        if (amount != nullptr)
+                        {
+                            setRaw (amount, 0);
+                            drag (amount, modPoint (slot, 2), pixel, true, false);
+                            setRaw (amount, 0);
+                            drag (amount, modPoint (slot, 2), pixel, false, false);
+                        }
+                        ++bindings;
+                    }
+                }
+                if (bindings != 84 || selections != 168 || drags != 168)
+                    fail (s, nullptr, "inventory", "expected 84 slots, 168 selectors and 168 signed drags");
+            }
+            else if (boundedMode.startsWith ("--gesture-bindings"))
+            {
+                for (int part = 0; part < 6; ++part)
+                {
+                    processor.setEditedPart (part);
+                    setup();
+                    for (const char* id : { "filter_cutoff", "filter_env", "osc1_tune" })
+                    {
+                        auto* p = parameter (id);
+                        if (p == nullptr) { fail (s, nullptr, "binding", id); continue; }
+                        const auto& range = p->getNormalisableRange();
+                        const int mid = juce::roundToInt ((range.start + range.end) / 2.0f);
+                        setRaw (p, mid);
+                        drag (p, findControl (p, Item::knob).getCentre(), false, true, false);
+                        setRaw (p, mid);
+                        drag (p, findControl (p, Item::knob).getCentre(), false, false, part == 5);
+                    }
+                }
+                if (drags != 36) fail (s, nullptr, "inventory", "expected 36 drags");
+            }
+            std::printf ("BOUNDED %s: %d selections, %d slot bindings, %d drags, %d cancellations, %.2fs, %d failures\n",
+                         boundedMode.toRawUTF8(), selections, bindings, drags, cancellations,
+                         (juce::Time::getMillisecondCounterHiRes() - start) / 1000.0, fails.total);
+        }
+
+        void verifyReleaseFaults (const State& s)
+        {
+            // Only mutate test records, never the rendered editor or user data.
+            const auto run = [&] (const char* check, std::vector<Item> records)
+            {
+                auto saved = fails;
+                fails = {};
+                checkReleaseLayout (s, records);
+                const auto key = (driver.name + " " + check).toStdString();
+                const bool detected = fails.total == 1 && fails.perCheck[key] == 1;
+                fails = std::move (saved);
+                if (detected)
+                {
+                    ++verifiedFaultCases;
+                    std::printf ("PASS: %s detects intentional %s fault\n", driver.name.toRawUTF8(), check);
+                }
+                else fail (s, nullptr, "selftest", juce::String ("did not detect exactly one ") + check);
+            };
+            Item item {};
+            item.id = "injected";
+            item.kind = Item::button;
+            item.box = { -1, 20, 10, 10 };
+            run ("bounds", { item });
+            item.kind = Item::text;
+            item.box = { 20, 20, 20, 20 };
+            item.content = { 19, 25, 10, 7 };
+            run ("ink-bounds", { item });
+            item.kind = Item::plate;
+            item.content = { 21, 25, 10, 7 };
+            run ("inset", { item });
+            item.kind = Item::table;
+            item.content = {};
+            item.hasClosingLine = false;
+            run ("closing-line", { item });
+            item.kind = Item::knob;
+            item.hasClosingLine = true;
+            item.group = "knob-r13";
+            auto other = item;
+            other.id = "injected-other";
+            other.box = { 60, 20, 23, 20 };
+            run ("class-size", { item, other });
+        }
+
+        void verifyReleaseInteractions (const State& s, const std::vector<Item>& items)
+        {
+            const int before = fails.total;
+            auto* shape = processor.parameters().getParameter (partParameterId (processor.editedPart(), "osc1_shape"));
+            auto* cutoff = processor.parameters().getParameter (partParameterId (processor.editedPart(), "filter_cutoff"));
+            Item selector {}, dial {};
+            for (const auto& it : items)
+            {
+                if (it.kind == Item::listCell && parameterOf (it) == shape) selector = it;
+                if (it.kind == Item::knob && parameterOf (it) == cutoff) dial = it;
+            }
+            if (! shape || ! cutoff || selector.box.isEmpty() || dial.box.isEmpty())
+            {
+                fail (s, nullptr, "interaction", "missing oscillator selector or cutoff dial");
+                return;
+            }
+            const auto at = selector.box.getCentre();
+            const auto base = signature (items);
+            click (at, false, false);
+            auto opened = layout();
+            auto openSig = signature (opened);
+            ++clicksTested;
+            if (openSig.popups <= base.popups || openSig.values != base.values)
+                fail (s, &selector, "interaction", "single click did not open list without editing patch");
+            checkReleaseLayout (s, opened);
+            click (at, false, true);
+            const auto closed = signature (layout());
+            if (closed.popups != base.popups || closed.values != base.values)
+                fail (s, &selector, "interaction", "second click did not close list without editing patch");
+            click (at, true, false);
+            ++doublesTested;
+            const auto rapid = signature (layout());
+            if (rapid.popups != base.popups || rapid.values != base.values)
+                fail (s, &selector, "interaction", "rapid double click left list open or edited patch");
+            const float def = cutoff->getDefaultValue();
+            const float away = def < 0.5f ? 0.9f : 0.1f;
+            cutoff->setValueNotifyingHost (away);
+            if (std::abs (cutoff->getValue() - def) < 0.1f)
+                fail (s, &dial, "interaction", "could not move cutoff away from default");
+            const auto preReset = signature (layout());
+            watch.reset();
+            watch.on = true;
+            click (dial.box.getCentre(), true, false);
+            watch.on = false;
+            ++resetsTested;
+            const auto postReset = signature (layout());
+            if (std::abs (cutoff->getValue() - def) > 0.0001f ||
+                watch.gesturesWithChange != 1 || watch.changesOutside != 0 || watch.begins != watch.ends)
+                fail (s, &dial, "interaction", "double-click did not reset cutoff in one balanced gesture");
+            for (size_t i = 0; i < preReset.values.size(); ++i)
+                if (watch.params[i] != cutoff && preReset.values[i] != postReset.values[i])
+                    fail (s, &dial, "interaction", "cutoff reset changed another parameter");
+            if (postReset.popups != base.popups)
+                fail (s, &dial, "interaction", "cutoff reset opened a popup");
+            ++verifiedResets;
+            // Verify explicit bindings on additional controls shared by both themes.
+            // A detected state change alone cannot establish the correct parameter.
+            for (const char* id : { "osc1_parameter", "osc1_range", "osc1_tune", "osc2_parameter", "osc2_range", "osc2_tune", "mix_balance", "mix_amount", "mix_sub_level", "mix_noise", "mix_fuzz", "mix_crush", "filter_resonance", "filter_env", "filter_lfo", "voice_lfo_rate", "env1_attack", "env1_decay", "env1_sustain", "env1_release", "env2_attack", "env2_decay", "env2_sustain", "env2_release", "env3_attack", "env3_decay", "env3_sustain", "env3_release" })
+            {
+                auto* param = processor.parameters().getParameter (partParameterId (processor.editedPart(), id));
+                Item target {};
+                for (const auto& it : layout())
+                    if (it.kind == Item::knob && parameterOf (it) == param && param != nullptr)
+                        target = it;
+                if (param == nullptr || target.box.isEmpty())
+                {
+                    fail (s, nullptr, "binding", juce::String ("missing knob: ") + id);
+                    continue;
+                }
+                const float initial = param->getValue();
+                const float defaultValue = param->getDefaultValue();
+                param->setValueNotifyingHost (defaultValue < 0.5f ? 0.9f : 0.1f);
+                const auto pre = signature (layout());
+                if (std::abs (param->getValue() - defaultValue) < 0.1f)
+                    fail (s, &target, "binding", "could not establish non-default test value");
+                watch.reset();
+                watch.on = true;
+                click (target.box.getCentre(), true, false);
+                watch.on = false;
+                ++resetsTested;
+                ++verifiedResets;
+                const auto post = signature (layout());
+                if (std::abs (param->getValue() - defaultValue) > 0.0001f ||
+                    watch.gesturesWithChange != 1 || watch.changesOutside != 0 || watch.begins != watch.ends)
+                    fail (s, &target, "binding", "wrong reset value or unbalanced parameter gesture");
+                for (size_t i = 0; i < pre.values.size(); ++i)
+                    if (watch.params[i] != param && pre.values[i] != post.values[i])
+                        fail (s, &target, "binding", "reset changed another parameter");
+                if (post.popups != pre.popups || post.part != pre.part)
+                    fail (s, &target, "binding", "reset changed popup or edited part");
+                param->setValueNotifyingHost (initial);
+            }
+            // Match actual rendered row labels against the independent parameter
+            // choice table, then click the row and verify its exact numeric value.
+            struct ChoiceTest { const char* id; const char* category; int count; };
+            for (const auto& spec : { ChoiceTest { "mix_operator", "", 0 },
+                                      ChoiceTest { "mix_sub_shape", "", 0 },
+                                      ChoiceTest { "osc1_shape", "CLASSIC", 5 },
+                                      ChoiceTest { "osc2_shape", "CLASSIC", 5 },
+                                      ChoiceTest { "lfo1_shape", "BASIC", 4 },
+                                      ChoiceTest { "lfo2_shape", "BASIC", 4 },
+                                      ChoiceTest { "lfo3_shape", "BASIC", 4 } })
+            {
+                auto* param = processor.parameters().getParameter (partParameterId (processor.editedPart(), spec.id));
+                auto* choice = dynamic_cast<juce::AudioParameterChoice*> (param);
+                if (choice == nullptr)
+                {
+                    fail (s, nullptr, "selection", juce::String ("missing choice parameter: ") + spec.id);
+                    continue;
+                }
+                const int count = spec.count > 0 ? spec.count : choice->choices.size();
+                const float initial = param->getValue();
+                for (int index = 0; index < count; ++index)
+                {
+                    recreate();
+                    driver.pages[(size_t) s.page].setup (*view);
+                    param->setValueNotifyingHost (param->convertTo0to1 ((float) ((index + 1) % count)));
+                    auto controls = layout();
+                    Item opener {};
+                    for (const auto& it : controls)
+                        if (it.kind == Item::listCell && parameterOf (it) == param)
+                            opener = it;
+                    if (opener.box.isEmpty())
+                    {
+                        fail (s, nullptr, "selection", juce::String ("missing dropdown: ") + spec.id);
+                        break;
+                    }
+                    const auto pre = signature (controls);
+                    click (opener.box.getCentre(), false, false);
+                    controls = layout();
+                    if (signature (controls).popups <= pre.popups || signature (controls).values != pre.values)
+                    {
+                        fail (s, &opener, "selection", "opening dropdown failed or changed parameters");
+                        break;
+                    }
+                    if (juce::String (spec.category).isNotEmpty())
+                    {
+                        Item category {};
+                        for (const auto& it : controls)
+                            if (it.kind == Item::popupEntry && it.id.equalsIgnoreCase (spec.category))
+                                category = it;
+                        if (category.box.isEmpty())
+                        {
+                            fail (s, &opener, "selection", juce::String ("missing category: ") + spec.category);
+                            break;
+                        }
+                        click (category.box.getCentre(), false, true);
+                        controls = layout();
+                        if (signature (controls).values != pre.values)
+                            fail (s, &opener, "selection", "opening category changed parameters");
+                    }
+                    const auto expectedValue = param->convertTo0to1 ((float) index);
+                    const auto expectedLabel = param->getText (expectedValue, 32);
+                    Item entry {};
+                    int matches = 0;
+                    for (const auto& it : controls)
+                        if (it.kind == Item::popupEntry && it.id.equalsIgnoreCase (expectedLabel))
+                        {
+                            entry = it;
+                            ++matches;
+                        }
+                    if (matches != 1)
+                    {
+                        fail (s, &opener, "selection", "missing or ambiguous choice row: " + expectedLabel);
+                        continue;
+                    }
+                    watch.reset();
+                    watch.on = true;
+                    click (entry.box.getCentre(), false, true);
+                    watch.on = false;
+                    const auto post = signature (layout());
+                    ++checkedSelections;
+                    if (std::abs (param->getValue() - expectedValue) > 0.0001f ||
+                        watch.gesturesWithChange != 1 || watch.changesOutside != 0 || watch.begins != watch.ends)
+                        fail (s, &opener, "selection", "wrong value or gesture for " + expectedLabel);
+                    for (size_t i = 0; i < pre.values.size(); ++i)
+                        if (watch.params[i] != param && pre.values[i] != post.values[i])
+                            fail (s, &opener, "selection", "choice changed another parameter");
+                    if (post.popups != pre.popups || post.part != pre.part)
+                        fail (s, &opener, "selection", "choice did not dismiss list or changed edited part");
+                }
+                param->setValueNotifyingHost (initial);
+            }
+            if (fails.total == before)
+            {
+                ++verifiedInteractionStates;
+                std::printf ("PASS: %s %s list opening/closing, rapid click, 29 knob resets and dropdown selections\n",
+                             driver.name.toRawUTF8(), currentSize.label.toRawUTF8());
+            }
+        }
+
+        void checkReleaseLayout (const State& s, const std::vector<Item>& items)
+        {
+            const float scale = currentSize.scale;
+            const int tol = std::abs (scale - std::round (scale)) > 0.01f ? 1 : 0;
+            const juce::Rectangle<int> window (0, 0, view->getWidth(), view->getHeight());
+            std::map<juce::String, std::vector<const Item*>> groups;
+            for (const auto& it : items)
+            {
+                ++checkedBounds;
+                if (it.box.isEmpty() || ! window.contains (it.box))
+                    fail (s, &it, "bounds", "empty or outside window: " + rectText (it.box));
+                if (it.kind == Item::text || it.kind == Item::plate
+                    || it.kind == Item::frameHead || it.kind == Item::popupEntry)
+                {
+                    if (! it.content.isEmpty())
+                    {
+                        ++checkedInk;
+                        if (! it.box.expanded (tol).contains (it.content))
+                            fail (s, &it, "ink-bounds", "ink " + rectText (it.content)
+                                  + " outside " + rectText (it.box));
+                        if (it.kind == Item::plate)
+                            checkInset (s, it, it.content, it.box,
+                                        juce::jmax (0, juce::roundToInt (2 * scale) - tol), 0);
+                    }
+                }
+                if (it.kind == Item::table && ! it.hasClosingLine)
+                    fail (s, &it, "closing-line", "table has no closing line");
+                const bool comparable = (it.kind == Item::knob
+                    && (it.group.startsWith ("knob-r") || it.group.startsWith ("knobs-")))
+                    || (it.kind == Item::button && (it.group == "keys" || it.group.startsWith ("chips-")))
+                    || (it.kind == Item::listCell && it.group == "drop-knobs");
+                if (comparable)
+                    groups[juce::String (it.layer) + "|" + juce::String ((int) it.kind) + "|" + it.group].push_back (&it);
+            }
+            for (const auto& entry : groups)
+            {
+                const auto& members = entry.second;
+                if (members.size() < 2) continue;
+                ++checkedSizeGroups;
+                const auto first = members.front()->box;
+                for (auto* m : members)
+                    if (std::abs (m->box.getWidth() - first.getWidth()) > tol
+                        || std::abs (m->box.getHeight() - first.getHeight()) > tol)
+                        fail (s, m, "class-size", "inconsistent size within " + entry.first);
+            }
+        }
+
         void checkLayout (const State& s, const std::vector<Item>& items)
         {
             const float scale = currentSize.scale;
@@ -795,7 +1628,7 @@ namespace
             {
                 if (it.group.isEmpty() || it.kind == Item::text || it.kind == Item::popup)
                     continue;
-                auto key = juce::String ((int) it.kind) + "|" + it.group;
+                auto key = juce::String (it.layer) + "|" + juce::String ((int) it.kind) + "|" + it.group;
                 if (it.kind == Item::popupEntry)
                     for (size_t pi = 0; pi < items.size(); ++pi)
                         if (items[pi].kind == Item::popup && items[pi].box.contains (it.box.getCentre()))
@@ -906,14 +1739,14 @@ namespace
                     juce::Rectangle<int> held;
                     std::vector<juce::Rectangle<int>> heads;
                     for (const auto& h : items)
-                        if (h.kind == Item::frameHead && it.box.contains (h.box))
+                        if (h.layer == it.layer && h.kind == Item::frameHead && it.box.contains (h.box))
                             heads.push_back (h.box);
                     for (const auto& c : items)
                     {
                         const bool control = c.kind == Item::knob || c.kind == Item::bar || c.kind == Item::button
                                              || c.kind == Item::listCell || c.kind == Item::led || c.kind == Item::plate
                                              || c.kind == Item::text;
-                        if (! control || ! it.box.contains (c.box.getCentre()))
+                        if (c.layer != it.layer || ! control || ! it.box.contains (c.box.getCentre()))
                             continue;
                         bool inHead = false;
                         for (auto& h : heads)
@@ -953,7 +1786,7 @@ namespace
                 for (size_t i = pIndex + 1; i < items.size(); ++i)
                 {
                     const auto& c = items[i];
-                    if (! p->box.contains (c.box.getCentre()))
+                    if (c.layer != p->layer || ! p->box.contains (c.box.getCentre()))
                         continue;
                     if ((c.kind == Item::popupEntry || c.kind == Item::text) && ! c.content.isEmpty())
                         take (c.content);
@@ -1081,15 +1914,13 @@ namespace
         d.name = themes::pixel;
         for (int h : { 2, 3, 4, 6 })
             d.sizes.push_back ({ h, juce::String (h / 2.0, h % 2 == 0 ? 0 : 1) + "x", h / 2.0f });
-        const auto page = [] (int p, int matrix = 0, int extra = 0)
+        const auto page = [] (int p, int extra = 0)
         {
-            return [p, matrix, extra] (ThemeView& v)
+            return [p, extra] (ThemeView& v)
             {
                 auto& editor = static_cast<Editor&> (v);
                 editor.hideOptions();
                 editor.showPage (p);
-                if (p == 1)
-                    editor.showMatrixPage (matrix);
                 if (extra == 1)
                     editor.showOptions();
                 else if (extra == 2)
@@ -1100,10 +1931,10 @@ namespace
                     editor.showColours (1);
             };
         };
-        d.pages = { { "synth", page (0) },   { "mod", page (1, 0) },        { "mod2", page (1, 1) },
+        d.pages = { { "synth", page (0) },   { "mod", page (1) },
                     { "multi", page (2) },   { "library", page (3) },       { "seq", page (4) },
-                    { "extras", page (5) },  { "options", page (0, 0, 1) }, { "save", page (0, 0, 2) },
-                    { "save-multi", page (0, 0, 3) }, { "colours", page (0, 0, 4) } };
+                    { "extras", page (5) },  { "options", page (0, 1) }, { "save", page (0, 2) },
+                    { "save-multi", page (0, 3) }, { "colours", page (0, 4) } };
         d.make = [&processor] { return std::make_unique<Editor> (processor); };
         d.setSize = [] (ThemeView& v, int h) { static_cast<Editor&> (v).setZoom (h, false); };
         d.render = [] (ThemeView& v) { static_cast<Editor&> (v).renderCanvas(); };
@@ -1113,10 +1944,22 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false;
+    bool report = false, layoutOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
+        else if (juce::String (argv[i]) == "--layout-only")
+            layoutOnly = true;
+        else if (juce::String (argv[i]) == "--release-layout")
+            releaseLayout = layoutOnly = true;
+        else if (juce::String (argv[i]) == "--release-layout-selftest")
+            releaseSelfTest = layoutOnly = true;
+        else if (juce::String (argv[i]) == "--release-interactions")
+            releaseInteractions = layoutOnly = true;
+        else if (juce::String (argv[i]).startsWith ("--release-interactions-"))
+            boundedMode = argv[i], releaseInteractions = releaseInteractionSlice = true;
+        else if (juce::String (argv[i]).startsWith ("--selectors-") || juce::String (argv[i]).startsWith ("--mod-bindings-") || juce::String (argv[i]).startsWith ("--gesture-bindings-") || juce::String (argv[i]).startsWith ("--navigation-") || juce::String (argv[i]).startsWith ("--sync-wheel-"))
+            boundedMode = argv[i];
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1146,7 +1989,7 @@ int main (int argc, char* argv[])
             for (auto* d : { &hardware, &pixel })
             {
                 Runner runner (processor, *d, watch);
-                runner.run();
+                runner.run (layoutOnly);
             }
         }
 
@@ -1157,7 +2000,28 @@ int main (int argc, char* argv[])
             std::printf ("    %s: %d\n", check.c_str(), n);
         if (fails.total == 0)
             std::printf ("ALL CLEAR\n");
-        result = fails.total > 0 && ! report ? 1 : 0;
+        if (releaseLayout)
+        {
+            std::printf ("Release layout: %d bounds, %d ink rectangles, %d comparable size groups\n",
+                         checkedBounds, checkedInk, checkedSizeGroups);
+            if (checkedBounds == 0 || checkedInk == 0 || checkedSizeGroups == 0)
+                ++fails.total;
+        }
+        if (releaseSelfTest)
+        {
+            std::printf ("Fault detection: %d/10 verified\n", verifiedFaultCases);
+            if (verifiedFaultCases != 10) ++fails.total;
+        }
+        if (releaseInteractions && ! releaseInteractionSlice)
+        {
+            std::printf ("Interaction states: %d/8 verified\n", verifiedInteractionStates);
+            std::printf ("Dropdown selections: %d checked\n", checkedSelections);
+            std::printf ("Knob resets: %d checked\n", verifiedResets);
+            if (verifiedInteractionStates != 8 || verifiedResets != 232 || checkedSelections != 312) ++fails.total;
+        }
+        else if (releaseInteractionSlice)
+            std::printf ("Interaction slice: %d state(s), %d resets, %d selections\n", verifiedInteractionStates, verifiedResets, checkedSelections);
+        result = fails.total > 0 && (! report || releaseLayout || releaseSelfTest || releaseInteractions) ? 1 : 0;
 
         processor.releaseResources();
         presetDir.deleteRecursively();

@@ -16,6 +16,7 @@
 #include "PluginParameters.h"
 #include "PresetSort.h"
 #include "PresetEditPopup.h"
+#include "MidiSlotMenu.h"
 #include "Scope.h"
 #include "ShambikaHardware.h"
 
@@ -26,15 +27,16 @@ namespace ambika_plugin
         // The theme's inks (index 0 is transparent); the roles come from the
         // shared palette table (ThemePalette.h).
         constexpr const palette::Theme& kTheme = palette::kHardware;
-        constexpr juce::uint32 kInks[24] = {
+        constexpr juce::uint32 kInks[25] = {
             0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, kTheme.neutralStrip, kTheme.dimLegend,
             0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, kTheme.accent, kTheme.warning,
             kTheme.accentDim, kTheme.activity, kTheme.tintWarm, kTheme.tintCool, kTheme.tintSlate,
-            kTheme.tintSequence, kTheme.tintMulti, kTheme.tintConfig,
+            kTheme.tintSequence, kTheme.tintMulti, kTheme.tintConfig, 0xffb8bbc0,
         };
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
                    kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
-                   kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22, kTintConfig = 23 };
+                   kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22, kTintConfig = 23,
+                   kLibrarySecondary = 24 };
 
         int stripInk (const juce::String& title)
         {
@@ -162,6 +164,8 @@ namespace ambika_plugin
                 return AdditionId::OutputGain;
             if (engineParameterId (id) == "part_pan")
                 return AdditionId::Pan;
+            if (engineParameterId (id).startsWith ("yam_filter_"))
+                return AdditionId::Yam;
             for (int v = 0; v < kNumVoices; ++v)
             {
                 if (id == voiceOutputId (v))
@@ -261,7 +265,7 @@ namespace ambika_plugin
         setOpaque (true);
         setWantsKeyboardFocus (true);
         setTitle ("Shambika hardware panel");
-        quarters = nearestSize (p.hardwareZoomQuarters());
+        quarters = logicalQuarters = nearestSize (p.hardwareZoomQuarters());
         loadGeometry();
         rescan();
     }
@@ -389,7 +393,7 @@ namespace ambika_plugin
 
     juce::Point<int> HardwarePanelView::preferredSize() const
     {
-        return sizeAt (quarters);
+        return logicalSizeAt (logicalQuarters);
     }
 
     void HardwarePanelView::loadGeometry()
@@ -469,17 +473,32 @@ namespace ambika_plugin
     int HardwarePanelView::nextFittingSize() const
     {
         for (int s : kSizes)
-            if (s > quarters && fits (sizeAt (s)))
+            if (s > logicalQuarters && fits (logicalSizeAt (s)))
                 return s;
         return kSizes[0];
     }
 
     void HardwarePanelView::fitToScreen()
     {
-        int q = quarters;
-        while (q > kSizes[0] && ! fits (sizeAt (q)))
+        int q = nearestSize (audioProcessor.hardwareZoomQuarters());
+        while (q > kSizes[0] && ! fits (logicalSizeAt (q)))
             q = nearestSize (q - 1);
         setSizeQuarters (q, false);
+    }
+
+    juce::Point<int> HardwarePanelView::logicalSizeAt (int requestedQuarters) const
+    {
+        const int rasterQuarters = dpi::panelRasterQuarters (requestedQuarters, hostPixelScale);
+        if (rasterQuarters <= 0) return sizeAt (requestedQuarters);
+        const auto raster = sizeAt (rasterQuarters);
+        return { dpi::logicalPixels (raster.x, hostPixelScale), dpi::logicalPixels (raster.y, hostPixelScale) };
+    }
+    void HardwarePanelView::setHostPixelScale (float scale)
+    {
+        scale = dpi::validScale (scale);
+        if (dpi::near (scale, hostPixelScale)) return;
+        hostPixelScale = scale;
+        fitToScreen();
     }
 
     void HardwarePanelView::setSizeQuarters (int newQuarters, bool remember)
@@ -488,10 +507,21 @@ namespace ambika_plugin
         newQuarters = nearestSize (newQuarters);
         if (remember)
             audioProcessor.setHardwareZoomQuarters (newQuarters);
-        if (newQuarters == quarters)
+        // Prefer a supported integer physical raster when the resulting
+        // logical size stays within the approved 12% jump tolerance.
+        const int preferredRaster = dpi::panelRasterQuarters (newQuarters, hostPixelScale);
+        const bool compensate = preferredRaster > 0;
+        const int rasterQuarters = compensate ? preferredRaster : newQuarters;
+        const auto transform = compensate ? juce::AffineTransform::scale (1.0f / hostPixelScale) : juce::AffineTransform();
+        if (newQuarters == logicalQuarters && rasterQuarters == quarters
+            && compensate == hostCompensated && getTransform() == transform)
             return;
-        quarters = newQuarters;
-        loadGeometry();
+        logicalQuarters = newQuarters;
+        hostCompensated = compensate;
+        setTransform (transform);
+        const bool rasterChanged = quarters != rasterQuarters;
+        quarters = rasterQuarters;
+        if (rasterChanged) loadGeometry();
         repaint();
         if (onPreferredSizeChanged)
             onPreferredSizeChanged();
@@ -565,7 +595,11 @@ namespace ambika_plugin
                            library.end());
         if (librarySearch.isNotEmpty())
             library.erase (std::remove_if (library.begin(), library.end(),
-                                           [this] (const PresetInfo& i) { return ! preset_sort::presetMatches (i, librarySearch); }),
+                                           [this] (const PresetInfo& i) {
+                                               return ! preset_sort::presetMatches (i, librarySearch)
+                                                   && ! audioProcessor.presets().midiSlotLabelForFile (i.file).removeCharacters (" ")
+                                                       .containsIgnoreCase (librarySearch.removeCharacters (" "));
+                                           }),
                            library.end());
         preset_sort::sortPresets (library, preset_sort::orderFromInt (audioProcessor.presetSortOrder()));
         librarySelected = -1;
@@ -649,61 +683,60 @@ namespace ambika_plugin
 
     void HardwarePanelView::choosePresetFolder()
     {
-        if (testNoFileChooser)
-        {
-            ++testFolderChooserRequests;
-            return;
-        }
-        chooser = std::make_unique<juce::FileChooser> ("Choose the Shambika preset folder", audioProcessor.presetFolder());
         juce::Component::SafePointer<HardwarePanelView> safe (this);
+        const ChooserCompletion complete = [safe] (const juce::Array<juce::File>& files)
+        {
+            if (safe == nullptr || files.isEmpty() || files[0] == juce::File()) return;
+            safe->audioProcessor.setPresetFolder (files[0]);
+            safe->rescan();
+            safe->dirty = true;
+            safe->repaint();
+        };
+        if (testChooserResult) { testChooserResult (TestChooserKind::folder, complete); return; }
+        if (testNoFileChooser) { ++testFolderChooserRequests; return; }
+        chooser = std::make_unique<juce::FileChooser> ("Choose the Shambika preset folder", audioProcessor.presetFolder());
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                              [safe] (const juce::FileChooser& fc)
-                              {
-                                  const auto folder = fc.getResult();
-                                  if (safe == nullptr || folder == juce::File())
-                                      return;
-                                  safe->audioProcessor.setPresetFolder (folder);
-                                  safe->rescan();
-                                  safe->dirty = true;
-                                  safe->repaint();
-                              });
+                              [complete] (const juce::FileChooser& fc) { complete (fc.getResults()); });
     }
 
     void HardwarePanelView::loadAmbikaFile()
     {
         const int part = audioProcessor.editedPart();
-        chooser = std::make_unique<juce::FileChooser> ("Load an Ambika object", juce::File(), ambika_format::kFilePatterns);
+        const bool yamHardware = audioProcessor.importsYam();
         juce::Component::SafePointer<HardwarePanelView> safe (this);
+        const ChooserCompletion complete = [safe, part, yamHardware] (const juce::Array<juce::File>& files)
+        {
+            if (safe == nullptr || files.isEmpty() || files[0] == juce::File()) return;
+            const auto result = safe->audioProcessor.presets().load (part, files[0], yamHardware);
+            safe->libraryMessage = result.wasOk() ? "LOADED " + upper (files[0].getFileName()) : upper (result.getErrorMessage());
+            safe->rescan(); safe->dirty = true; safe->repaint();
+        };
+        if (testChooserResult) { testChooserResult (TestChooserKind::load, complete); return; }
+        if (testNoFileChooser) return;
+        chooser = std::make_unique<juce::FileChooser> (juce::String ("Load ") + (yamHardware ? "YAM" : "stock Ambika") + " file into part " + juce::String (part + 1), juce::File(), ambika_format::kFilePatterns);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [safe, part] (const juce::FileChooser& fc)
-                              {
-                                  if (safe == nullptr || fc.getResult() == juce::File()) return;
-                                  const auto result = safe->audioProcessor.presets().load (part, fc.getResult());
-                                  safe->libraryMessage = result.wasOk() ? "LOADED " + upper (fc.getResult().getFileName()) : upper (result.getErrorMessage());
-                                  safe->rescan(); safe->dirty = true; safe->repaint();
-                              });
+                              [complete] (const juce::FileChooser& fc) { complete (fc.getResults()); });
     }
 
     void HardwarePanelView::importFiles()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library", juce::File(),
-                                                       ambika_format::kFilePatterns);
+        const bool yamHardware = audioProcessor.importsYam();
         juce::Component::SafePointer<HardwarePanelView> safe (this);
+        const ChooserCompletion complete = [safe, yamHardware] (const juce::Array<juce::File>& files)
+        {
+            if (safe == nullptr || files.isEmpty()) return;
+            juce::StringArray errors;
+            const int added = safe->audioProcessor.presets().importToLibrary (files, errors, yamHardware);
+            safe->libraryMessage = "ADDED " + juce::String (added) + " TO IMPORTED"
+                                   + (errors.isEmpty() ? juce::String() : ", " + juce::String (errors.size()) + " SKIPPED");
+            safe->rescan(); safe->dirty = true; safe->repaint();
+        };
+        if (testChooserResult) { testChooserResult (TestChooserKind::import, complete); return; }
+        if (testNoFileChooser) return;
+        chooser = std::make_unique<juce::FileChooser> (juce::String ("Add ") + (yamHardware ? "YAM" : "stock Ambika") + " files to the Shambika library", juce::File(), ambika_format::kFilePatterns);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                   | juce::FileBrowserComponent::canSelectMultipleItems,
-                              [safe] (const juce::FileChooser& fc)
-                              {
-                                  const auto files = fc.getResults();
-                                  if (safe == nullptr || files.isEmpty())
-                                      return;
-                                  juce::StringArray errors;
-                                  const int added = safe->audioProcessor.presets().importToLibrary (files, errors);
-                                  safe->libraryMessage = "ADDED " + juce::String (added) + " TO IMPORTED"
-                                                         + (errors.isEmpty() ? juce::String() : ", " + juce::String (errors.size()) + " SKIPPED");
-                                  safe->rescan();
-                                  safe->dirty = true;
-                                  safe->repaint();
-                              });
+                              [complete] (const juce::FileChooser& fc) { complete (fc.getResults()); });
     }
 
     //==========================================================================
@@ -738,7 +771,9 @@ namespace ambika_plugin
                 return "-";
             return noteName (juce::roundToInt (p->convertFrom0to1 (p->getValue())));
         }
-        return p->getCurrentValueAsText();
+        const int raw = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+        const int effective = page_model::effectiveOscillatorValue (engineIdOf (p), raw, audioProcessor.extraOn (AdditionId::Yam));
+        return effective == raw ? p->getCurrentValueAsText() : p->getText (p->convertTo0to1 ((float) effective), 32);
     }
 
     bool HardwarePanelView::isVoicePart (const juce::RangedAudioParameter* p)
@@ -1535,7 +1570,7 @@ namespace ambika_plugin
         const bool recent = dragging != nullptr || stepDrag || rangePart >= 0 || (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs);
         if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
         {
-            lines[0] = (focusSection.isNotEmpty() ? focusSection.toLowerCase() + " " : juce::String()) + focusLabel.toLowerCase();
+            lines[0] = (focusSection.startsWith ("extras ") ? juce::String ("extras ") : focusSection.isNotEmpty() ? focusSection.toLowerCase() + " " : juce::String()) + focusLabel.toLowerCase();
             lines[1] = focusFixed.isNotEmpty() ? focusFixed : focusNote.isNotEmpty() ? focusNote : valueText (focused).toLowerCase();
             if (focused != nullptr && focusFixed.isEmpty())
                 lines[0] = lines[0].paddedRight (' ', 24) + valueText (focused).toLowerCase();
@@ -1550,6 +1585,9 @@ namespace ambika_plugin
             }
             // A note longer than one LCD line uses both lines, broken at a space,
             // instead of being cut off at the 40th character.
+            if (focused != nullptr && page_model::isOscillatorShape (engineIdOf (focused))
+                && ! audioProcessor.extraOn (AdditionId::Yam) && focused->getCurrentValueAsText().startsWithIgnoreCase ("yam_"))
+                lines[1] = "yam off: " + focused->getCurrentValueAsText().toLowerCase() + " saved";
             if (lines[1].length() > char_lcd::kColumns)
             {
                 const auto text = lines[1];
@@ -1611,7 +1649,7 @@ namespace ambika_plugin
                                               [this] (const juce::String& id)
                                               {
                                                   auto* p = partParameter (id);
-                                                  return p == nullptr ? 0 : juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+                                                  return p == nullptr ? 0 : page_model::effectiveOscillatorValue (id, juce::roundToInt (p->convertFrom0to1 (p->getValue())), audioProcessor.extraOn (AdditionId::Yam));
                                               },
                                               caption);
             bool on[dotsH][dotsW] {};
@@ -1685,6 +1723,7 @@ namespace ambika_plugin
         }
         controls.clear();
         drawn.clear();
+        layoutLayer = 0;
         libraryScrollArea = {};
         libraryScrollTrack = {};
         libraryScrollThumb = {};
@@ -1836,21 +1875,26 @@ namespace ambika_plugin
 
 
         // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
+        ++layoutLayer;
         if (! saving && page == page_model::kExtras)
             extrasPage (gr);
         else if (! saving && page == kOptionsPage)
             optionsPage (gr);
 
         // An open drop-down's list sits over everything else.
+        ++layoutLayer;
         if (listOpen() && ! saving)
             drawList (gr);
 
+        ++layoutLayer;
         if (saving)
             savePage (gr);
 
+        ++layoutLayer;
         if (presetEditing)
             drawPresetEdit (gr);
 
+        ++layoutLayer;
         drawPresetContext (gr);
         syncAccessibility();
         dirty = false;
@@ -2123,7 +2167,7 @@ namespace ambika_plugin
                     if (s == page_model::kPartCard)
                     {
                         if (page_model::cardOf (v) == page_model::kSmr4Card)
-                            return juce::String ("SMR4");
+                            return juce::String (page_model::smr4PoleName (v));
 
                         if (page_model::k4PHidden && page_model::cardOf (v) == page_model::k4PCard)
                             return juce::String ("LEGACY");
@@ -2273,10 +2317,21 @@ namespace ambika_plugin
         text (gr, readout (partParameter ("mod" + sn + "_destination")), e1 (13) + 6, line (7), kLegend);
         text (gr, "AMOUNT", m.x + 6, line (8), kGrey);
         text (gr, readout (partParameter ("mod" + sn + "_amount")), e1 (13) + 6, line (8), kLegend);
-        text (gr, "CLICK A NAME: ITS LIST.", m.x + 6, line (10), kGrey);
-        text (gr, "WHEEL STEPS IT.", m.x + 6, line (11), kGrey);
-        text (gr, "GREY = AMOUNT 0, NOT IN USE.", m.x + 6, line (12), kGrey);
-        text (gr, "MODIFIER OUT = SOURCE MOD 1-4", m.x + 6, line (13), kGrey);
+        if (audioProcessor.extraOn (AdditionId::Yam))
+        {
+            text (gr, "YAM VCF", m.x + 6, line (10), kLegend);
+            knob (gr, 13, 3, partParameter ("yam_filter_velocity"), "VELO", "yam filter",
+                  {}, "YAM velocity to cutoff");
+            knob (gr, 14, 3, partParameter ("yam_filter_tracking"), "KEY", "yam filter",
+                  {}, "YAM additional keyboard tracking to cutoff");
+        }
+        else
+        {
+            text (gr, "CLICK A NAME: ITS LIST.", m.x + 6, line (10), kGrey);
+            text (gr, "WHEEL STEPS IT.", m.x + 6, line (11), kGrey);
+            text (gr, "GREY = AMOUNT 0, NOT IN USE.", m.x + 6, line (12), kGrey);
+            text (gr, "MODIFIER OUT = SOURCE MOD 1-4", m.x + 6, line (13), kGrey);
+        }
     }
 
     void HardwarePanelView::seqPage (juce::Graphics& gr)
@@ -2534,12 +2589,12 @@ namespace ambika_plugin
         const std::vector<Col> mc { { e1 (8) + 2, 118, true }, { e1 (10), 60, true }, { e1 (11), 120, true },
                                     { e1 (13), 60, true }, { e1 (14), 118, true } };
         field (gr, p, mc, my, 2, -1, true);
-        const char* mheads[5] = { "ALLOCATION", "UNISON", "GROOVE", "AMOUNT", "LATCH" };
+        const char* mheads[5] = { "ALLOCATION", "G.UNISON", "GROOVE", "AMOUNT", "LATCH" };
         for (int i = 0; i < 5; ++i)
             cellText (gr, mc[(size_t) i], my, mheads[i], false, kLegend);
         dropCell (gr, { mc[0].x, mc[0].w, false }, my + kLine, parameter (kVoiceModeId), "ALLOCATION", "voices",
                   "how the voices are shared between the parts");
-        paramCell (gr, mc[1], my + kLine, parameter (kUnisonId), "UNISON", "voices");
+        paramCell (gr, mc[1], my + kLine, parameter (kUnisonId), "GLOBAL UNISON", "voices");
         dropCell (gr, { mc[2].x, mc[2].w, false }, my + kLine, parameter (kGrooveTemplateId), "GROOVE", "clock",
                   "internal clock only; host or midi clock play straight");
         paramCell (gr, mc[3], my + kLine, parameter (kGrooveAmountId), "AMOUNT", "clock", "0 = straight");
@@ -2675,7 +2730,7 @@ namespace ambika_plugin
             {
                 const int s = kSizes[i];
                 const bool fitsHere = fits (sizeAt (s));
-                l.choices.push_back ({ sizes[i], quarters == s });
+                l.choices.push_back ({ sizes[i], logicalQuarters == s });
                 l.actions.push_back ([this, s, fitsHere] { if (fitsHere) setSizeQuarters (s); });
                 l.choiceNotes.push_back (fitsHere ? juce::String() : juce::String ("too large for this screen"));
                 l.inert.push_back (! fitsHere);
@@ -2706,6 +2761,48 @@ namespace ambika_plugin
             {
                 l.choices.push_back ({ juce::String (factor) + "X", audioProcessor.oversampling() == factor });
                 l.actions.push_back ([this, factor] { audioProcessor.setOversampling (factor); dirty = true; repaint(); });
+            }
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "VOICE LAYOUT";
+            l.note = "SET THE INITIAL VOICE AND CHANNEL ROUTING";
+            const bool allOn = audioProcessor.allVoicesOnPart1();
+            const bool allowed = audioProcessor.extraOn (AdditionId::VoiceRouting);
+            l.choices = { { "SPLIT 1/2", ! allOn }, { "ALL ON 1", allOn } };
+            l.actions = { [this] { audioProcessor.setAllVoicesOnPart1 (false); dirty = true; repaint(); },
+                          [this] {
+                              if (audioProcessor.extraOn (AdditionId::VoiceRouting))
+                                  audioProcessor.setAllVoicesOnPart1 (true);
+                              dirty = true; repaint();
+                          } };
+            l.greyed = { false, ! allowed };
+            l.choiceNotes = { "odd voices: part 1; even voices: part 2",
+                              allowed ? "all voices: part 1; omni channels" : "enable EXTRAS > ROUTING first" };
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "ALL CARDS";
+            l.note = "SET THE FILTER CARD OF EVERY VOICE";
+            for (int i = 0; i < page_model::kOfferedCards; ++i)
+            {
+                const int card = page_model::offeredCard (i);
+                bool all = true;
+                for (int v = 0; v < kNumVoices; ++v)
+                    all = all && page_model::cardOf (storedCardOf (v)) == card;
+                l.choices.push_back ({ voiceCardNames()[card].toUpperCase(), all });
+                l.actions.push_back ([this, card] {
+                    for (int v = 0; v < kNumVoices; ++v)
+                        if (auto* p = parameter (voiceCardId (v)))
+                        {
+                            p->beginChangeGesture();
+                            setCard (v, card);
+                            p->endChangeGesture();
+                        }
+                    dirty = true; repaint();
+                });
             }
             lines.push_back (l);
         }
@@ -2757,6 +2854,26 @@ namespace ambika_plugin
                               isDefault ? juce::String ("already the default folder")
                                         : "back to " + PresetManager::defaultDirectory().getFullPathName() };
             l.greyed = { false, isDefault };
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "PROGRAM RX";
+            l.note = "MIDI PROGRAM CHANGE RECEPTION, PER PROJECT";
+            const bool on = audioProcessor.receivesPrograms();
+            l.choices = { { "OFF", ! on }, { "ON", on } };
+            l.actions = { [this] { audioProcessor.setReceivesPrograms (false); dirty = true; repaint(); },
+                          [this] { audioProcessor.setReceivesPrograms (true); dirty = true; repaint(); } };
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "IMPORT AS";
+            l.note = "SOURCE FIRMWARE FOR HARDWARE FILES";
+            const bool yam = audioProcessor.importsYam();
+            l.choices = { { "STOCK", ! yam }, { "YAM", yam } };
+            l.actions = { [this] { audioProcessor.setImportsYam (false); dirty = true; repaint(); },
+                          [this] { audioProcessor.setImportsYam (true); dirty = true; repaint(); } };
             lines.push_back (l);
         }
         listPage (gr, "OPTIONS", lines, "options", 12);
@@ -3044,8 +3161,11 @@ namespace ambika_plugin
             if (loaded)
                 fill (gr, 9, lc[0].x + 2, ty + kLine / 2 - 2, 4, 4);
             cellText (gr, lc[0], ty, juce::String (index + 1) + (loaded && preset_sort::currentModified (audioProcessor.presets(), audioProcessor.editedPart(), info.objectType) ? "*" : ""), false, loaded ? kLegend : kGrey);
-            cellText (gr, lc[1], ty, upper (info.name), false, info.factory ? kGrey : kLegend);
-            cellText (gr, lc[2], ty, upper (info.author), false, kLegend);
+            const auto slotLabel = audioProcessor.presets().midiSlotLabelForFile (info.file);
+            const auto displayedName = slotLabel.isEmpty() ? info.name
+                : slotLabel.getLastCharacters (5).removeCharacters (" ") + " " + info.name;
+            cellText (gr, lc[1], ty, upper (displayedName), false, kLegend);
+            cellText (gr, lc[2], ty, upper (info.author), false, kLibrarySecondary);
             cellText (gr, lc[3], ty, upper (info.tags.joinIntoString (" ")), false, kGrey);
             cellText (gr, lc[4], ty, preset_sort::typeLabel (preset_sort::typeOf (info)), false, kGrey);
             Control c;
@@ -3053,7 +3173,8 @@ namespace ambika_plugin
             c.label = info.name;
             c.section = "library";
             c.nav = true;
-            c.note = juce::String (preset_sort::fullTypeLabel (info.objectType)) + " / " + preset_sort::provenanceLabel (info) + ": double-click to load";
+            c.note = juce::String (preset_sort::fullTypeLabel (info.objectType)) + " / " + preset_sort::provenanceLabel (info)
+                + (slotLabel.isEmpty() ? juce::String() : " / " + slotLabel) + ": double-click to load";
             c.description = "Selects this preset without loading it.";
             c.presetRow = index;
             c.onClick = [this, index] { selectLibraryRow (index); };
@@ -3401,7 +3522,8 @@ namespace ambika_plugin
         if (const int hardwareMax = hardwareMaxIndex (audioProcessor, p); hardwareMax >= 0)
         {
             const int now = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
-            v = juce::jmin (v, p->convertTo0to1 ((float) juce::jmax (hardwareMax, now)));
+            const int last = page_model::isOscillatorShape (engineIdOf (p)) ? hardwareMax : juce::jmax (hardwareMax, now);
+            v = juce::jmin (v, p->convertTo0to1 ((float) last));
         }
         if (p->getValue() != v)
             p->setValueNotifyingHost (v);
@@ -3432,7 +3554,7 @@ namespace ambika_plugin
         }
         const auto& range = p->getNormalisableRange();
         const float step = range.interval > 0.0f ? range.interval : (range.end - range.start) / 100.0f;
-        const float now = p->convertFrom0to1 (p->getValue());
+        const float now = page_model::isOscillatorShape (engineIdOf (p)) ? (float) indexOf (p) : p->convertFrom0to1 (p->getValue());
         p->beginChangeGesture();
         setNormalised (p, p->convertTo0to1 (range.snapToLegalValue (juce::jlimit (range.start, range.end, now + (float) delta * step))));
         p->endChangeGesture();
@@ -3520,7 +3642,9 @@ namespace ambika_plugin
             return 0;
         const auto& range = p->getNormalisableRange();
         const float step = range.interval > 0.0f && dynamic_cast<const juce::AudioParameterFloat*> (p) != nullptr ? range.interval : 1.0f;
-        const float v = p->convertFrom0to1 (p->getValue());
+        float v = p->convertFrom0to1 (p->getValue());
+        if (page_model::isOscillatorShape (engineIdOf (p)))
+            v = (float) page_model::effectiveOscillatorValue (engineIdOf (p), juce::roundToInt (v), audioProcessor.extraOn (AdditionId::Yam));
         return juce::jmax (0, juce::roundToInt ((v - range.start) / step));
     }
 
@@ -3607,6 +3731,7 @@ namespace ambika_plugin
     {
         LayoutItem item;
         item.kind = kind;
+        item.layer = layoutLayer;
         item.group = group;
         item.id = id;
         item.box = box;
@@ -3657,6 +3782,7 @@ namespace ambika_plugin
                     sel = gi;
             }
             s << "list=" << listId << " level=" << listLevel << " cat=" << cat << " sel=" << sel;
+            s << " scroll=" << listScroll << " max=" << listScrollMax;
             if (listPartCard >= 0)
                 s << " partcard=" << listPartCard;
         }
@@ -3666,6 +3792,9 @@ namespace ambika_plugin
         s << "; page=" << page << "." << subPage;
         s << "; cursor=" << cursorArea.getX() << "," << cursorArea.getY();
         s << "; part=" << audioProcessor.editedPart();
+        if (page == page_model::kPresets)
+            s << "; search=" << librarySearch << "; rows=" << library.size() << "; selected=" << librarySelected
+              << "; sort=" << preset_sort::longLabel (preset_sort::orderFromInt (audioProcessor.presetSortOrder()));
         if (saving)
             s << "; saving";
         if (viewOn)
@@ -3815,7 +3944,9 @@ namespace ambika_plugin
             return false;
         if (presetContextConfirm)
             return action == 0 || (action == 1 && ! library[(size_t) librarySelected].factory);
-        return action == 0 || ((action == 1 || action == 2) && ! library[(size_t) librarySelected].factory);
+        const auto& info = library[(size_t) librarySelected];
+        return action == 0 || ((action == 1 || action == 2) && ! info.factory)
+            || (action == 3 && (info.objectType == StorageObjectType::Program || info.objectType == StorageObjectType::Multi));
     }
 
     int HardwarePanelView::presetContextAt (juce::Point<int> at) const
@@ -3845,7 +3976,7 @@ namespace ambika_plugin
         presetContextPart = audioProcessor.editedPart();
         presetContextConfirm = false;
         presetContextHighlight = 0;
-        const int pad = g.q (4), pitch = g.q (18), w = g.q (154), h = 3 * pitch + 2 * pad;
+        const int pad = g.q (4), pitch = g.q (18), w = g.q (154), h = 4 * pitch + 2 * pad;
         const int edge = pad + 2;
         const int x = juce::jlimit (edge, g.W - w - edge, at.x);
         const int y = juce::jlimit (edge, g.H - h - edge, at.y + h + edge <= g.H ? at.y : at.y - h);
@@ -3867,7 +3998,21 @@ namespace ambika_plugin
             return;
         }
         const bool confirming = presetContextConfirm;
+        const auto info = library[(size_t) librarySelected];
         closePresetContext();
+        if (! confirming && action == 3)
+        {
+            juce::Component::SafePointer<HardwarePanelView> safe (this);
+            showMidiSlotMenu (*this, audioProcessor.presets(), info,
+                [safe] (const juce::Result& result, juce::String label)
+                {
+                    if (! safe) return;
+                    safe->rescan();
+                    safe->libraryMessage = result.wasOk() ? "COPIED TO " + label : upper (result.getErrorMessage());
+                    safe->dirty = true; safe->repaint();
+                });
+            return;
+        }
         if (confirming)
         {
             if (action == 1)
@@ -3900,8 +4045,8 @@ namespace ambika_plugin
         gr.drawRect (r, g.q (1));
         controls.clear();  // modal: do not expose underlying actions to accessibility
         const juce::String labels[] { presetContextConfirm ? "CANCEL" : "LOAD",
-                                      presetContextConfirm ? "CONFIRM DELETE" : "EDIT", "DELETE" };
-        for (int i = 0; i < (presetContextConfirm ? 2 : 3); ++i)
+                                      presetContextConfirm ? "CONFIRM DELETE" : "EDIT", "DELETE", "MIDI SLOT" };
+        for (int i = 0; i < (presetContextConfirm ? 2 : 4); ++i)
         {
             const juce::Rectangle<int> line (r.getX() + pad, r.getY() + pad + i * pitch, r.getWidth() - 2 * pad, pitch);
             const bool enabled = presetContextEnabled (i), highlighted = enabled && presetContextHighlight == i;
@@ -4441,9 +4586,10 @@ namespace ambika_plugin
             else if (k == juce::KeyPress::upKey || k == juce::KeyPress::downKey)
             {
                 const int step = k == juce::KeyPress::downKey ? 1 : -1;
-                for (int i = 1; i <= 3; ++i)
+                const int count = presetContextConfirm ? 2 : 4;
+                for (int i = 1; i <= count; ++i)
                 {
-                    const int next = (presetContextHighlight + step * i + 3) % 3;
+                    const int next = (presetContextHighlight + step * i + count) % count;
                     if (presetContextEnabled (next))
                     {
                         presetContextHighlight = next;

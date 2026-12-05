@@ -49,9 +49,13 @@ namespace ambika_plugin
         std::unique_ptr<ThemeView> makeView (const juce::String& id);
         void install (std::unique_ptr<ThemeView>);
         void fitToView();
+        float effectivePixelScale() const;
+        juce::Rectangle<int> displayWorkArea() const;
 
         AmbikaAudioProcessor& audioProcessor;
         std::unique_ptr<ThemeView> current;
+        float appliedPixelScale = 1.0f;
+        juce::Rectangle<int> lastWorkArea;
         bool fittedWhenShown = false;  // fitted again once on the real display
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmbikaAudioProcessorEditor)

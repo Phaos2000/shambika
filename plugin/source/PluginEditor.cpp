@@ -40,6 +40,7 @@ namespace ambika_plugin
         addAndMakeVisible (*current);
         current->onPreferredSizeChanged = [this] { fitToView(); };
         current->sizeFits = [this] (juce::Point<int> size) { return sizeFitsScreen (size); };
+        current->setHostPixelScale (appliedPixelScale);
         current->fitToScreen();
         juce::Component::SafePointer<AmbikaAudioProcessorEditor> safe (this);
         current->onDirectThemeRequest = [safe] (const juce::String& id)
@@ -76,19 +77,31 @@ namespace ambika_plugin
         startTimerHz (30);
     }
 
-    bool AmbikaAudioProcessorEditor::sizeFitsScreen (juce::Point<int> size) const
+    juce::Rectangle<int> AmbikaAudioProcessorEditor::displayWorkArea() const
     {
-        if (! checkScreen)
-            return true;
         const auto& displays = juce::Desktop::getInstance().getDisplays();
         const auto* display = isShowing() ? displays.getDisplayForRect (getScreenBounds())
                                           : displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
         if (display == nullptr)
             display = displays.getPrimaryDisplay();
-        if (display == nullptr)
-            return true;
-        const auto area = display->userBounds;  // the screen less the taskbar
-        return size.x + kFrameWidth <= area.getWidth() && size.y + kFrameHeight <= area.getHeight();
+        return display != nullptr ? display->userBounds.getSmallestIntegerContainer() : juce::Rectangle<int>();
+    }
+
+    bool AmbikaAudioProcessorEditor::sizeFitsScreen (juce::Point<int> size) const
+    {
+        if (! checkScreen) return true;
+        const auto area = displayWorkArea();
+        return area.isEmpty() || (size.x + kFrameWidth <= area.getWidth() && size.y + kFrameHeight <= area.getHeight());
+    }
+
+    float AmbikaAudioProcessorEditor::effectivePixelScale() const
+    {
+        // Pinned JUCE VST3 PluginScaleFactorManager sets the host-supplied
+        // factor as the peer's custom platform scale. Do not multiply by a
+        // second GetDpiForWindow value. Match its host-bounds conversion.
+        if (auto* peer = getPeer())
+            return dpi::validScale (getDesktopScaleFactor() * (float) peer->getPlatformScaleFactor());
+        return 1.0f;
     }
 
     void AmbikaAudioProcessorEditor::fitToView()
@@ -108,7 +121,10 @@ namespace ambika_plugin
     void AmbikaAudioProcessorEditor::resized()
     {
         if (current != nullptr)
-            current->setBounds (getLocalBounds());
+        {
+            const auto raster = current->rasterSize();
+            current->setBounds (0, 0, raster.x, raster.y);
+        }
     }
 
     bool AmbikaAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
@@ -119,12 +135,22 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::timerCallback()
     {
-        if (current != nullptr && ! fittedWhenShown && isShowing())
+        if (current != nullptr && isShowing())
         {
-            // The host may open the window on another display than the one
-            // under the mouse: check once more where it really is.
-            fittedWhenShown = true;
-            current->fitToScreen();
+            const auto scale = effectivePixelScale();
+            const auto area = displayWorkArea();
+            const bool changedScale = ! dpi::near (scale, appliedPixelScale);
+            if (changedScale)
+            {
+                appliedPixelScale = scale;
+                current->setHostPixelScale (scale);
+            }
+            if (! fittedWhenShown || area != lastWorkArea)
+            {
+                fittedWhenShown = true;
+                lastWorkArea = area;
+                if (! changedScale) current->fitToScreen();
+            }
         }
         if (current != nullptr)
             current->tick();

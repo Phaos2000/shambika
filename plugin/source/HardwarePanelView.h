@@ -75,7 +75,9 @@ namespace ambika_plugin
         static int nearestSize (int quarters);
         static juce::Point<int> sizeAt (int quarters) { return { kWidth * quarters / 4, kHeight * quarters / 4 }; }
         void setSizeQuarters (int quarters, bool remember = true);
-        int sizeQuarters() const { return quarters; }
+        int sizeQuarters() const { return logicalQuarters; }
+        juce::Point<int> rasterSize() const override { return sizeAt (quarters); }
+        void setHostPixelScale (float) override;
         void fitToScreen() override;
         void showOptions() override { showPage (kOptionsPage, 0); }
         void setView (bool on);           // the VIEW key's latch
@@ -294,11 +296,15 @@ namespace ambika_plugin
 
         AmbikaAudioProcessor& audioProcessor;
         int quarters = 4;
+        int logicalQuarters = 4;
+        float hostPixelScale = 1.0f;
+        bool hostCompensated = false;
+        juce::Point<int> logicalSizeAt (int requestedQuarters) const;
         int nextFittingSize() const;  // the SIZE key: the next larger size that fits, else the smallest
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        static constexpr int kNumInks = 24;  // must match kInks in the .cpp
+        static constexpr int kNumInks = 25;  // must match kInks in the .cpp
         juce::Colour ink[kNumInks];
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
@@ -414,6 +420,7 @@ namespace ambika_plugin
         int groupOfIndex (const std::vector<page_model::ListGroup>&, int index) const;
         // M90: what the last render drew, in canvas pixels (collectLayout
         // scales them to the window).
+        int layoutLayer = 0;
         mutable std::vector<LayoutItem> drawn;
         void record (LayoutItem::Kind, const juce::String& group, const juce::String& id, juce::Rectangle<int> box,
                      juce::Rectangle<int> content = {}, juce::Rectangle<int> anchor = {}, bool onGrid = true) const;

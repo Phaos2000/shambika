@@ -114,10 +114,10 @@ namespace ambika_plugin::pixel
         void text3c (const juce::String& s, int centreX, int y, int ink) { text3 (s, centreX - (width3 (s) >> 1), y, ink); }
         static int width3 (const juce::String& s) { return std::max (0, s.length() * 4 - 1); }
         // Panel print, 7 pixels high and proportional (mostly 4 wide), 1-pixel gaps. Upper case.
-        void text7 (const juce::String& s, int x, int y, int ink);
+        void text7 (const juce::String& s, int x, int y, int ink, int gap = 2);
         void text7c (const juce::String& s, int centreX, int y, int ink) { text7 (s, centreX - (width7 (s) >> 1), y, ink); }
-        static int width7 (const juce::String& s);
-        void text7Box (const juce::String& s, int x, int y, int w, int h, int ink);
+        static int width7 (const juce::String& s, int gap = 2);
+        void text7Box (const juce::String& s, int x, int y, int w, int h, int ink, int gap = 2);
 
         // Heights of the panel parts: a band (fill plus a black line under it)
         // and a button (without its black border).
@@ -155,7 +155,7 @@ namespace ambika_plugin::pixel
         // r = 15 (large), 13 or 11 (small); value 0..1.
         void knob (int cx, int cy, int r, float value, bool enabled = true);
         // Panel print centred on cx in a band; reverse video when focused.
-        void bandLabel (const juce::String& s, int cx, int bandY, bool reversed, bool enabled = true);
+        void bandLabel (const juce::String& s, int cx, int bandY, bool reversed, bool enabled = true, int gap = 2);
 
         // zoomHalves is the zoom in half steps: 2 = 1x, 3 = 1.5x, 4 = 2x, 6 = 3x.
         juce::Image toImage (int zoomHalves, const Palette& palette = Palette::standard()) const;

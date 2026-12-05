@@ -625,8 +625,15 @@ void Part::Clock() {
       lfo_[i].set_phase(lfo_phase);
       // Set the LFO increment so that, if the MIDI clock is regular, we will
       // have reached the expected phase at the next clock tick.
-      uint16_t duration = midi_clock_tick_duration_ ? midi_clock_tick_duration_ : 1;
-      lfo_[i].set_phase_increment(increment / duration);
+      // The firmware (controller/part.cc) resets the tick duration inside
+      // this loop, so every later synced LFO divides by zero; the AVR's
+      // unsigned 16-bit division returns 0xFFFF for that, and those LFOs then
+      // hold their phase and jump once per clock tick. The SMOOTH LFOS
+      // addition keeps the duration for every LFO instead.
+      uint16_t duration = midi_clock_tick_duration_;
+      if (smooth_sync_lfos_ && duration == 0) duration = 1;
+      lfo_[i].set_phase_increment(duration ? increment / duration : 0xffff);
+      if (!smooth_sync_lfos_) midi_clock_tick_duration_ = 0;
     }
   }
   midi_clock_tick_duration_ = 0;

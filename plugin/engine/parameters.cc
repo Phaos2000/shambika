@@ -508,8 +508,10 @@ void SetPartField(PartSettings* settings, uint8_t field, int value) {
 }
 
 const char* ArpeggiatorPatternName(int pattern) {
-  static std::vector<std::string> names;
-  if (names.empty()) {
+  // Built once by a thread-safe static initializer: hosts may ask for
+  // parameter text from several threads at once.
+  static const std::vector<std::string> names = [] {
+    std::vector<std::string> names;
     for (int i = 0; i < kNumArpeggiatorPatterns; ++i) {
       const uint16_t bits = arpeggiator_patterns[i];
       std::string name;
@@ -519,7 +521,8 @@ const char* ArpeggiatorPatternName(int pattern) {
       }
       names.push_back(name);
     }
-  }
+    return names;
+  }();
   if (pattern < 0 || pattern >= kNumArpeggiatorPatterns) pattern = 0;
   return names[pattern].c_str();
 }

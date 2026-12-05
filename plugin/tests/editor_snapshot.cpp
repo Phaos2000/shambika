@@ -9,14 +9,20 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <functional>
 
 #include "HardwarePanelView.h"
+#include "MidiSlotMenu.h"
 #include "PixelFaceplateView.h"
 #include "PluginEditor.h"
 #include "PluginParameters.h"
 #include "PluginProcessor.h"
 #include "parameters.h"
+#include "PresetSort.h"
 
 namespace
 {
@@ -115,6 +121,921 @@ namespace
                  juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
                  juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
                  juce::MouseInputSource::defaultTiltY, &c, &c, now, down.toFloat(), now, 1, dragged };
+    }
+
+
+    // Actual view dispatch on a disposable library. Setup uses the manager;
+    // all workflow actions below go through the rendered editor controls.
+    void paintView (ambika_plugin::ThemeView& view)
+    {
+        if (auto* p = dynamic_cast<Editor*> (&view)) p->renderCanvas();
+        else if (auto* h = dynamic_cast<ambika_plugin::HardwarePanelView*> (&view)) h->renderImage();
+    }
+
+    bool clickLabel (ambika_plugin::ThemeView& view, const juce::String& label)
+    {
+        using Item = ambika_plugin::LayoutItem;
+        paintView (view);
+        std::vector<Item> items;
+        view.collectLayout (items);
+        const Item* best = nullptr;
+        for (const auto& i : items)
+            if (i.id.equalsIgnoreCase (label) && ! i.box.isEmpty()
+                && (i.kind == Item::button || i.kind == Item::cell || i.kind == Item::text || i.kind == Item::popupEntry))
+                if (best == nullptr || i.layer > best->layer
+                    || (i.layer == best->layer && i.kind == Item::button && best->kind != Item::button))
+                    best = &i;
+        if (best == nullptr)
+        {
+            std::printf ("FAIL: no rendered control %s\n", label.toRawUTF8());
+            ++failures;
+            return false;
+        }
+        const auto at = best->box.getCentre();
+        view.mouseDown (mouseAt (view, at, at, false));
+        view.mouseUp (mouseAt (view, at, at, false));
+        paintView (view);
+        return true;
+    }
+
+    void keyView (ambika_plugin::ThemeView& view, int key)
+    {
+        view.keyPressed (juce::KeyPress (key));
+        paintView (view);
+    }
+
+    void typeView (ambika_plugin::ThemeView& view, const juce::String& text)
+    {
+        for (int i = 0; i < text.length(); ++i)
+            view.keyPressed (juce::KeyPress ((int) text[i], juce::ModifierKeys(), text[i]));
+        paintView (view);
+    }
+
+    void libraryPage (ambika_plugin::ThemeView& view)
+    {
+        if (auto* pixel = dynamic_cast<Editor*> (&view))
+        {
+            pixel->setZoom (2, false); pixel->showPage (3);
+        }
+        else if (auto* panel = dynamic_cast<ambika_plugin::HardwarePanelView*> (&view))
+        {
+            panel->setSizeQuarters (4, false); panel->showPage (3, 0);
+        }
+        paintView (view);
+    }
+
+    bool fixtureIsolation (ambika_plugin::AmbikaAudioProcessor& p, const juce::File& root, const juce::File& settings)
+    {
+        using namespace ambika_plugin;
+        const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        const auto folder = p.presets().getDirectory();
+        const bool safe = root.isDirectory() && root.isAChildOf (temp) && ! root.isSymbolicLink()
+            && (folder == root || folder.isAChildOf (root))
+            && AmbikaAudioProcessor::userSettingsFile() == settings && settings.isAChildOf (temp)
+            && settings != AmbikaAudioProcessor::defaultUserSettingsFile()
+            && PresetManager::documentsFolder().isAChildOf (temp)
+            && PresetManager::documentsFolder() != juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+            && ! PresetManager::documentsFolder().isSymbolicLink();
+        std::printf ("ISOLATION %s settings=%s library=%s documents=%s\n", safe ? "PASS" : "FAIL",
+                     settings.getFullPathName().toRawUTF8(), folder.getFullPathName().toRawUTF8(),
+                     PresetManager::documentsFolder().getFullPathName().toRawUTF8());
+        return safe;
+    }
+
+    void libraryContrast (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell, const juce::File& dir,
+                          const juce::File& importFile, bool baseline)
+    {
+        using namespace ambika_plugin;
+        auto& manager = processor.presets();
+        auto check = [] (bool ok, const char* what)
+        {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what);
+            if (! ok) ++failures;
+        };
+        processor.setPresetSortOrder (0);
+        const auto all = manager.scan();
+        juce::File factory;
+        for (const auto& i : all)
+            if (i.factory && i.objectType == StorageObjectType::Program) { factory = i.file; break; }
+        check (factory != juce::File(), "embedded factory PROGRAM available");
+        check (manager.save (0, "000 PRIMARY LONG NAME", { "Fixture" }, "A Very Long Fixture Vendor Name", {}, false).wasOk(), "seed user PROGRAM");
+        const auto user = manager.presetFile (0);
+        check (manager.assignMidiSlot (user, 0, 42).wasOk(), "seed MIDI-addressed PROGRAM");
+        const auto slot = manager.midiBankFile (0, 42);
+        juce::StringArray errors;
+        check (importFile.existsAsFile() && manager.importToLibrary ({ importFile }, errors, false) == 1 && errors.isEmpty(),
+               "seed imported object");
+        juce::File imported;
+        for (const auto& i : manager.scan())
+            if (i.imported && ! i.factory) { imported = i.file; break; }
+        if (imported != juce::File())
+        {
+            juce::File renamed;
+            const juce::String author ("Imported Fixture Vendor");
+            check (manager.rename (imported, "000 IMPORTED", &renamed, nullptr, &author).wasOk(), "seed imported metadata");
+            if (renamed != juce::File()) imported = renamed;
+        }
+        for (const auto& [name, file] : { std::pair { "factory-loaded", factory }, std::pair { "user-loaded", user },
+                                         std::pair { "imported-loaded", imported }, std::pair { "midi-loaded", slot } })
+        {
+            if (file == juce::File()) { ++failures; continue; }
+            check (manager.load (0, file).wasOk(), "fixture load");
+            shell.switchTheme (themes::pixel, false);
+            shell.switchTheme (themes::hardware, false);
+            auto* panel = dynamic_cast<HardwarePanelView*> (shell.view());
+            if (panel == nullptr) { ++failures; return; }
+            panel->showPage (3, 0);
+            for (int q : { 3, 4, 6, 8 })
+            {
+                panel->setSizeQuarters (q, false);
+                const auto image = panel->renderImage();
+                writePng (image, dir.getChildFile (juce::String (name) + "-q" + juce::String (q) + ".png"));
+                if (! baseline && q != 3)
+                {
+                    int primary = 0, secondary = 0;
+                    for (int y = 0; y < image.getHeight(); ++y)
+                        for (int x = 0; x < image.getWidth(); ++x)
+                        {
+                            const auto ink = image.getPixelAt (x, y).getARGB();
+                            primary += ink == 0xfff6f6f2;
+                            secondary += ink == 0xffb8bbc0;
+                        }
+                    check (primary > 0 && secondary > 0, "actual primary and secondary ink present");
+                    std::vector<LayoutItem> items;
+                    panel->collectLayout (items);
+                    for (const auto& item : items)
+                        if (item.kind == LayoutItem::text && item.group == "cell-text" && ! item.content.isEmpty())
+                            check (item.box.contains (item.content), "library cell ink contained");
+                }
+            }
+            // Selected and loaded are distinct. A keyboard selection moves
+            // without loading; the file identity remains unchanged.
+            panel->setSizeQuarters (4, false);
+            const auto before = manager.presetFile (0);
+            keyView (*panel, juce::KeyPress::downKey);
+            check (manager.presetFile (0) == before, "selection does not load");
+            writePng (panel->renderImage(), dir.getChildFile (juce::String (name) + "-selected-other-q4.png"));
+            auto* cutoff = processor.parameters().getParameter (partParameterId (0, "filter_cutoff"));
+            if (cutoff != nullptr) cutoff->setValueNotifyingHost (cutoff->getValue() < 0.5f ? 0.9f : 0.1f);
+            writePng (panel->renderImage(), dir.getChildFile (juce::String (name) + "-modified-q4.png"));
+        }
+    }
+
+
+    void dpiMapping (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell)
+    {
+        using namespace ambika_plugin;
+        auto check = [] (bool ok, const juce::String& what)
+        {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+        };
+        const float scales[] = { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
+        const int zooms[] = { 2, 3, 4, 6 };
+        const int expected[5][4] = { {2,3,4,6}, {2,4,6,8}, {3,5,6,9}, {4,6,8,10}, {4,6,8,12} };
+        shell.switchTheme (themes::pixel, false);
+        auto* p = dynamic_cast<Editor*> (shell.view());
+        for (int i = 0; i < 5; ++i)
+        {
+            p->setHostPixelScale (scales[i]);
+            for (int j = 0; j < 4; ++j)
+            {
+                p->setZoom (zooms[j]);
+                const int h = expected[i][j];
+                const juce::Point<int> raster (Editor::canvasWidth * h / 2, Editor::canvasHeight * h / 2);
+                const juce::Point<int> logical ((int) std::ceil (raster.x / scales[i]), (int) std::ceil (raster.y / scales[i]));
+                check (p->rasterSize() == raster && p->getWidth() == raster.x && p->getHeight() == raster.y
+                       && p->preferredSize() == logical && shell.getWidth() == logical.x && shell.getHeight() == logical.y
+                       && processor.editorZoomHalves() == zooms[j],
+                       "Pixel scale " + juce::String (scales[i]) + " zoom " + juce::String (zooms[j] / 2.0f));
+            }
+        }
+        p->setHostPixelScale (1.25f);
+        p->setZoom (6);
+        p->sizeFits = [] (juce::Point<int> size) { return size.x <= Editor::canvasWidth; };
+        p->fitToScreen();
+        check (processor.editorZoomHalves() == 6 && p->preferredSize().x <= Editor::canvasWidth, "temporary screen fit preserves requested zoom");
+        p->sizeFits = [] (juce::Point<int>) { return true; };
+        p->fitToScreen();
+        check (p->rasterSize().x == Editor::canvasWidth * 4, "larger screen restores requested zoom");
+        shell.switchTheme (themes::hardware, false);
+        auto* h = dynamic_cast<HardwarePanelView*> (shell.view());
+        h->setSizeQuarters (4);
+        for (float scale : scales)
+        {
+            h->setHostPixelScale (scale);
+            const auto logical = h->preferredSize();
+            const auto raster = h->rasterSize();
+            check (logical == juce::Point<int> (1008,648) && shell.getWidth() == logical.x && shell.getHeight() == logical.y
+                   && raster == (scale == 1.5f ? juce::Point<int> (1512,972) : scale == 2.0f ? juce::Point<int> (2016,1296) : logical), "Panel scale " + juce::String (scale));
+        }
+        for (int halves : { 2, 3, 4, 5, 6, 8, 9, 10, 12 })
+        {
+            pixel::Canvas c (32, 20);
+            c.fill (0,0,32,20,pixel::D1);
+            c.fill (1,2,17,11,pixel::VON);
+            auto incremental = c.toImage (halves);
+            c.fill (3,5,9,7,pixel::GOLD);
+            c.toImage (incremental, halves, juce::Rectangle<int> (3,5,9,7));
+            auto full = c.toImage (halves);
+            bool equal = incremental.getBounds() == full.getBounds();
+            for (int y = 0; y < full.getHeight() && equal; ++y)
+                for (int x = 0; x < full.getWidth() && equal; ++x)
+                    equal = incremental.getPixelAt (x,y) == full.getPixelAt (x,y);
+            check (equal, "full/incremental nearest raster halves " + juce::String (halves));
+        }
+        processor.setEditorZoomHalves (3);
+        shell.switchTheme (themes::pixel, false);
+        check (shell.view()->rasterSize().x == Editor::canvasWidth * 3 / 2, "theme switch restores ordinary Pixel 1.5x");
+        ambika_plugin::AmbikaAudioProcessor second;
+        check (second.editorZoomHalves() == 3 && second.theme() == themes::pixel, "new processor loads saved theme and zoom");
+        std::printf ("DPI mapping synthetic only: %d failures\n", failures);
+    }
+
+
+    void dpiCoordinatesAndLifecycle (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell)
+    {
+        using namespace ambika_plugin;
+        auto check = [] (bool ok, const juce::String& what)
+        {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+        };
+        const float scales[] = { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
+        auto verifyCoordinates = [&] (ThemeView& view, const juce::String& label)
+        {
+            const auto raster = view.rasterSize();
+            const auto logical = view.preferredSize();
+            shell.setSize (logical.x, logical.y);
+            check (view.getBounds().getWidth() == raster.x && view.getBounds().getHeight() == raster.y
+                   && shell.getWidth() == logical.x && shell.getHeight() == logical.y,
+                   label + " logical/raster bounds");
+            float transformedX = (float) raster.x, transformedY = (float) raster.y;
+            view.getTransform().transformPoint (transformedX, transformedY);
+            check (std::abs (transformedX - logical.x) <= 1.0f && std::abs (transformedY - logical.y) <= 1.0f,
+                   label + " affine extent");
+            const juce::Point<int> points[] { {0,0}, {1,1}, {raster.x / 2, raster.y / 2},
+                                               {juce::jmax (0, raster.x - 1), juce::jmax (0, raster.y - 1)} };
+            for (const auto point : points)
+            {
+                const auto parent = shell.getLocalPoint (&view, point);
+                const auto back = view.getLocalPoint (&shell, parent);
+                float expectedX = (float) point.x, expectedY = (float) point.y;
+                view.getTransform().transformPoint (expectedX, expectedY);
+                check (std::abs (back.x - point.x) <= 2 && std::abs (back.y - point.y) <= 2
+                       && std::abs (parent.x - expectedX) <= 1.0f && std::abs (parent.y - expectedY) <= 1.0f,
+                       label + " local/host coordinate round-trip");
+            }
+            const juce::Rectangle<int> dirty (raster.x / 4, raster.y / 4, juce::jmax (1, raster.x / 5), juce::jmax (1, raster.y / 6));
+            const auto mappedDirty = shell.getLocalArea (&view, dirty);
+            const auto dirtyA = shell.getLocalPoint (&view, dirty.getTopLeft());
+            const auto dirtyB = shell.getLocalPoint (&view, dirty.getBottomRight());
+            const auto expectedDirty = juce::Rectangle<int>::leftTopRightBottom (dirtyA.x, dirtyA.y, dirtyB.x, dirtyB.y);
+            check (std::abs (mappedDirty.getX() - expectedDirty.getX()) <= 1 && std::abs (mappedDirty.getY() - expectedDirty.getY()) <= 1
+                   && std::abs (mappedDirty.getWidth() - expectedDirty.getWidth()) <= 1 && std::abs (mappedDirty.getHeight() - expectedDirty.getHeight()) <= 1
+                   && shell.getLocalBounds().expanded (1).contains (mappedDirty),
+                   label + " dirty rectangle transform");
+            std::vector<LayoutItem> items;
+            paintView (view);
+            view.collectLayout (items);
+            int hitBoxes = 0, coordinateDetails = 0;
+            for (const auto& item : items)
+                if (! item.box.isEmpty() && (item.kind == LayoutItem::knob || item.kind == LayoutItem::button
+                    || item.kind == LayoutItem::cell || item.kind == LayoutItem::listCell || item.kind == LayoutItem::bar
+                    || item.kind == LayoutItem::popup || item.kind == LayoutItem::popupEntry))
+                {
+                    const auto parent = shell.getLocalPoint (&view, item.box.getCentre());
+                    const auto back = view.getLocalPoint (&shell, parent);
+                                        if (std::abs (back.x - item.box.getCentreX()) > 2 || std::abs (back.y - item.box.getCentreY()) > 2
+                        || ! shell.getLocalBounds().expanded (1).contains (parent))
+                    {
+                        if (coordinateDetails++ < 5)
+                            std::printf ("COORD %s id=%s group=%s kind=%d box=%d,%d,%d,%d parent=%d,%d back=%d,%d shell=%d,%d view=%d,%d\n",
+                                label.toRawUTF8(), item.id.toRawUTF8(), item.group.toRawUTF8(), (int) item.kind,
+                                item.box.getX(), item.box.getY(), item.box.getWidth(), item.box.getHeight(), parent.x, parent.y,
+                                back.x, back.y, shell.getWidth(), shell.getHeight(), raster.x, raster.y);
+                        check (false, label + " hit/overlay/accessibility coordinate mapping");
+                    }
+                    ++hitBoxes;
+                }
+            check (hitBoxes > 0, label + " hit/overlay inventory");
+            for (int i = 0; i < view.getNumChildComponents(); ++i)
+            {
+                auto* child = view.getChildComponent (i);
+                if (child == nullptr) continue;
+                const auto childArea = shell.getLocalArea (&view, child->getBounds());
+                check (! childArea.isEmpty() && shell.getLocalBounds().contains (childArea.expanded (1)),
+                       label + " accessibility child bounds");
+            }
+        };
+
+        shell.switchTheme (themes::pixel, false);
+        auto* pixel = dynamic_cast<Editor*> (shell.view());
+        if (pixel == nullptr) { check (false, "Pixel view exists"); return; }
+        for (float scale : scales)
+            for (int zoom : { 2, 3, 4, 6 })
+            {
+                pixel->setHostPixelScale (scale);
+                pixel->setZoom (zoom, false);
+                verifyCoordinates (*pixel, "Pixel " + juce::String (scale) + " / " + juce::String (zoom));
+            }
+        // Exercise a real selector after a scale change: the click is in raster
+        // coordinates, while the popup anchor and dirty region are host logical.
+        pixel->setHostPixelScale (1.75f);
+        pixel->setZoom (3, false);
+        pixel->showPage (0);
+        paintView (*pixel);
+        std::vector<LayoutItem> items;
+        pixel->collectLayout (items);
+        auto opener = std::find_if (items.begin(), items.end(), [] (const LayoutItem& i)
+        { return i.kind == LayoutItem::listCell && i.id.endsWith ("osc1_waveform"); });
+        if (opener == items.end()) check (false, "Pixel scaled selector hit target");
+        else
+        {
+            const auto at = opener->box.getCentre();
+            pixel->mouseDown (mouseAt (*pixel, at, at, false));
+            pixel->mouseUp (mouseAt (*pixel, at, at, false));
+            items.clear(); pixel->collectLayout (items);
+            const auto popup = std::find_if (items.begin(), items.end(), [] (const LayoutItem& i)
+            { return i.kind == LayoutItem::popup; });
+            check (! pixel->debugState().contains ("list=none") && popup != items.end()
+                   && ! popup->anchor.isEmpty(), "Pixel scaled hit opens anchored popup");
+            if (popup != items.end())
+            {
+                const auto a = shell.getLocalPoint (pixel, popup->anchor.getCentre());
+                const auto tl = shell.getLocalPoint (pixel, popup->box.getTopLeft());
+                const auto br = shell.getLocalPoint (pixel, popup->box.getBottomRight());
+                const auto logicalPopup = juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
+                check (shell.getLocalBounds().contains (a) && shell.getLocalBounds().contains (logicalPopup),
+                       "Pixel scaled popup anchor and bounds map into host coordinates");
+            }
+            pixel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            check (pixel->debugState().contains ("list=none"),
+                   "Pixel scaled popup dismissal");
+        }
+
+        shell.switchTheme (themes::hardware, false);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell.view());
+        if (panel == nullptr) { check (false, "Panel view exists"); return; }
+        const int expectedPanelRaster[5][4] = { {3,4,6,8}, {4,4,8,8}, {4,6,8,8}, {3,4,6,8}, {6,8,6,8} };
+        int panelScaleIndex = 0;
+        for (float scale : scales)
+        {
+            int panelZoomIndex = 0;
+            for (int zoom : { 3, 4, 6, 8 })
+            {
+                panel->setHostPixelScale (scale);
+                panel->setSizeQuarters (zoom, false);
+                const int compensatedQuarters = dpi::panelRasterQuarters (zoom, scale);
+                const int rasterQuarters = compensatedQuarters > 0 ? compensatedQuarters : zoom;
+                const auto expectedRaster = HardwarePanelView::sizeAt (rasterQuarters);
+                const auto expectedLogical = compensatedQuarters > 0
+                    ? juce::Point<int> (dpi::logicalPixels (expectedRaster.x, scale), dpi::logicalPixels (expectedRaster.y, scale))
+                    : HardwarePanelView::sizeAt (zoom);
+                check (rasterQuarters == expectedPanelRaster[panelScaleIndex][panelZoomIndex],
+                       "Panel independent nearest-raster decision " + juce::String (scale) + " / " + juce::String (zoom));
+                check (panel->sizeQuarters() == zoom && panel->rasterSize() == expectedRaster
+                       && panel->preferredSize() == expectedLogical,
+                       "Panel integer physical raster policy " + juce::String (scale) + " / " + juce::String (zoom));
+                verifyCoordinates (*panel, "Panel " + juce::String (scale) + " / " + juce::String (zoom));
+                ++panelZoomIndex;
+            }
+            ++panelScaleIndex;
+        }
+        panel->setHostPixelScale (1.0f);
+        panel->setSizeQuarters (8, true);
+        panel->sizeFits = [] (juce::Point<int> size) { return size.x <= 1008 && size.y <= 648; };
+        panel->fitToScreen();
+        check (panel->sizeQuarters() == 4 && processor.hardwareZoomQuarters() == 8,
+               "Panel screen-fit fallback preserves requested zoom preference");
+        panel->sizeFits = [] (juce::Point<int>) { return true; };
+        panel->fitToScreen();
+        check (panel->sizeQuarters() == 8 && processor.hardwareZoomQuarters() == 8,
+               "Panel screen-fit restores requested zoom when space returns");
+        panel->setHostPixelScale (1.25f);
+        panel->setSizeQuarters (4, false);
+        panel->showPage (0, 0);
+        paintView (*panel);
+        items.clear(); panel->collectLayout (items);
+        opener = std::find_if (items.begin(), items.end(), [] (const LayoutItem& i)
+        { return i.kind == LayoutItem::listCell && i.id.contains ("osc1_shape"); });
+        if (opener == items.end()) check (false, "Panel scaled selector hit target");
+        else
+        {
+            const auto at = opener->box.getCentre();
+            panel->mouseDown (mouseAt (*panel, at, at, false));
+            panel->mouseUp (mouseAt (*panel, at, at, false));
+            items.clear(); panel->collectLayout (items);
+            const auto popup = std::find_if (items.begin(), items.end(), [] (const LayoutItem& i)
+            { return i.kind == LayoutItem::popup; });
+            check (panel->listOpen() && popup != items.end() && ! popup->anchor.isEmpty(),
+                   "Panel scaled hit opens anchored popup");
+            if (popup != items.end())
+            {
+                const auto a = shell.getLocalPoint (panel, popup->anchor.getCentre());
+                const auto tl = shell.getLocalPoint (panel, popup->box.getTopLeft());
+                const auto br = shell.getLocalPoint (panel, popup->box.getBottomRight());
+                const auto logicalPopup = juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
+                check (shell.getLocalBounds().contains (a) && shell.getLocalBounds().contains (logicalPopup),
+                       "Panel scaled popup anchor and bounds map into host coordinates");
+            }
+            panel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            check (! panel->listOpen(), "Panel scaled popup dismissal");
+        }
+
+        // A new editor object reattaches the current theme and zoom preferences.
+        processor.setTheme (themes::pixel);
+        processor.setEditorZoomHalves (3);
+        processor.setHardwareZoomQuarters (6);
+        {
+            Shell recreated (processor);
+            check (recreated.view() != nullptr && recreated.view()->themeId() == themes::pixel,
+                   "recreated editor restores selected theme");
+            recreated.view()->setHostPixelScale (1.5f);
+            recreated.setSize (recreated.view()->preferredSize().x, recreated.view()->preferredSize().y);
+            check (recreated.view()->rasterSize().x == Editor::canvasWidth * 5 / 2
+                   && recreated.view()->preferredSize().x == (int) std::ceil ((Editor::canvasWidth * 5 / 2) / 1.5f),
+                   "recreated editor restores requested zoom with effective host scale");
+            processor.setHardwareZoomQuarters (4);
+            recreated.switchTheme (themes::hardware, false);
+            recreated.view()->setHostPixelScale (1.5f);
+            recreated.setSize (recreated.view()->preferredSize().x, recreated.view()->preferredSize().y);
+            check (recreated.view()->themeId() == themes::hardware
+                   && recreated.view()->rasterSize() == juce::Point<int> (1512, 972)
+                   && recreated.view()->preferredSize() == juce::Point<int> (1008, 648),
+                   "recreated Panel retains native 1.5x raster path");
+        }
+        processor.setHardwareZoomQuarters (6);
+        check (processor.theme() == themes::hardware && processor.editorZoomHalves() == 3
+               && processor.hardwareZoomQuarters() == 6, "editor destruction preserves zoom and theme preferences");
+        std::printf ("DPI coordinate/lifecycle synthetic checks complete: %d failures\n", failures);
+    }
+
+
+    void storageImportSearchSort (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell,
+                                  const juce::File& root, const juce::File& settings, const juce::File& patchInput)
+    {
+        using namespace ambika_plugin;
+        using namespace ambika_plugin::ambika_format;
+        auto check = [] (bool ok, const juce::String& what)
+        {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        auto& manager = processor.presets();
+        manager.setUseTrash (false);
+        juce::String patchError;
+        Bundle parsedPatch;
+        if (patchInput == juce::File() || parseFile (patchInput, parsedPatch).failed()
+            || parsedPatch.objects.size() != 1 || parsedPatch.objects[0].type != kPatch)
+        {
+            check (false, "valid standalone PATCH source fixture");
+            return;
+        }
+        const auto patch = parsedPatch.objects[0].data;
+        const std::vector<uint8_t> part (kPartSize, 0);
+        const std::vector<uint8_t> sequence (kSequenceSize, 0);
+        const std::vector<uint8_t> multi (kMultiSize, 0);
+        const auto sourceDir = root.getChildFile ("typed-import-source");
+        if (sourceDir.createDirectory().failed()) { check (false, "typed import source directory"); return; }
+        auto riffObject = [] (juce::MemoryOutputStream& out, int type, int alias, const std::vector<uint8_t>& data)
+        {
+            out.write ("obj ", 4);
+            out.writeInt ((int) data.size() + 4);
+            out.writeByte ((char) (type + 1));
+            out.writeByte ((char) alias);
+            out.writeShort (0);
+            out.write (data.data(), data.size());
+        };
+        auto writeRiff = [&] (const juce::String& name, const juce::File& file,
+                              const std::function<void (juce::MemoryOutputStream&)>& objects)
+        {
+            juce::MemoryOutputStream body;
+            body.write ("MBKS", 4);
+            body.write ("name", 4);
+            body.writeInt (16);
+            char nameBytes[16];
+            std::memset (nameBytes, ' ', sizeof (nameBytes));
+            const auto utf8 = name.toRawUTF8();
+            const auto copyBytes = std::min<size_t> (sizeof (nameBytes), (size_t) name.getNumBytesAsUTF8());
+            std::memcpy (nameBytes, utf8, copyBytes);
+            body.write (nameBytes, sizeof (nameBytes));
+            objects (body);
+            juce::MemoryOutputStream riff;
+            riff.write ("RIFF", 4);
+            riff.writeInt ((int) body.getDataSize());
+            riff.write (body.getData(), body.getDataSize());
+            return file.replaceWithData (riff.getData(), riff.getDataSize());
+        };
+        const auto seqFile = sourceDir.getChildFile ("GUI IMPORT SEQUENCE.SEQ");
+        const auto programFile = sourceDir.getChildFile ("GUI IMPORT PROGRAM.PRO");
+        const auto multiFile = sourceDir.getChildFile ("GUI IMPORT MULTI.MUL");
+        const auto incompleteMulti = sourceDir.getChildFile ("GUI IMPORT INCOMPLETE.MUL");
+        check (writeRiff ("GUI IMPORT SEQUENCE", seqFile, [&] (juce::MemoryOutputStream& out)
+        { riffObject (out, kSequence, 0, sequence); }), "build complete SEQUENCE source");
+        check (writeRiff ("GUI IMPORT PROGRAM", programFile, [&] (juce::MemoryOutputStream& out)
+        { riffObject (out, kPatch, 0, patch); riffObject (out, kPart, 0, part); }), "build complete PROGRAM source");
+        check (writeRiff ("GUI IMPORT MULTI", multiFile, [&] (juce::MemoryOutputStream& out)
+        {
+            riffObject (out, kMulti, 0, multi);
+            for (int p = 1; p <= kNumParts; ++p)
+            { riffObject (out, kPatch, p, patch); riffObject (out, kPart, p, part); }
+        }), "build complete MULTI source");
+        check (writeRiff ("GUI IMPORT INCOMPLETE", incompleteMulti, [&] (juce::MemoryOutputStream& out)
+        { riffObject (out, kMulti, 0, multi); riffObject (out, kPatch, 1, patch); riffObject (out, kPart, 1, part); }),
+              "build deliberately incomplete MULTI negative control");
+
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            const bool isPixel = theme == themes::pixel;
+            const auto library = root.getChildFile (juce::String (theme) + "-import-search-sort");
+            if (library.createDirectory().failed()) { check (false, "isolated import/search library"); continue; }
+            processor.setPresetFolder (library);
+            if (! fixtureIsolation (processor, root, settings)) { check (false, "import/search isolation guard"); continue; }
+            processor.setEditedPart (0);
+            processor.setPresetSortOrder ((int) preset_sort::Order::NameAZ);
+            check (manager.save (0, "ZZZ GUI SORT ZULU", { "OTHER" }, "Zulu Author", {}, false).wasOk(), "seed Zulu search/sort program");
+            check (manager.save (0, "AAA GUI SORT ALPHA", { "SEARCHTAG" }, "SEARCHAUTHOR", {}, false).wasOk(), "seed searchable program");
+            check (manager.save (0, "MMM GUI SORT MIKE", { "OTHER" }, "Mike Author", {}, false).wasOk(), "seed Mike search/sort program");
+            const auto identityBefore = manager.presetFile (0);
+            setParameter (processor, partParameterId (0, "filter_cutoff"), 77);
+            const bool dirtyBefore = manager.isModified (0);
+            std::vector<float> valuesBefore;
+            for (auto* p : processor.getParameters()) valuesBefore.push_back (p->getValue());
+            shell.switchTheme (isPixel ? themes::hardware : themes::pixel, false);
+            shell.switchTheme (theme, false);
+            auto* view = shell.view();
+            libraryPage (*view);
+            auto requestImport = [&] (const juce::Array<juce::File>& files, bool changeContext)
+            {
+                ChooserCompletion pending;
+                TestChooserKind kind = TestChooserKind::folder;
+                testChooserResult = [&] (TestChooserKind k, ChooserCompletion cb) { kind = k; pending = std::move (cb); };
+                processor.setImportsYam (false);
+                const bool clicked = clickLabel (*view, isPixel ? "TO LIBRARY" : "IMPORT");
+                check (clicked && pending && kind == TestChooserKind::import, "GUI import dispatch requests injected source chooser");
+                if (changeContext) processor.setImportsYam (true);
+                if (pending)
+                {
+                    auto callback = std::move (pending);
+                    callback (files);
+                    paintView (*view);
+                }
+                testChooserResult = {};
+            };
+            juce::Array<juce::File> validFiles;
+            validFiles.add (patchInput);
+            validFiles.add (seqFile);
+            validFiles.add (programFile);
+            validFiles.add (multiFile);
+            validFiles.add (programFile); // deliberate duplicate import
+            requestImport (validFiles, true);
+            auto imported = std::vector<PresetInfo>();
+            for (const auto& info : manager.scan())
+                if (info.imported) imported.push_back (info);
+            int patches = 0, sequences = 0, programs = 0, multis = 0, wrongYam = 0;
+            for (const auto& info : imported)
+            {
+                if (info.objectType == StorageObjectType::Patch) ++patches;
+                if (info.objectType == StorageObjectType::Sequence) ++sequences;
+                if (info.objectType == StorageObjectType::Program) ++programs;
+                if (info.objectType == StorageObjectType::Multi) ++multis;
+                const auto json = juce::JSON::parse (info.file.loadFileAsString());
+                if ((bool) json.getProperty ("yamHardware", true) == false) ++wrongYam;
+            }
+            check (patches == 1 && sequences == 1 && programs == 2 && multis == 1 && imported.size() == 5,
+                   "GUI import preserves all four typed objects and duplicate import creates a second PROGRAM");
+            check (wrongYam == 5, "GUI import preserves STOCK context captured before asynchronous chooser completion");
+            const auto programCopies = library.getChildFile ("Imported").findChildFiles (juce::File::findFiles, false, "*.eurekapreset");
+            check (programCopies.size() == 2 && programCopies[0] != programCopies[1],
+                   "duplicate import uses a collision-safe distinct identity");
+
+            // An incomplete MULTI and a native Eureka preset are wrong-type
+            // inputs for this hardware import workflow. They must not mutate
+            // the library, parameters, current identity or dirty baseline.
+            const auto nativeCurrent = manager.presetFile (0);
+            juce::Array<juce::File> invalidFiles;
+            invalidFiles.add (incompleteMulti);
+            invalidFiles.add (nativeCurrent);
+            const auto importedCountBefore = (int) imported.size();
+            requestImport (invalidFiles, false);
+            int importedCountAfter = 0;
+            for (const auto& info : manager.scan()) if (info.imported) ++importedCountAfter;
+            std::vector<float> valuesAfter;
+            for (auto* p : processor.getParameters()) valuesAfter.push_back (p->getValue());
+            check (importedCountAfter == importedCountBefore && valuesAfter == valuesBefore
+                   && manager.presetFile (0) == identityBefore && manager.isModified (0) == dirtyBefore,
+                   "wrong-type import negative controls preserve library, parameters, identity and dirty state");
+
+            // Search is a GUI action: Pixel accepts text on the library page;
+            // Panel requires focusing its dedicated search field.
+            libraryPage (*view);
+            if (! isPixel)
+            {
+                const juce::Point<int> searchAt (143, 391); // 1x Panel search field
+                view->mouseDown (mouseAt (*view, searchAt, searchAt, false));
+                view->mouseUp (mouseAt (*view, searchAt, searchAt, false));
+            }
+            typeView (*view, "SEARCHTAG");
+            auto debug = view->debugState();
+            check (debug.contains ("search=SEARCHTAG") && debug.contains ("rows=1"),
+                   "GUI search matches a tag and filters to exactly one row");
+            if (isPixel) { keyView (*view, juce::KeyPress::escapeKey); keyView (*view, juce::KeyPress::escapeKey); }
+            else
+                for (int i = 0; i < 10; ++i) keyView (*view, juce::KeyPress::backspaceKey);
+            if (! isPixel) typeView (*view, "SEARCHAUTHOR");
+            else typeView (*view, "SEARCHAUTHOR");
+            debug = view->debugState();
+            check (debug.contains ("search=SEARCHAUTHOR") && debug.contains ("rows=1"),
+                   "GUI search matches author metadata");
+            if (isPixel) { keyView (*view, juce::KeyPress::escapeKey); keyView (*view, juce::KeyPress::escapeKey); }
+            else
+            {
+                for (int i = 0; i < 12; ++i) keyView (*view, juce::KeyPress::backspaceKey);
+                keyView (*view, juce::KeyPress::returnKey);
+            }
+            debug = view->debugState();
+            const int rowsAt = debug.indexOf ("rows=");
+            const int rowCount = rowsAt >= 0 ? debug.substring (rowsAt + 5).upToFirstOccurrenceOf (";", false, false).getIntValue() : -1;
+            check (rowCount > 3,
+                   "clearing GUI search restores the full library");
+
+            // Sort headers dispatch through the real view and update the
+            // persisted six-order preference without loading another preset.
+            const auto clickSort = [&] (bool author)
+            {
+                const juce::Point<int> at = isPixel
+                    ? juce::Point<int> (author ? 190 : 65, 174)
+                    : juce::Point<int> (author ? 531 : 379, 152);
+                view->mouseDown (mouseAt (*view, at, at, false));
+                view->mouseUp (mouseAt (*view, at, at, false));
+                paintView (*view);
+            };
+            processor.setPresetSortOrder ((int) preset_sort::Order::NameAZ);
+            const auto expectedNameZA = preset_sort::headerClick (preset_sort::Order::NameAZ, preset_sort::Column::Name);
+            clickSort (false);
+            check (processor.presetSortOrder() == (int) expectedNameZA
+                   && view->debugState().contains (preset_sort::longLabel (expectedNameZA)),
+                   "GUI preset header toggles name sort to Z-A");
+            std::vector<PresetInfo> sorted = manager.scan();
+            preset_sort::sortPresets (sorted, expectedNameZA);
+            juce::StringArray fixtureOrder;
+            for (const auto& info : sorted) if (info.name.contains ("GUI SORT")) fixtureOrder.add (info.name);
+            check (fixtureOrder.size() == 3 && fixtureOrder[0] == "ZZZ GUI SORT ZULU"
+                   && fixtureOrder[1] == "MMM GUI SORT MIKE" && fixtureOrder[2] == "AAA GUI SORT ALPHA",
+                   "independent expected-value table confirms Z-A row order");
+            clickSort (false);
+            check (processor.presetSortOrder() == (int) preset_sort::Order::NameAZ,
+                   "GUI preset header toggles name sort back to A-Z");
+            clickSort (true);
+            check (processor.presetSortOrder() == (int) preset_sort::Order::AuthorAZ,
+                   "GUI author header selects author A-Z");
+            check (manager.presetFile (0) == identityBefore && manager.isModified (0) == dirtyBefore
+                   && valuesAfter == valuesBefore,
+                   "search/sort retains loaded identity, parameter values and dirty state");
+
+            testChooserResult = {};
+            processor.setPresetFolder (root);
+        }
+        std::printf ("Storage import/search/sort GUI checks complete: %d failures\n", failures);
+    }
+
+    bool clickFolderChoose (ambika_plugin::ThemeView& view, bool pixel)
+    {
+        using Item = ambika_plugin::LayoutItem;
+        view.showOptions(); paintView (view);
+        std::vector<Item> items; view.collectLayout (items);
+        const Item* best = nullptr;
+        for (const auto& item : items)
+            if (item.kind == Item::button
+                && (pixel ? item.id.equalsIgnoreCase ("CHOOSE") : item.id.endsWithIgnoreCase ("preset folder choose"))
+                && (best == nullptr || item.box.getY() > best->box.getY()))
+                best = &item;
+        if (best == nullptr) { std::printf ("FAIL: no preset folder CHOOSE button\n"); ++failures; return false; }
+        const auto at = best->box.getCentre();
+        view.mouseDown (mouseAt (view, at, at, false));
+        view.mouseUp (mouseAt (view, at, at, false));
+        paintView (view);
+        return true;
+    }
+
+    void storageWorkflow (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell, const juce::File& root,
+                          const juce::File& settings, ambika_plugin::StorageObjectType type, const juce::File& input)
+    {
+        using namespace ambika_plugin;
+        using Type = StorageObjectType;
+        auto& manager = processor.presets();
+        manager.setUseTrash (false);
+        auto check = [] (bool ok, const char* what)
+        {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what);
+            if (! ok) ++failures;
+            return ok;
+        };
+        auto raw = [&] (int part, const char* id)
+        {
+            auto* p = processor.parameters().getParameter (partParameterId (part, id));
+            return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : -10000;
+        };
+        auto set = [&] (int part, const char* id, int value)
+        {
+            setParameter (processor, partParameterId (part, id), (float) value);
+        };
+        auto values = [&]
+        {
+            std::vector<float> v;
+            for (auto* p : processor.getParameters()) v.push_back (p->getValue());
+            return v;
+        };
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            const bool isPixel = theme == themes::pixel;
+            const auto base = root.getChildFile (juce::String (theme) + "-" + preset_sort::fullTypeLabel (type));
+            const auto libraryA = base.getChildFile ("A"), libraryB = base.getChildFile ("B");
+            if (libraryA.createDirectory().failed() || libraryB.createDirectory().failed()) { ++failures; return; }
+            processor.setPresetFolder (libraryA);
+            if (! fixtureIsolation (processor, root, settings)) { ++failures; return; }
+            processor.setEditedPart (0);
+            processor.setPresetSortOrder (0);
+            shell.switchTheme (isPixel ? themes::hardware : themes::pixel, false);
+            shell.switchTheme (theme, false);
+            auto* view = shell.view();
+            libraryPage (*view);
+            const juce::String name ("000 GUI FIXTURE"), renamedName ("000 GUI RENAMED");
+            const auto file = preset_sort::destination (manager, type, name);
+            const auto renamed = preset_sort::destination (manager, type, renamedName);
+            if (! file.isAChildOf (libraryA) || ! renamed.isAChildOf (libraryA)) { ++failures; return; }
+            auto openSave = [&] (const juce::String& n)
+            {
+                libraryPage (*view);
+                if (! clickLabel (*view, "SAVE AS")) return false;
+                if (type != Type::Program && ! clickLabel (*view, preset_sort::fullTypeLabel (type))) return false;
+                if (isPixel)
+                {
+                    for (int i = 0; i < 32; ++i) view->keyPressed (juce::KeyPress (juce::KeyPress::backspaceKey));
+                    typeView (*view, n);
+                }
+                else
+                    typeView (*view, n.paddedRight (' ', 16));
+                return true;
+            };
+            set (0, "filter_cutoff", 33); set (0, "seq1_step1", 71);
+            set (1, "filter_cutoff", 44); set (1, "seq1_step1", 72);
+            if (! openSave (name)) continue;
+            keyView (*view, juce::KeyPress::returnKey);
+            if (! check (file.existsAsFile(), "GUI save created correct typed file")) continue;
+            check (preset_sort::currentInfo (manager, 0, type).file == file && ! preset_sort::currentModified (manager, 0, type),
+                   "saved identity and clean baseline");
+            const auto firstBytes = file.loadFileAsString();
+            set (0, "filter_cutoff", 55); set (0, "seq1_step1", 93);
+            set (1, "filter_cutoff", 66); set (1, "seq1_step1", 94);
+            clickLabel (*view, "LOAD");
+            const bool patch = type != Type::Sequence, sequence = type != Type::Patch, multi = type == Type::Multi;
+            check (raw (0, "filter_cutoff") == (patch ? 33 : 55) && raw (0, "seq1_step1") == (sequence ? 71 : 93)
+                && raw (1, "filter_cutoff") == (multi ? 44 : 66) && raw (1, "seq1_step1") == (multi ? 72 : 94),
+                "GUI load restores independent object scope and preserves other parts");
+            check (preset_sort::currentInfo (manager, 0, type).file == file && ! preset_sort::currentModified (manager, 0, type),
+                   "load restores identity and dirty baseline");
+            set (0, patch ? "filter_cutoff" : "seq1_step1", patch ? 81 : 121);
+            const auto beforeCancel = values();
+            if (openSave (name))
+            {
+                keyView (*view, juce::KeyPress::returnKey);
+                check (file.loadFileAsString() == firstBytes && values() == beforeCancel, "collision first press protects bytes and parameters");
+                keyView (*view, juce::KeyPress::escapeKey);
+                check (file.loadFileAsString() == firstBytes && values() == beforeCancel
+                       && preset_sort::currentInfo (manager, 0, type).file == file && preset_sort::currentModified (manager, 0, type),
+                       "cancel replacement preserves identity and dirty state");
+            }
+            if (openSave (name))
+            {
+                keyView (*view, juce::KeyPress::returnKey);
+                keyView (*view, juce::KeyPress::returnKey);
+                check (file.loadFileAsString() != firstBytes && ! preset_sort::currentModified (manager, 0, type),
+                       "explicit replacement updates the intended typed file");
+            }
+            auto edit = [&]
+            {
+                if (! clickLabel (*view, "EDIT")) return false;
+                typeView (*view, renamedName);
+                keyView (*view, juce::KeyPress::tabKey); typeView (*view, "GUI TAG");
+                keyView (*view, juce::KeyPress::tabKey); typeView (*view, "GUI AUTHOR");
+                return true;
+            };
+            const auto updated = file.loadFileAsString();
+            if (edit())
+            {
+                keyView (*view, juce::KeyPress::escapeKey);
+                check (! renamed.existsAsFile() && file.loadFileAsString() == updated, "cancel metadata edit");
+            }
+            if (edit())
+            {
+                keyView (*view, juce::KeyPress::returnKey);
+                PresetInfo info;
+                check (renamed.existsAsFile() && ! file.existsAsFile() && PresetManager::readInfo (renamed, info)
+                    && info.author == "GUI AUTHOR" && info.tags.contains ("GUI TAG", true), "GUI metadata rename and tag/author save");
+                check (preset_sort::currentInfo (manager, 0, type).file == renamed, "rename preserves loaded typed identity");
+            }
+
+            if (renamed.existsAsFile())
+            {
+                // Operate through the actual context menu. The first Delete
+                // request is non-destructive and the confirmation defaults to Cancel.
+                const auto bytes = renamed.loadFileAsString();
+                const auto state = values();
+                auto openDelete = [&]
+                {
+                    view->keyPressed (juce::KeyPress (juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0));
+                    paintView (*view);
+                    keyView (*view, juce::KeyPress::downKey);
+                    keyView (*view, juce::KeyPress::downKey);
+                    keyView (*view, juce::KeyPress::returnKey);
+                };
+                openDelete();
+                check (renamed.existsAsFile() && renamed.loadFileAsString() == bytes && values() == state,
+                       "delete first request preserves bytes and parameters");
+                keyView (*view, juce::KeyPress::returnKey);
+                check (renamed.existsAsFile() && renamed.loadFileAsString() == bytes && values() == state,
+                       "default delete confirmation cancellation is non-destructive");
+                openDelete();
+                keyView (*view, juce::KeyPress::downKey);
+                keyView (*view, juce::KeyPress::returnKey);
+                check (! renamed.existsAsFile() && values() == state,
+                       "explicit context confirmation deletes only the selected typed file");
+            }
+            // The actual row action requests a chooser. Inject a result only
+            // after the part/source changes, and exercise cancellation.
+            ChooserCompletion pending;
+            TestChooserKind kind = TestChooserKind::folder;
+            testChooserResult = [&] (TestChooserKind k, ChooserCompletion cb) { kind = k; pending = std::move (cb); };
+            auto complete = [&] (const juce::Array<juce::File>& paths)
+            {
+                if (! pending) { ++failures; return; }
+                auto callback = std::move (pending); pending = {}; callback (paths); paintView (*view);
+            };
+            processor.setEditedPart (0);
+            processor.setImportsYam (false);
+            libraryPage (*view);
+            auto before = values();
+            if (clickLabel (*view, "TO PART"))
+            {
+                check (pending && kind == TestChooserKind::load, "direct-load chooser requested");
+                complete ({});
+                check (values() == before, "cancelled load leaves all parameters unchanged");
+            }
+            if (input.existsAsFile() && clickLabel (*view, "TO PART"))
+            {
+                processor.setEditedPart (1); processor.setImportsYam (true);
+                const int untouched = raw (1, "filter_cutoff");
+                const int part0 = raw (0, "filter_cutoff");
+                complete ({ input });
+                check (raw (1, "filter_cutoff") == untouched, "late chooser result keeps captured part");
+                check (raw (0, "filter_cutoff") != part0 || preset_sort::currentInfo (manager, 0, Type::Patch).file == input
+                    || preset_sort::currentInfo (manager, 0, Type::Program).file == input, "direct-load result applied to original part");
+            }
+            processor.setImportsYam (false);
+            if (input.existsAsFile() && clickLabel (*view, isPixel ? "TO LIBRARY" : "IMPORT"))
+            {
+                processor.setImportsYam (true);
+                check (pending && kind == TestChooserKind::import, "library import chooser requested");
+                complete ({ input });
+                bool found = false;
+                for (const auto& info : manager.scan())
+                    if (info.imported && info.file.isAChildOf (libraryA))
+                    {
+                        const auto json = juce::JSON::parse (info.file.loadFileAsString());
+                        if (! (bool) json.getProperty ("yamHardware", true)) found = true;
+                    }
+                check (found, "import retains STOCK context captured before callback");
+            }
+            view->showOptions(); paintView (*view);
+            if (clickFolderChoose (*view, isPixel))
+            {
+                check (pending && kind == TestChooserKind::folder, "folder chooser requested");
+                complete ({ libraryB });
+                check (processor.presetFolder() == libraryB && fixtureIsolation (processor, root, settings), "GUI folder switch uses isolated B");
+                view->showOptions(); paintView (*view);
+                if (clickFolderChoose (*view, isPixel))
+                {
+                    complete ({});
+                    check (processor.presetFolder() == libraryB, "folder cancellation preserves B");
+                }
+            }
+            // Callback retained after destruction must be harmless.
+            libraryPage (*view);
+            if (clickLabel (*view, "TO PART"))
+            {
+                before = values();
+                auto late = std::move (pending); pending = {};
+                shell.switchTheme (isPixel ? themes::hardware : themes::pixel, false);
+                view = shell.view();
+                if (late) late ({ input });
+                check (values() == before, "late callback after theme destruction has no effect");
+            }
+            testChooserResult = {};
+            processor.setPresetFolder (root);
+        }
     }
 
     // The hardware MOD page with the mouse: a drag on an AMOUNT cell moves it, a
@@ -294,7 +1215,7 @@ namespace
                 shape->setValueNotifyingHost (shape->getDefaultValue());
             panel->showPage (2, 0);
             panel->renderImage();
-            const bool unisonLocked = ! panel->setAccessibleValue ("voices unison", 1.0);
+            const bool unisonLocked = ! panel->setAccessibleValue ("voices global unison", 1.0);
             panel->showPage (0, 0);
             panel->renderImage();
             const bool shapeSet = panel->setAccessibleValue ("osc 1 shape", 1.0);
@@ -303,7 +1224,7 @@ namespace
             processor.setExtra (AdditionId::Yam, true);
             panel->showPage (2, 0);
             panel->renderImage();
-            const bool unisonFree = panel->setAccessibleValue ("voices unison", 0.0);
+            const bool unisonFree = panel->setAccessibleValue ("voices global unison", 0.0);
             if (! unisonLocked || ! unisonFree || ! shapeSet || shapeIndex != ambika::WAVEFORM_LAST - 1)
             {
                 std::printf ("hardware EXTRAS greying: unison locked %d, free %d, shape set %d, shape %d (want %d)\n",
@@ -366,7 +1287,7 @@ int main (int argc, char** argv)
     // Never touch the user's real preset folder.
     const auto presetDir = juce::File::createTempFile ("eureka-snapshot-presets");
     presetDir.createDirectory();
-    processor.presets().setDirectory (presetDir);
+    processor.setPresetFolder (presetDir);
     processor.setPlayConfigDetails (0, 2, 48000.0, 512);
     processor.prepareToPlay (48000.0, 512);
 
@@ -384,6 +1305,527 @@ int main (int argc, char** argv)
         std::printf ("the editor is not the pixel faceplate\n");
         return 1;
     }
+    const juce::String requestedMode = argc > 2 ? juce::String (argv[2]) : juce::String();
+    if (requestedMode == "--library-contrast" || requestedMode == "--library-before"
+        || requestedMode.startsWith ("--storage-") || requestedMode == "--mod-screenshots" || requestedMode == "--dpi-mapping" || requestedMode == "--dpi-coordinates" || requestedMode == "--storage-import-search-sort")
+    {
+        using namespace ambika_plugin;
+        if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
+        const juce::File input = argc > 3 ? juce::File (juce::String (argv[3])) : juce::File();
+        if (requestedMode == "--library-contrast" || requestedMode == "--library-before")
+            libraryContrast (processor, *shell, dir, input, requestedMode == "--library-before");
+        else if (requestedMode == "--dpi-mapping") dpiMapping (processor, *shell);
+        else if (requestedMode == "--dpi-coordinates") dpiCoordinatesAndLifecycle (processor, *shell);
+        else if (requestedMode == "--storage-import-search-sort") storageImportSearchSort (processor, *shell, presetDir, settingsFile, input);
+        else if (requestedMode == "--mod-screenshots")
+        {
+            editor->setZoom (2, false);
+            setParameter (processor, "mod1_amount", 40);
+            setParameter (processor, "mod2_amount", -25);
+            setParameter (processor, "mod14_amount", 63);
+            for (int slot : { 0, 13 })
+            {
+                editor->selectSlot (slot);
+                snapshot (*editor, dir, "mod-slot-" + juce::String (slot + 1));
+            }
+        }
+        else
+        {
+            auto type = StorageObjectType::Program;
+            if (requestedMode == "--storage-patch") type = StorageObjectType::Patch;
+            else if (requestedMode == "--storage-sequence") type = StorageObjectType::Sequence;
+            else if (requestedMode == "--storage-multi") type = StorageObjectType::Multi;
+            else if (requestedMode != "--storage-program") return 2;
+            storageWorkflow (processor, *shell, presetDir, settingsFile, type, input);
+        }
+        testChooserResult = {};
+        processor.editorBeingDeleted (shell.get());
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("GUI fixture %s: %d failures\n", requestedMode.toRawUTF8(), failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && juce::String (argv[2]) == "--midi-slots")
+    {
+        using namespace ambika_plugin;
+        auto& manager = processor.presets();
+        auto check = [&] (bool ok, const char* what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what);
+            if (! ok) ++failures;
+        };
+        processor.setPresetSortOrder (0);
+        manager.setUseTrash (false);
+        check (manager.save (0, "000 MIDI Test", {}, {}, {}, false).wasOk(), "create source");
+        const auto source = manager.presetFile (0);
+        const auto sourceBytes = source.loadFileAsString();
+        check (manager.save (0, "Other Sound", {}, {}, {}, false).wasOk(), "create occupied source");
+        const auto other = manager.presetFile (0);
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            const auto prefix = juce::String (theme == themes::pixel ? "pixel-" : "panel-");
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            const auto paint = [&] { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            const int bank = pixel ? 1 : 2, slot = 42;
+            const auto target = manager.midiBankFile (bank, slot);
+            if (panel) panel->setSizeQuarters (4, false);
+            if (pixel) pixel->showPage (3); else panel->showPage (3, 0);
+            view->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            view->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+            auto open = [&] {
+                view->keyPressed (juce::KeyPress (juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+                writePng (paint(), dir.getChildFile (prefix + "midi-context.png"));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+            };
+            auto route = [&] (int confirm, int expectedSteps) {
+                int steps = 0;
+                testMidiMenuSelection = [&] (const juce::PopupMenu& menu) {
+                    ++steps;
+                    const int id = steps == 1 ? bank + 1 : steps == 2 ? slot + 1 : confirm;
+                    int selectable = 0; bool found = false;
+                    juce::PopupMenu::MenuItemIterator iter (menu, true);
+                    while (iter.next())
+                    {
+                        const auto& item = iter.getItem();
+                        if (item.itemID > 0 && item.isEnabled)
+                        {
+                            ++selectable;
+                            if (item.itemID == id) found = true;
+                        }
+                    }
+                    check (selectable == (steps == 1 ? 26 : steps == 2 ? 128 : 2), "menu covers complete address range");
+                    check (found, "selected menu item present");
+                    return id;
+                };
+                open();
+                testMidiMenuSelection = {};
+                check (steps == expectedSteps, "context keyboard path reached expected menus");
+            };
+            route (1, 2);
+            check (target.existsAsFile() && target.loadFileAsString() == sourceBytes, "theme copied selected saved PROGRAM");
+            check (manager.presetFile (0) == other, "assignment does not load source");
+            check (manager.assignMidiSlot (other, bank, slot, true).wasOk(), "prepare occupied slot");
+            const auto occupiedBytes = target.loadFileAsString();
+            route (1, 3);
+            check (target.loadFileAsString() == occupiedBytes, "cancel protects occupied slot");
+            route (2, 3);
+            check (target.loadFileAsString() == sourceBytes, "explicit confirmation replaces occupied slot");
+            writePng (paint(), dir.getChildFile (prefix + "midi-assigned.png"));
+            check (manager.remove (target).wasOk(), "remove temporary test slot");
+        }
+        testMidiMenuSelection = {};
+        std::printf ("MIDI slot theme checks: %d failures\n", failures);
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        return failures ? 1 : 0;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--all-selector-fit")
+    {
+        using namespace ambika_plugin;
+        namespace px = ambika_plugin::pixel;
+        editor->setZoom (2, false);
+        processor.setAllExtras (true);
+        int checked=0, controls=0, minMargin=32;
+        for (int page : {0,1,2,4})
+        {
+            editor->showPage (page);
+            editor->paintedImage (2);
+            std::vector<LayoutItem> items;
+            editor->collectLayout (items);
+            for (const auto& item : items)
+            {
+                if (item.kind != LayoutItem::listCell || item.group != "wells") continue;
+                auto* p=dynamic_cast<juce::AudioParameterChoice*>(processor.parameters().getParameter(item.id));
+                if (!p) { std::printf("FAIL: missing choice %s\n",item.id.toRawUTF8()); ++failures; continue; }
+                const float original=static_cast<juce::RangedAudioParameter*>(p)->getValue();
+                const auto box=item.box;
+                if (box.getWidth()!=32 || box.getHeight()!=32) { ++failures; continue; }
+                ++controls;
+                for (int n=0;n<p->choices.size();++n)
+                {
+                    p->setValueNotifyingHost(p->convertTo0to1((float)n));
+                    const auto img=editor->paintedImage(2);
+                    int lo=32, hi=-1;
+                    for(int y=11;y<22;++y) for(int x=0;x<32;++x)
+                    {
+                        const auto ink=img.getPixelAt(box.getX()+x,box.getY()+y).getARGB();
+                        if(ink==px::defaultArgb(px::LT) || ink==px::defaultArgb(px::MID))
+                        { lo=juce::jmin(lo,x); hi=juce::jmax(hi,x); }
+                    }
+                    const int margin=juce::jmin(lo,31-hi);
+                    minMargin=juce::jmin(minMargin,margin);
+                    if(hi<lo || margin<2)
+                    { ++failures; std::printf("FAIL: %s %s margin %d\n",item.id.toRawUTF8(),p->choices[n].toRawUTF8(),margin); }
+                    ++checked;
+                }
+                p->setValueNotifyingHost(original);
+                std::printf("Checked %s: %d choices\n",item.id.toRawUTF8(),p->choices.size());
+            }
+        }
+        std::printf("All dropdown wells: %d controls, %d choices, min margin %d, %d failures\n",controls,checked,minMargin,failures);
+        return checked>0 && !failures ? 0 : 1;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--selector-fit")
+    {
+        using namespace ambika_plugin;
+        namespace px = ambika_plugin::pixel;
+        editor->setZoom (2, false);
+        editor->showPage (0);
+        processor.setExtra (AdditionId::Yam, true);
+        const auto a = partParameterId (processor.editedPart(), "osc1_shape");
+        const auto b = partParameterId (processor.editedPart(), "osc2_shape");
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (processor.parameters().getParameter (a));
+        if (!choice) return 1;
+        juce::Image sheet (juce::Image::RGB, 8 * 64, ((choice->choices.size() + 7) / 8) * 64, true);
+
+        int checked = 0, minMargin = 32;
+        for (int n=0; n<choice->choices.size(); ++n)
+        {
+            setParameter (processor, a, (float)n);
+            setParameter (processor, b, (float)n);
+            const auto img = editor->paintedImage (2);
+            std::vector<LayoutItem> items;
+            editor->collectLayout (items);
+            for (const auto& id : {a,b})
+            {
+                juce::Rectangle<int> box;
+                for (const auto& item : items)
+                    if (item.kind == LayoutItem::listCell && item.id == id && item.group == "wells")
+                        box = item.box;
+                if (box.getWidth()!=32 || box.getHeight()!=32) { ++failures; continue; }
+                // The label occupies the middle seven rows; the arrow is below.
+                int lo=32, hi=-1;
+                for (int y=11; y<22; ++y)
+                    for (int x=0; x<32; ++x)
+                        if (img.getPixelAt(box.getX()+x,box.getY()+y).getARGB() == px::defaultArgb(px::LT))
+                        { lo=juce::jmin(lo,x); hi=juce::jmax(hi,x); }
+                const int margin = juce::jmin(lo,31-hi);
+                minMargin=juce::jmin(minMargin,margin);
+                if (hi<lo || margin<2)
+                {
+                    std::printf("FAIL %s %s ink %d..%d margin %d\n",id.toRawUTF8(),choice->choices[n].toRawUTF8(),lo,hi,margin);
+                    ++failures;
+                }
+                ++checked;
+                if (id==a)
+                {
+                    for (int y=0; y<64; ++y)
+                        for (int x=0; x<64; ++x)
+                            sheet.setPixelAt((n%8)*64+x,(n/8)*64+y,
+                                img.getPixelAt(box.getX()+x/2,box.getY()+y/2));
+                }
+            }
+            if (choice->choices[n]=="yam_qpwm" || choice->choices[n]=="waves")
+                writePng (editor->paintedImage (4),dir.getChildFile (choice->choices[n]+".png"));
+        }
+        writePng (sheet,dir.getChildFile ("all-waveforms.png"));
+        std::printf("Selector pixel ink: %d controls checked, minimum margin %d, %d failures\n",checked,minMargin,failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--yam-check")
+    {
+        using namespace ambika_plugin;
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            const juce::String prefix = theme == themes::pixel ? "pixel-" : "panel-";
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            if (! pixel && ! panel) return 1;
+            if (panel) panel->setSizeQuarters (4, false);
+            const auto paint = [&]() { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            const auto show = [&]() { if (pixel) pixel->showPage (0); else panel->showPage (0, 0); };
+            const auto shapeId = partParameterId (processor.editedPart(), "osc1_shape");
+            const auto shape2Id = partParameterId (processor.editedPart(), "osc2_shape");
+            auto* shape = processor.parameters().getParameter (shapeId);
+            if (!shape) return 1;
+            processor.setAllExtras (false);
+            processor.setExtra (AdditionId::Yam, true);
+            setParameter (processor, shapeId, 39.0f);
+            setParameter (processor, shape2Id, 42.0f);
+            show();
+            writePng (paint(), dir.getChildFile (prefix + "yam-on.png"));
+            processor.setExtra (AdditionId::Yam, false);
+            show();
+            writePng (paint(), dir.getChildFile (prefix + "yam-off.png"));
+            const auto stored = [&]() { return juce::roundToInt (shape->convertFrom0to1 (shape->getValue())); };
+            const bool kept = stored() == 39;
+            std::vector<LayoutItem> items;
+            view->collectLayout (items);
+            juce::Rectangle<int> box;
+            for (const auto& item : items)
+                if (item.kind == LayoutItem::listCell && (pixel ? item.id == shapeId : item.group == "drop-knobs" && item.id == "osc1_shape"))
+                    box = item.box;
+            if (box.isEmpty()) { std::printf ("FAIL: %s shape control missing\n",prefix.toRawUTF8()); ++failures; continue; }
+            const auto at = box.getCentre();
+            view->mouseDown (mouseAt (*view, at, at, false));
+            view->mouseUp (mouseAt (*view, at, at, false));
+            writePng (paint(), dir.getChildFile (prefix + "yam-off-list.png"));
+            const bool stillKept = stored() == 39;
+            items.clear();
+            view->collectLayout (items);
+            for (const auto& item : items)
+                if (item.id.containsIgnoreCase ("YAM") && (item.group.containsIgnoreCase ("list") || item.group.containsIgnoreCase ("category")))
+                {
+                    std::printf ("FAIL: %s disabled YAM list item %s\n", prefix.toRawUTF8(), item.id.toRawUTF8());
+                    ++failures;
+                }
+            show();
+            processor.setExtra (AdditionId::Yam, true);
+            writePng (paint(), dir.getChildFile (prefix + "yam-restored.png"));
+            const bool restored = stored() == 39;
+            // MOD controls are real live-editor knobs; the stock page does not
+            // acquire any new controls when the YAM extra is off.
+            const auto showMod = [&] { if (pixel) pixel->showPage (1); else panel->showPage (1, 0); };
+            const auto velId = partParameterId (processor.editedPart(), "yam_filter_velocity");
+            const auto keyId = partParameterId (processor.editedPart(), "yam_filter_tracking");
+            setParameter (processor, velId, 47.0f);
+            setParameter (processor, keyId, -35.0f);
+            showMod();
+            writePng (paint(), dir.getChildFile (prefix + "yam-mod-on.png"));
+            items.clear();
+            view->collectLayout (items);
+            int yamKnobs = 0;
+            for (const auto& item : items)
+                if (item.kind == LayoutItem::knob && item.id.contains ("yam_filter_"))
+                    ++yamKnobs;
+            if (yamKnobs != 2) { std::printf ("FAIL: %s YAM MOD knobs %d\n", prefix.toRawUTF8(), yamKnobs); ++failures; }
+            processor.setExtra (AdditionId::Yam, false);
+            showMod();
+            writePng (paint(), dir.getChildFile (prefix + "yam-mod-off.png"));
+            items.clear();
+            view->collectLayout (items);
+            for (const auto& item : items)
+                if (item.kind == LayoutItem::knob && item.id.contains ("yam_filter_"))
+                    ++failures;
+            processor.setExtra (AdditionId::Yam, true);
+            showMod();
+            const auto raw = [&] (const juce::String& id) { return processor.parameters().getRawParameterValue (id)->load(); };
+            if (raw (velId) != 47 || raw (keyId) != -35) ++failures;
+            if (pixel) pixel->showOptions(); else panel->showPage (HardwarePanelView::kOptionsPage, 0);
+            processor.setReceivesPrograms (true);
+            processor.setImportsYam (false);
+            writePng (paint(), dir.getChildFile (prefix + "yam-rx-options.png"));
+            // Exercise the actual option buttons, not just processor setters.
+            for (int i = 0; i < 4; ++i)
+            {
+                const char* pixelIds[] = { "OFF", "ON", "YAM", "STOCK" };
+                const char* panelIds[] = { "options program rx off", "options program rx on",
+                                          "options import as yam", "options import as stock" };
+                items.clear();
+                paint();
+                view->collectLayout (items);
+                juce::Rectangle<int> target;
+                int count = 0;
+                for (const auto& item : items)
+                    if (item.kind == LayoutItem::button && item.layer > 0
+                        && item.id.equalsIgnoreCase (pixel ? pixelIds[i] : panelIds[i]))
+                    {
+                        target = item.box;
+                        ++count;
+                    }
+                if (count != 1 || target.isEmpty())
+                {
+                    std::printf ("FAIL: %s option %s has %d matching buttons\n", prefix.toRawUTF8(), pixelIds[i], count);
+                    ++failures;
+                    continue;
+                }
+                const auto at = target.getCentre();
+                view->mouseDown (mouseAt (*view, at, at, false));
+                view->mouseUp (mouseAt (*view, at, at, false));
+                const bool rx = i != 0;
+                const bool yam = i == 2;
+                const bool ok = processor.receivesPrograms() == rx && processor.importsYam() == yam;
+                std::printf ("%s: %s option %s activates exact setting\n", ok ? "PASS" : "FAIL", prefix.toRawUTF8(), pixelIds[i]);
+                if (! ok) ++failures;
+            }
+            const auto clickOption = [&] (const char* pixelId, const char* panelId)
+            {
+                paint();
+                items.clear();
+                view->collectLayout (items);
+                juce::Rectangle<int> target;
+                int count = 0;
+                for (const auto& item : items)
+                    if (item.kind == LayoutItem::button && item.layer > 0
+                        && item.id.equalsIgnoreCase (pixel ? pixelId : panelId))
+                    {
+                        target = item.box;
+                        ++count;
+                    }
+                if (count != 1 || target.isEmpty())
+                {
+                    std::printf ("FAIL: %s option %s matches %d buttons\n", prefix.toRawUTF8(), pixelId, count);
+                    ++failures;
+                    return;
+                }
+                const auto at = target.getCentre();
+                view->mouseDown (mouseAt (*view, at, at, false));
+                view->mouseUp (mouseAt (*view, at, at, false));
+            };
+            const auto check = [&] (bool ok, const char* label)
+            {
+                std::printf ("%s: %s %s\n", ok ? "PASS" : "FAIL", prefix.toRawUTF8(), label);
+                if (! ok) ++failures;
+            };
+            const auto layoutIs = [&] (bool all)
+            {
+                if (processor.allVoicesOnPart1() != all) return false;
+                for (int v = 0; v < kNumVoices; ++v)
+                    if (raw (voicePartId (v)) != (all ? 1 : 1 + v % 2)) return false;
+                for (int p = 0; p < kNumParts; ++p)
+                    if (raw (partChannelId (p)) != (all ? 0 : p + 1)) return false;
+                return true;
+            };
+            processor.setExtra (AdditionId::VoiceRouting, true);
+            processor.setAllVoicesOnPart1 (true);
+            clickOption ("SPLIT 1/2", "options voice layout split 1/2");
+            check (layoutIs (false), "hardware split layout");
+            processor.setExtra (AdditionId::VoiceRouting, false);
+            clickOption ("ALL ON 1", "options voice layout all on 1");
+            check (layoutIs (false), "all-on-1 correctly gated");
+            processor.setExtra (AdditionId::VoiceRouting, true);
+            clickOption ("ALL ON 1", "options voice layout all on 1");
+            check (layoutIs (true), "all-on-1 layout");
+            clickOption ("SPLIT 1/2", "options voice layout split 1/2");
+            check (layoutIs (false), "restored split layout");
+            processor.setExtra (AdditionId::VoiceRouting, false);
+            const auto cardsAre = [&] (int value)
+            {
+                for (int v = 0; v < kNumVoices; ++v)
+                    if (raw (voiceCardId (v)) != value) return false;
+                return true;
+            };
+            clickOption ("SMR4", "options all cards smr4");
+            clickOption ("2-POLE", "options smr4 jumper 2-pole");
+            check (cardsAre (3), "all SMR4 2-pole");
+            clickOption ("4-POLE", "options smr4 jumper 4-pole");
+            check (cardsAre (2), "all SMR4 4-pole");
+            clickOption ("SVF", "options all cards svf");
+            check (cardsAre (0), "all SVF");
+            writePng (paint(), dir.getChildFile (prefix + "yam-rx-options-restored.png"));
+            show();
+            processor.setExtrasMaster (false);
+            show();
+            writePng (paint(), dir.getChildFile (prefix + "yam-bypassed.png"));
+            const bool bypassed = stored() == 39;
+            if (panel)
+            {
+                panel->renderImage();
+                const bool changed = panel->setAccessibleValue ("osc 1 shape", 2.0 / 44.0);
+                processor.setExtrasMaster (true);
+                if (!changed || stored() != 2) { std::printf ("FAIL: panel explicit stock choice: %d\n",stored()); ++failures; }
+            }
+            if (!(kept && stillKept && restored && bypassed)) ++failures;
+            std::printf ("%s: %s retained YAM through off, list open, on and bypass\n",kept && stillKept && restored && bypassed ? "PASS":"FAIL",prefix.toRawUTF8());
+        }
+        std::printf ("YAM editor checks: %d failure(s)\n",failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--extras-check")
+    {
+        using namespace ambika_plugin;
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            const juce::String prefix = theme == themes::pixel ? "pixel-" : "panel-";
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            if (! pixel && ! panel) return 1;
+            if (panel) panel->setSizeQuarters (4, false);
+            const auto paint = [&]() { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            const auto show = [&](int page) { if (pixel) pixel->showPage (page); else panel->showPage (page, 0); };
+            processor.setAllExtras (false);
+            show (5);
+            writePng (paint(), dir.getChildFile (prefix + "extras-default.png"));
+            std::vector<LayoutItem> items;
+            view->collectLayout (items);
+            for (const auto& id : { AdditionId::LevelMatch, AdditionId::TunedWhistle, AdditionId::Unison, AdditionId::VoiceRouting })
+            {
+                const auto label = juce::String (additionInfo (id).label).toLowerCase();
+                const auto paramId = additionHostId (id);
+                processor.setAllExtras (false);
+                paint();
+                items.clear();
+                view->collectLayout (items);
+                juce::Rectangle<int> box;
+                for (const auto& item : items)
+                    if (item.kind == LayoutItem::button &&
+                        (pixel ? item.group == "extras-toggles" && item.id == paramId
+                               : item.group == "extras-buttons" && item.id == "extras " + label + " off"))
+                        box = item.box;
+                if (box.isEmpty()) { std::printf ("Missing %s %s\n", prefix.toRawUTF8(), label.toRawUTF8()); ++failures; continue; }
+                const auto at = box.getCentre();
+                view->mouseDown (mouseAt (*view, at, at, false));
+                view->mouseUp (mouseAt (*view, at, at, false));
+                writePng (paint(), dir.getChildFile (prefix + paramId + ".png"));
+                const bool ok = processor.extrasMasterOn() && processor.extrasMask() == additionBit (id);
+                std::printf ("%s: %s %s click activates only its EXTRA\n", ok ? "PASS" : "FAIL", prefix.toRawUTF8(), label.toRawUTF8());
+                if (! ok) ++failures;
+            }
+            processor.setAllExtras (false);
+            processor.setExtra (AdditionId::VoiceModes, true);
+            processor.setExtra (AdditionId::Unison, true);
+            setParameter (processor, kVoiceModeId, 2.0f);
+            setParameter (processor, kUnisonId, 3.0f);
+            show (2);
+            writePng (paint(), dir.getChildFile (prefix + "multi-global-unison.png"));
+        }
+        std::printf ("EXTRAS editor checks: %d failure(s)\n", failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--pole-check")
+    {
+        using namespace ambika_plugin;
+        // Render the actual closed card selector in both themes. No mockups.
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            for (int mode = 0; mode < 4; ++mode)
+            {
+                const int values[4] = { 0, 2, 3, 2 };
+                for (int v = 0; v < kNumVoices; ++v)
+                {
+                    setParameter (processor, voicePartId (v), 1.0f);
+                    setParameter (processor, voiceCardId (v), (float) (mode == 3 && v == 0 ? 3 : values[mode]));
+                }
+                const char* names[] = { "svf", "smr4p", "smr2p", "mixed" };
+                const auto file = dir.getChildFile (juce::String (theme == themes::pixel ? "pixel-" : "panel-") + names[mode] + ".png");
+                if (auto* pixel = dynamic_cast<Editor*> (shell->view()))
+                {
+                    pixel->showPage (0);
+                    writePng (pixel->paintedImage (2), file);
+                }
+                else if (auto* panel = dynamic_cast<HardwarePanelView*> (shell->view()))
+                {
+                    panel->setSizeQuarters (4, false);
+                    panel->showPage (0, 0);
+                    writePng (panel->renderImage(), file);
+                }
+                else return 1;
+                if (! file.existsAsFile()) return 1;
+            }
+        }
+        std::puts ("POLE SELECTOR: eight actual editor renders written");
+        return 0;
+    }
+    // The historical general snapshot exercises extras explicitly.
+    processor.setAllExtras (true);
+    processor.setExtra (ambika_plugin::AdditionId::TunedWhistle, false);
     if (shell->getWidth() != editor->preferredSize().x || shell->getHeight() != editor->preferredSize().y)
     {
         std::printf ("editor size %d x %d does not match the zoom\n", shell->getWidth(), shell->getHeight());
@@ -418,14 +1860,15 @@ int main (int argc, char** argv)
     editor->focusParameter ("mix_balance");
     snapshot (*editor, dir, "synth-mixer");
 
-    // Modulation matrix, both pages; slot 14 is the mod-wheel slot.
+    // UA-082: all 14 modulation slots on one page; slot 14 is the mod-wheel slot.
     setParameter (processor, "mod1_amount", 40.0f);
     setParameter (processor, "mod2_amount", -25.0f);
     setParameter (processor, "mod10_amount", 63.0f);
     editor->showPage (1);
-    snapshot (*editor, dir, "mod-1-8");
+    editor->selectSlot (0);
+    snapshot (*editor, dir, "mod-all-slots-first");
     editor->selectSlot (13);
-    snapshot (*editor, dir, "mod-9-16");
+    snapshot (*editor, dir, "mod-all-slots-last");
     // Each cascading list: its first level, then one group opened beside it.
     editor->showList ("mod14_source");
     snapshot (*editor, dir, "mod-list-source");

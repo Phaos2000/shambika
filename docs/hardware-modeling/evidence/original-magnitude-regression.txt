@@ -1,0 +1,18 @@
+Nominal circuit magnitude: 153 cases, 0 outside 0.5 dB
+SVF LP worst magnitude error 0.11129 dB
+SVF BP worst magnitude error 0.10206 dB
+SVF HP worst magnitude error 0.09284 dB
+SMR4 2P worst magnitude error 0.04994 dB
+SMR4 4P worst magnitude error 0.03805 dB
+Convergence SVF LP CV120 8x 403.962Hz 2.74425Vrms 32x 403.588Hz 2.69890Vrms delta +1.604c +0.145dB
+Convergence SVF LP CV168 8x 1617.529Hz 2.81317Vrms 32x 1615.849Hz 2.74026Vrms delta +1.799c +0.228dB
+Convergence SVF LP CV216 8x 6477.421Hz 2.87985Vrms 32x 6470.117Hz 2.76623Vrms delta +1.953c +0.350dB
+Convergence SVF LP CV240 8x 12965.178Hz 2.80335Vrms 32x 12947.226Hz 2.67923Vrms delta +2.399c +0.393dB
+Convergence SMR4 2P CV120 8x 496.340Hz 0.82806Vrms 32x 496.333Hz 0.82855Vrms delta +0.026c -0.005dB
+Convergence SMR4 2P CV168 8x 1985.824Hz 0.82802Vrms 32x 1985.362Hz 0.82802Vrms delta +0.403c +0.000dB
+Convergence SMR4 2P CV216 8x 7967.680Hz 0.82715Vrms 32x 7943.297Hz 0.82492Vrms delta +5.306c +0.023dB
+Convergence SMR4 2P CV240 8x 16036.079Hz 0.83726Vrms 32x 15897.601Hz 0.81531Vrms delta +15.015c +0.231dB
+Convergence SMR4 4P CV120 8x 496.340Hz 0.43962Vrms 32x 496.333Hz 0.43939Vrms delta +0.026c +0.004dB
+Convergence SMR4 4P CV168 8x 1985.824Hz 0.43943Vrms 32x 1985.362Hz 0.43949Vrms delta +0.403c -0.001dB
+Convergence SMR4 4P CV216 8x 7967.680Hz 0.43954Vrms 32x 7943.297Hz 0.43781Vrms delta +5.306c +0.034dB
+Convergence SMR4 4P CV240 8x 16036.079Hz 0.44890Vrms 32x 15897.601Hz 0.43276Vrms delta +15.015c +0.318dB

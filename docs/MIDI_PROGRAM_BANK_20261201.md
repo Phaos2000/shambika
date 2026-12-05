@@ -1,0 +1,13 @@
+﻿# MIDI program and bank selection — December 1, 2026
+
+Implemented global firmware CC0 bank selection (CC32 ignored for reception), PROGRAM A–Z (0–25), MULTI A–Z (26–51), slots 0–127. PROGRAM routes to matching MIDI parts; MULTI loads the whole instrument. Factory A falls back to original numbered .PRO resources; native/imported bank files use MIDI Banks/Programs/<letter>/<NNN>.eurekapreset or MIDI Banks/Multis/<letter>/<NNN>.eurekamulti. Metadata rename preserves numbered slot paths. Empty/invalid banks leave patches unchanged. No automatic modification of user presets.
+
+Message-thread preset delivery via 64-element SPSC queue and atomic host mailbox; epoch invalidates pre-recall events. Host root selector uses channel 1 and 128 is a Current setup no-op. Generated JUCE VST3 wrapper reorders reconstructed mapped CCs before timestamped root program events; source anchors checked for uniqueness, submodule untouched. Existing APVTS IDs preserved. Bank selection resets on state recall. No sample-accurate or fast-offline loading guarantee; bounded queue may drop overflow requests. Native bank-slot assignment dialog not implemented; numbered files are manually copied. Renoise-specific interaction and standalone executable build not verified in this round. No NRPN implementation.
+
+Initial processor test had a timer-start timing assumption; corrected harness allows timer dispatch. Initial host check incorrectly assumed factory 007 cutoff was nonzero; actual firmware cutoff is zero. Replaced it with exact serialized identity, cutoff state and host cache checks, starting at a different cutoff. VST3 wrapper processing support independently tested with same-block CC0 plus root and raw events.
+
+Final CTest 14/14 enabled passed (82.69 s); original exhaustive UI test disabled as before. Installed bundle manifest matches staged, program host check and general installed host test both zero failures. Installed binary SHA256 79003989092F0653EF6FCB2EC633855F1DE0A77444B6BCD7242615FF72E92629. Moduleinfo SHA256 2915BAB6B3B3EE1589D7554C8B35A95D5F2C40EC9690F63DDBDA268F52BD92F7. Renoise closed during install. Existing settings unchanged during install. No commits/push.
+
+Source backup %TEMP%/Shambika-midi-program-20261201-212942-913. Previous installed bundle/settings backup plugin/build/cpu-10-four-voice/installed-backup-midi-program-20261201-221643-207. Evidence plugin/build/cpu-10-four-voice/midi-program-20261201. Both README files updated.
+
+Next priority: meaningful MIDI receive filtering, especially PROGRAM reception. Hardware RX CC controls parameter-mapping messages rather than expressive modulation/sustain; NRPN deferred and live SysEx not implemented. Do not present inert switches as working parity.

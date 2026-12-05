@@ -1,0 +1,18 @@
+﻿# Firmware parity recheck — December 1, 2026
+
+Scope: current dirty ambika-parity working tree, HEAD 93637d3. Original controller/common/voicecard sources have no working-tree diff. This is a source audit, not physical hardware calibration or proof that every audible behaviour matches.
+
+## Exact firmware data
+Compared numeric values and table order from controller/resources.cc and controller/part.cc to the current plug-in tables and generated controller_tables.cc. All 4,632 values match: 372 raga offsets (31*12, preserving the duplicated Kafi entry in the original lookup order); 96 groove offsets; 22 arp patterns; 15 clock divisors; 15 LFO phase increments (original 65536 wraps to zero on AVR); 4112 LFO waveform entries. The init_patch aggregate matches all 118 source tokens after comment/whitespace normalization. PartSettings default sequence arrays and gate/tie representation agree with the original init_part. The 32-step sequence accessors implement the firmware wrap/overlap. Existing engine tests cover this, second-note arp start, clock release, groove, sustain and per-part allocation. These are not newly rerun tests in this audit.
+
+## Remaining substantive differences
+- NRPN receive: genuinely absent. Prior plan Q19 approved it but current PluginProcessor::handleMidi forwards CC to Engine::ControlChange, then Part::ControlChange; no NRPN decoder exists. Firmware controller/part.cc 392–435 uses CC99/98 to select 8-bit address, CC6/38 for high bit and low seven bits, CC96/97 increment/decrement, and controller/parameter.cc midi_nrpn_map to identify valid addresses and signed clamps. Implement per-channel reception, firmware address/value semantics, sequence packed gate/velocity fields, safe unsupported address rejection, per-part routing and UI/host/preset state consistency. Must not simply mutate engine fields: block-start APVTS synchronization will overwrite or misrepresent them. Design bounded real-time-safe synchronization before integration; preserve all IDs and automation ranges. Direct CC mapping intentionally omitted (Q19).
+- Clock Latch is the firmware clock_release idle-clock timeout, not note-hold latch. No separate arp-note latch found in stock controller sources. Do not invent one under the label of parity.
+- Program/bank select, MIDI input filtering, hardware copy/swap/history and MIDI out are not part of this audit's implementation. Earlier decisions intentionally omit chain/MIDI output, direct CC mapping and hardware-only housekeeping. Program/bank mapping needs a deliberate plug-in storage design rather than accidental index mapping.
+- YAM alternative firmware is not stock. Seven waveform extensions and non-destructive fallback are implemented; YAM velocity-to-cutoff and variable key tracking requested in Q23 remain unimplemented/unverified. YAM import-number translation still needs source validation. Do not claim stock parity requires these.
+- Analog models remain approximations; 4P hidden per current scope, not reopened. Physical calibration unavailable. No new analog change.
+
+## Documentation correction
+Updated root and developer README EXTRAS names, current factory defaults (individual flags off), YAM fallback and actual LEVEL MATCH description. Clarified clock latch meaning. No runtime changes. Previous README backups in %TEMP%/Shambika-parity-audit-20261201-210335-071. Installed binary remains FB2CE44BCA1A9E74C8453B9546C064CBBD20338EFF037997A16A555ADF01ECBE. No commit/push/release.
+
+Next meaningful implementation: NRPN receive. Then remaining theme consistency and release verification. Do not revisit already-proven table parity without a regression reason.

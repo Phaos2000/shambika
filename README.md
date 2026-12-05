@@ -91,6 +91,25 @@ Factory programs (ROM) are read-only. Imported hardware data is protected from o
 
 The default library is `Documents/Shambika/Presets`, including subfolders for patches, sequences, multis and imported files. **OPTIONS > PRESET FOLDER** selects another location. If the old `Documents/eureka` folder exists and the Shambika folder does not, its contents are copied on first use without deleting the originals.
 
+## MIDI program and bank selection
+
+Incoming MIDI Program Change selects slots 0–127. CC0 (Bank Select MSB) selects the bank, globally as on the original Ambika; CC32 does not change the receive bank.
+
+| CC0 value | Bank |
+|---|---|
+| 0–25 | PROGRAM A–Z (receiving MIDI channel's parts) |
+| 26–51 | MULTI A–Z (all six parts) |
+
+Bank A falls back to the original numbered factory programs. In either theme, right-click a saved PROGRAM or MULTI in the library (or select it and press Shift+F10), then choose **MIDI SLOT**. Pick the bank and numbered slot; replacing an occupied slot or overriding a ROM address requires confirmation. This creates an independent copy of the saved file without loading it, and the library marks slot copies with their address (for example B042). Delete a user slot to restore ROM fallback in PROGRAM A. Manual file copying is also supported: copy a saved PROGRAM to `MIDI Banks/Programs/B/042.eurekapreset` inside your selected preset folder, for example. CC0 = 1 and Program Change = 42 recall it. For MULTI bank A, slot 9, use `MIDI Banks/Multis/A/009.eurekamulti` and CC0 = 26. A numbered PROGRAM A slot can override its factory counterpart. Editing a slot's display name in the library preserves its numbered file address. Empty or unsupported slots leave the sound unchanged.
+
+The VST3 host's root program selector addresses MIDI channel 1; raw MIDI program messages retain their channels when the host delivers them. The extra **Current setup** host entry does not load a sound. Preset loading is asynchronous, so allow the program to finish loading before playing; it is not sample-accurate or guaranteed during faster-than-realtime export. Bank selection resets to A when a project is recalled; the actual loaded settings and preset identities are saved with the project. OPTIONS > PROGRAM RX disables incoming program selection per project, including the VST3 host selector; notes, sustain, expressive controllers and clock continue working.
+
+## YAM firmware compatibility
+
+With EXTRAS > YAM enabled, the MOD page exposes **VELO** (0–63) and **KEY** (-63–63) in the YAM VCF section. KEY adds bipolar keyboard modulation to Ambika's normal cutoff tracking; zero leaves the original tracking intact. Both values are stored per patch/part.
+
+Before importing hardware files, select **OPTIONS > IMPORT AS > YAM** for files made with YAM firmware, or STOCK for official Ambika. The original formats are not reliably distinguishable from their bytes. Shambika translates YAM's oscillator numbering (including old saw) and filter modulation, preserves the original bytes in imported library objects, and records the source firmware. The import selector does not change the sound of previously saved native or imported presets. Factory ROM always uses stock numbering. Enable the YAM extra to hear the imported YAM additions.
+
 ## EXTRAS
 
 Optional features can be disabled individually or together. Turning them off preserves their stored settings.
@@ -98,15 +117,15 @@ Optional features can be disabled individually or together. Turning them off pre
 | Extra | Function |
 |---|---|
 | PAN / PAN MOD | Stereo positioning and modulation |
-| VOICING / UNISON | Shared voice allocation and up to six voices per note |
-| YAM | Additional oscillator shapes |
-| ROUTING | All voices on part 1 when initialising |
+| VOICING / GLOBAL UNISON | Alternative voice allocation and up to six eligible voices per note |
+| YAM | Additional oscillator shapes and filter velocity/key tracking; when disabled, corresponding stock waveforms play, filter additions are bypassed, and stored YAM settings are retained |
+| VOICE LAYOUT | Allows the ALL ON 1 initialisation option |
 | OWN OUTS | Separate voice outputs in supporting hosts |
 | OUT GAIN | Master output gain |
-| WHISTLE | Tunes SMR4 self-oscillation (off by default) |
-| LEVEL MATCH | Compensates for differences in self-oscillation levels (on by default) |
+| RESO TUNE | Tunes SMR4 self-oscillation |
+| LEVEL MATCH | Balances SVF low-pass and SMR4 filter levels, reducing excessive resonance peaks |
 
-Disabling EXTRAS favours the original hardware's behaviour, but does not guarantee identical results. The switches are saved with projects and Shambika multis. **SAVE AS DEFAULT** sets the preferences for new instances.
+Disabling EXTRAS favours the original hardware's behaviour, but does not guarantee identical results. The switches are saved with projects and Shambika multis. All individual EXTRAS are off in the factory configuration. **SAVE AS DEFAULT** sets the preferences for new instances.
 
 ## Known limitations
 

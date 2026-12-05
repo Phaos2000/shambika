@@ -50,7 +50,7 @@ Each voice renders 40 eight-bit samples per control period at 20 MHz / 510 (abou
 
 The SVF, SMR4 and SMR4 two-pole option are exposed in the current interface. A 4P model exists internally but is unfinished and hidden. The models use schematic component values, control-voltage behaviour and circuit approximations; some terms, including SMR4 even-order distortion, were adjusted by ear.
 
-The VCA law is card-specific rather than strictly linear. Nonlinear filter processing uses additional solver steps. WHISTLE corrects the model's SMR4 self-oscillation tuning; LEVEL MATCH compensates for differences in self-oscillation output level. These are optional, not physical calibration.
+The VCA law is card-specific rather than strictly linear. Nonlinear filter processing uses additional solver steps. RESO TUNE corrects the model's SMR4 self-oscillation tuning; LEVEL MATCH applies cutoff- and resonance-dependent gain correction to SVF low-pass and SMR4. These are optional, not physical calibration.
 
 Silent voices can suspend filter processing after the VCA closes and the filter settles. CPU optimisation remains incomplete. The models have not been measured against physical cards.
 
@@ -60,9 +60,23 @@ There are six parts and six voicecards. Default assignments alternate between pa
 
 Per part is the default mode. Each receiving part uses its own voicing. Shared Cyclic mode advances through eligible cards; Poly chooses the longest-idle free card, then steals the oldest active card if necessary. Unison is limited by the eligible cards. Sustain is handled in all modes.
 
-Host tempo and transport take precedence when available. Incoming MIDI clock provides timing in the standalone application when available; otherwise the internal BPM and latch settings are used. Internal groove follows the firmware tables. The arpeggiator advances before emitting a note. Sequence lengths extend to 32 steps using the firmware's adjacent-memory behaviour for steps beyond 16. Synced LFOs follow song position. Equal temperament and 31 alternate tunings use the firmware's tuning tables.
+Playing host transport and song position take precedence. Otherwise incoming MIDI clock messages advance the parts on real pulses, in event order, without synthesized ticks during a dropout. MIDI Start and Continue restart as on the hardware; explicit Song Position Pointer is a plug-in compatibility extension. After Stop and half a second without clock activity, the internal clock is available again for a new note. With no external clock, host tempo (if valid) or the BPM knob and clock-release (Clock Latch) settings drive the internal clock. External MIDI realtime input is usable only when the host or standalone MIDI path actually delivers these messages. Clock Latch controls the idle time before the free-running clock stops; it does not hold arpeggiator notes after key release. Internal groove follows the firmware tables. The arpeggiator advances before emitting a note. Sequence lengths extend to 32 steps using the firmware's adjacent-memory behaviour for steps beyond 16. Synced LFOs follow song position. Equal temperament and 31 alternate tunings use the firmware's tuning tables.
 
 See `engine/engine.*`, `engine/part.*` and `source/PluginProcessor.cpp`.
+
+## MIDI program changes
+
+The firmware's global CC0 bank, PROGRAM A–Z / MULTI A–Z and channel routing semantics are preserved. `PresetManager::midiBankFile` resolves numbered slots under the preset directory, with ROM fallback in PROGRAM A. `PresetManager::loadMidiProgram` checks object type and loads through the normal preset paths on the message thread.
+
+Raw events enter a bounded 64-request SPSC queue; the host program API uses an atomic mailbox. The message-thread timer drains requests, and project recall invalidates queued epochs. No preset I/O or parameter notifications are performed in the audio callback. Loads are asynchronous, not sample-accurate; very rapid bursts can overflow the queue. Right-click a saved PROGRAM or MULTI in either library theme and choose MIDI SLOT. Select bank A-Z, then the numbered slot. Occupied slots and PROGRAM A ROM overrides require confirmation. The copy does not load or alter the original preset; slot copies remain independent. Numbered files remain compatible with manual assignment.
+
+The generated VST3 wrapper is a narrowly scoped CMake transformation of the pinned JUCE source, with unique anchors checked at configure time. It converts root program parameter events to channel-1 MIDI program messages after mapped controller events. The original JUCE submodule is unchanged. Host root selection exposes slots 0–127 plus a non-loading Current setup entry; raw legacy program events retain their channels. See `ambika_vst3_program_test` and the MIDI cases in `ambika_preset_test`.
+
+## YAM filter and hardware imports
+
+Source: bjoeri/ambika commit `d110867de7da32a4ddfa905f0cc80106765bc346`, common/patch.h, voicecard/voice.cc and controller/parameter.cc. YAM velocity and keyboard tracking are applied after the stock ENV 2/LFO 2 terms with the firmware's separate 14-bit clips and signed multiplication. The YAM EXTRAS gate bypasses both terms without clearing their stored values. Host fields are appended to the engine table; the two internal patch bytes 106–107 are separate from retired native filter model bytes 104–105. Stock imports neutralize the fields; explicit YAM imports translate bytes 104–105 and oscillator shapes 1/2/3, 38–42. Original source data and firmware selection are retained in library import JSON. Old native PATCH files and project snapshots missing the new fields migrate with neutral defaults.
+
+OPTIONS exposes project-scoped PROGRAM RX and IMPORT AS in both themes. PROGRAM RX rejects program requests, invalidates pending requests on switch changes and leaves expressive MIDI intact. No inert NRPN, CC parameter-map or live SysEx switches were added because those routes are absent/deferred. YAM filter controls appear in MOD only while YAM is effective.
 
 ## Storage and import
 
@@ -85,7 +99,7 @@ The library supports separate type and origin filters, name/author/tag search, s
 
 `source/Extras.cpp` defines host boolean parameters for the master switch and individual extras. `AmbikaAudioProcessor::extrasMask()` passes enabled options to the engine. The parameter layout and bus configuration remain independent of the switches; disabled extras preserve stored parameter values.
 
-Voice modes and unison changes release notes to avoid stuck allocations. The routing extra determines the INIT ALL layout; toggling it does not itself release notes. Own outputs require the corresponding host buses to be enabled. WHISTLE defaults off and LEVEL MATCH defaults on. The 4P MODES extra is hidden with the 4P card.
+Voice modes and unison changes release notes to avoid stuck allocations. The routing extra determines the INIT ALL layout; toggling it does not itself release notes. Own outputs require the corresponding host buses to be enabled. All individual EXTRAS default off in the factory configuration; saved personal defaults and project values are preserved. The 4P MODES extra is hidden with the 4P card.
 
 The plug-in code is Shb1, distinct from eureka!'s Akv1. DAWs do not automatically substitute Shambika for eureka!. Project migration handles renamed waveform and sequence-length parameter IDs, old routing defaults, EXTRAS and oversampling. Earlier automation using the old IDs needs reassignment. This migration operates on state delivered to Shambika, not on another plug-in's identity.
 

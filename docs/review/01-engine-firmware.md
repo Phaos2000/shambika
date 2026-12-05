@@ -1,0 +1,8 @@
+# Reviewer 1: engine vs firmware (2026-11-28)
+1. PARITY: Part::Start (part.cc ~382) never resets lfo_step_; firmware controller/part.cc:619 memsets it. Synced LFO phase vs bar depends on runtime. Fix: lfo_step_ = next_tick mod cycle.
+2. PARITY: free-running restart: Part::NoteOn (~207) Start(0) for that part only on every first key after release when stopped. Hardware Multi::Start restarts all parts only when clock not running; clock stops after clock_release*24 idle ticks (96, about 4 beats) (controller/multi.h:121-127, multi.cc:158-180). Port restarts at step 0 on re-press within 4 beats; parts drift.
+3. BUG: count-in/pre-roll offsets sequence: SetTransport Start(next_tick_<0?0:next_tick_) but RenderControlBlock loop still Clock()s ticks -N..-1; jump check never fires. Fix: skip Clock for negative ticks or Start when crossing 0.
+4. BUG edge: stuck note on voice mode / part mapping change with sustain held: Part::AllNotesOff returns early when ignore_note_off_messages_; SetVoiceMode/SetPartMapping rely on it; previous_generated_note_ survives.
+5. Undeclared deviation (old code): Part::Clock resets midi_clock_tick_duration_ after LFO loop; firmware inside loop, so hardware LFO2/3 divide by zero (staircase) when LFO1 synced. Port silently fixes. Declare in decisions.
+6. Nits: SetSettings snaps sequencer_step_ to 0 when length shortened (hw plays out-of-range step once, wraps); arp mode change AllNotesOff clears held keys (firmware keeps); Clock before UpdateLfos order reversed (at most 1 block); Q23 not implemented; YAM unchecked vs YAM source (none local).
+OK: Start(next_tick) arithmetic; ClockArpeggiator/ClockSequencer/StepArpeggio; chord NoteOff; engine voice modes bypass sustain correctly; bytes 104/105 zeroed; YAM integer arithmetic.

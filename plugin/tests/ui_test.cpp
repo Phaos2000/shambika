@@ -270,7 +270,7 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run()
+        void run (bool panelBackdropOnly = false)
         {
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
@@ -279,13 +279,16 @@ namespace
                 seenOverlays.clear();
                 for (int pageIndex = 0; pageIndex < (int) driver.pages.size(); ++pageIndex)
                 {
+                    if (panelBackdropOnly && driver.pages[(size_t) pageIndex].name != "extras"
+                        && driver.pages[(size_t) pageIndex].name != "options")
+                        continue;
                     std::deque<State> queue;
                     queue.push_back ({ pageIndex, {}, driver.pages[(size_t) pageIndex].name, 0 });
                     while (! queue.empty())
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue))
+                        if (! testState (state, queue, panelBackdropOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -509,7 +512,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue)
+        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly)
         {
             recreate();
             restoreProcessor();
@@ -533,7 +536,8 @@ namespace
                 reportedDebug = true;
             }
 
-            checkLayout (s, items);
+            if (! panelBackdropOnly)
+                checkLayout (s, items);
 
             // Which items to press: on a page all of them; in an open list only
             // what lies in the list (spread over its entries).
@@ -559,6 +563,36 @@ namespace
                         return true;
                 return false;
             };
+            // The hardware options/extras panels are modal across the entire
+            // underlying page, not just inside their painted rectangle.
+            // Test their outside-click dismissal explicitly instead of
+            // attempting to reset knobs that are deliberately inert.
+            const bool modalPanel = driver.name == themes::hardware
+                && (base.debug.contains ("panel=options") || base.debug.contains ("panel=extras"));
+            if (modalPanel && s.depth == 0)
+            {
+                bool exercised = false;
+                for (size_t index = 0; index < items.size(); ++index)
+                {
+                    const auto& it = items[index];
+                    if (it.kind != Item::knob || onPopup (index, it) || underPopup (index, it))
+                        continue;
+                    click (it.box.getCentre(), false, true);
+                    const auto after = signature (layout());
+                    if (isOverlay (after) || after.values != base.values || after.part != base.part)
+                        fail (s, &it, "backdrop", "an outside click must only dismiss the modal panel");
+                    else
+                        std::printf ("PASS %s %s %s: modal backdrop dismisses without editing the underlying knob\n",
+                                     driver.name.toRawUTF8(), currentSize.label.toRawUTF8(), s.label.toRawUTF8());
+                    exercised = true;
+                    break;
+                }
+                if (! exercised)
+                    fail (s, nullptr, "backdrop", "no underlying knob outside the modal panel was available for the dismissal test");
+            }
+            if (panelBackdropOnly)
+                return true;
+
             std::set<juce::String> done;
             for (size_t index = 0; index < items.size(); ++index)
             {
@@ -569,7 +603,7 @@ namespace
                     continue;
                 if (underPopup (index, it))
                     continue;  // under an open list or panel: it takes the click
-                if (s.depth > 0 && ! onPopup (index, it))
+                if ((s.depth > 0 || modalPanel) && ! onPopup (index, it))
                     continue;  // in an opened state only what it opened
                 const auto key = juce::String ((int) it.kind) + it.id + rectText (it.box);
                 if (! done.insert (key).second)
@@ -1113,10 +1147,12 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false;
+    bool report = false, panelBackdropOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
+        else if (juce::String (argv[i]) == "--panel-backdrop-only")
+            panelBackdropOnly = true;
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1145,8 +1181,10 @@ int main (int argc, char* argv[])
             auto pixel = pixelDriver (processor);
             for (auto* d : { &hardware, &pixel })
             {
+                if (panelBackdropOnly && d->name != themes::hardware)
+                    continue;
                 Runner runner (processor, *d, watch);
-                runner.run();
+                runner.run (panelBackdropOnly);
             }
         }
 

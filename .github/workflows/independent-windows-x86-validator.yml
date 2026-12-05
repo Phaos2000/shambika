@@ -33,6 +33,25 @@ jobs:
           submodules: recursive
           persist-credentials: false
           path: pluginval-src
+      - name: Apply minimal explicit chrono duration compatibility fix to validator
+        run: |
+          # The pinned v1.0.4 sources omit the chrono literal namespace on MSVC.
+          # Keep the exact 100 ms durations and every validation rule unchanged.
+          $files = @{ 'Source/tests/BasicTests.cpp' = 2; 'Source/Validator.cpp' = 1 }
+          foreach ($relative in $files.Keys) {
+            $path = Join-Path pluginval-src $relative
+            $source = Get-Content -LiteralPath $path -Raw
+            $needle = 'std::this_thread::sleep_for (100ms)'
+            if ([regex]::Matches($source, [regex]::Escape($needle)).Count -ne $files[$relative]) {
+              throw "Unexpected pinned source: $relative"
+            }
+            $source = $source.Replace('#include <thread>', "#include <thread>`n#include <chrono>")
+            $source = $source.Replace($needle, 'std::this_thread::sleep_for (std::chrono::milliseconds (100))')
+            Set-Content -LiteralPath $path -Value $source -NoNewline -Encoding utf8
+          }
+          git -C pluginval-src diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pluginval-src diff
       - name: Compile independent validator for native Win32
         run: |
           git -C pluginval-src rev-parse HEAD

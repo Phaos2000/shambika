@@ -37,7 +37,9 @@ const uint8_t kHoldPedal = 0x40;
 
 }  // namespace
 
-void Part::Init(VoiceCard* voices, uint8_t index) {
+void Part::Init(VoiceCard* voices, uint8_t index, uint16_t* controller_rng) {
+  local_rng_ = 0x21;
+  controller_rng_ = controller_rng ? controller_rng : &local_rng_;
   voices_ = voices;
   index_ = index;
   note_sink_ = nullptr;
@@ -217,9 +219,7 @@ void Part::NoteOn(uint8_t note, uint8_t velocity) {
 }
 
 void Part::NoteOff(uint8_t note) {
-  if (!AcceptNote(note)) {
-    return;
-  }
+  // Raga admission applies to note-on, not release of previously accepted keys.
   if (ignore_note_off_messages_) {
     for (uint8_t i = 1; i <= pressed_keys_.max_size(); ++i) {
       // Flag the note so that it is removed once the sustain pedal is released.
@@ -604,6 +604,7 @@ void Part::StepArpeggio() {
 }
 
 void Part::Clock() {
+  Random::ScopedState random(*controller_rng_);
   ++midi_clock_counter_;
   if (midi_clock_counter_ >= midi_clock_prescaler_) {
     midi_clock_counter_ = 0;
@@ -789,6 +790,7 @@ void Part::InternalNoteOff(uint8_t note) {
 }
 
 void Part::UpdateLfos(uint8_t refresh_cycle) {
+  Random::ScopedState random(*controller_rng_);
   ++midi_clock_tick_duration_;
   if (num_allocated_voices_ == 0) {
     return;

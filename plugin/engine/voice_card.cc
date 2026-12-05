@@ -15,8 +15,13 @@
 //   (the voicecard's LFO wavetable is a 2-byte placeholder in its resources).
 
 #include "voice_card.h"
+#include "parameters.h"
 
 #include <string.h>
+
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "avrlib/random.h"
 #include "voicecard/resources.h"
@@ -76,9 +81,73 @@ void ZeroFill(T* object) {
   memset(static_cast<void*>(object), 0, sizeof(T));
 }
 
+template<int kMixes>
+void ApplyDryMix(const uint8_t* source, uint8_t* destination) {
+  // At zero wet gain, the firmware uses a dry gain of 255. Multiplying
+  // by 255 and shifting by 8 subtracts one from each positive byte.
+  int i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+  const __m128i decrement = _mm_set1_epi8(kMixes);
+  for (; i + 16 <= kAudioBlockSize; i += 16) {
+    const auto samples = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(destination + i),
+                     _mm_subs_epu8(samples, decrement));
+  }
+  if (i + 8 <= kAudioBlockSize) {
+    const auto samples = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(source + i));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(destination + i),
+                     _mm_subs_epu8(samples, decrement));
+    i += 8;
+  }
+#endif
+  for (; i < kAudioBlockSize; ++i) {
+    destination[i] = source[i] > kMixes ? source[i] - kMixes : 0;
+  }
+}
+
 }  // namespace
 
+void SubOscillator::Render(uint8_t shape, uint8_t* buffer, uint8_t amount) {
+  uint24_t increment = phase_increment_;
+  if (shape >= 3) {
+    increment = U24ShiftRight(increment);
+    shape -= 3;
+  }
+  if (amount == 0) {
+    // The sub oscillator keeps running at zero gain. The split stores
+    // preserve the 24-bit wrap from each of the original additions.
+    const uint32_t step = (static_cast<uint32_t>(increment.integral) << 8) |
+                          increment.fractional;
+    const uint32_t phase = (static_cast<uint32_t>(phase_.integral) << 8) |
+                           phase_.fractional;
+    const uint32_t advanced = phase + step * kAudioBlockSize;
+    phase_.integral = static_cast<uint16_t>(advanced >> 8);
+    phase_.fractional = static_cast<uint8_t>(advanced);
+    ApplyDryMix<1>(buffer, buffer);
+    return;
+  }
+  uint8_t size = kAudioBlockSize;
+  uint8_t pulse_width = shape == 0 ? 0x80 : 0x40;
+  uint8_t sub_gain = amount;
+  uint8_t mix_gain = ~sub_gain;
+  while (size--) {
+    phase_ = U24Add(phase_, increment);
+    uint8_t v;
+    if (shape != 1) {
+      v = static_cast<uint8_t>(phase_.integral >> 8) < pulse_width ? 0 : 255;
+    } else {
+      uint8_t tri = phase_.integral >> 7;
+      v = phase_.integral & 0x8000 ? tri : ~tri;
+    }
+    *buffer = U8Mix(*buffer, v, mix_gain, sub_gain);
+    ++buffer;
+  }
+}
+
 void VoiceCard::Init() {
+  random_state_ = 0x21;
+  trigger_count_ = 0;
+  Random::ScopedState random(random_state_);
   // The firmware's globals start zeroed; the plug-in objects do not.
   ZeroFill(&patch_);
   ZeroFill(&part_);
@@ -149,6 +218,7 @@ void VoiceCard::TriggerEnvelope(uint8_t index, uint8_t stage) {
 }
 
 void VoiceCard::Trigger(uint16_t note, uint8_t velocity, uint8_t legato) {
+  Random::ScopedState random(random_state_);
   pitch_target_ = note;
   if (!part_.legato || !legato) {
     gate_ = 255;
@@ -321,6 +391,15 @@ void VoiceCard::UpdateDestinations() {
       modulation_sources_[MOD_SRC_ENV_2]));
   cutoff = S16ClipU14(cutoff + S8S8Mul(patch_.filter_lfo,
       modulation_sources_[MOD_SRC_LFO_2] + 128));
+  // YAM (bjoeri/ambika d110867), phase57 filter modulations, in firmware order.
+  // Stock pitch tracking remains in LoadSources; this is additional bipolar tracking.
+  if (yam_on_) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&patch_);
+    cutoff = S16ClipU14(cutoff + S8U8Mul(static_cast<int8_t>(bytes[kPatchYamVelocity]),
+        modulation_sources_[MOD_SRC_VELOCITY]));
+    cutoff = S16ClipU14(cutoff + S8S8Mul(static_cast<int8_t>(bytes[kPatchYamTracking]),
+        modulation_sources_[MOD_SRC_NOTE] + 128));
+  }
 
   // Store in memory all the updated parameters.
   modulation_destinations_[MOD_DST_FILTER_CUTOFF] = U14ShiftRight6(cutoff);
@@ -377,11 +456,11 @@ void VoiceCard::RenderOscillators() {
 
   // Update the oscillator parameters.
   for (uint8_t i = 0; i < kNumOscillators; ++i) {
+    const uint8_t shape = EffectiveOscillatorShape(patch_.osc[i].shape, yam_on_);
     int16_t pitch = base_pitch;
     // -36 / +36 semitones by the range controller.
     // (YAM: the FM feedback oscillator uses the range as its ratio too.)
-    if (patch_.osc[i].shape != WAVEFORM_FM &&
-        !(yam_on_ && patch_.osc[i].shape == kWaveformYamFmFb)) {
+    if (shape != WAVEFORM_FM && shape != kWaveformYamFmFb) {
       pitch += S8U8Mul(patch_.osc[i].range, 128);
     }
     // -1 / +1 semitones by the detune controller.
@@ -416,22 +495,22 @@ void VoiceCard::RenderOscillators() {
     }
     if (i == 0) {
       sub_osc_.set_increment(U24ShiftRight(increment));
-      const uint8_t shape = patch_.osc[0].shape;
-      if (yam_on_ && IsYamWaveform(shape)) {
+
+      if (IsYamWaveform(shape)) {
         yam_1_.Render(shape, midi_note, increment, no_sync_, sync_state_,
                       buffer_);
       } else {
-        osc_1_.Render(shape < WAVEFORM_LAST ? shape : WAVEFORM_NONE,
+        osc_1_.Render(shape,
                       midi_note, increment, no_sync_, sync_state_, buffer_);
       }
     } else {
-      const uint8_t shape = patch_.osc[1].shape;
+
       uint8_t* sync = patch_.mix_op == OP_SYNC ? sync_state_ : no_sync_;
-      if (yam_on_ && IsYamWaveform(shape)) {
+      if (IsYamWaveform(shape)) {
         yam_2_.Render(shape, midi_note, increment, sync, dummy_sync_state_,
                       osc2_buffer_);
       } else {
-        osc_2_.Render(shape < WAVEFORM_LAST ? shape : WAVEFORM_NONE,
+        osc_2_.Render(shape,
                       midi_note, increment, sync, dummy_sync_state_,
                       osc2_buffer_);
       }
@@ -440,6 +519,7 @@ void VoiceCard::RenderOscillators() {
 }
 
 void VoiceCard::ProcessBlock() {
+  Random::ScopedState random(random_state_);
   LoadSources();
   ProcessModulationMatrix();
   UpdateDestinations();
@@ -451,6 +531,15 @@ void VoiceCard::ProcessBlock() {
     return;
   }
 
+  RenderActiveBlock();
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void VoiceCard::RenderActiveBlock() {
   RenderOscillators();
   uint8_t op = patch_.mix_op;
   uint8_t osc_2_gain = U14ShiftRight6(dst_[MOD_DST_MIX_BALANCE]);
@@ -523,10 +612,15 @@ void VoiceCard::ProcessBlock() {
     transient_generator_.Render(patch_.mix_sub_osc_shape, buffer_, sub_gain);
   }
 
-  uint8_t noise = Random::state_msb();
   uint8_t noise_gain = U15ShiftRight7(dst_[MOD_DST_MIX_NOISE]);
-  uint8_t signal_gain = ~noise_gain;
   wet_gain = U14ShiftRight6(dst_[MOD_DST_MIX_FUZZ]);
+  if (noise_gain == 0 && wet_gain == 0) {
+    ApplyDryMix<2>(buffer_, output_);
+    return;
+  }
+
+  uint8_t noise = Random::state_msb();
+  uint8_t signal_gain = ~noise_gain;
   dry_gain = ~wet_gain;
 
   // Mix with noise, and apply distortion.

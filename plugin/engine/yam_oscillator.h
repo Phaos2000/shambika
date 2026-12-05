@@ -50,6 +50,21 @@ inline bool IsYamWaveform(uint8_t shape) {
   return shape >= kFirstYamWaveform && shape < kNumWaveforms;
 }
 
+ // Resolve the audible waveform without changing the patch or host parameter.
+ // QPWM has no stock four-pulse equivalent; square preserves its pulse family.
+ // CSAW has no stock notched-saw equivalent; saw preserves its ramp.
+inline uint8_t EffectiveOscillatorShape(uint8_t shape, bool yam_on) {
+  if (shape < WAVEFORM_LAST) return shape;
+  if (!IsYamWaveform(shape)) return WAVEFORM_NONE;
+  if (yam_on) return shape;
+  constexpr uint8_t fallback[] = {
+    WAVEFORM_SQUARE, WAVEFORM_SAW, WAVEFORM_TRIANGLE, WAVEFORM_SQUARE,
+    WAVEFORM_FM, WAVEFORM_SAW, WAVEFORM_VOWEL
+  };
+  static_assert(sizeof(fallback) / sizeof(fallback[0]) == YAM_LAST);
+  return fallback[shape - kFirstYamWaveform];
+}
+
 class YamOscillator {
  public:
   // shape: the patch waveform number (kFirstYamWaveform ...).

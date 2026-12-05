@@ -357,6 +357,8 @@ class ParameterTable {
     }
     // Last, so the earlier parameters keep their order.
     AddPart("part_raga", "Raga", PART_RAGA, 0, kNumRagas - 1, kRagas);
+    AddPatch("yam_filter_velocity", "YAM Velocity > Cutoff", "YAM Filter", kPatchYamVelocity, 0, 63);
+    AddPatch("yam_filter_tracking", "YAM Key > Cutoff", "YAM Filter", kPatchYamTracking, -63, 63);
   }
 
   const char* const* ArpPatternNames() {

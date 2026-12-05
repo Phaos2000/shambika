@@ -34,6 +34,8 @@ void RenderOscillatorPreview(uint8_t shape, uint8_t parameter, int8_t range,
   if (shape >= kNumWaveforms) {
     shape = WAVEFORM_NONE;
   }
+  uint16_t preview_rng = 0x21;
+  avrlib::Random::ScopedState random(preview_rng);
   Oscillator oscillator;
   ZeroFill(&oscillator);
   oscillator.Reset();
@@ -70,7 +72,8 @@ void RenderLfoPreview(uint8_t shape, uint8_t* out, int num_samples) {
     shape = LFO_WAVEFORM_TRIANGLE;
   }
   // Fixed seed: the S&H preview should not change on every repaint.
-  avrlib::Random::Seed(0x5a5a);
+  uint16_t preview_rng = 0x5a5a;
+  avrlib::Random::ScopedState random(preview_rng);
   Lfo lfo;
   ZeroFill(&lfo);
   lfo.set_phase_increment(static_cast<uint16_t>(65536 / num_samples));

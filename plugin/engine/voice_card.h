@@ -65,29 +65,7 @@ class SubOscillator {
 
   void set_increment(uint24_t increment) { phase_increment_ = increment; }
 
-  void Render(uint8_t shape, uint8_t* buffer, uint8_t amount) {
-    uint24_t increment = phase_increment_;
-    if (shape >= 3) {
-      increment = U24ShiftRight(increment);
-      shape -= 3;
-    }
-    uint8_t size = kAudioBlockSize;
-    uint8_t pulse_width = shape == 0 ? 0x80 : 0x40;
-    uint8_t sub_gain = amount;
-    uint8_t mix_gain = ~sub_gain;
-    while (size--) {
-      phase_ = U24Add(phase_, increment);
-      uint8_t v;
-      if (shape != 1) {
-        v = static_cast<uint8_t>(phase_.integral >> 8) < pulse_width ? 0 : 255;
-      } else {
-        uint8_t tri = phase_.integral >> 7;
-        v = phase_.integral & 0x8000 ? tri : ~tri;
-      }
-      *buffer = U8Mix(*buffer, v, mix_gain, sub_gain);
-      ++buffer;
-    }
-  }
+  void Render(uint8_t shape, uint8_t* buffer, uint8_t amount);
 
  private:
   uint24_t phase_;
@@ -227,8 +205,10 @@ class VoiceCard {
   void LoadSources();
   void ProcessModulationMatrix();
   void UpdateDestinations();
+  void RenderActiveBlock();
   void RenderOscillators();
 
+  uint16_t random_state_ = 0x21;  // Own voicecard MCU LFSR.
   Patch patch_;
   VoicePartData part_;
 

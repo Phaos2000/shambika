@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <complex>
 #include <string>
 #include <vector>
 
@@ -243,6 +244,60 @@ void TestRagas() {
   Check(active > 0, "raga: bhairav plays C");
 }
 
+void TestRagaReleaseAfterChange() {
+  using namespace ambika::plugin;
+  constexpr double rate = 44100.0;
+  for (int mode = POLYPHONY_MONO; mode < POLYPHONY_MODE_LAST; ++mode) {
+    for (int pedal = 0; pedal < 2; ++pedal) {
+      Engine engine;
+      engine.Init(rate);
+      auto settings = engine.part(0).settings();
+      settings.polyphony_mode = static_cast<uint8_t>(mode);
+      settings.raga = 0;
+      engine.part(0).SetSettings(settings);
+      engine.NoteOn(0, 62, 100);
+      Render(engine, rate, 0.08);
+      Check(AnyGateOpen(engine), "raga transition: D sounds initially");
+      if (pedal) engine.ControlChange(0, 64, 127);
+      settings.raga = 6;  // Bhairav excludes D.
+      engine.part(0).SetSettings(settings);
+      engine.NoteOff(0, 62);
+      if (pedal) {
+        Check(AnyGateOpen(engine), "raga transition: sustain holds excluded D");
+        engine.ControlChange(0, 64, 0);
+      }
+      char label[128];
+      std::snprintf(label, sizeof(label), "raga transition: release excluded D mode=%d sustain=%d", mode, pedal);
+      Check(!AnyGateOpen(engine) && engine.part(0).num_pressed_keys() == 0, label);
+      Render(engine, rate, 0.08);
+      engine.NoteOn(0, 62, 100);
+      Check(!AnyGateOpen(engine) && engine.part(0).num_pressed_keys() == 0,
+            "raga transition: new excluded D remains rejected");
+    }
+  }
+  for (int mode = VOICE_MODE_PER_PART; mode < VOICE_MODE_LAST; ++mode) {
+    for (int dir : {ARPEGGIO_DIRECTION_UP, ARPEGGIO_DIRECTION_CHORD}) {
+      Engine engine;
+      engine.Init(rate);
+      engine.SetVoiceMode(static_cast<uint8_t>(mode), 1);
+      auto settings = engine.part(0).settings();
+      settings.arp_mode = ARP_SEQUENCER_MODE_ARPEGGIATOR;
+      settings.arp_direction = static_cast<uint8_t>(dir);
+      settings.raga = 0;
+      engine.part(0).SetSettings(settings);
+      engine.NoteOn(0, 62, 100);
+      Render(engine, rate, 0.3);
+      settings.raga = 6;
+      engine.part(0).SetSettings(settings);
+      engine.NoteOff(0, 62);
+      Render(engine, rate, 0.3);
+      char label[128];
+      std::snprintf(label, sizeof(label), "raga transition: arp release mode=%d dir=%d", mode, dir);
+      Check(!AnyGateOpen(engine) && engine.part(0).num_pressed_keys() == 0, label);
+    }
+  }
+}
+
 void TestIndependentInstances() {
   // Two engines must not share state (the firmware uses globals).
   const double rate = 48000.0;
@@ -254,6 +309,93 @@ void TestIndependentInstances() {
   Render(a, rate, 0.2);
   Stats quiet = Measure(Render(b, rate, 0.2));
   Check(quiet.peak < 1e-4, "instances: a note on one engine is silent on another");
+  // Noise and random modulation expose a shared RNG even when ordinary saw
+  // tests are silent on the second instance. Compare exact DAC bytes.
+  ambika::plugin::VoiceCard v, w, interferer;
+  auto init = [](ambika::plugin::VoiceCard& card) {
+    card.Init();
+    auto p = card.patch();
+    p.mix_noise = 63;
+    card.set_patch(p);
+    card.Trigger(60*128, 200, 0);
+  };
+  avrlib::Random::Seed(0x21); init(v);
+  avrlib::Random::Seed(0x21); init(w);
+  init(interferer);
+  bool exact = true, active = false;
+  for(int i=0;i<1024;++i) {
+    v.ProcessBlock();
+    interferer.ProcessBlock();
+    interferer.ProcessBlock();
+    w.ProcessBlock();
+    exact &= v.modulation_source(ambika::MOD_SRC_NOISE) == w.modulation_source(ambika::MOD_SRC_NOISE);
+    for(int j=0;j<ambika::kAudioBlockSize;++j) {
+      exact &= v.output()[j] == w.output()[j];
+      active |= v.output()[j] != 128;
+    }
+  }
+  Check(exact && active,"instances: independent voicecard RNG and exact noise DAC stream");
+
+  // Same original LFSR polynomial and period, scoped state restored even
+  // after nested firmware calls and UI preview rendering.
+  uint16_t expected = 0x21, state = expected, inner = 0x5a5a;
+  avrlib::Random::Seed(0x1234);
+  bool sequence = true;
+  {
+    avrlib::Random::ScopedState scope(state);
+    for (int i = 0; i < 65535; ++i) {
+      expected = (expected >> 1) ^ (-(expected & 1) & 0xb400);
+      sequence &= avrlib::Random::GetWord() == expected;
+      if (i == 100) {
+        {
+          avrlib::Random::ScopedState nested(inner);
+          avrlib::Random::GetWord();
+        }
+        uint8_t wave[160];
+        ambika::plugin::RenderLfoPreview(ambika::LFO_WAVEFORM_S_H, wave, 160);
+        sequence &= avrlib::Random::state() == expected;
+      }
+    }
+  }
+  Check(sequence && state == 0x21 && avrlib::Random::state() == 0x1234,
+        "instances: original 65535-step LFSR and nested/preview scope isolation");
+
+  // Controller RNG is one state shared by the parts of one instrument,
+  // but independent from other controllers and voicecards.
+  auto setup = [](Engine& e) {
+    using namespace ambika::plugin;
+    e.Init(48000.);
+    e.SetExternalClock(true);
+    auto& p=e.part(0);
+    auto s=p.settings();
+    s.arp_mode=ARP_SEQUENCER_MODE_ARPEGGIATOR;
+    s.arp_direction=ARPEGGIO_DIRECTION_RANDOM;
+    s.arp_divider=14;
+    s.arp_octave=2;
+    s.arp_pattern=0;
+    p.SetSettings(s);
+    auto patch=p.patch();
+    patch.mix_noise=63;
+    patch.env_lfo[0].shape=ambika::LFO_WAVEFORM_S_H;
+    patch.env_lfo[0].rate=127;
+    p.SetPatch(patch);
+    e.ExternalClockStart();
+    for (int n : {48,55,60}) e.NoteOn(0,n,100);
+  };
+  Engine x,y,z;
+  setup(x);setup(y);setup(z);
+  bool same=true, heard=false;
+  float l[128],r[128],ll[128],rr[128],trashL[128],trashR[128];
+  for(int i=0;i<256;++i) {
+    x.ExternalClockTick();x.Render(l,r,128);
+    z.ExternalClockTick();z.Render(trashL,trashR,128);
+    z.ExternalClockTick();z.Render(trashL,trashR,128);
+    y.ExternalClockTick();y.Render(ll,rr,128);
+    for(int j=0;j<128;++j){same &= l[j]==ll[j] && r[j]==rr[j];heard |= std::abs(l[j])>1e-4f;}
+    for(int v=0;v<6;++v) same &= x.voice(v).pitch_target()==y.voice(v).pitch_target()
+        && x.voice(v).modulation_source(ambika::MOD_SRC_LFO_1)==y.voice(v).modulation_source(ambika::MOD_SRC_LFO_1);
+  }
+  Check(same && heard,"instances: controller random arp/S&H and noisy audio independent across engines");
 }
 
 void TestPatchEdits() {
@@ -482,6 +624,249 @@ bool Near(double value, double target, double tolerance) {
   return std::fabs(value - target) <= tolerance;
 }
 
+std::complex<double> MissionPoleMixResponse(double frequency_hz, double cutoff_hz,
+                                            int mode, uint8_t resonance = 0) {
+  // Independently transcribed from the 4PM pole-mixing paper and resistor
+  // network: gains are 22k/R10 for each selected LP tap.
+  static const double gains[af::PM_COUNT][4] = {
+      {0,0,0,22.0/68.0}, {0,0,0,22.0/68.0},
+      {0,22.0/82.0,0,0}, {0,22.0/82.0,0,0},
+      {0.22,0.22,0,0}, {0.22,22.0/49.9,0.22,0},
+      {0.22,22.0/33.2,22.0/33.2,0.22}, {0.22,0.22,0,0},
+      {0,0.22,22.0/49.9,0.22},
+      {0.22,22.0/49.9,22.0/49.9,0},
+      {0.22,22.0/33.2,22.0/16.5,22.0/24.9},
+      {0.22,22.0/49.9,0.22,0},
+      {0.22,22.0/33.2,22.0/33.2,0.22},
+      {0.22,22.0/49.9,22.0/49.9,0},
+      {0.22,22.0/33.2,22.0/16.5,22.0/24.9},
+  };
+  static const bool first_on[af::PM_COUNT] = {
+      true,false,true,false,false,false,false,true,true,false,false,
+      true,true,true,true};
+  const std::complex<double> s(0.0, 2.0 * af::kPi * frequency_hz);
+  const double w = 2.0 * af::kPi * cutoff_hz;
+  const std::complex<double> input_hp = s / (s + 2.0 * af::kPi * 0.33863);
+  const std::complex<double> input = -0.33 * input_hp / (1.0 + s / (2.0 * af::kPi * 48229.0));
+  const double mission_loop = af::FourPoleMissionLoopGain(resonance / 255.0f);
+  const std::complex<double> hp_ff = s / (s + 2.0 * af::kPi * 7.1627);
+  std::complex<double> poles[4];
+  const double first_w = first_on[mode] ? w : 22.0 * w;
+  const std::complex<double> first_cell = -first_w / (s + first_w);
+  const std::complex<double> cell = -w / (s + w);
+  const std::complex<double> loop = first_cell * cell * cell * cell;
+  const std::complex<double> x = input *
+      (1.0 + mission_loop * (0.00990099 / 0.0909091) * hp_ff) /
+      (1.0 + mission_loop * loop);
+  poles[0] = first_cell * x;
+  for (int i = 1; i < 4; ++i) {
+    poles[i] = cell * poles[i - 1];
+  }
+  std::complex<double> output(0.0, 0.0);
+  for (int i = 0; i < 4; ++i) output -= gains[mode][i] * poles[i];
+  output *= s / (s + 2.0 * af::kPi * 3.078);
+  output *= 1.0 / (1.0 + s / (2.0 * af::kPi * 48229.0));
+  output *= 16.0 * (0.3 - 0.018);
+  return output;
+}
+
+double RipplesResonanceCurrent(double resonance) {
+  // Original Eureka/Milkman RipplesEngine::VtoIConverter, source revision
+  // 6329a29. The path is the 47k/22k/62k current converter in that model.
+  constexpr double feedback_r = 47000.0;
+  constexpr double control_r = 22000.0;
+  constexpr double pot_r = 62000.0;
+  const double vp = 12.0 * resonance;
+  const double vnom = -vp * feedback_r / pot_r;
+  const double vout = std::max(vnom, -10.0);
+  const double nrc = pot_r * feedback_r;
+  const double nrp = control_r * feedback_r;
+  const double nrfb = control_r * pot_r;
+  const double vneg = (vp * nrp + vout * nrfb) / (nrc + nrp + nrfb);
+  return std::max((vneg - vout) / feedback_r, 0.0);
+}
+
+std::complex<double> OriginalRipplesLinearResponse(double frequency_hz,
+                                                   double cutoff_hz,
+                                                   double resonance) {
+  // Exact small-signal LP4 formula from ripples_core.h at 6329a29. This is a
+  // source-based response comparison; it excludes the separate lp4vca output.
+  constexpr double cell_r = 33000.0;
+  constexpr double input_gain = 33000.0 / 100000.0;
+  constexpr double feedback_gain = 1000.0 / 23000.0;
+  constexpr double feedforward_gain = 1000.0 / 301000.0;
+  constexpr double feedforward_r = 301000.0;
+  constexpr double feedforward_c = 220e-9;
+  constexpr double vt2 = 2.0 * 8.617333262145e-5 * (40.0 + 273.15);
+  const double ota = cell_r * RipplesResonanceCurrent(resonance) / vt2;
+  const std::complex<double> s(0.0, 2.0 * af::kPi * frequency_hz);
+  const double w = 2.0 * af::kPi * cutoff_hz;
+  const std::complex<double> cell = -w / (s + w);
+  const std::complex<double> hp_ff = s / (s + 1.0 / (feedforward_r * feedforward_c));
+  const std::complex<double> a = input_gain + ota * feedforward_gain * hp_ff;
+  const double b = ota * feedback_gain;
+  const std::complex<double> cell4 = cell * cell * cell * cell;
+  const std::complex<double> u = a / (1.0 + b * cell4);
+  return (-100000.0 / 33000.0) * cell4 * u;
+}
+
+struct MissionRingdownStats {
+  double rms = 0.0;
+  double cutoff_fundamental = 0.0;
+  double crossing_hz = 0.0;
+};
+
+MissionRingdownStats MeasureMissionRingdown(uint8_t resonance) {
+  af::VoiceFilter filter;
+  filter.Init(48000.0, 39200.0, 2);
+  filter.SetCard(af::CARD_4P);
+  filter.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
+  filter.SetControls(120, resonance, 0, 1.0f);
+  for (int i = 0; i < 4000; ++i) filter.Tick();
+  constexpr int total = 72000;
+  constexpr int first = 48000;
+  constexpr int count = total - first;
+  double sum_sq = 0.0, si = 0.0, co = 0.0;
+  int crossings = 0;
+  float previous = 0.0f;
+  for (int n = 0; n < total; ++n) {
+    const float y = filter.Process(n == 0 ? 0.005f : 0.0f);
+    if (n < first) continue;
+    sum_sq += static_cast<double>(y) * y;
+    const double phase = 2.0 * af::kPi * 384.0 * n / 48000.0;
+    si += y * std::sin(phase);
+    co += y * std::cos(phase);
+    if ((y < 0.0f && previous >= 0.0f) || (y >= 0.0f && previous < 0.0f)) ++crossings;
+    previous = y;
+  }
+  return {std::sqrt(sum_sq / count), 2.0 * std::hypot(si, co) / count,
+          crossings / (2.0 * (count / 48000.0))};
+}
+void TestMissionPoleMixResponses() {
+  constexpr double sample_rate = 48000.0;
+  constexpr double input_amplitude = 0.001;
+  constexpr uint8_t cutoff = 120;
+  constexpr double cutoff_hz = 12.0 * 32.0;
+  const double frequencies[] = {234.375, 527.34375, 1171.875};
+  bool accurate = af::FourPoleMissionLoopGain(1.0f) == 16.0f &&
+      Near(af::FourPoleMissionCutoffToHz(120.0), cutoff_hz, 1e-9);
+  double worst = 0.0;
+  int measured = 0;
+  for (int mode = 0; mode < af::PM_COUNT; ++mode) {
+    for (int flavour = 0; flavour < af::FLAVOUR_COUNT; ++flavour) {
+      for (double frequency : frequencies) {
+        af::VoiceFilter signal, noise_only;
+        signal.Init(sample_rate, 39200.0, 2);
+        noise_only.Init(sample_rate, 39200.0, 2);
+        signal.SetCard(af::CARD_4P);
+        noise_only.SetCard(af::CARD_4P);
+        signal.SetExtras(true, static_cast<af::PoleMixMode>(mode),
+                         static_cast<af::Flavour>(flavour));
+        noise_only.SetExtras(true, static_cast<af::PoleMixMode>(mode),
+                             static_cast<af::Flavour>(flavour));
+        signal.SetControls(cutoff, 0, 0, 0.3f);
+        noise_only.SetControls(cutoff, 0, 0, 0.3f);
+        for (int i = 0; i < 1200; ++i) {
+          signal.Tick();
+          noise_only.Tick();
+        }
+        double si = 0.0, co = 0.0;
+        const int total = 8192;
+        const int warm = total / 2;
+        for (int n = 0; n < total; ++n) {
+          const double phase = 2.0 * af::kPi * frequency * n / sample_rate;
+          const float input = static_cast<float>(input_amplitude * std::sin(phase));
+          const float y = signal.Process(input);
+          const float baseline = noise_only.Process(0.0f);
+          if (n >= warm) {
+            const double sample = y - baseline;
+            si += sample * std::sin(phase);
+            co += sample * std::cos(phase);
+          }
+        }
+        const double measured_amplitude = 2.0 * std::hypot(si, co) / warm;
+        const double expected_amplitude = input_amplitude *
+            std::abs(MissionPoleMixResponse(frequency, cutoff_hz, mode));
+        const double error = std::fabs(measured_amplitude / expected_amplitude - 1.0);
+        worst = std::max(worst, error);
+        accurate &= std::isfinite(error) && error < 0.10;
+        ++measured;
+      }
+    }
+  }
+  std::printf("Shruthi 4PM transfer response: %d mode/flavour/frequency cases, worst %.2f%%\n",
+              measured, worst * 100.0);
+  Check(accurate, "filter: 4PM all 15 modes x 4 flavours match published linear responses and 10p switched cell");
+
+  // Directly compare with the historic Eureka Ripples small-signal response.
+  // Match a stable small-signal feedback-loop setting, then level-match LP4 at
+  // fc. A loop gain at or above 4 reaches self-oscillation for this four-cell
+  // denominator and is not a valid linear transfer anchor.
+  constexpr uint8_t mission_resonance_byte = 32;
+  constexpr double mission_resonance = mission_resonance_byte / 255.0;
+  const double mission_loop = af::FourPoleMissionLoopGain(mission_resonance);
+  const double ripples_loop_per_control =
+      33000.0 * RipplesResonanceCurrent(1.0) /
+      (2.0 * 8.617333262145e-5 * (40.0 + 273.15)) * (1000.0 / 23000.0);
+  const double ripples_resonance = mission_loop / ripples_loop_per_control;
+  const auto new_at_fc = MissionPoleMixResponse(cutoff_hz, cutoff_hz, af::PM_LP4, mission_resonance_byte);
+  const auto old_at_fc = OriginalRipplesLinearResponse(cutoff_hz, cutoff_hz,
+                                                        ripples_resonance);
+  const double level_match = std::abs(old_at_fc / new_at_fc);
+  double worst_level_matched_db = 0.0;
+  for (double ratio : {0.25, 0.5, 1.0, 2.0, 4.0}) {
+    const double frequency = cutoff_hz * ratio;
+    const auto mission = MissionPoleMixResponse(frequency, cutoff_hz,
+                                                af::PM_LP4, mission_resonance_byte);
+    const auto ripples = OriginalRipplesLinearResponse(
+        frequency, cutoff_hz, ripples_resonance);
+    const double db = 20.0 * std::log10(
+        std::max(1e-15, level_match * std::abs(mission) / std::abs(ripples)));
+    worst_level_matched_db = std::max(worst_level_matched_db, std::fabs(db));
+  }
+  std::printf("Ripples source-response comparison: loop matched %.4f (Ripples control %.3f); "
+              "LP4 level-matched at %.1f Hz; worst shape delta %.2f dB over 0.25-4x fc\n",
+              mission_loop, ripples_resonance, cutoff_hz, worst_level_matched_db);
+  Check(mission_loop < 4.0 && ripples_resonance < 1.0 && std::isfinite(worst_level_matched_db) && worst_level_matched_db <= 0.05, "filter: stable level-matched 4PM/Ripples LP4 small-signal shape");
+  // The four-cell LP4 loop crosses unity near loop gain 4. Verify that the
+  // nonlinear path decays just below onset and sustains a cutoff-pitched ring
+  // just above it. This is a model stability regression, not a hardware fit.
+  const MissionRingdownStats below_onset = MeasureMissionRingdown(63);
+  const MissionRingdownStats above_onset = MeasureMissionRingdown(65);
+  std::printf("4PM ringdown onset probe: byte 63 tail %.6g V; byte 65 tail %.4f V at %.1f Hz (cutoff %.1f Hz)\n",
+              below_onset.rms, above_onset.rms, above_onset.crossing_hz, 384.0);
+  Check(below_onset.rms < 0.001 && above_onset.rms > 0.1 &&
+        std::fabs(above_onset.crossing_hz - 384.0) < 2.0 &&
+        above_onset.cutoff_fundamental > above_onset.rms,
+        "filter: 4PM self-oscillation onset brackets bytes 63-65 near cutoff");
+
+  // The Ambika tuner table is calibrated for the Ambika circuit. Selecting
+  // the distinct 4PM board must not apply that unrelated resonance trim.
+  af::VoiceFilter mission_raw, mission_tuned;
+  mission_raw.Init(48000.0, 39200.0, 2);
+  mission_tuned.Init(48000.0, 39200.0, 2);
+  mission_raw.SetCard(af::CARD_4P);
+  mission_tuned.SetCard(af::CARD_4P);
+  mission_raw.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
+  mission_tuned.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
+  mission_raw.SetControls(144, 255, 0, 0.4f);
+  mission_tuned.SetControls(144, 255, 0, 0.4f);
+  mission_tuned.SetTunedWhistle(true);
+  for (int i = 0; i < 1200; ++i) {
+    mission_raw.Tick();
+    mission_tuned.Tick();
+  }
+  bool mission_table_isolated = true;
+  for (int i = 0; i < 12000; ++i) {
+    const float input = 0.4f * static_cast<float>(
+        std::sin(2.0 * af::kPi * 320.0 * i / 48000.0));
+    mission_table_isolated &= mission_raw.Process(input) ==
+                               mission_tuned.Process(input);
+  }
+  Check(mission_table_isolated,
+        "filter: the Ambika whistle table does not retune the distinct 4PM circuit");
+}
+
 void TestFilterCards() {
   using ambika::plugin::AnalogVoice;
   const char* names[] = { "SVF", "4P", "SMR4" };
@@ -506,6 +891,15 @@ void TestFilterCards() {
     worst = std::max(worst, std::fabs(static_cast<double>(af::FastTanh(x)) - std::tanh(static_cast<double>(x))));
   }
   Check(worst < 2e-4, "filter: the fast tanh is within 2e-4 of tanh");
+  double exp2_error = 0.0;
+  for (int i = -3000; i <= 3000; ++i) {
+    const double x = i * 0.001;
+    exp2_error = std::max(exp2_error, std::fabs(
+        static_cast<double>(af::FastCutoffExp2(static_cast<float>(x))) /
+        std::exp2(x) - 1.0));
+  }
+  Check(exp2_error < 1e-3,
+        "filter: the 4PM cutoff-modulation lookup stays within 0.1% of exp2");
 
   // Self-oscillation at full resonance: tracks the cutoff value an octave per
   // 24 steps. The SVF sits on the cutoff law; the 4P and SMR4 are pulled off
@@ -782,6 +1176,7 @@ std::vector<float> RenderCards(Setup setup, int* sounding_voice = nullptr) {
   avrlib::Random::Seed(0x21);
   Engine engine;
   engine.Init(rate);
+  engine.SetAdditions(ambika::plugin::kLegacyExtras);
   ambika::Patch patch = engine.part(0).patch();
   patch.filter[0].mode = ambika::FILTER_MODE_LP;
   patch.filter[0].cutoff = 70;
@@ -933,7 +1328,7 @@ void TestVoiceCards() {
   const std::vector<float> back_on = RenderCards([&](Engine& engine) {
     extras(6, 0)(engine);
     engine.SetAdditions(0u);
-    engine.SetAdditions(ambika::plugin::kDefaultExtras);
+    engine.SetAdditions(ambika::plugin::kLegacyExtras);
   });
   Check(RelativeDifference(hp3, back_on) < 1e-6,
         "cards: the 4P mode comes back when the additions are switched on again");
@@ -947,7 +1342,11 @@ void TestVoiceCards() {
       ambika::Patch patch = engine.part(0).patch();
       patch.filter[0].resonance = 63;
       engine.part(0).SetPatch(patch);
-      engine.SetAdditions(additions ? ambika::plugin::kAllExtras : 0u);
+      uint32_t mask = additions ? ambika::plugin::kAllExtras : 0u;
+      if (card == af::CARD_4P) {
+        mask &= ~(1u << ambika::plugin::kExtraFourPoleModes);
+      }
+      engine.SetAdditions(mask);
       if (additions) engine.SetTunedWhistle(tuned);
     };
   };
@@ -1051,6 +1450,7 @@ void TestPan() {
   const double rate = 48000.0;
   Engine engine;
   engine.Init(rate);
+  engine.SetAdditions(ambika::plugin::kLegacyExtras);
   auto settings = engine.part(0).settings();
   ambika::plugin::SetPartField(&settings, ambika::plugin::PART_PAN, -64);  // Hard left.
   engine.part(0).SetSettings(settings);
@@ -1086,7 +1486,7 @@ void TestPan() {
   Check(loud_balance > 2.0, "pan: the mod matrix can route velocity to pan");
 
   // The pan and the pan modulation are separate EXTRAS.
-  using ambika::plugin::kDefaultExtras;
+  using ambika::plugin::kLegacyExtras;
   const auto balance = [rate](uint32_t mask, int part_pan, bool velocity_to_pan) {
     Engine e;
     e.Init(rate);
@@ -1104,8 +1504,8 @@ void TestPan() {
     StereoBuffer b = RenderStereo(e, rate, 0.2);
     return Measure(b.right).rms / std::max(1e-9, Measure(b.left).rms);
   };
-  const uint32_t no_pan = kDefaultExtras & ~(1u << ambika::plugin::kExtraPan);
-  const uint32_t no_pan_mod = kDefaultExtras & ~(1u << ambika::plugin::kExtraPanMod);
+  const uint32_t no_pan = kLegacyExtras & ~(1u << ambika::plugin::kExtraPan);
+  const uint32_t no_pan_mod = kLegacyExtras & ~(1u << ambika::plugin::kExtraPanMod);
   Check(std::fabs(balance(no_pan, -64, false) - 1.0) < 0.02, "pan: with the pan EXTRA off a hard-left part is centred");
   Check(balance(no_pan_mod, -64, false) < 1e-2, "pan: the pan EXTRA works without the pan modulation EXTRA");
   Check(std::fabs(balance(no_pan_mod, 0, true) - 1.0) < 0.02, "pan: with the pan modulation EXTRA off velocity does not pan");
@@ -1791,6 +2191,7 @@ void TestYamOscillators() {
     for (int parameter : { 0, 64, 127 }) {
       Engine engine;
       engine.Init(rate);
+      engine.SetAdditions(ambika::plugin::kLegacyExtras);
       auto& part = engine.part(0);
       part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, kFirstYamWaveform + yam);
       part.SetPatchValue(ambika::PRM_PATCH_OSC1_PWM, parameter);
@@ -1808,51 +2209,66 @@ void TestYamOscillators() {
   Check(all_sound, "yam: every YAM waveform sounds at parameter 0, 64 and 127");
 
   {
-    // Additions off (hardware behaviour): a YAM shape renders as osc 1
-    // shape "none", exactly as with the oscillator switched off.
-    auto render_with = [&](uint8_t shape, bool additions) {
-      Engine engine;
+    // All seven fallbacks, each oscillator, multiple parameters, including
+    // FM range and sub oscillator: compare the entire audio vector to stock.
+    const uint8_t expectedStock[] = {ambika::WAVEFORM_SQUARE,ambika::WAVEFORM_SAW,
+      ambika::WAVEFORM_TRIANGLE,ambika::WAVEFORM_SQUARE,ambika::WAVEFORM_FM,
+      ambika::WAVEFORM_SAW,ambika::WAVEFORM_VOWEL};
+    auto render_with = [&](uint8_t shape, int osc, int param, bool yamOn) {
+      avrlib::Random::Seed(0x21);
+      static Engine engine;
       engine.Init(rate);
-      engine.SetAdditions(additions ? ambika::plugin::kDefaultExtras : 0u);
+      engine.SetAdditions(yamOn ? (1u << kExtraYam) : 0u);
       auto& part = engine.part(0);
-      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, shape);
-      part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE, 0);
-      part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
-      engine.NoteOn(0, 57, 110);
-      return Measure(Render(engine, rate, 0.1));
+      auto patch = part.patch();
+      patch.osc[osc].shape = shape;
+      patch.osc[osc].parameter = param;
+      patch.osc[osc].range = 12;
+      patch.mix_balance = osc == 0 ? 0 : 63;
+      patch.mix_sub_osc = 16;
+      patch.mix_noise = 0;
+      patch.filter[0].cutoff = 127;
+      part.SetPatch(patch);
+      engine.NoteOn(0,57,110);
+      auto out = Render(engine,rate,0.1);
+      Check(part.patch().osc[osc].shape == shape,"yam: rendering preserves stored selection");
+      return out;
     };
-    const Stats yam_off = render_with(kFirstYamWaveform + YAM_SAW, false);
-    const Stats none = render_with(ambika::WAVEFORM_NONE, true);
-    const Stats yam_on = render_with(kFirstYamWaveform + YAM_SAW, true);
-    Check(yam_off.finite && std::fabs(yam_off.rms - none.rms) < 1e-6 && yam_on.rms > none.rms + 1e-3,
-          "yam: renders as shape none with the plug-in additions off");
-  }
-  {
-    // With YAM off, yam_fmfb on osc 1 is shape "none" in every way: its range
-    // still transposes osc 1, so the sub-oscillator follows it.
-    auto render_sub = [&](uint8_t shape) {
-      Engine engine;
-      engine.Init(rate);
-      engine.SetAdditions(0u);
-      auto& part = engine.part(0);
-      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, shape);
-      part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE + 2, 12);
-      part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE, 0);
-      part.SetPatchValue(ambika::PRM_PATCH_MIX_SUB_LEVEL, 63);
-      part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF, 127);
-      engine.NoteOn(0, 57, 110);
-      return Render(engine, rate, 0.1);
-    };
-    const std::vector<float> fmfb = render_sub(kWaveformYamFmFb);
-    const std::vector<float> none = render_sub(ambika::WAVEFORM_NONE);
-    Check(Measure(none).rms > 1e-3 && RelativeDifference(fmfb, none) < 1e-6,
-          "yam: with YAM off, yam_fmfb keeps the osc 1 range, so the sub-oscillator follows it");
+    bool identical = true, audible = true;
+    for (int yam=0; yam<YAM_LAST; ++yam)
+      for (int osc : {0,1})
+        for (int param : {0,64,127}) {
+          const auto off = render_with(kFirstYamWaveform+yam,osc,param,false);
+          const auto stock = render_with(expectedStock[yam],osc,param,false);
+          identical &= off == stock;
+          audible &= Measure(off).finite && Measure(off).rms > 1e-3;
+        }
+    Check(identical && audible,"yam: all 42 bypass combinations exactly match audible stock references");
+    Check(EffectiveOscillatorShape(255,false)==ambika::WAVEFORM_NONE,"yam: invalid shape remains silent");
+    // A live toggle must retain the patch, and remain audible on a held note.
+    Engine engine;
+    engine.Init(rate);
+    engine.SetAdditions(1u << kExtraYam);
+    auto& part = engine.part(0);
+    part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE,kFirstYamWaveform+YAM_SAW);
+    part.SetPatchValue(ambika::PRM_PATCH_MIX_BALANCE,0);
+    part.SetPatchValue(ambika::PRM_PATCH_FILTER1_CUTOFF,127);
+    engine.NoteOn(0,57,110);
+    auto on = Measure(Render(engine,rate,0.15));
+    engine.SetAdditions(0u);
+    auto off = Measure(Render(engine,rate,0.15));
+    engine.SetAdditions(1u << kExtraYam);
+    auto restored = Measure(Render(engine,rate,0.15));
+    Check(on.rms>1e-3 && off.rms>1e-3 && restored.rms>1e-3 &&
+          part.patch().osc[0].shape==kFirstYamWaveform+YAM_SAW,
+          "yam: held note remains audible through disable and re-enable; choice retained");
   }
 
   // Pitch: yam_saw on A3 (220 Hz).
   {
     Engine engine;
     engine.Init(rate);
+    engine.SetAdditions(ambika::plugin::kLegacyExtras);
     auto& part = engine.part(0);
     part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, kFirstYamWaveform + YAM_SAW);
     part.SetPatchValue(ambika::PRM_PATCH_OSC1_PWM, 0);
@@ -1873,6 +2289,7 @@ void TestYamOscillators() {
     for (int k = 0; k < 2; ++k) {
       Engine engine;
       engine.Init(rate);
+      engine.SetAdditions(ambika::plugin::kLegacyExtras);
       auto& part = engine.part(0);
       part.SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, kWaveformYamFmFb);
       part.SetPatchValue(ambika::PRM_PATCH_OSC1_PWM, k == 0 ? 60 : 127);
@@ -1941,8 +2358,91 @@ void TestYamOscillators() {
   }
 }
 
+void TestDefaultExtras() {
+  Engine engine;
+  engine.Init(48000.0);
+  Check(engine.additions() == 0u, "extras: fresh engine has all extras off");
+  engine.SetAdditions(ambika::plugin::kLegacyExtras);
+  engine.Init(44100.0);
+  Check(engine.additions() == ambika::plugin::kLegacyExtras,
+        "extras: rate change preserves selected extras");
+  engine.SetAdditions(0u);
+  engine.Init(48000.0);
+  Check(engine.additions() == 0u, "extras: rate change preserves hardware mode");
+  const auto render = [](bool explicit_off, bool reinit) {
+    avrlib::Random::Seed(0x21);
+    Engine e;
+    e.Init(48000.0);
+    if (reinit) {
+      e.SetAdditions(ambika::plugin::kLegacyExtras);
+      e.SetAdditions(0u);
+      e.Init(48000.0);
+    }
+    if (explicit_off) e.SetAdditions(0u);
+    auto s = e.part(0).settings();
+    ambika::plugin::SetPartField(&s, ambika::plugin::PART_PAN, -64);
+    e.part(0).SetSettings(s);
+    e.part(0).SetPatchValue(ambika::PRM_PATCH_OSC1_SHAPE, ambika::plugin::kFirstYamWaveform);
+    e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_SOURCE, ambika::MOD_SRC_VELOCITY);
+    e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_DESTINATION, ambika::plugin::kModDstPan);
+    e.part(0).SetPatchValue(ambika::PRM_PATCH_MOD_AMOUNT, 63);
+    e.NoteOn(0, 60, 100);
+    return RenderStereo(e, 48000.0, 0.2);
+  };
+  const auto fresh = render(false, false);
+  const auto off = render(true, false);
+  const auto restarted = render(false, true);
+  Check(fresh.left == off.left && fresh.right == off.right &&
+        restarted.left == off.left && restarted.right == off.right,
+        "extras: fresh and reinitialised audio matches explicit hardware mode");
+}
+
 int main() {
+  TestDefaultExtras();
   TestArpeggiatorAndSequencer();
+  {
+    using namespace ambika::plugin;
+    // controller/part.cc: 15 exact tick divisions; Multi::Clock only
+    // advances parts on received pulses, irrespective of elapsed time.
+    const int divisions[] = {96,72,64,48,36,32,24,16,12,8,6,4,3,2,1};
+    int checked = 0;
+    bool exact = true;
+    for (double rate : {44100.,48000.,96000.}) {
+      Engine e;
+      for (int divider=0; divider<15; ++divider) {
+        e.Init(rate);
+        auto s = e.part(0).settings();
+        s.arp_divider = divider;
+        s.sequence_length[0] = 16;
+        e.part(0).SetSettings(s);
+        e.SetExternalClock(true);
+        e.ExternalClockStart();
+        exact &= e.part(0).current_step(0) == 0xff;
+        for (int tick=0; tick<=divisions[divider]*3; ++tick) {
+          e.ExternalClockTick();
+          exact &= e.part(0).current_step(0) == tick/divisions[divider];
+          ++checked;
+        }
+        float l[128], r[128];
+        for(int j=0;j<100;++j) e.Render(l,r,128);
+        exact &= e.part(0).current_step(0) == 3;
+        e.ExternalClockStop();
+        for(int j=0;j<100;++j)e.ExternalClockTick();
+        exact &= e.part(0).current_step(0) == 3;
+        e.ExternalClockStart();
+        exact &= e.part(0).current_step(0) == 0xff;
+        e.ExternalClockTick();
+        exact &= e.part(0).current_step(0) == 0;
+        e.NoteOn(0,60,100);
+        e.ExternalClockStop();
+        exact &= !AnyGateOpen(e);
+        e.Init(rate);
+        exact &= !e.external_clock() && !e.external_running();
+      }
+    }
+    std::printf("External clock: %d pulse checks across 45 rate/division cases\n",checked);
+    Check(exact,"external clock: all firmware dividers, pause, stop, restart and reset");
+  }
   TestSilenceAndNote(44100.0);
   TestSilenceAndNote(48000.0);
   TestSilenceAndNote(96000.0);
@@ -1950,10 +2450,12 @@ int main() {
   TestPolyphony();
   TestMonoAndUnison();
   TestRagas();
+  TestRagaReleaseAfterChange();
   TestIndependentInstances();
   TestPatchEdits();
   TestMultiPart();
   TestRetiredFilterModels();
+  TestMissionPoleMixResponses();
   TestFilterCards();
   TestVoiceCards();
   TestOversampling();
@@ -1961,6 +2463,46 @@ int main() {
   TestVoiceModes();
   TestStuckNotes();
   TestYamOscillators();
+  {
+    // Compare actual voice CV against YAM's integer arithmetic for a grid
+    // of pitches, velocities and modulation amounts, and prove stock bypass.
+    using namespace ambika;
+    using namespace ambika::plugin;
+    bool exact = true;
+    int cases = 0;
+    for (int note : { 24, 48, 64, 84, 108 })
+      for (int velocity : { 1, 64, 127, 255 })
+        for (int velo : { 0, 31, 63 })
+          for (int key : { -63, -31, 0, 31, 63 }) {
+            auto patch = DefaultPatch();
+            patch.filter[0].cutoff = 64;
+            patch.filter_env = 0;
+            patch.filter_lfo = 0;
+            for (auto& slot : patch.modulation) slot.amount = 0;
+            auto* bytes = reinterpret_cast<uint8_t*>(&patch);
+            bytes[kPatchYamVelocity] = velo;
+            bytes[kPatchYamTracking] = static_cast<uint8_t>(key);
+            VoiceCard voice;
+            voice.Init();
+            voice.set_patch(patch);
+            voice.set_yam(false);
+            voice.Trigger(note * 128, velocity, 0);
+            voice.ProcessBlock();
+            const int base = std::clamp(64 * 128 + note * 128 - 8192, 0, 16383);
+            exact &= voice.cutoff() == base / 64;
+            voice.set_yam(true);
+            voice.ProcessBlock();
+            const int afterVelo = std::clamp(base + velo * velocity, 0, 16383);
+            const int expected = std::clamp(afterVelo + key * (note * 2 - 128), 0, 16383);
+            exact &= voice.cutoff() == expected / 64;
+            voice.set_yam(false);
+            voice.ProcessBlock();
+            exact &= voice.cutoff() == base / 64;
+            ++cases;
+          }
+    std::printf("YAM cutoff arithmetic: %d vectors\n", cases);
+    Check(exact, "YAM filter CV exactly matches firmware arithmetic and bypass restores stock");
+  }
   std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "OK",
               g_failures, g_failures == 1 ? "" : "s");
   return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;

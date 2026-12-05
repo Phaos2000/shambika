@@ -25,6 +25,9 @@ namespace plugin {
 // stay reserved and are never reused.
 static const uint8_t kPatchRetiredFilterModel = 104;
 static const uint8_t kPatchRetiredFilterVariant = 105;
+// Internal extension bytes; hardware YAM bytes 104/105 are translated explicitly.
+static const uint8_t kPatchYamVelocity = 106;
+static const uint8_t kPatchYamTracking = 107;
 
 enum ParameterTarget {
   TARGET_PATCH,  // address = byte offset into struct Patch

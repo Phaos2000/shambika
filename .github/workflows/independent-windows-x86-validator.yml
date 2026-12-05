@@ -1,0 +1,90 @@
+name: Independent native Windows x86 VST3 validation
+on:
+  push:
+    branches: [build/independent-windows-x86-validator]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pluginval-win32:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve exact previously built Windows x86 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh run download 47476892922 --repo $env:REPO --name Shambika-Windows-x86 --dir candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve candidate' }
+          Expand-Archive candidate/Shambika-Windows-x86.zip -DestinationPath extracted
+          $bundles = @(Get-ChildItem extracted -Recurse -Directory -Filter Shambika.vst3)
+          if ($bundles.Count -ne 1) { throw 'Expected exactly one VST3 bundle' }
+          "PLUGIN_PATH=$($bundles[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-FileHash candidate/Shambika-Windows-x86.zip -Algorithm SHA256 | Format-List
+      - name: Checkout pinned independent validator source
+        uses: actions/checkout@v4
+        with:
+          repository: Tracktion/pluginval
+          ref: v1.0.4
+          submodules: recursive
+          persist-credentials: false
+          path: pluginval-src
+      - name: Compile independent validator for native Win32
+        run: |
+          git -C pluginval-src rev-parse HEAD
+          git -C pluginval-src submodule status --recursive
+          cmake -S pluginval-src -B pluginval-build -G "Visual Studio 17 2022" -A Win32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build pluginval-build --config Release --parallel 2 --target pluginval
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove both validator and candidate are native PE32
+        run: |
+          $validators = @(Get-ChildItem pluginval-build/pluginval_artefacts/Release -Recurse -File -Filter pluginval.exe)
+          $modules = @(Get-ChildItem -LiteralPath $env:PLUGIN_PATH -Recurse -File -Filter '*.vst3')
+          if ($validators.Count -ne 1 -or $modules.Count -ne 1) { throw 'Expected exactly one validator and one VST3 binary' }
+          function Assert-X86([string]$path) {
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($path))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Not an MZ image: $path" }
+              $reader.BaseStream.Position = 0x3c
+              $offset = $reader.ReadInt32()
+              $reader.BaseStream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550) { throw "Not a PE image: $path" }
+              if ($reader.ReadUInt16() -ne 0x14c) { throw "Not an I386 image: $path" }
+              $reader.BaseStream.Position = $offset + 24
+              if ($reader.ReadUInt16() -ne 0x10b) { throw "Not a PE32 image: $path" }
+              Write-Host "Verified native x86 PE32: $path"
+            } finally { $reader.Dispose() }
+          }
+          Assert-X86 $validators[0].FullName
+          Assert-X86 $modules[0].FullName
+          "VALIDATOR_PATH=$($validators[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Independent host validation at level 5
+        id: level5
+        run: |
+          New-Item -ItemType Directory -Force validator-logs/level5 | Out-Null
+          & $env:VALIDATOR_PATH --validate-in-process --strictness-level 5 --output-dir validator-logs/level5 $env:PLUGIN_PATH 2>&1 | Tee-Object pluginval-x86-level5.log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) { exit $result }
+          if (-not (Select-String -Path pluginval-x86-level5.log -Pattern '^SUCCESS\s*$')) { throw 'No explicit validator success marker' }
+      - name: Maximum strictness level 10
+        if: success() || steps.level5.outcome == 'failure'
+        timeout-minutes: 25
+        run: |
+          New-Item -ItemType Directory -Force validator-logs/level10 | Out-Null
+          & $env:VALIDATOR_PATH --validate-in-process --strictness-level 10 --output-dir validator-logs/level10 $env:PLUGIN_PATH 2>&1 | Tee-Object pluginval-x86-level10.log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) { exit $result }
+          if (-not (Select-String -Path pluginval-x86-level10.log -Pattern '^SUCCESS\s*$')) { throw 'No explicit validator success marker' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-windows-x86-validation
+          path: |
+            pluginval-x86-*.log
+            validator-logs/
+          if-no-files-found: warn

@@ -562,7 +562,8 @@ namespace
                     testClick (s, base, it, items, ignored);
                     ++tested;
                 }
-                const int expected = s.label == "synth" ? 6 : s.label == "extras" ? 2 : 1;
+                // Pan, pan modulation and voicing are three distinct extras controls.
+                const int expected = s.label == "synth" ? 6 : s.label == "extras" ? 3 : 1;
                 if (tested != expected)
                     fail (s, nullptr, "one-shot", "expected " + juce::String (expected)
                           + " target buttons, exercised " + juce::String (tested));

@@ -53,7 +53,7 @@ The SVF and SMR4 work reconstructs the original Mutable Instruments circuit sche
 - **Sustained SVF self-oscillation** at maximum resonance; the original Eureka SVF core decays under the same test conditions.
 
 <p align="center">
-  <img src="docs/hardware-modeling/circuit-response.png" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
+  <img src="docs/hardware-modeling/circuit-response.webp" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
 </p>
 
 Performance work has also reduced render-thread CPU cycles by **54.85%** in a controlled six-voice SVF/SMR4 benchmark (240 configurations, 720 paired renders with bit-identical audio).

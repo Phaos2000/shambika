@@ -20,7 +20,7 @@ A separate schematic and signed-response test passed 304/304 cases, including fi
 
 A subsequent dense frequency sweep measured the actual Shambika filter core against continuous-time circuit-derived transfer functions at cutoff CV byte 144, resonance byte 64, a 10 mV sinusoidal stimulus, a native control rate of 39.2 kHz and 2x processing. There are 243 points across five modes; the maximum difference is 0.131649 dB (SMR4 two-pole). No gain fitting or curve adjustment was applied. The larger maximum than the original regression is due to the different set of frequencies and settings covered by the two tests.
 
-![Original Ambika circuit reference and Shambika response](circuit-response.png)
+![Original Ambika circuit reference and Shambika response](circuit-response.webp)
 
 Evidence: [original magnitude regression output](evidence/original-magnitude-regression.txt), [schematic and signed response output](evidence/original-schematic-regression.txt), [dense sweep CSV](evidence/circuit-response.csv), [measurement probe source](evidence/circuit-response-probe.cc). In the CSV, kind 0/1/2 denotes SVF LP/BP/HP and kind 3/4 denotes SMR4 two/four-pole. The probe is an archived development measurement, rather than a guarantee that this repository's currently released source or binary reproduces the same numbers. It uses the model's nominal cutoff and coupling constants; this validates the numerical response against the intended circuit equations, not physical tolerances or an independently measured hardware transfer function.
 

@@ -4119,8 +4119,12 @@ namespace ambika_plugin
         touch (*c);
         if (c->onClick)
         {
-            pressConsumedAction = ! listGesture && ! onBackdrop && c->section != "library"
-                && (c->kind == Kind::Plain || c->kind == Kind::Chip);
+            // Picking a list value/category is a single action, unlike pressing
+            // the dropdown opener twice. Never pass the second press through
+            // to a different dropdown revealed by the first selection.
+            pressConsumedAction = c->listEntry >= 0 || c->listGroup >= 0
+                || (! listGesture && ! onBackdrop && c->section != "library"
+                    && (c->kind == Kind::Plain || c->kind == Kind::Chip));
             auto action = c->onClick;  // the handler may rebuild the controls
             action();
             dirty = true;

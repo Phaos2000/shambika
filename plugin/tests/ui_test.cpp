@@ -270,7 +270,7 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run (bool panelBackdropOnly = false, bool oneShotOnly = false, bool externalActionsOnly = false)
+        void run (bool panelBackdropOnly = false, bool oneShotOnly = false, bool externalActionsOnly = false, bool popupEntryOnly = false)
         {
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
@@ -279,6 +279,8 @@ namespace
                 seenOverlays.clear();
                 for (int pageIndex = 0; pageIndex < (int) driver.pages.size(); ++pageIndex)
                 {
+                    if (popupEntryOnly && driver.pages[(size_t) pageIndex].name != "mod")
+                        continue;
                     if (externalActionsOnly && driver.pages[(size_t) pageIndex].name != "library")
                         continue;
                     if (panelBackdropOnly && driver.pages[(size_t) pageIndex].name != "extras"
@@ -294,7 +296,7 @@ namespace
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly, externalActionsOnly))
+                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -518,7 +520,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly, bool externalActionsOnly)
+        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly, bool externalActionsOnly, bool popupEntryOnly)
         {
             recreate();
             restoreProcessor();
@@ -542,6 +544,94 @@ namespace
                 reportedDebug = true;
             }
 
+            if (popupEntryOnly)
+            {
+                int opened = 0, selected = 0;
+                const auto initialItems = items;
+                for (const auto& opener : initialItems)
+                {
+                    if (opener.kind != Item::listCell
+                        || (opener.id != "modifier1_in1" && opener.id != "modifier1_operator"))
+                        continue;
+                    ++opened;
+                    const auto at = opener.box.getCentre();
+                    if (! restore (s, base, items))
+                    {
+                        fail (s, &opener, "restore", "could not restore unopened dropdown baseline");
+                        continue;
+                    }
+                    // The opener remains a two-physical-press control; compare
+                    // with and without the extra JUCE double-click callback.
+                    click (at, true, false, false);
+                    const auto rapid = signature (layout());
+                    if (isOverlay (rapid))
+                        fail (s, &opener, "rapid-click", "two rapid opener presses did not close the dropdown");
+                    if (! restore (s, base, items))
+                    {
+                        fail (s, &opener, "restore", "could not restore before the double-click callback");
+                        continue;
+                    }
+                    click (at, true, false);
+                    if (signature (layout()) != rapid)
+                        fail (s, &opener, "double-click", "callback changed two-press opener result");
+                    if (! restore (s, base, items))
+                    {
+                        fail (s, &opener, "restore", "could not restore before selecting an entry");
+                        continue;
+                    }
+                    State popupState = s;
+                    popupState.clicks.push_back (at);
+                    popupState.label = s.label + ">" + opener.id;
+                    popupState.depth = 1;
+                    const auto popupBase = prepare (popupState, items);
+                    if (! isOverlay (popupBase))
+                    {
+                        fail (popupState, &opener, "popup-entry", "one click did not open the list");
+                        continue;
+                    }
+                    const auto entries = items;
+                    int found = 0;
+                    for (const auto& entry : entries)
+                    {
+                        if (entry.kind != Item::popupEntry)
+                            continue;
+                        const bool target = opener.id == "modifier1_in1"
+                            ? (entry.id == "ENV 1" || entry.id == "ENV 2" || entry.id == "ENV 3")
+                            : (entry.id == "NONE" || entry.id == "ADD" || entry.id == "PROD");
+                        if (! target)
+                            continue;
+                        ++found;
+                        if (! restore (popupState, popupBase, items))
+                        {
+                            fail (popupState, &entry, "restore", "could not restore open list baseline");
+                            continue;
+                        }
+                        click (entry.box.getCentre(), false, true);
+                        const auto once = signature (layout());
+                        if (isOverlay (once))
+                            fail (popupState, &entry, "popup-entry", "a single selection did not close its list");
+                        if (! restore (popupState, popupBase, items))
+                        {
+                            fail (popupState, &entry, "restore", "could not restore for repeated selection");
+                            continue;
+                        }
+                        click (entry.box.getCentre(), true, true);
+                        const auto twice = signature (layout());
+                        if (twice != once)
+                            fail (popupState, &entry, "popup-entry", "double-click leaked through the selected entry ("
+                                + describe (once, twice, watch.params) + ")");
+                        ++selected;
+                    }
+                    if (found != 3)
+                        fail (popupState, &opener, "popup-entry", "expected three known overlapping entry targets, found "
+                            + juce::String (found));
+                }
+                if (opened != 2 || selected != 6)
+                    fail (s, nullptr, "popup-entry", "expected two openers and six selection comparisons");
+                std::printf ("%s %s: %d dropdown openers, %d single-versus-double selection comparisons\n",
+                             driver.name.toRawUTF8(), currentSize.label.toRawUTF8(), opened, selected);
+                return true;
+            }
             if (externalActionsOnly)
             {
                 int tested = 0;
@@ -1204,7 +1294,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false, panelBackdropOnly = false, oneShotOnly = false, externalActionsOnly = false;
+    bool report = false, panelBackdropOnly = false, oneShotOnly = false, externalActionsOnly = false, popupEntryOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
@@ -1214,6 +1304,8 @@ int main (int argc, char* argv[])
             oneShotOnly = true;
         else if (juce::String (argv[i]) == "--external-actions-only")
             externalActionsOnly = true;
+        else if (juce::String (argv[i]) == "--popup-entry-only")
+            popupEntryOnly = true;
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1242,10 +1334,10 @@ int main (int argc, char* argv[])
             auto pixel = pixelDriver (processor);
             for (auto* d : { &hardware, &pixel })
             {
-                if ((panelBackdropOnly || oneShotOnly) && d->name != themes::hardware)
+                if ((panelBackdropOnly || oneShotOnly || popupEntryOnly) && d->name != themes::hardware)
                     continue;
                 Runner runner (processor, *d, watch);
-                runner.run (panelBackdropOnly, oneShotOnly, externalActionsOnly);
+                runner.run (panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly);
             }
         }
 

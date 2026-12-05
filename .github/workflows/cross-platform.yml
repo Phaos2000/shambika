@@ -1,0 +1,76 @@
+name: Linux and macOS validation
+
+on:
+  push:
+    branches: [build/linux-macos-validation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x86_64 (VST3, standalone)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - name: Configure
+        run: cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build plugins and tests
+        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test
+      - name: Package build artifacts
+        run: |
+          mkdir -p dist
+          cp LICENSE dist/
+          cp -a build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 dist/
+          cp -a build/AmbikaPlugin_artefacts/Release/Standalone/Shambika dist/
+          file dist/Shambika
+          tar -C dist -czf Shambika-Linux-x86_64.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-Linux-x86_64
+          path: Shambika-Linux-x86_64.tar.gz
+          if-no-files-found: error
+      - name: Run tests
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+
+  macos:
+    name: macOS universal (VST3, AU, standalone)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build plugins and tests
+        run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_AU AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test
+      - name: Verify architectures and codesigning
+        run: |
+          for bundle in build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 build/AmbikaPlugin_artefacts/Release/AU/Shambika.component build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app; do
+            lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/Shambika"
+            codesign --verify --deep --strict "$bundle"
+          done
+      - name: Package build artifacts
+        run: |
+          mkdir -p dist
+          cp LICENSE dist/
+          ditto build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 dist/Shambika.vst3
+          ditto build/AmbikaPlugin_artefacts/Release/AU/Shambika.component dist/Shambika.component
+          ditto build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app dist/Shambika.app
+          ditto -c -k --sequesterRsrc dist Shambika-macOS-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-macOS-universal
+          path: Shambika-macOS-universal.zip
+          if-no-files-found: error
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure

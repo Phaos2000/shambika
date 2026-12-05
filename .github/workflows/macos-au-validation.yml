@@ -1,0 +1,85 @@
+name: Native macOS AU registration and validation
+on:
+  push:
+    branches: [build/macos-au-validation]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  au:
+    name: Audio Unit on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - name: Retrieve exact candidate from cross-platform run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ARTIFACT: Shambika-macOS-universal-${{ matrix.runner }}
+          RUN_ID: "47476756713"
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 80); do
+            found=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq ".artifacts[] | select(.name == \"$ARTIFACT\" and .expired == false) | .id")
+            if [ -n "$found" ]; then
+              gh run download "$RUN_ID" --repo "$REPO" --name "$ARTIFACT" --dir candidate
+              ditto -x -k candidate/Shambika-macOS-universal.zip candidate/extracted
+              exit 0
+            fi
+            state=$(gh run view "$RUN_ID" --repo "$REPO" --json status --jq .status)
+            if [ "$state" = completed ]; then
+              echo "Original build completed without producing the requested artifact."
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "Timed out waiting for candidate artifact"
+          exit 1
+      - name: Inspect and register the AU at system level
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=$(find candidate/extracted -type d -name Shambika.component -print -quit)
+          test -n "$bundle"
+          plist="$bundle/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :AudioComponents' "$plist" | tee registration.log
+          type=$(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:type' "$plist")
+          subtype=$(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:subtype' "$plist")
+          manufacturer=$(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:manufacturer' "$plist")
+          test "$type" = aumu
+          test "$subtype" = Shb1
+          test "$manufacturer" = Akvs
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          lipo "$bundle/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict --verbose=2 "$bundle"
+          sudo mkdir -p /Library/Audio/Plug-Ins/Components
+          sudo ditto "$bundle" /Library/Audio/Plug-Ins/Components/Shambika.component
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/Components/Shambika.component
+          killall AudioComponentRegistrar 2>/dev/null || true
+          for attempt in $(seq 1 6); do
+            auval -a 2>&1 | tee au-scan.log
+            if grep -E 'aumu[[:space:]]+Shb1[[:space:]]+Akvs' au-scan.log; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "AU discovery failed after registration and rescans"
+          exit 1
+      - name: Run Apple's full AU validator
+        shell: bash
+        run: |
+          set -o pipefail
+          auval -v aumu Shb1 Akvs 2>&1 | tee auval.log
+          grep -q 'AU VALIDATION SUCCEEDED' auval.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AU-diagnostics-${{ matrix.runner }}
+          path: "*.log"
+          if-no-files-found: warn

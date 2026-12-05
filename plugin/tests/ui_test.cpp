@@ -270,7 +270,7 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run (bool panelBackdropOnly = false)
+        void run (bool panelBackdropOnly = false, bool oneShotOnly = false)
         {
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
@@ -282,13 +282,17 @@ namespace
                     if (panelBackdropOnly && driver.pages[(size_t) pageIndex].name != "extras"
                         && driver.pages[(size_t) pageIndex].name != "options")
                         continue;
+                    if (oneShotOnly && driver.pages[(size_t) pageIndex].name != "synth"
+                        && driver.pages[(size_t) pageIndex].name != "extras"
+                        && driver.pages[(size_t) pageIndex].name != "options")
+                        continue;
                     std::deque<State> queue;
                     queue.push_back ({ pageIndex, {}, driver.pages[(size_t) pageIndex].name, 0 });
                     while (! queue.empty())
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue, panelBackdropOnly))
+                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -512,7 +516,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly)
+        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly)
         {
             recreate();
             restoreProcessor();
@@ -536,6 +540,33 @@ namespace
                 reportedDebug = true;
             }
 
+            if (oneShotOnly)
+            {
+                int tested = 0;
+                std::deque<State> ignored;
+                const auto candidates = items;
+                for (const auto& it : candidates)
+                {
+                    const bool target = (s.label == "synth" && (it.id == "SYNC" || it.id == "SEQ"
+                        || it.id == "PREV" || it.id == "NEXT" || it.id == "PREV PROG" || it.id == "NEXT PROG"))
+                        || (s.label == "extras" && (it.id == "extras_pan_on" || it.id == "extras_voicing_on"))
+                        || (s.label == "options" && it.id == "options_theme_pixel");
+                    if (it.kind != Item::button || ! target)
+                        continue;
+                    if (! restore (s, base, items))
+                    {
+                        fail (s, &it, "restore", "could not restore the one-shot button baseline");
+                        break;
+                    }
+                    testClick (s, base, it, items, ignored);
+                    ++tested;
+                }
+                if (tested == 0)
+                    fail (s, nullptr, "one-shot", "no target buttons found");
+                std::printf ("%s %s %s: %d targeted one-shot button checks\n", driver.name.toRawUTF8(),
+                             currentSize.label.toRawUTF8(), s.label.toRawUTF8(), tested);
+                return true;
+            }
             if (! panelBackdropOnly)
                 checkLayout (s, items);
 
@@ -1147,12 +1178,14 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false, panelBackdropOnly = false;
+    bool report = false, panelBackdropOnly = false, oneShotOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
         else if (juce::String (argv[i]) == "--panel-backdrop-only")
             panelBackdropOnly = true;
+        else if (juce::String (argv[i]) == "--one-shot-only")
+            oneShotOnly = true;
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1181,10 +1214,10 @@ int main (int argc, char* argv[])
             auto pixel = pixelDriver (processor);
             for (auto* d : { &hardware, &pixel })
             {
-                if (panelBackdropOnly && d->name != themes::hardware)
+                if ((panelBackdropOnly || oneShotOnly) && d->name != themes::hardware)
                     continue;
                 Runner runner (processor, *d, watch);
-                runner.run (panelBackdropOnly);
+                runner.run (panelBackdropOnly, oneShotOnly);
             }
         }
 

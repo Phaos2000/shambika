@@ -426,6 +426,7 @@ namespace ambika_plugin
         bool pressClosedInside = false;    // the last press closed one from inside it (an entry, its key)
         bool pressClosedOverlay = false;   // the last press closed one in any way
         bool doubleBlocked = false;        // the coming mouseDoubleClick does nothing
+        bool pressConsumedAction = false;  // a one-shot button already acted on the first press
         // The controls are rebuilt only when drawn: bring them up to date before
         // a press, a wheel notch or a key reads them (a click before the repaint
         // must not hit what was there before).

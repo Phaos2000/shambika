@@ -3931,6 +3931,15 @@ namespace ambika_plugin
 
     void HardwarePanelView::mouseDown (const juce::MouseEvent& e)
     {
+        // One-shot buttons act once on a multi-click gesture, even if the
+        // first action changed the page and exposed a different control.
+        // Dropdown presses, arrows and library row selection stay independent.
+        if (e.getNumberOfClicks() > 1 && pressConsumedAction)
+        {
+            doubleBlocked = true;
+            return;
+        }
+        pressConsumedAction = false;
         if (presetContextPress && e.getNumberOfClicks() > 1)
             return;
         presetContextPress = false;
@@ -4104,6 +4113,8 @@ namespace ambika_plugin
         touch (*c);
         if (c->onClick)
         {
+            pressConsumedAction = ! listGesture && ! onBackdrop && c->section != "library"
+                && (c->kind == Kind::Plain || c->kind == Kind::Chip);
             auto action = c->onClick;  // the handler may rebuild the controls
             action();
             dirty = true;

@@ -1,0 +1,121 @@
+name: Shambika native candidate 2
+on:
+  push:
+    branches: [build/native-candidate-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    name: Candidate 2 / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-i386
+            runner: ubuntu-24.04
+          - target: windows-x64
+            runner: windows-2022
+          - target: windows-x86
+            runner: windows-2022
+          - target: mac-arm64
+            runner: macos-15
+          - target: mac-intel
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Linux x64 build dependencies
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - name: Build and package candidate
+        if: matrix.target != 'linux-i386'
+        run: bash .github/scripts/native-candidate-v2.sh "$TARGET" build
+      - name: Build and package i386 and validate in native i386 environment
+        if: matrix.target == 'linux-i386'
+        run: |
+          docker run --rm -i --platform linux/386 -v "$GITHUB_WORKSPACE:/work" -w /work debian:bookworm bash -euxo pipefail <<'SCRIPT'
+          apt-get update
+          apt-get install -y g++ cmake ninja-build pkg-config file binutils libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+          bash .github/scripts/native-candidate-v2.sh linux-i386 build
+          bash .github/scripts/native-candidate-v2.sh linux-i386 test
+          SCRIPT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-candidate2-${{ matrix.target }}
+          path: |
+            Shambika-candidate2-*.zip
+            Shambika-candidate2-*.tar.gz
+            package-sha256.log
+          if-no-files-found: error
+      - name: Core, packaged VST3, targeted UI regressions and soak
+        if: matrix.target != 'linux-i386'
+        run: bash .github/scripts/native-candidate-v2.sh "$TARGET" test
+      - name: Native Audio Unit validation of the exact packaged component
+        if: always() && (matrix.target == 'mac-arm64' || matrix.target == 'mac-intel')
+        run: |
+          set -euo pipefail
+          bundle=extracted/Shambika.component
+          test -d "$bundle"
+          sudo mkdir -p /Library/Audio/Plug-Ins/Components
+          sudo ditto "$bundle" /Library/Audio/Plug-Ins/Components/Shambika.component
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/Components/Shambika.component
+          killall AudioComponentRegistrar 2>/dev/null || true
+          found=0
+          for attempt in $(seq 1 6); do
+            auval -a > au-scan.log 2>&1
+            if grep -E 'aumu[[:space:]]+Shb1[[:space:]]+Akvs' au-scan.log; then
+              found=1
+              break
+            fi
+            sleep 5
+          done
+          test "$found" -eq 1
+          auval -v aumu Shb1 Akvs 2>&1 | tee auval.log
+          grep -q 'AU VALIDATION SUCCEEDED' auval.log
+      - name: Windows standalone startup
+        if: always() && (matrix.target == 'windows-x64' || matrix.target == 'windows-x86')
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath extracted/Shambika.exe -PassThru
+          try {
+            Start-Sleep -Seconds 20
+            $p.Refresh()
+            if ($p.HasExited) { throw "Standalone exited early: $($p.ExitCode)" }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-candidate2-${{ matrix.target }}-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+      - name: Full strict UI sweep (Linux reference; retains independent layout gate)
+        if: always() && matrix.target == 'linux-x64'
+        timeout-minutes: 70
+        run: |
+          xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test 2>&1 | tee ui-full.log
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.target == 'linux-x64'
+        with:
+          name: Shambika-candidate2-full-ui
+          path: ui-full.log
+          if-no-files-found: warn

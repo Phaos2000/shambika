@@ -549,8 +549,9 @@ namespace
                 {
                     const bool target = (s.label == "synth" && (it.id == "SYNC" || it.id == "SEQ"
                         || it.id == "PREV" || it.id == "NEXT" || it.id == "PREV PROG" || it.id == "NEXT PROG"))
-                        || (s.label == "extras" && (it.id == "extras_pan_on" || it.id == "extras_voicing_on"))
-                        || (s.label == "options" && it.id == "options_theme_pixel");
+                        || (s.label == "extras" && (it.id.startsWith ("extras pan ")
+                            || it.id.startsWith ("extras voicing ")))
+                        || (s.label == "options" && it.id == "options theme pixel");
                     if (it.kind != Item::button || ! target)
                         continue;
                     if (! restore (s, base, items))
@@ -561,8 +562,10 @@ namespace
                     testClick (s, base, it, items, ignored);
                     ++tested;
                 }
-                if (tested == 0)
-                    fail (s, nullptr, "one-shot", "no target buttons found");
+                const int expected = s.label == "synth" ? 6 : s.label == "extras" ? 2 : 1;
+                if (tested != expected)
+                    fail (s, nullptr, "one-shot", "expected " + juce::String (expected)
+                          + " target buttons, exercised " + juce::String (tested));
                 std::printf ("%s %s %s: %d targeted one-shot button checks\n", driver.name.toRawUTF8(),
                              currentSize.label.toRawUTF8(), s.label.toRawUTF8(), tested);
                 return true;

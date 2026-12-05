@@ -1,0 +1,175 @@
+name: Windows and experimental Linux x86 validation
+on:
+  push:
+    branches: [build/additional-architectures]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }} (VST3, standalone)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            platform: x64
+            machine: 34404
+          - arch: x86
+            platform: Win32
+            machine: 332
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S plugin -B build -G "Visual Studio 17 2022" -A ${{ matrix.platform }} -DBUILD_TESTING=ON
+      - name: Build plugins and tests
+        id: build
+        run: cmake --build build --config Release --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test ambika_ui_test
+      - name: Verify PE architecture and package
+        run: |
+          $root = 'build/AmbikaPlugin_artefacts/Release'
+          $bundle = Join-Path $root 'VST3/Shambika.vst3'
+          $standalone = Join-Path $root 'Standalone/Shambika.exe'
+          $modules = @(Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.vst3')
+          if ($modules.Count -ne 1) { throw "Expected one VST3 module" }
+          function Assert-Machine([string]$path) {
+            $stream = [System.IO.File]::OpenRead((Resolve-Path -LiteralPath $path))
+            $reader = [System.IO.BinaryReader]::new($stream)
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Not an MZ image: $path" }
+              $stream.Position = 0x3c
+              $offset = $reader.ReadInt32()
+              $stream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550) { throw "Not a PE image: $path" }
+              $machine = $reader.ReadUInt16()
+              Write-Host "$path : machine $machine"
+              if ($machine -ne ${{ matrix.machine }}) { throw "Incorrect PE architecture" }
+            } finally { $reader.Dispose() }
+          }
+          Assert-Machine $standalone
+          Assert-Machine $modules[0].FullName
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item -Recurse $bundle dist/
+          Copy-Item $standalone,LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath Shambika-Windows-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-Windows-${{ matrix.arch }}
+          path: Shambika-Windows-${{ matrix.arch }}.zip
+          if-no-files-found: error
+      - name: Run CTest
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ctest --test-dir build -C Release --output-on-failure 2>&1 | Tee-Object ctest.log
+          exit $LASTEXITCODE
+      - name: VST3 stress matrix
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          & build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test.exe build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --matrix 2>&1 | Tee-Object vst3-matrix.log
+          exit $LASTEXITCODE
+      - name: VST3 editor/audio soak
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 8
+        run: |
+          & build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test.exe build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 --soak 180 2>&1 | Tee-Object soak.log
+          exit $LASTEXITCODE
+      - name: Standalone startup smoke
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          $p = Start-Process -FilePath build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.exe -PassThru
+          try {
+            Start-Sleep -Seconds 20
+            $p.Refresh()
+            if ($p.HasExited) { throw "Standalone exited early: $($p.ExitCode)" }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-${{ matrix.arch }}-early-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+      - name: Exhaustive UI interactions and layout (strict)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 70
+        run: |
+          & build/ambika_ui_test_artefacts/Release/ambika_ui_test.exe 2>&1 | Tee-Object ui.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-${{ matrix.arch }}-all-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+
+  linux-x86:
+    name: Experimental Linux i386 (VST3, standalone)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build and package native 32-bit binaries in Debian i386
+        id: build
+        shell: bash
+        run: |
+          docker run --rm --platform linux/386 -v "$GITHUB_WORKSPACE:/work" -w /work debian:bookworm bash -euxo pipefail -c '
+            dpkg --print-architecture
+            apt-get update
+            apt-get install -y g++ cmake ninja-build pkg-config file binutils libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+            cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+            cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test ambika_ui_test
+            mkdir -p dist
+            cp LICENSE dist/
+            cp -a build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 dist/
+            cp -a build/AmbikaPlugin_artefacts/Release/Standalone/Shambika dist/
+            module=$(find dist/Shambika.vst3 -type f -name "*.so" -print -quit)
+            test -n "$module"
+            readelf -h "$module" | grep ELF32
+            readelf -h dist/Shambika | grep ELF32
+            tar -C dist -czf Shambika-Linux-i386.tar.gz .
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-Linux-i386
+          path: Shambika-Linux-i386.tar.gz
+          if-no-files-found: error
+      - name: Test packaged i386 VST3 and application
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          docker run --rm --platform linux/386 -v "$GITHUB_WORKSPACE:/work" -w /work debian:bookworm bash -uxo pipefail -c '
+            apt-get update
+            apt-get install -y cmake libasound2 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcomposite1 libxcursor1 libxext6 libxinerama1 libxrandr2 libxrender1 libgl1 libglu1-mesa xvfb xauth
+            status=0
+            xvfb-run -a ctest --test-dir build --output-on-failure 2>&1 | tee ctest.log || status=1
+            xvfb-run -a build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test dist/Shambika.vst3 --matrix 2>&1 | tee vst3-matrix.log || status=1
+            xvfb-run -a build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test dist/Shambika.vst3 --soak 180 2>&1 | tee soak.log || status=1
+            timeout 20s xvfb-run -a dist/Shambika > standalone.log 2>&1
+            test "$?" -eq 124 || status=1
+            timeout 70m xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test 2>&1 | tee ui.log || status=1
+            exit "$status"
+            '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Linux-i386-test-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn

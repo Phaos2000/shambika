@@ -39,8 +39,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
 #include <pmmintrin.h>
 #include <xmmintrin.h>
+#endif
 
 #include "ambika_filters.h"
 #include "analog.h"
@@ -647,8 +649,20 @@ int FoldCheck() {
 // released, with all six voices on each card type, and with the chord held.
 int IdleBench() {
   // As in the plugin (juce::ScopedNoDenormals): denormals flushed to zero.
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#elif (defined(__aarch64__) || defined(__arm64__)) && (defined(__clang__) || defined(__GNUC__))
+  // AArch64 uses FPCR.FZ rather than x86 MXCSR's FTZ/DAZ bits. This
+  // matches JUCE's native denormal control; existing x86 timing is unchanged.
+  uint64_t fpcr = 0;
+  __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+  fpcr |= uint64_t{1} << 24;
+  __asm__ volatile("msr fpcr, %0" : : "r"(fpcr));
+#else
+  std::fprintf(stderr, "Idle benchmark requires native denormal control on this architecture.\n");
+  return 2;
+#endif
   const double rate = 48000.0;
   const int block = 512;
   std::vector<float> left(block), right(block);

@@ -270,7 +270,7 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run (bool panelBackdropOnly = false, bool oneShotOnly = false, bool externalActionsOnly = false, bool popupEntryOnly = false)
+        void run (bool panelBackdropOnly = false, bool oneShotOnly = false, bool externalActionsOnly = false, bool popupEntryOnly = false, bool pixelOneShotOnly = false)
         {
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
@@ -286,7 +286,7 @@ namespace
                     if (panelBackdropOnly && driver.pages[(size_t) pageIndex].name != "extras"
                         && driver.pages[(size_t) pageIndex].name != "options")
                         continue;
-                    if (oneShotOnly && driver.pages[(size_t) pageIndex].name != "synth"
+                    if ((oneShotOnly || pixelOneShotOnly) && driver.pages[(size_t) pageIndex].name != "synth"
                         && driver.pages[(size_t) pageIndex].name != "extras"
                         && driver.pages[(size_t) pageIndex].name != "options")
                         continue;
@@ -296,7 +296,7 @@ namespace
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly))
+                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly, pixelOneShotOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -520,7 +520,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly, bool externalActionsOnly, bool popupEntryOnly)
+        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly, bool externalActionsOnly, bool popupEntryOnly, bool pixelOneShotOnly)
         {
             recreate();
             restoreProcessor();
@@ -544,6 +544,36 @@ namespace
                 reportedDebug = true;
             }
 
+            if (pixelOneShotOnly)
+            {
+                int tested = 0;
+                std::deque<State> ignored;
+                const auto candidates = items;
+                for (const auto& it : candidates)
+                {
+                    const bool target = (s.label == "synth" && (it.id == "<" || it.id == ">"
+                        || it.id == "part_legato" || it.id.endsWith ("lfo2_rate-sync")))
+                        || (s.label == "extras" && (it.id == "BYPASS ALL" || it.id == "extras_pan"
+                            || it.id == "extras_pan_mod" || it.id == "extras_voice_modes"))
+                        || (s.label == "options" && it.id == "PANEL");
+                    if (it.kind != Item::button || ! target)
+                        continue;
+                    if (! restore (s, base, items))
+                    {
+                        fail (s, &it, "restore", "could not restore pixel button baseline");
+                        break;
+                    }
+                    testClick (s, base, it, items, ignored);
+                    ++tested;
+                }
+                const int expected = s.label == "options" ? 1 : 4;
+                if (tested != expected)
+                    fail (s, nullptr, "pixel-one-shot", "expected " + juce::String (expected)
+                        + " target buttons, exercised " + juce::String (tested));
+                std::printf ("%s %s %s: %d targeted pixel one-shot checks\n",
+                    driver.name.toRawUTF8(), currentSize.label.toRawUTF8(), s.label.toRawUTF8(), tested);
+                return true;
+            }
             if (popupEntryOnly)
             {
                 int opened = 0, selected = 0;
@@ -1294,7 +1324,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false, panelBackdropOnly = false, oneShotOnly = false, externalActionsOnly = false, popupEntryOnly = false;
+    bool report = false, panelBackdropOnly = false, oneShotOnly = false, externalActionsOnly = false, popupEntryOnly = false, pixelOneShotOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
@@ -1306,6 +1336,8 @@ int main (int argc, char* argv[])
             externalActionsOnly = true;
         else if (juce::String (argv[i]) == "--popup-entry-only")
             popupEntryOnly = true;
+        else if (juce::String (argv[i]) == "--pixel-one-shot-only")
+            pixelOneShotOnly = true;
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1336,8 +1368,10 @@ int main (int argc, char* argv[])
             {
                 if ((panelBackdropOnly || oneShotOnly || popupEntryOnly) && d->name != themes::hardware)
                     continue;
+                if (pixelOneShotOnly && d->name != themes::pixel)
+                    continue;
                 Runner runner (processor, *d, watch);
-                runner.run (panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly);
+                runner.run (panelBackdropOnly, oneShotOnly, externalActionsOnly, popupEntryOnly, pixelOneShotOnly);
             }
         }
 

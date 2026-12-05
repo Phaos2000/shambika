@@ -146,6 +146,7 @@ namespace ambika_plugin
             // An overlay's ground (list, OPTIONS, COLOURS, INIT, EXTRAS): a press on it
             // closes the overlay and then acts on what lies under it (M81, M94).
             bool backdrop = false;
+            bool oneShot = false;  // action button, not a list opener, dial or library row
             bool hoverAlways = false;  // onHover runs on a plain mouse move too (a cascading list's rows)
             int presetRow = -1;  // only a real stored-preset row
         };
@@ -244,6 +245,7 @@ namespace ambika_plugin
         double swallowUntilMs = 0.0;
         juce::Point<int> swallowPoint;
         bool pressSwallowed = false;
+        bool pressConsumedAction = false;
         // The area of the last press that opened or closed an overlay: the second
         // press of a double-click there does nothing more (M80).
         juce::Rectangle<int> lastOverlayPress;

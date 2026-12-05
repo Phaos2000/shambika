@@ -549,6 +549,7 @@ namespace ambika_plugin
     {
         canvas.button (x, y, w, label, on, withLed);
         addHit ({ x - 1, y - 1, w + 2, Canvas::buttonHeight + 2 }, std::move (onClick));
+        hits.back().oneShot = true;
         const int tw = Canvas::width7 (label);
         layoutItem (LayoutItem::button, { x, y, w, Canvas::buttonHeight }, label, {},
                     { x + (w >> 1) - (tw >> 1), y + 5, tw, 7 });
@@ -885,6 +886,7 @@ namespace ambika_plugin
             Hit h;
             h.area = area;
             h.knob = knobIndex;
+            h.oneShot = k.control != Control::DropDown;
             h.onClick = std::move (onClick);
             hits.push_back (std::move (h));
         };
@@ -1331,6 +1333,7 @@ namespace ambika_plugin
                 canvas.selectorWell (kx, ky, kw, Canvas::bandHeight);
                 canvas.text5 ("SYNC", lx, ky + 2, synced ? LED_ON : LT);
                 addHit ({ kx, ky, kw, Canvas::bandHeight }, [this, rate] { toggleLfoSync (rate); });
+                hits.back().oneShot = true;
                 layoutItem (LayoutItem::button, { kx, ky, kw, Canvas::bandHeight }, rate->paramID + "-sync",
                             "lfo-sync-keys", { lx, ky + 2, tw, 7 });
                 layoutItems.back().onGrid = false;
@@ -2068,6 +2071,7 @@ namespace ambika_plugin
             Hit hit;
             hit.area = { x - 1, ry - 1, colW + 2, Canvas::buttonHeight + 2 };
             hit.knob = (int) knobs.size() - 1;
+            hit.oneShot = true;
             hit.onClick = [this, isMaster, id = row.id, on]
             {
                 edited();
@@ -3726,6 +3730,14 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseDown (const juce::MouseEvent& e)
     {
+        // The first press of a one-shot action may change the page or controls.
+        // Suppress its subsequent press and callback before hit-testing again.
+        if (e.getNumberOfClicks() > 1 && pressConsumedAction)
+        {
+            pressSwallowed = true;
+            return;
+        }
+        pressConsumedAction = false;
         if (presetContextPress && e.getNumberOfClicks() > 1)
             return;
         presetContextPress = false;
@@ -3858,7 +3870,10 @@ namespace ambika_plugin
             }
         }
         if (h.onClick)
+        {
+            pressConsumedAction = h.oneShot;
             h.onClick();
+        }
         clickedArea = {};
         refresh();
     }

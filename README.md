@@ -56,10 +56,6 @@ The SVF and SMR4 work reconstructs the original Mutable Instruments circuit sche
   <img src="docs/hardware-modeling/circuit-response.png" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
 </p>
 
-<p align="center">
-  <img src="docs/hardware-modeling/svf-self-oscillation.png" alt="Matched software resonance test: original Eureka SVF decays after excitation stops; Shambika sustains a tone at approximately 404 Hz." width="900">
-</p>
-
 Performance work has also reduced render-thread CPU cycles by **54.85%** in a controlled six-voice SVF/SMR4 benchmark (240 configurations, 720 paired renders with bit-identical audio).
 
 These are development test results, not a claim that the currently downloadable alpha contains every change. The frequency-response comparison uses schematic-derived reference equations, not direct measurements of a physical voicecard. Physical hardware recordings are being used to refine nonlinear behaviour; 4P, 4PM and Polivoks work is ongoing.

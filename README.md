@@ -12,30 +12,6 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 **Current release:** [Alpha 0.2.4 (Revised)](https://github.com/Phaos2000/shambika/releases/tag/v0.2.4-alpha-win-r2).
 
-## Hardware-model accuracy
-
-The SVF and SMR4 work reconstructs the original Mutable Instruments circuit schematics, including the firmware's VCA control table, nominal cutoff tracking and circuit-modelled resonance. Development measurements from December 2026 show:
-
-- **SVF:** maximum small-signal magnitude-response error of **0.112 dB** in the original circuit-reference regression.
-- **SMR4:** maximum error of **0.050 dB** in the same regression suite.
-- **304/304** schematic, firmware DAC and signed-response checks passed.
-- A separate frequency sweep across five SVF/SMR4 modes found a worst-case difference of **0.132 dB across 243 measurements**.
-- **Sustained SVF self-oscillation** at maximum resonance; the original Eureka SVF core decays under the same test conditions.
-
-<p align="center">
-  <img src="docs/hardware-modeling/circuit-response.png" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
-</p>
-
-<p align="center">
-  <img src="docs/hardware-modeling/svf-self-oscillation.png" alt="Matched software resonance test: original Eureka SVF decays after excitation stops; Shambika sustains a tone at approximately 404 Hz." width="900">
-</p>
-
-Performance work has also reduced render-thread CPU cycles by **54.85%** in a controlled six-voice SVF/SMR4 benchmark (240 configurations, 720 paired renders with bit-identical audio).
-
-These are development test results, not a claim that the currently downloadable alpha contains every change. The frequency-response comparison uses schematic-derived reference equations, not direct measurements of a physical voicecard. Physical hardware recordings are being used to refine nonlinear behaviour; 4P, 4PM and Polivoks work is ongoing.
-
-[Read the detailed hardware-modeling and performance results, including the measurement data and test methodology.](docs/hardware-modeling/README.md)
-
 <p align="center">
   <img src="docs/images/screenshot-panel-synth.png" alt="Panel theme" width="960">
   <br><b>Panel theme</b>
@@ -65,6 +41,30 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 - Individual switches for optional non-hardware features.
 - Independent patch and sequence saving, improved program and multi storage, and preservation of imported Ambika objects.
 - Revised preset library with type and origin filters, sortable columns and metadata editing.
+
+## Hardware-model accuracy
+
+The SVF and SMR4 work reconstructs the original Mutable Instruments circuit schematics, including the firmware's VCA control table, nominal cutoff tracking and circuit-modelled resonance. Development measurements from December 2026 show:
+
+- **SVF:** maximum small-signal magnitude-response error of **0.112 dB** in the original circuit-reference regression.
+- **SMR4:** maximum error of **0.050 dB** in the same regression suite.
+- **304/304** schematic, firmware DAC and signed-response checks passed.
+- A separate frequency sweep across five SVF/SMR4 modes found a worst-case difference of **0.132 dB across 243 measurements**.
+- **Sustained SVF self-oscillation** at maximum resonance; the original Eureka SVF core decays under the same test conditions.
+
+<p align="center">
+  <img src="docs/hardware-modeling/circuit-response.png" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
+</p>
+
+<p align="center">
+  <img src="docs/hardware-modeling/svf-self-oscillation.png" alt="Matched software resonance test: original Eureka SVF decays after excitation stops; Shambika sustains a tone at approximately 404 Hz." width="900">
+</p>
+
+Performance work has also reduced render-thread CPU cycles by **54.85%** in a controlled six-voice SVF/SMR4 benchmark (240 configurations, 720 paired renders with bit-identical audio).
+
+These are development test results, not a claim that the currently downloadable alpha contains every change. The frequency-response comparison uses schematic-derived reference equations, not direct measurements of a physical voicecard. Physical hardware recordings are being used to refine nonlinear behaviour; 4P, 4PM and Polivoks work is ongoing.
+
+[Read the detailed hardware-modeling and performance results, including the measurement data and test methodology.](docs/hardware-modeling/README.md)
 
 ## Installing
 

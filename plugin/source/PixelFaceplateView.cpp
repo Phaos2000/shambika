@@ -2367,7 +2367,8 @@ namespace ambika_plugin
         button (at (3), actionButtonY, aw (3), "FOLDER", false, [this]
         {
             presets.prepareDirectory();
-            presets.getDirectory().revealToUser();
+            if (testNoFileChooser) ++testFolderRevealRequests;
+            else presets.getDirectory().revealToUser();
         }, false);
         button (at (4), actionButtonY, aw (4), "RESCAN", false, [this]
         {
@@ -4504,6 +4505,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::loadAmbikaFile()
     {
+        if (testNoFileChooser)
+            return;
         const int part = audioProcessor.editedPart();
         chooser = std::make_unique<juce::FileChooser> ("Load an Ambika file into part " + juce::String (part + 1),
                                                        juce::File(), ambika_format::kFilePatterns);
@@ -4525,6 +4528,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::importToLibrary()
     {
+        if (testNoFileChooser)
+            return;
         chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library", juce::File(),
                                                        ambika_format::kFilePatterns);
         juce::Component::SafePointer<PixelFaceplateView> safe (this);

@@ -55,10 +55,11 @@ namespace ambika_plugin
     // Tests set this true: views then never move the system cursor (no
     // setScreenPosition / setMousePosition warps during knob drags).
     inline bool testNoCursorWarp = false;
-    // Tests set this true: PRESET FOLDER > CHOOSE then only counts the
-    // request in testFolderChooserRequests and never opens a file chooser.
+    // Tests set this true: no native file chooser or folder reveal is launched.
+    // The requested action is still observable by the harness.
     inline bool testNoFileChooser = false;
     inline int testFolderChooserRequests = 0;
+    inline int testFolderRevealRequests = 0;
 }
 
 namespace ambika_plugin

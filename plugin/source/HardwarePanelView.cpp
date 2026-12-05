@@ -671,6 +671,8 @@ namespace ambika_plugin
 
     void HardwarePanelView::loadAmbikaFile()
     {
+        if (testNoFileChooser)
+            return;
         const int part = audioProcessor.editedPart();
         chooser = std::make_unique<juce::FileChooser> ("Load an Ambika object", juce::File(), ambika_format::kFilePatterns);
         juce::Component::SafePointer<HardwarePanelView> safe (this);
@@ -686,6 +688,8 @@ namespace ambika_plugin
 
     void HardwarePanelView::importFiles()
     {
+        if (testNoFileChooser)
+            return;
         chooser = std::make_unique<juce::FileChooser> ("Add Ambika files to the Shambika library", juce::File(),
                                                        ambika_format::kFilePatterns);
         juce::Component::SafePointer<HardwarePanelView> safe (this);
@@ -3082,7 +3086,9 @@ namespace ambika_plugin
         key (gr, g.CX (14), g.CY (1), "TO PART", false, Led::None,
              [this] { loadAmbikaFile(); }, "library", "load an Ambika object directly (MULTI loads all parts)");
         key (gr, g.CX (15), g.CY (1), "FOLDER", false, Led::None,
-             [this] { auto& p = audioProcessor.presets(); p.prepareDirectory(); p.getDirectory().revealToUser(); }, "library");
+             [this] { auto& p = audioProcessor.presets(); p.prepareDirectory();
+                      if (testNoFileChooser) ++testFolderRevealRequests;
+                      else p.getDirectory().revealToUser(); }, "library");
         key (gr, g.CX (13), g.CY (2), "INIT", false, Led::None,
              [this] { audioProcessor.presets().initialise (audioProcessor.editedPart()); }, "library",
              "init: the default patch in the edited part");

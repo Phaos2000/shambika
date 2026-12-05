@@ -270,7 +270,7 @@ namespace
                 baseValues.push_back (q->getValue());
         }
 
-        void run (bool panelBackdropOnly = false, bool oneShotOnly = false)
+        void run (bool panelBackdropOnly = false, bool oneShotOnly = false, bool externalActionsOnly = false)
         {
             const double startMs = juce::Time::getMillisecondCounterHiRes();
             for (const auto& size : driver.sizes)
@@ -279,6 +279,8 @@ namespace
                 seenOverlays.clear();
                 for (int pageIndex = 0; pageIndex < (int) driver.pages.size(); ++pageIndex)
                 {
+                    if (externalActionsOnly && driver.pages[(size_t) pageIndex].name != "library")
+                        continue;
                     if (panelBackdropOnly && driver.pages[(size_t) pageIndex].name != "extras"
                         && driver.pages[(size_t) pageIndex].name != "options")
                         continue;
@@ -292,7 +294,7 @@ namespace
                     {
                         const auto state = queue.front();
                         queue.pop_front();
-                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly))
+                        if (! testState (state, queue, panelBackdropOnly, oneShotOnly, externalActionsOnly))
                             return;  // no layout: nothing to test
                     }
                 }
@@ -516,7 +518,7 @@ namespace
 
         //----------------------------------------------------------------------
 
-        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly)
+        bool testState (const State& s, std::deque<State>& queue, bool panelBackdropOnly, bool oneShotOnly, bool externalActionsOnly)
         {
             recreate();
             restoreProcessor();
@@ -540,6 +542,26 @@ namespace
                 reportedDebug = true;
             }
 
+            if (externalActionsOnly)
+            {
+                int tested = 0;
+                for (const auto& it : items)
+                {
+                    if (it.kind != Item::button || ! it.id.equalsIgnoreCase ("FOLDER"))
+                        continue;
+                    const int before = ambika_plugin::testFolderRevealRequests;
+                    click (it.box.getCentre(), false, false);
+                    const int requests = ambika_plugin::testFolderRevealRequests - before;
+                    if (requests != 1)
+                        fail (s, &it, "external-action", "folder click did not request exactly one isolated reveal");
+                    else
+                        std::printf ("PASS %s %s: folder reveal requested without OS launch\n", driver.name.toRawUTF8(), currentSize.label.toRawUTF8());
+                    ++tested;
+                }
+                if (tested != 1)
+                    fail (s, nullptr, "external-action", "expected exactly one FOLDER button");
+                return true;
+            }
             if (oneShotOnly)
             {
                 int tested = 0;
@@ -1182,7 +1204,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
-    bool report = false, panelBackdropOnly = false, oneShotOnly = false;
+    bool report = false, panelBackdropOnly = false, oneShotOnly = false, externalActionsOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
@@ -1190,6 +1212,8 @@ int main (int argc, char* argv[])
             panelBackdropOnly = true;
         else if (juce::String (argv[i]) == "--one-shot-only")
             oneShotOnly = true;
+        else if (juce::String (argv[i]) == "--external-actions-only")
+            externalActionsOnly = true;
 
     // Never move the user's real pointer: the views skip their knob-release
     // pointer warp while this is set.
@@ -1221,7 +1245,7 @@ int main (int argc, char* argv[])
                 if ((panelBackdropOnly || oneShotOnly) && d->name != themes::hardware)
                     continue;
                 Runner runner (processor, *d, watch);
-                runner.run (panelBackdropOnly, oneShotOnly);
+                runner.run (panelBackdropOnly, oneShotOnly, externalActionsOnly);
             }
         }
 

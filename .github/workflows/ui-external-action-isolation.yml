@@ -1,0 +1,39 @@
+name: UI external action isolation
+on:
+  push:
+    branches: [build/ui-external-action-isolation]
+permissions:
+  contents: read
+jobs:
+  isolate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - name: Build isolated UI tests
+        run: |
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_ui_test
+      - name: Verify real folder button action on both themes at every size
+        shell: bash
+        run: xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test --external-actions-only 2>&1 | tee external-actions.log
+      - name: Verify hardware one-shot controls
+        if: always()
+        shell: bash
+        run: xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test --one-shot-only 2>&1 | tee one-shot.log
+      - name: Recheck modal backdrop
+        if: always()
+        shell: bash
+        run: xvfb-run -a build/ambika_ui_test_artefacts/Release/ambika_ui_test --panel-backdrop-only 2>&1 | tee backdrop.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-isolation-regression-logs
+          path: "*.log"
+          if-no-files-found: warn

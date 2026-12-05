@@ -44,6 +44,7 @@ jobs:
           path: Shambika-Linux-x86_64.tar.gz
           if-no-files-found: error
       - name: Run tests
+        if: always() && steps.build.outcome == 'success'
         run: xvfb-run -a ctest --test-dir build --output-on-failure 2>&1 | tee ctest.log
       - name: VST3 stress matrix
         if: always() && steps.build.outcome == 'success'
@@ -60,6 +61,14 @@ jobs:
           status=$?
           cat standalone.log
           test "$status" -eq 124
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: early-validation-logs-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
       - name: Exhaustive UI interactions and layout (strict)
         if: always() && steps.build.outcome == 'success'
         timeout-minutes: 70
@@ -92,10 +101,19 @@ jobs:
         run: cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_AU AmbikaPlugin_Standalone ambika_engine_test ambika_filter_bench ambika_note_level_test ambika_plugin_host_test ambika_preset_test ambika_knob_feel_test ambika_ui_test
       - name: Verify architectures and codesigning
         run: |
-          for bundle in build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 build/AmbikaPlugin_artefacts/Release/AU/Shambika.component build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app; do
-            lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/Shambika"
-            codesign --verify --deep --strict "$bundle"
-          done
+          {
+            status=0
+            for bundle in build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3 build/AmbikaPlugin_artefacts/Release/AU/Shambika.component build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.app; do
+              echo "Checking $bundle"
+              executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist") || { status=1; continue; }
+              binary="$bundle/Contents/MacOS/$executable"
+              file "$binary"
+              lipo -archs "$binary" || status=1
+              lipo "$binary" -verify_arch arm64 x86_64 || status=1
+              codesign --verify --deep --strict --verbose=2 "$bundle" || status=1
+            done
+            exit "$status"
+          } 2>&1 | tee bundle-verification.log
       - name: Package build artifacts
         run: |
           mkdir -p dist
@@ -110,6 +128,7 @@ jobs:
           path: Shambika-macOS-universal.zip
           if-no-files-found: error
       - name: Run tests
+        if: always() && steps.build.outcome == 'success'
         run: ctest --test-dir build --output-on-failure 2>&1 | tee ctest.log
       - name: VST3 stress matrix
         if: always() && steps.build.outcome == 'success'
@@ -123,6 +142,9 @@ jobs:
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           ditto build/AmbikaPlugin_artefacts/Release/AU/Shambika.component "$HOME/Library/Audio/Plug-Ins/Components/Shambika.component"
+          # Print registration metadata and the native AU scan before validation.
+          /usr/libexec/PlistBuddy -c 'Print :AudioComponents' "$HOME/Library/Audio/Plug-Ins/Components/Shambika.component/Contents/Info.plist" 2>&1 | tee au-registration.log
+          auval -a 2>&1 | tee au-scan.log
           auval -v aumu Shb1 Akvs 2>&1 | tee auval.log
           grep -q 'AU VALIDATION SUCCEEDED' auval.log
       - name: Standalone startup smoke
@@ -134,6 +156,14 @@ jobs:
           sleep 20
           cat standalone.log
           kill -0 "$pid"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: early-validation-logs-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
       - name: Exhaustive UI interactions and layout (strict)
         if: always() && steps.build.outcome == 'success'
         timeout-minutes: 70

@@ -320,9 +320,11 @@ if(AMBIKA_BUILD_PLUGIN)
 			juce::juce_gui_basics
 			juce::juce_recommended_config_flags)
 		add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
-		get_target_property(AMBIKA_VST3_DIR AmbikaPlugin_VST3 LIBRARY_OUTPUT_DIRECTORY)
+		# JUCE's artefact property is the package root, including on Linux/Windows
+		# where LIBRARY_OUTPUT_DIRECTORY can point inside Contents/<architecture>.
 		add_test(NAME ambika_plugin_host_test
-			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
+			COMMAND ambika_plugin_host_test
+			"$<GENEX_EVAL:$<TARGET_PROPERTY:AmbikaPlugin_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
 
 		# Preset management tests (in-process, against a temporary folder).
 		juce_add_console_app(ambika_preset_test PRODUCT_NAME "ambika_preset_test")

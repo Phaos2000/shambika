@@ -2638,12 +2638,18 @@ int main()
         p.getStateInformation(original);
         p.prepareToPlay(48000.,128);
         check(p.beginPreparedMidiRender(),"ACTIVE STATE: prepared session");
-        std::atomic<bool> done{false},go{false};
+        std::atomic<bool> done{false},go{false},sampled{false};
         std::atomic<int> blocks{0};
+        // A save serializes the whole state and is far slower than a block,
+        // so a fixed 2048 blocks can finish while only one or two saves run.
+        // Keep rendering until the saver has seen both programs mid-render
+        // (bounded), and stop after an odd block so the last program is A.
+        constexpr int kMinBlocks=2048,kMaxBlocks=1<<18;
         std::thread worker([&]{
             while(!go.load(std::memory_order_acquire)) std::this_thread::yield();
-            for(int i=0;i<2048;++i)
+            for(int i=0;i<kMaxBlocks;++i)
             {
+                if(i>=kMinBlocks && i%2==0 && sampled.load(std::memory_order_acquire)) break;
                 juce::AudioBuffer<float> audio(2,128);
                 audio.clear();
                 juce::MidiBuffer midi;
@@ -2674,9 +2680,11 @@ int main()
             const bool isB=file.endsWithIgnoreCase("082.eurekapreset") && (float)a.getProperty("value")==82.f && (float)b.getProperty("value")==57.f;
             coherent &= tree.isValid() && (isA||isB);
             first+=isA?1:0; second+=isB?1:0; ++saves;
+            if(first>0 && second>0 && overlap>0) sampled.store(true,std::memory_order_release);
         }
         worker.join();
-        check(coherent && first>0 && second>0 && overlap>0 && blocks.load()==2048,
+        check(coherent && first>0 && second>0 && overlap>0
+              && blocks.load()>=kMinBlocks && blocks.load()%2==0,
               "ACTIVE STATE: concurrent saves have coherent identity and parameters");
         check(get(p,"filter_cutoff")==21.f && get(p,"filter_resonance")==31.f
             && library.presetFile(0).getFileName()=="021.eurekapreset",

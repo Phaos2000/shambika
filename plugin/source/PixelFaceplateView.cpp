@@ -25,6 +25,8 @@ namespace ambika_plugin
 
     namespace
     {
+        // MODE's fixed value on a 4P card: shown as "4p", no key lit.
+        constexpr const char* kNoModeFixed = "4p";
         constexpr juce::uint32 kDetailMs = 1500;  // detailed display line after an edit
         constexpr juce::uint32 kToastMs = 3000;
         constexpr int kLibraryRows = 16;  // under the PRESET / TAGS / FILE heading line
@@ -931,7 +933,9 @@ namespace ambika_plugin
             const int n = stepCount (k), lineH = wellSize / n;
             // A fixed value (MODE on an SMR4 card) lights its option and strikes the others through.
             int current = indexOf (k);
-            if (k.fixedValue.isNotEmpty())
+            if (k.fixedValue == kNoModeFixed)
+                current = -1;
+            else if (k.fixedValue.isNotEmpty())
                 for (int i = 0; i < n; ++i)
                     if (optionText (i).equalsIgnoreCase (k.fixedValue))
                         current = i;
@@ -948,7 +952,7 @@ namespace ambika_plugin
                 addLineHit ({ x, ly, wellSize, i == n - 1 ? wellSize - i * lineH : lineH }, [this, k, i]
                 {
                     if (k.fixedValue.isNotEmpty())
-                        notify (page_model::kSmr4ModeNote);
+                        notify (k.fixedValue == kNoModeFixed ? page_model::k4PModeNote : page_model::kSmr4ModeNote);
                     if (! k.enabled)
                         return;
                     k.param->beginChangeGesture();
@@ -1384,10 +1388,16 @@ namespace ambika_plugin
         // On an SMR4 card the mode has no effect (the card is low-pass only):
         // MODE is greyed and reads LP; the stored mode is kept.
         const bool smr4 = page_model::partOnSmr4 (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
+        // On a 4P card MODE does nothing at all: no key lit, every key struck.
+        const bool fourPole = page_model::partOn4P (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
         row (kLeft, 1, "FILTER", "filter",
              { { "filter_cutoff", "CUTOFF", "cut" }, { "filter_resonance", "RESO", "res" }, { "filter_mode", "MODE", "mode" },
                { "filter_env", "ENV 2", "env2" }, { "filter_lfo", "LFO 2", "lfo2" } },
-             {}, {}, [smr4] (const juce::String& id) { return smr4 && id == "filter_mode" ? juce::String ("lp") : juce::String(); });
+             {}, {}, [smr4, fourPole] (const juce::String& id)
+             {
+                 if (id != "filter_mode") return juce::String();
+                 return smr4 ? juce::String ("lp") : fourPole ? juce::String (kNoModeFixed) : juce::String();
+             });
         // The part's CARD, POLE MIX and FLAVOUR: keys in the FILTER head strip
         // over MODE, ENV 2 and LFO 2, as the SYNC key; a click lists the values
         // and the pick sets every voice on the part. MIXED when they differ.
@@ -1867,7 +1877,8 @@ namespace ambika_plugin
             {
                 const int pc = note % 12;
                 const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
-                const bool in = note >= low && note <= high;
+                // low above high plays the keys outside the range, as the hardware.
+                const bool in = low <= high ? (note >= low && note <= high) : (note <= high || note >= low);
                 canvas.fill (tableX + 98 + note * 2, y, 2, 7, in ? (black ? VHALO : VON) : (pc == 0 ? VHALO : VOFF));
             }
             canvas.text5 (lower (presets.presetName (p)).substring (0, 15), tableX + 360, y, ink);
@@ -2453,13 +2464,13 @@ namespace ambika_plugin
         sectionFrame (rightX, detailsY, rightW, detailsH);
 
         // VERSIONS: the hardware's copy | swap | paste | << | >> | keep
-        // (version_manager.cc), on the object of the TYPE filter (ALL =
-        // PROGRAM, the hardware's default) of the edited part.
+        // (version_manager.cc), on the object of the TYPE filter of the
+        // edited part (ALL: the object last stored as a version, else PROGRAM).
         {
             auto& clip = audioProcessor.clipboard();
             using Clip = StorageClipboard;
-            const auto object = Clip::objectForFilter (libraryType);
             const int part = audioProcessor.editedPart();
+            const auto object = clip.objectFor (libraryType, part);
             sectionBand (rightX, versionsY, rightW, "VERSIONS",
                          juce::String (Clip::label (object)) + (object == Clip::Object::Multi ? juce::String() : " PT" + juce::String (part + 1))
                              + " V" + juce::String (clip.version (object, part)));
@@ -2473,7 +2484,7 @@ namespace ambika_plugin
                 button (xs[(size_t) a].getStart(), versionsY + 16, xs[(size_t) a].getLength(), labels[a], false, [this, action]
                 {
                     auto& c = audioProcessor.clipboard();
-                    const auto o = StorageClipboard::objectForFilter (libraryType);
+                    const auto o = c.objectFor (libraryType, audioProcessor.editedPart(), action);
                     notify (c.perform (action, o, audioProcessor.editedPart()));
                 }, false);
             }
@@ -4468,8 +4479,7 @@ namespace ambika_plugin
         const auto name = info->name;
         const auto type = info->objectType;
         // As the hardware: a load with unsaved changes stores a version first (<< returns to it).
-        audioProcessor.clipboard().snapshotBeforeLoad (type, part, type == StorageObjectType::Multi ? presets.isMultiModified()
-                                                                                                    : presets.isModified (part));
+        audioProcessor.clipboard().snapshotBeforeLoad (type, part, presets);
         const auto result = presets.load (part, info->file);
         if (result.wasOk())
             notify (juce::String ("Loaded ") + preset_sort::fullTypeLabel (type) + " \"" + name + "\""
@@ -4671,6 +4681,8 @@ namespace ambika_plugin
         {
             if (safe == nullptr || files.isEmpty() || files[0] == juce::File()) return;
             const auto file = files[0];
+            // As a library load: a version first, so << returns to it.
+            safe->audioProcessor.clipboard().snapshotBeforeLoad (StorageClipboard::typeOfAmbikaFile (file), part, safe->presets);
             const auto result = safe->presets.load (part, file, yamHardware);
             if (result.wasOk()) safe->notify ("Loaded \"" + file.getFileName() + "\"");
             else safe->notify (result.getErrorMessage(), true);

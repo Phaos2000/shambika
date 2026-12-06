@@ -155,7 +155,7 @@ namespace ambika_plugin
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (
-                juce::ParameterID { voicePoleMixId (voice), 1 }, "Voice " + juce::String (voice + 1) + " 4P Mode",
+                juce::ParameterID { voicePoleMixId (voice), 1 }, "Voice " + juce::String (voice + 1) + " 4P Pole Mix",
                 poleMixNames(), 0));
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (
                 juce::ParameterID { voiceFlavourId (voice), 1 }, "Voice " + juce::String (voice + 1) + " 4P Flavour",

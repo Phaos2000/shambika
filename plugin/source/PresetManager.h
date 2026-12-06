@@ -255,6 +255,9 @@ namespace ambika_plugin
         juce::String multiAuthor() const { return currentMulti.author; }
         juce::String multiComment() const { return currentMulti.comment; }
         bool isMultiModified() const;
+        // True when a multi load should store a version first: the multi was
+        // changed, or no multi baseline exists yet (nothing loaded or saved).
+        bool multiNeedsVersion() const;
 
         // What each part currently holds, for the editor.
         juce::String presetName (int part) const { return current[(size_t) part].name; }

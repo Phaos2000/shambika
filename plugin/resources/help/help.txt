@@ -81,14 +81,14 @@ panel| - (3) FILTER: the filter card fitted to each voice (SVF, 4P or SMR4), wit
 pixel| - (3) CARD: the filter card fitted to each voice (SVF, 4P or SMR4). The arrow beside it opens the card's own settings: the 4P card's POLE MIX and FLAVOUR (with EXTRAS > 4P MODES on), or the SMR4 card's jumper. See FILTER.
 panel| - (4) PARTS: the MIDI channel (omni or 1 to 16) and the lowest and highest key of each part. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
 pixel| - (4) MIDI CHANNELS AND KEY RANGES: each part's MIDI channel (omni or 1 to 16: click it for its list) and its key range, drawn as a bar with the part's program name. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
-panel| - (5) KEY RANGES: drag the end of a bar to set a part's lowest and highest key. Only the first two parts that have voices get a bar; set the others in PARTS.
+panel| - (5) KEY RANGES: drag the end of a bar to set a part's lowest and highest key. There is one bar per part, numbered on the left, dark for a part with no voice.
 pixel| - (5) PART 1 to 6, LOW and HIGH: each part's lowest and highest key.
 - (6) The clock and groove. See CLOCK AND TEMPO.
 - (7) VOICE ALLOCATION: with EXTRAS > VOICING on, notes can share the voices of several parts. A note can take any voice of the parts that receive its channel and key, and each voice plays it with its own part's sound; a part that arpeggiates or plays its pattern keeps to its own voices. CYCLIC: each note takes the next voice in order 1 to 6, even if it is still playing. POLY: a note takes the voice that has been free longest, or, with none free, the voice of the oldest note. In CYCLIC and POLY the parts' VOICING is not used. G.UNISON (CYCLIC and POLY only) stacks that many voices on each note, detuned by the part's SPREAD; it needs EXTRAS > GLOBAL UNISON. PER PART, or VOICING off: each part plays its own voices with the VOICING set in PART SETUP, as on the hardware.
 pixel| On this theme the VOICE ALLOCATION keys read PART (per part), CYCL and POLY, and G.UNI is G.UNISON.
 pixel| - (8) EDIT: edit the part this voice plays (it opens the SYNTH page).
 
-A key range whose lowest key is above its highest key plays the keys outside the range, as on the hardware.
+A key range whose lowest key is above its highest key plays the keys outside the range, as on the hardware. It is drawn as two bars: from the bottom to the highest key, and from the lowest key to the top.
 
 As on the hardware, voices 1, 3 and 5 start on part 1 (channel 1) and voices 2, 4 and 6 on part 2 (channel 2). For all six voices on part 1, turn on EXTRAS > VOICE LAYOUT and choose ALL ON 1 in OPTIONS; every part then listens to all channels (omni).
 
@@ -152,7 +152,7 @@ pixel| On this theme BALANCE reads BAL and SUB LVL reads SUB LV.
 ! filter
 - (1) CUTOFF: filter frequency, 0 to 127. It follows the keyboard 1:1; to reduce that, send a negative note modulation to frequency in the MOD page (-63 cancels it).
 - (2) RESO: resonance, 0 to 63.
-- (3) MODE: LP, BP or HP. Only the SVF card has these modes. The SMR4 card is always low-pass, as on the hardware: when every voice of the part has it, BP and HP are struck through. The 4P card ignores MODE; POLE MIX chooses its response.
+- (3) MODE: LP, BP or HP. Only the SVF card has these modes. The SMR4 card is always low-pass, as on the hardware: when every voice of the part has it, BP and HP are struck through. The 4P card ignores MODE: when every voice of the part has it, no key is lit and all three are struck through. POLE MIX chooses its response.
 - (4) ENV 2 and LFO 2: how much envelope 2 and LFO 2 move the cutoff, 0 to 63. For a negative amount, patch them in the MOD page instead.
 panel| - (5) CARD (the list under MODE): the filter card of every voice playing this part, set at once: SVF, 4P, SMR4 or SMR4 2-POLE (the SMR4 with its jumper on 2-pole; the box reads SMR4P or SMR2P). It reads MIXED when they differ; set single voices on the MULTI page.
 pixel| - (5) CARD (the first name in the strip): the filter card of every voice playing this part, set at once: SVF, 4P, SMR4 or SMR4 2-POLE (the SMR4 with its jumper on 2-pole; the key reads SMR4P or SMR2P). It reads MIXED when they differ; set single voices on the MULTI page.
@@ -186,7 +186,7 @@ pixel| On this theme the keys read FREE, E~LFO and L~ENV.
 - LFO~ENV: the envelope of the same number restarts at the end of each LFO cycle, in every voice of the part, even with no key held. With LFO 3 on LFO~ENV the part keeps sounding, as on the hardware.
 
 # Part LFO or voice LFO?
-A part LFO is shared by all voices of the part: use it for tremolo or gating, where every note must move together. It can follow the tempo. The voice LFO runs separately in each voice: use it for vibrato and richness. On the hardware the voice LFOs drift a little apart; in Shambika they run in step unless their rate changes from note to note (patch random, velo or note to lfo 4). Only the voice LFO (lfo 4) has its rate in the modulation matrix.
+A part LFO is shared by all voices of the part: use it for tremolo or gating, where every note must move together. It can follow the tempo. The voice LFO runs separately in each voice: use it for vibrato and richness. As on the hardware, where each voicecard's LFO runs on its own, the six voice LFOs are out of phase with each other, so two notes never wobble together. Only the voice LFO (lfo 4) has its rate in the modulation matrix.
 
 Part LFO shapes: tri, sqr, s&h (random), ramp (rising: patch it with a negative amount for a falling one), then the wavetable shapes sine, hrm2, hrm3, hrm5, grg1, grg2, bat1, bat2, spk1, spk2, lsaw, lsqr, rsaw, rsqr, stp1 and stp2. The voice LFO has tri, sqr, s&h and ramp.
 
@@ -258,7 +258,7 @@ panel| - (2) VELOCITY: its velocity.
 panel| - (3) GATE: click a step to cycle rest, note and tie. The light shows it: off for a rest, orange for a note, blue for a tie.
 
 Each part has its own step length (DIVIDER; STEP on the pixel theme) and lengths, but all parts follow the same clock, so parts can run against each other in different meters. The light over a step knob shows the step playing. As on the hardware, an arpeggio that starts again begins on its second note.
-pixel| Past step 16 the light moves to the knob whose value the step borrows (see Lengths over 16).
+Past step 16 the light moves to the knob whose value the step borrows (see Lengths over 16).
 
 # Lengths over 16
 The Ambika has memory for 16 steps per sequence, yet lengths go to 32: longer sequences borrow steps from the others. Over 16 steps, sequence 1 and sequence 2 share steps: steps 17 to 32 of sequence 1 are steps 1 to 16 of sequence 2, and the reverse. A note pattern over 16 steps plays the values of sequence 1 (then sequence 2) as notes, two values per step: note and velocity. A value of 128 or more also turns on the step's note (first value) or tie (second value). Avoid it, or use the scrambling on purpose. Shambika keeps this behaviour. The pages show the first 16 steps; steps 17 to 32 have no knobs of their own.
@@ -288,8 +288,8 @@ panel| - (2) The list. Click to select; double-click, Enter or LOAD to load into
 pixel| - (2) The list. Click to select; double-click, Enter or LOAD to load into the edited part (a multi into all parts). Up and Down move the selection, Escape clears it. Click a heading to sort. The DETAILS box beside it describes the selected preset.
 panel| - (3) ACTIONS: LOAD; TO PART (load an Ambika file straight into the part, a .MUL into all parts); FOLDER (show the folder); INIT (the edited part back to the starting program); RESCAN (read the folder again); EDIT (name, tags, author); DELETE (press twice; the file goes to the trash); IMPORT (Ambika files into the library); SAVE AS.
 pixel| - (3) PRESET: LOAD, EDIT (name, tags, author), DELETE (press twice: SURE?; the file goes to the trash), FOLDER (show the folder), RESCAN (read the folder again) and SAVE AS.
-- (4) VERSIONS, the hardware's version manager, for the edited part. COPY, SWAP and PASTE use one clipboard per type, shared by all parts: SWAP exchanges the part and the clipboard. << and >> step back and forward through earlier versions (undo and redo); << keeps the state on screen, so >> returns to it. KEEP stores the current state as a version. The type is the TYPE filter's (ALL means PROG); MULTI has one history for all parts. PASTE, SWAP, INIT and a load from the library over unsaved changes store a version of the type they change first: set TYPE to that type (MULTI for a multi or INIT ALL PARTS) and << brings it back. PREV, NEXT and TO PART do not store a version. Clipboards and versions last until the plug-in closes; they are not saved with the project.
-pixel| The VERSIONS strip shows the type, the part and the version number.
+- (4) VERSIONS, the hardware's version manager, for the edited part. COPY, SWAP and PASTE use one clipboard per type, shared by all parts: SWAP exchanges the part and the clipboard. << and >> step back and forward through earlier versions (undo and redo); << keeps the state on screen, so >> returns to it. KEEP stores the current state as a version. The type is the TYPE filter's. With ALL, COPY, SWAP, PASTE and KEEP act on the PROG, and << and >> on the type last stored as a version for the part (PROG until then), so << after any load or INIT brings it back; MULTI has one history for all parts. PASTE, SWAP, INIT and a load from the library or TO PART over unsaved changes (and the first multi you load) store a version of the type they change first. PREV and NEXT do not store a version. Clipboards and versions last until the plug-in closes; they are not saved with the project.
+pixel| The VERSIONS strip shows the type the keys act on, the part and the version number.
 panel| - (5) TAGS (one at a time), the origin row (ALL, USER, ROM, AMBIKA) and SEARCH (name, tags, author, comment) filter the list. Click SEARCH, type, then Enter or Escape.
 pixel| - (5) TAGS filter the list: light several to find presets that have them all. Click ORIGIN in the strip to cycle ALL, USER, ROM and AMBIKA.
 pixel| - (6) SEARCH: just type, on this page, to search names, tags, authors and comments. Escape clears the selection first, then the search.
@@ -305,8 +305,8 @@ A dot marks the preset loaded in the edited part, and a * after it means you hav
 
 Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELETE (not for ROM presets; DELETE asks again) and MIDI SLOT (programs and multis).
 
-panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with that TYPE; OUT GAIN does not come back. There is no INIT for the patch or the sequence alone.
-pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with that TYPE; OUT GAIN does not come back. There is no INIT for the patch or the sequence alone.
+panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
+pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
 
 # Ambika files
 Original .PAT, .SEQ, .PRO and .MUL files from an Ambika SD card, and SysEx dumps (.syx), load directly or import into the library. Imported files go to the Imported folder with the tag Ambika (origin AMBIKA). Set OPTIONS > IMPORT AS to YAM before you load or import files made with the YAM firmware; an imported file keeps the setting it was imported with.
@@ -321,7 +321,7 @@ As on the hardware, CC0 (bank select) 0 to 25 chooses program banks A to Z, and 
 To fill a slot, right-click a program or multi in the library and choose MIDI SLOT. The host's program list (MIDI slot 000 to 127) loads a slot of the bank last chosen, as a program change on channel 1 would; its last entry, Current setup, loads nothing. A slot holds a copy of the preset, kept in the MIDI Banks folder inside the preset folder: saving the preset again does not change the slot. OPTIONS > PROGRAM RX turns program reception off for this project. Loading takes a moment: it is not sample-accurate.
 
 # Automation and NRPN
-Every sound and setup control is a host parameter: automate it from your DAW. Part controls come six times, once per part, named P1 to P6. The hardware's NRPN messages also edit the part on their channel, as on the hardware. The control changes of its MIDI chart, which edit the sound and part settings (for example CC7 volume and CC5 glide), are not received: use NRPN or automation. Omni and mono/poly mode messages (CC124 to CC127) are ignored too.
+Every sound and setup control is a host parameter: automate it from your DAW. Part controls come six times, once per part, named P1 to P6, with the panel's names (for example Glide, XMOD and Reso). The hardware's NRPN messages also edit the part on their channel, as on the hardware. The control changes of its MIDI chart, which edit the sound and part settings (for example CC7 volume and CC5 glide), are not received: use NRPN or automation. Omni and mono/poly mode messages (CC124 to CC127) are ignored too.
 
 NRPN numbers 0 to 111 address the patch, 112 to 127 the part settings and 128 to 191 the sequences, in the hardware's byte order. Send the number with CC99 and CC98, then the value with CC6 and CC38: CC6 = 1 adds 128, for values above 127; negative values count down from 256. CC96 and CC97 step the value up or down.
 

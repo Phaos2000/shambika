@@ -412,6 +412,12 @@ namespace ambika_plugin
         return ! currentMulti.snapshot.empty() && captureMultiSnapshot() != currentMulti.snapshot;
     }
 
+    bool PresetManager::multiNeedsVersion() const
+    {
+        const juce::ScopedLock guard (infoLock);
+        return currentMulti.snapshot.empty() || captureMultiSnapshot() != currentMulti.snapshot;
+    }
+
     std::vector<PresetInfo> PresetManager::scan() const
     {
         // Called when the browser opens or the user steps through presets.

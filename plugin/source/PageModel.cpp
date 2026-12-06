@@ -70,6 +70,19 @@ namespace ambika_plugin::page_model
         return any;
     }
 
+    bool partOn4P (int part, const std::function<int (const juce::String&)>& raw)
+    {
+        bool any = false;
+        for (int v = 0; v < kNumVoices; ++v)
+            if (raw (voicePartId (v)) == part + 1)
+            {
+                if (cardOf (raw (voiceCardId (v))) != k4PCard)
+                    return false;
+                any = true;
+            }
+        return any;
+    }
+
     juce::String partCardId (int setting, int voice)
     {
         return setting == kPartCard ? voiceCardId (voice) : setting == kPartPoleMix ? voicePoleMixId (voice) : voiceFlavourId (voice);

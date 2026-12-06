@@ -40,6 +40,10 @@ namespace ambika_plugin
         // The hardware's StorageObject order (storage.h:35-40).
         enum class Object { Patch, Sequence, Program, Multi };
         static constexpr int kNumObjects = 4;
+        // The keys of the hardware's VERSIONS page (version_manager.cc:108),
+        // without EXIT: copy | swap | paste | << | >> | keep.
+        enum class Action { Copy, Swap, Paste, Previous, Next, Keep };
+        static constexpr int kNumActions = 6;
 
         explicit StorageClipboard (juce::AudioProcessorValueTreeState& s) : state (s) {}
 
@@ -62,6 +66,21 @@ namespace ambika_plugin
         {
             return filter >= 1 && filter <= 4 ? (Object) (filter - 1) : Object::Program;
         }
+        // The object a VERSIONS key acts on for a part. TYPE ALL is not a
+        // hardware setting: there COPY, SWAP, PASTE and KEEP act on the
+        // PROGRAM (the hardware's default object), while << and >> follow the
+        // object last stored as a version for that part (by a load, INIT,
+        // PASTE, SWAP or KEEP), so << after loading a patch or a multi brings
+        // it back; PROGRAM until anything is stored.
+        Object objectFor (int filter, int part, Action a = Action::Previous) const
+        {
+            if (filter >= 1 && filter <= 4)
+                return objectForFilter (filter);
+            if (a != Action::Previous && a != Action::Next)
+                return Object::Program;
+            const auto& last = lastStored[(size_t) juce::jlimit (0, kNumParts - 1, part)];
+            return last ? *last : Object::Program;
+        }
 
         // The host parameters an object holds, in a fixed order. A patch or
         // sequence of part A pastes onto the same positions of part B.
@@ -73,6 +92,7 @@ namespace ambika_plugin
                 for (int p = 0; p < kNumParts; ++p)
                     ids.addArray (parameterIds (Object::Program, p));
                 ids.addArray (PresetManager::multiParameterIds());
+                ids.add (kOutputGainId);  // INIT ALL PARTS resets it: << brings it back
                 return ids;
             }
             for (int i = 0; i < ambika::plugin::NumParameters(); ++i)
@@ -160,6 +180,10 @@ namespace ambika_plugin
             h.versions[h.version] = capture (o, part);
             ++h.version;
             h.versions.erase (h.version);
+            if (o == Object::Multi)
+                lastStored.fill (o);
+            else
+                lastStored[(size_t) juce::jlimit (0, kNumParts - 1, part)] = o;
         }
         // storage.cc:252 / 264: load the version before / after, if it exists.
         bool previousVersion (Object o, int part) { return step (o, part, -1); }
@@ -195,10 +219,6 @@ namespace ambika_plugin
             return h.versions.count ((uint8_t) (h.version + 1)) != 0;
         }
 
-        // The keys of the hardware's VERSIONS page (version_manager.cc:108),
-        // without EXIT: copy | swap | paste | << | >> | keep.
-        enum class Action { Copy, Swap, Paste, Previous, Next, Keep };
-        static constexpr int kNumActions = 6;
         static const char* keyLabel (Action a)
         {
             constexpr const char* labels[] { "COPY", "SWAP", "PASTE", "<<", ">>", "KEEP" };
@@ -261,6 +281,34 @@ namespace ambika_plugin
             if (modified)
                 snapshot (objectFor (t), part);
         }
+        // The same for a load through the library or TO PART: a multi counts
+        // as changed while no multi has been loaded or saved yet (there is
+        // no baseline to compare with), so its first load can be undone.
+        void snapshotBeforeLoad (StorageObjectType t, int part, const PresetManager& presets)
+        {
+            snapshotBeforeLoad (t, part, t == StorageObjectType::Multi ? presets.multiNeedsVersion() : presets.isModified (part));
+        }
+        // What an Ambika file holds, for TO PART (PROGRAM when unknown).
+        static StorageObjectType typeOfAmbikaFile (const juce::File& file)
+        {
+            ambika_format::Bundle bundle;
+            if (! ambika_format::parseFile (file, bundle).wasOk())
+                return StorageObjectType::Program;
+            if (bundle.isMulti())
+                return StorageObjectType::Multi;
+            bool patch = false, part = false, sequence = false;
+            for (const auto& o : bundle.objects)
+            {
+                patch = patch || o.type == ambika_format::kPatch;
+                part = part || o.type == ambika_format::kPart || o.type == ambika_format::kProgram;
+                sequence = sequence || o.type == ambika_format::kSequence;
+            }
+            if (patch && ! part && ! sequence)
+                return StorageObjectType::Patch;
+            if (sequence && ! patch && ! part)
+                return StorageObjectType::Sequence;
+            return StorageObjectType::Program;
+        }
 
     private:
         struct Clip
@@ -304,5 +352,6 @@ namespace ambika_plugin
         juce::AudioProcessorValueTreeState& state;
         std::array<Clip, kNumObjects> clips;
         std::array<History, kNumParts * 3 + 1> histories;
+        std::array<std::optional<Object>, kNumParts> lastStored;
     };
 }

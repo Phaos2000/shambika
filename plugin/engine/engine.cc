@@ -32,6 +32,12 @@ void Engine::Init(double host_sample_rate) {
   controller_rng_ = 0x21;
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     voices_[i].Init();
+    // Each voicecard's free-running voice LFO is out of phase with the
+    // others on the hardware (separate clocks, booted apart); fixed, spread
+    // start phases keep renders repeatable.
+    static const uint16_t kVoiceLfoPhase[kNumVoices] = {
+        0x0000, 0x5a3c, 0xb1e2, 0x2d87, 0x8f14, 0xe6a9 };
+    voices_[i].set_voice_lfo_phase(kVoiceLfoPhase[i]);
     // VoiceCard::Init starts with its own defaults; reapply the engine mask
     // even when the host already agrees with additions_.
     voices_[i].set_pan(extra(kExtraPan));

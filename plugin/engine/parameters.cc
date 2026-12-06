@@ -224,9 +224,9 @@ class ParameterTable {
       const std::string n = std::to_string(i + 1);
       const std::string group = "Oscillator " + n;
       const uint8_t base = PRM_PATCH_OSC1_SHAPE + i * 4;
-      AddPatch("osc" + n + "_shape", "Osc " + n + " Waveform", group, base + 0,
+      AddPatch("osc" + n + "_shape", "Osc " + n + " Shape", group, base + 0,
                0, kNumWaveforms - 1, kOscillatorWaveforms);
-      AddPatch("osc" + n + "_parameter", "Osc " + n + " Parameter", group,
+      AddPatch("osc" + n + "_parameter", "Osc " + n + " Param", group,
                base + 1, 0, 127);
       AddPatch("osc" + n + "_range", "Osc " + n + " Range", group, base + 2,
                -24, 24);
@@ -234,15 +234,15 @@ class ParameterTable {
                -64, 64);
     }
 
-    AddPatch("mix_balance", "Osc Mix", "Mixer", PRM_PATCH_MIX_BALANCE, 0, 63);
-    AddPatch("mix_operator", "Crossmod", "Mixer", PRM_PATCH_MIX_OPERATOR,
+    AddPatch("mix_balance", "Balance", "Mixer", PRM_PATCH_MIX_BALANCE, 0, 63);
+    AddPatch("mix_operator", "XMOD", "Mixer", PRM_PATCH_MIX_OPERATOR,
              0, OP_LAST - 1, kMixOperators);
-    AddPatch("mix_amount", "Crossmod Amount", "Mixer", PRM_PATCH_MIX_PARAMETER,
+    AddPatch("mix_amount", "XMOD Amount", "Mixer", PRM_PATCH_MIX_PARAMETER,
              0, 63);
-    AddPatch("mix_sub_shape", "Sub Osc Waveform", "Mixer",
+    AddPatch("mix_sub_shape", "Sub", "Mixer",
              PRM_PATCH_MIX_SUB_SHAPE, 0, WAVEFORM_SUB_OSC_LAST - 1,
              kSubOscillatorWaveforms);
-    AddPatch("mix_sub_level", "Sub Osc Level", "Mixer", PRM_PATCH_MIX_SUB_LEVEL,
+    AddPatch("mix_sub_level", "Sub Level", "Mixer", PRM_PATCH_MIX_SUB_LEVEL,
              0, 63);
     AddPatch("mix_noise", "Noise", "Mixer", PRM_PATCH_MIX_NOISE_LEVEL, 0, 63);
     AddPatch("mix_fuzz", "Fuzz", "Mixer", PRM_PATCH_MIX_FUZZ, 0, 63);
@@ -250,7 +250,7 @@ class ParameterTable {
 
     AddPatch("filter_cutoff", "Cutoff", "Filter", PRM_PATCH_FILTER1_CUTOFF,
              0, 127);
-    AddPatch("filter_resonance", "Resonance", "Filter",
+    AddPatch("filter_resonance", "Reso", "Filter",
              PRM_PATCH_FILTER1_RESONANCE, 0, 63);
     AddPatch("filter_mode", "Filter Mode", "Filter", PRM_PATCH_FILTER1_MODE,
              FILTER_MODE_LP, FILTER_MODE_HP, kFilterModes);
@@ -271,15 +271,15 @@ class ParameterTable {
                base + 2, 0, 127);
       AddPatch("env" + n + "_release", "Env " + n + " Release", group,
                base + 3, 0, 127);
-      AddPatch("lfo" + n + "_shape", "LFO " + n + " Waveform", group, base + 4,
+      AddPatch("lfo" + n + "_shape", "LFO " + n + " Shape", group, base + 4,
                0, LFO_WAVEFORM_LAST - 1, kLfoShapes);
       AddPatch("lfo" + n + "_rate", "LFO " + n + " Rate", group, base + 5,
                0, kNumSyncedLfoRates + 127, LfoRateNames());
-      AddPatch("lfo" + n + "_sync", "LFO " + n + " Trigger", group, base + 7,
+      AddPatch("lfo" + n + "_sync", "LFO " + n + " Trig", group, base + 7,
                0, LFO_SYNC_MODE_LAST - 1, kLfoSyncModes);
     }
 
-    AddPatch("voice_lfo_shape", "Voice LFO Waveform", "Voice LFO",
+    AddPatch("voice_lfo_shape", "Voice LFO Shape", "Voice LFO",
              PRM_PATCH_VOICE_LFO_SHAPE, 0, LFO_WAVEFORM_RAMP, kLfoShapes);
     AddPatch("voice_lfo_rate", "Voice LFO Rate", "Voice LFO",
              PRM_PATCH_VOICE_LFO_RATE, 0, 127);
@@ -316,7 +316,7 @@ class ParameterTable {
     AddPart("part_tuning", "Tune", PART_TUNING, -127, 127);
     AddPart("part_spread", "Spread", PART_SPREAD, 0, 40);
     AddPart("part_legato", "Legato", PART_LEGATO, 0, 1, kOffOn);
-    AddPart("part_portamento", "Portamento", PART_PORTAMENTO, 0, 63);
+    AddPart("part_portamento", "Glide", PART_PORTAMENTO, 0, 63);
     AddPart("part_polyphony", "Voicing", PART_POLYPHONY_MODE,
             0, POLYPHONY_MODE_LAST - 1, kPolyphonyModes);
 
@@ -326,7 +326,7 @@ class ParameterTable {
             ARP_SEQUENCER_MODE_LAST - 1, kArpModes, arp);
     AddPart("arp_direction", "Arp Direction", PART_ARP_DIRECTION, 0,
             ARPEGGIO_DIRECTION_LAST - 1, kArpDirections, arp);
-    AddPart("arp_octave", "Arp Octaves", PART_ARP_OCTAVE, 1, 4, nullptr, arp);
+    AddPart("arp_octave", "Arp Octave", PART_ARP_OCTAVE, 1, 4, nullptr, arp);
     AddPart("arp_pattern", "Arp Pattern", PART_ARP_PATTERN, 0,
             kNumArpeggiatorPatterns - 1, ArpPatternNames(), arp);
     AddPart("arp_divider", "Arp/Seq Step", PART_ARP_DIVIDER, 0,
@@ -429,7 +429,10 @@ uint8_t ClampPatchByte(uint8_t address, uint8_t value) {
   if (!range.used) {
     return value;
   }
-  int v = range.min_value < 0 ? static_cast<int8_t>(value) : value;
+  // A byte of 128 or more in a field of 0..127 or less is a negative value
+  // (the firmware stores these as int8_t): it clamps to the minimum, not to
+  // the maximum.
+  int v = range.min_value < 0 || range.max_value < 128 ? static_cast<int8_t>(value) : value;
   if (v < range.min_value) v = range.min_value;
   if (v > range.max_value) v = range.max_value;
   return static_cast<uint8_t>(v);

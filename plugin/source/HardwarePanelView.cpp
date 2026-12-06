@@ -645,8 +645,7 @@ namespace ambika_plugin
             // As the hardware: a load with unsaved changes stores a version first (<< returns to it).
             const auto type = library[(size_t) librarySelected].objectType;
             const int part = audioProcessor.editedPart();
-            auto& p = audioProcessor.presets();
-            audioProcessor.clipboard().snapshotBeforeLoad (type, part, type == StorageObjectType::Multi ? p.isMultiModified() : p.isModified (part));
+            audioProcessor.clipboard().snapshotBeforeLoad (type, part, audioProcessor.presets());
         }
         const auto result = audioProcessor.presets().load (
             audioProcessor.editedPart(), library[(size_t) librarySelected].file);
@@ -716,6 +715,9 @@ namespace ambika_plugin
         const ChooserCompletion complete = [safe, part, yamHardware] (const juce::Array<juce::File>& files)
         {
             if (safe == nullptr || files.isEmpty() || files[0] == juce::File()) return;
+            // As a library load: a version first, so << returns to it.
+            safe->audioProcessor.clipboard().snapshotBeforeLoad (StorageClipboard::typeOfAmbikaFile (files[0]), part,
+                                                                 safe->audioProcessor.presets());
             const auto result = safe->audioProcessor.presets().load (part, files[0], yamHardware);
             safe->libraryMessage = result.wasOk() ? "LOADED " + upper (files[0].getFileName()) : upper (result.getErrorMessage());
             safe->rescan(); safe->dirty = true; safe->repaint();
@@ -1287,8 +1289,9 @@ namespace ambika_plugin
         // the label where the knob's label goes.
         const int cx = un (g.CX (col)) + shift, cy = un (g.CY (row));
         const int n = (int) names.size(), h = n * 16 + (n - 1) * 4;
+        // MODE on an SMR4 card: LP lit, the others struck; on a 4P card: none lit.
         const int current = label == "MODE" && inert.size() == 3
-                          ? 0 : indexOf (p);
+                          ? (inert[0] ? -1 : 0) : indexOf (p);
         for (int i = 0; i < n; ++i)
         {
             const int y = cy - h / 2 + i * 20;
@@ -2098,11 +2101,13 @@ namespace ambika_plugin
     }
     void HardwarePanelView::synthPage (juce::Graphics& gr)
     {
-        const bool smr4 = page_model::partOnSmr4 (audioProcessor.editedPart(), [this] (const juce::String& id)
+        const auto rawOf = [this] (const juce::String& id)
         {
             auto* p = parameter (id);
             return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
-        });
+        };
+        const bool smr4 = page_model::partOnSmr4 (audioProcessor.editedPart(), rawOf);
+        const bool fourPole = page_model::partOn4P (audioProcessor.editedPart(), rawOf);
         // A choice of 2-3 values: chips; 4 or more names: a drop-down; else a knob.
         const auto chipNames = [this] (juce::RangedAudioParameter* p) { return chipNamesOf (p); };
         const auto knobs = [&] (const juce::String& sectionName, int col, int r,
@@ -2122,17 +2127,21 @@ namespace ambika_plugin
                 if (const auto names = engineId == "filter_mode" ? chipNames (p) : std::vector<juce::String>(); ! names.empty())
                 {
                     // SMR4: low-pass only, as on the hardware: LP lit, BP and HP struck through.
+                    // 4P: the card ignores MODE, so every key is struck through.
                     const bool lpOnly = smr4 && engineId == "filter_mode";
+                    const bool ignored = fourPole && engineId == "filter_mode";
                     const auto before = controls.size();
                     std::vector<bool> inert;
                     if (lpOnly)
                         inert = { false, true, true };
+                    else if (ignored)
+                        inert = { true, true, true };
                     chipStack (gr, c, r, p, label, sectionName, names, 0, inert);
-                    if (lpOnly)
+                    if (lpOnly || ignored)
                         for (auto k = before; k < controls.size(); ++k)
                         {
-                            controls[k].note = "smr4: low-pass only, as on the hardware";
-                            controls[k].description = page_model::kSmr4ModeNote;
+                            controls[k].note = lpOnly ? "smr4: low-pass only, as on the hardware" : "4p: pole mix sets the response";
+                            controls[k].description = lpOnly ? page_model::kSmr4ModeNote : page_model::k4PModeNote;
                         }
                     continue;
                 }
@@ -2359,15 +2368,35 @@ namespace ambika_plugin
     void HardwarePanelView::seqPage (juce::Graphics& gr)
     {
         const int part = audioProcessor.editedPart();
+        // The knob each playing step reads: steps 17-32 read the neighbouring
+        // memory, as the hardware (PartSettings::sequence_value()), so the
+        // light moves to the knob whose value plays (as the pixel theme).
+        bool lit[3][16] = {};
+        for (int s = 0; s < 2; ++s)
+        {
+            const int playing = audioProcessor.currentStep (part, s);
+            if (playing >= 0 && playing < ambika::plugin::kMaxSequenceLength)
+            {
+                const int byte = (playing + 16 * s) & 0x1f;
+                lit[byte >> 4][byte & 15] = true;
+            }
+        }
+        {
+            const int playing = audioProcessor.currentStep (part, 2);
+            if (playing >= 0 && playing < 16)
+                lit[2][playing] = true;
+            else if (playing >= 16 && playing < ambika::plugin::kMaxSequenceLength)
+                for (int b = 2 * (playing - 16); b < 2 * (playing - 16) + 2; ++b)
+                    lit[b >> 4][b & 15] = true;
+        }
         const auto steps = [&] (int r, const juce::String& title, const juce::String& prefix, const juce::String& sec, int sequence)
         {
             box (gr, { { title, 0 } }, 0, 16, r);
-            const int playing = sequence >= 0 ? audioProcessor.currentStep (part, sequence) : -1;
             for (int i = 0; i < 16; ++i)
             {
                 knob (gr, i, r, partParameter (prefix + juce::String (i + 1)), juce::String (i + 1), sec);
                 if (sequence >= 0)
-                    gr.drawImageAt (sprite (i == playing ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (30));
+                    gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (30));
             }
         };
         if (subPage == 1)
@@ -2623,7 +2652,10 @@ namespace ambika_plugin
         paramCell (gr, mc[4], my + kLine, parameter (kClockReleaseId), "LATCH", "clock",
                    "beats without a key before the internal clock stops");
 
-        // KEY RANGES: a keyboard of 128 notes, one bar per part with voices.
+        // KEY RANGES: a keyboard of 128 notes, one thin bar per part (dark
+        // for a part with no voice). A range whose low key is above its high
+        // key plays the keys outside it (as the hardware): two bars, from
+        // the bottom to the high key and from the low key to the top.
         const auto k = box (gr, { { "KEY RANGES", 0 } }, 0, 16, 3);
         const int kx = 56, ky = k.top + 2 * kLine + 8;  // 896 px of keys centred in the 960 px box
         fill (gr, kGrey, kx, ky, 128 * 7, 36);
@@ -2637,29 +2669,34 @@ namespace ambika_plugin
             if (pc12 == 0)
                 text (gr, noteName (note), x + 2, ky + 26, kHeld);
         }
-        int shown = 0;
         const int edited = audioProcessor.editedPart();
-        for (int i = 0; i < kNumParts && shown < 2; ++i)
+        for (int i = 0; i < kNumParts; ++i)
         {
             bool hasVoices = false;
             for (int voice = 0; voice < kNumVoices; ++voice)
                 hasVoices = hasVoices || audioProcessor.voiceOwner (voice) == i;
-            if (! hasVoices)
-                continue;
-            const int low = intOf (parameter (partKeyLowId (i))), high = juce::jmax (low, intOf (parameter (partKeyHighId (i))));
-            // One bar per 24 px line, centred in it (A08-8); the keyboard starts on line 2.
-            const int y = k.top + shown * kLine + 5, x = kx + low * 7, w = (high - low + 1) * 7;
-            text (gr, juce::String (i + 1), 36, y + 4, kLegend);
-            fill (gr, i == edited ? kAccent : kLit, x, y, w, 14);
-            text (gr, "PART " + juce::String (i + 1), x + 4, y + 4, i == edited ? kPlate : kLegend);
-            Control c;
-            c.area = sc (x, y, w, 14);
-            c.label = "key range";
-            c.section = "part " + juce::String (i + 1);
-            c.note = "drag an end: key low or high";
-            c.keyStrip = i;
-            controls.push_back (c);
-            ++shown;
+            const int low = intOf (parameter (partKeyLowId (i))), high = intOf (parameter (partKeyHighId (i)));
+            // Six bars, 9 px apart, in the two lines over the keyboard.
+            const int y = k.top + 2 + i * 9;
+            text (gr, juce::String (i + 1), 36, y, i == edited ? kAccent : kLegend);
+            const int ink = i == edited ? kAccent : hasVoices ? kLit : kHeld;
+            std::vector<std::pair<int, int>> spans;
+            if (low <= high)
+                spans.push_back ({ low, high });
+            else
+                spans = { { 0, high }, { low, 127 } };
+            for (const auto& [from, to] : spans)
+            {
+                const int x = kx + from * 7, w = (to - from + 1) * 7;
+                fill (gr, ink, x, y, w, 7);
+                Control c;
+                c.area = sc (x, y - 1, w, 9);
+                c.label = "key range";
+                c.section = "part " + juce::String (i + 1);
+                c.note = low <= high ? "drag an end: key low or high" : "inverted: plays the keys outside; drag an end";
+                c.keyStrip = i;
+                controls.push_back (c);
+            }
         }
         // The hint sits at the right of the title bar, clear of the bars and the
         // keyboard (UA-022); 6 px a character.
@@ -3313,8 +3350,8 @@ namespace ambika_plugin
 
         // VERSIONS: the hardware's copy | swap | paste / << | >> | keep
         // (version_manager.cc:56-108), two rows on the half-row pitch, on the
-        // object of the TYPE filter (ALL = PROGRAM, the hardware's default)
-        // of the edited part.
+        // object of the TYPE filter of the edited part (ALL: the object last
+        // stored as a version, else PROGRAM).
         boxSpan (gr, { { "VERSIONS", 13 } }, 13, 3, versionsY, versionsH);
         for (int a = 0; a < StorageClipboard::kNumActions; ++a)
         {
@@ -3322,7 +3359,7 @@ namespace ambika_plugin
             key (gr, g.CX (13 + a % 3), g.q (versionsY + 30 + 60 * (a / 3)), StorageClipboard::keyLabel (action), false, Led::None,
                  [this, action]
                  {
-                     const auto object = StorageClipboard::objectForFilter (libraryType);
+                     const auto object = audioProcessor.clipboard().objectFor (libraryType, audioProcessor.editedPart(), action);
                      libraryMessage = audioProcessor.clipboard().perform (action, object, audioProcessor.editedPart());
                      dirty = true;
                      repaint();
@@ -4366,7 +4403,17 @@ namespace ambika_plugin
         {
             rangePart = c->keyStrip;
             const int x = toBase (e.getPosition()).x;
-            rangeEnd = std::abs (x - c->area.getX()) <= std::abs (x - c->area.getRight()) ? 0 : 1;
+            // The nearer of the low key's left edge and the high key's right
+            // edge (an inverted range has them on two separate bars).
+            const auto keyOf = [this] (const juce::String& id)
+            {
+                auto* p = parameter (id);
+                return p != nullptr ? juce::roundToInt (p->convertFrom0to1 (p->getValue())) : 0;
+            };
+            const int lowEdge = 56 + keyOf (partKeyLowId (rangePart)) * 7;
+            const int highEdge = 56 + (keyOf (partKeyHighId (rangePart)) + 1) * 7;
+            const float xp = (float) x / (g.big ? 1.5f : 1.0f);  // as the drag below
+            rangeEnd = std::abs (xp - (float) lowEdge) <= std::abs (xp - (float) highEdge) ? 0 : 1;
             if (auto* p = parameter (rangeEnd == 0 ? partKeyLowId (rangePart) : partKeyHighId (rangePart)))
                 p->beginChangeGesture();
             return;

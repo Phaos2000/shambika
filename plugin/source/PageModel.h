@@ -147,6 +147,11 @@ namespace ambika_plugin::page_model
     // True when every voice playing the part is on an SMR4 card (and at
     // least one does). raw: a parameter id to its stored value.
     bool partOnSmr4 (int part, const std::function<int (const juce::String&)>& raw);
+    // True when every voice playing the part is on a 4P card (and at least
+    // one does): the card ignores MODE (POLE MIX chooses its response).
+    bool partOn4P (int part, const std::function<int (const juce::String&)>& raw);
+    inline constexpr const char* k4PModeNote = "The 4P card ignores the mode setting: POLE MIX (EXTRAS > 4P MODES) "
+                                               "chooses its response; off, it is a 4-pole low-pass.";
 
     // The part's CARD, POLE MIX and FLAVOUR on its FILTER section: the filter
     // hardware of every voice playing the part, set all at once (per voice:

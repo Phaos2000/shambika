@@ -2104,6 +2104,31 @@ namespace
                 scramble (Obj::Patch, 0, r);
                 expect (clip().undo (Obj::Patch, 0) && image (Obj::Patch, 0) == kept, "<< after KEEP and an edit");
             }
+            // TYPE ALL: << and >> follow the object last stored for the part;
+            // COPY, SWAP, PASTE and KEEP stay on the PROGRAM.
+            {
+                clip().snapshotBeforeLoad (StorageObjectType::Patch, 3, true);
+                expect (clip().objectFor (0, 3, Clip::Action::Previous) == Obj::Patch
+                            && clip().objectFor (0, 3, Clip::Action::Next) == Obj::Patch
+                            && clip().objectFor (0, 3, Clip::Action::Copy) == Obj::Program
+                            && clip().objectFor (2, 3, Clip::Action::Previous) == Obj::Sequence,
+                        "TYPE ALL: << follows the last stored object, COPY the program");
+                clip().snapshot (Obj::Multi, 0);
+                expect (clip().objectFor (0, 5, Clip::Action::Previous) == Obj::Multi, "a MULTI version is the last stored for every part");
+            }
+            // A MULTI version holds OUT GAIN (INIT ALL PARTS resets it).
+            {
+                auto* gain = processor.parameters().getParameter (kOutputGainId);
+                if (gain != nullptr)
+                {
+                    gain->setValueNotifyingHost (0.25f);
+                    clip().perform (Clip::Action::Keep, Obj::Multi, 0);
+                    gain->setValueNotifyingHost (0.75f);
+                    expect (clip().undo (Obj::Multi, 0) && std::abs (gain->getValue() - 0.25f) < 1e-6f, "<< on MULTI brings OUT GAIN back");
+                }
+                else
+                    expect (false, "OUT GAIN parameter missing");
+            }
             // The clipboard is not part of the saved state.
             {
                 juce::MemoryBlock a, b;

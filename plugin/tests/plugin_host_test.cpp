@@ -1014,7 +1014,7 @@ int main (int argc, char** argv)
     {
         auto* master = findParameter (*plugin, "Extras");
         auto* match = findParameter (*plugin, "Extra level match");
-        auto* resonance = findParameter (*plugin, "P1 Resonance");
+        auto* resonance = findParameter (*plugin, "P1 Reso");
         check (master && match && resonance && cutoff, "LEVEL MATCH host parameters exist");
         if (master && match && resonance && cutoff)
         {

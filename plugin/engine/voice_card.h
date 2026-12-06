@@ -186,6 +186,9 @@ class VoiceCard {
   // fallback shape (the patch keeps its choice). Pan: off holds the part pan at centre. Pan
   // modulation: off ignores matrix slots aimed at the pan.
   void set_yam(bool on) { yam_on_ = on; }
+  // The voice LFO runs free from power-on on each voicecard; on the hardware
+  // the cards are never in phase. Engine::Init gives each voice its own start.
+  void set_voice_lfo_phase(uint16_t phase) { voice_lfo_.set_phase(phase); }
   void set_pan(bool on) { pan_on_ = on; }
   void set_pan_mod(bool on) { pan_mod_on_ = on; }
   // Stereo position, 0 = left, 128 = centre, 255 = right.

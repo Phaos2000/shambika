@@ -373,7 +373,7 @@ namespace ambika_plugin
                 for (int i = 0; i < kNumAdditions; ++i)
                 {
                     const auto& info = additionInfo (additionAt (i));
-                    if (page_model::k4PHidden && info.id == AdditionId::FourPoleModes)
+                    if (! page_model::extraOffered (info.id))
                         continue;
                     addBlock (Block::Bullet, juce::String (info.label) + ": " + info.description + ".");
                 }

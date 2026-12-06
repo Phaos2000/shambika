@@ -2173,8 +2173,8 @@ namespace ambika_plugin
             const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
-                if (page_model::k4PHidden && s != page_model::kPartCard)
-                    continue;  // POLE MIX and FLAVOUR act only on the hidden 4P card
+                if (page_model::kPoleMixHidden && s != page_model::kPartCard)
+                    continue;  // POLE MIX and FLAVOUR: Shruthi additions, hidden
                 const bool model = s == page_model::kPartCard;
                 const int w = model ? 48 : 55;
                 const int x = model ? cx1 (2) - w / 2 : e1 (2 + s) + 2;
@@ -2515,11 +2515,13 @@ namespace ambika_plugin
         const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "POLE MIX", "FLAVOUR", "JUMPER" };
         const auto lineOf = [] (int r)  // r: the line in vrows, 1-based on the table
         {
-            if (! page_model::k4PHidden)
+            if (! page_model::kPoleMixHidden)
                 return r;
+            if (! page_model::k4PHidden)  // POLE MIX and FLAVOUR go: SVF, 4P, SMR4, JUMPER
+                return r <= 5 ? r : r == 8 ? 6 : -1;
             return r <= 3 ? r : r == 4 ? -1 : r == 5 ? 4 : r == 8 ? 5 : -1;
         };
-        const int filterLines = page_model::k4PHidden ? 3 : 6;
+        const int filterLines = page_model::k4PHidden ? 3 : page_model::kPoleMixHidden ? 4 : 6;
         const int filterTop = v.top + 3 * kLine, filterHead = 58;  // one column: the labels in the next (A08-6)
         for (int r = 0; r < 8; ++r)
             if (const int line = lineOf (r + 1); line > 0)
@@ -2569,7 +2571,7 @@ namespace ambika_plugin
                 };
                 controls.push_back (c);
             }
-            if (! page_model::k4PHidden)
+            if (! page_model::kPoleMixHidden)
             {
                 const bool fourP = card == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
                 dropCell (gr, cell, v.top + 6 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
@@ -2876,7 +2878,7 @@ namespace ambika_plugin
         {
             ListLine l;
             l.name = "ALL CARDS";
-            l.note = "SET THE FILTER CARD OF EVERY VOICE";
+            l.note = "EVERY VOICE NOW; ALSO NEW INSTANCES AND INIT ALL PARTS";
             for (int i = 0; i < page_model::kOfferedCards; ++i)
             {
                 const int card = page_model::offeredCard (i);
@@ -2892,6 +2894,7 @@ namespace ambika_plugin
                             setCard (v, card);
                             p->endChangeGesture();
                         }
+                    audioProcessor.setDefaultCard (storedCardOf (0));
                     dirty = true; repaint();
                 });
             }
@@ -2911,8 +2914,27 @@ namespace ambika_plugin
             l.description = page_model::kJumperNote;
             l.choices = { { "4-POLE", smr4Cards > 0 && twoPole == 0 }, { "2-POLE", smr4Cards > 0 && twoPole == smr4Cards } };
             for (const bool two : { false, true })
-                l.actions.push_back ([this, two] { for (int v = 0; v < kNumVoices; ++v) setJumper (v, two); dirty = true; repaint(); });
+                l.actions.push_back ([this, two]
+                {
+                    for (int v = 0; v < kNumVoices; ++v) setJumper (v, two);
+                    if (page_model::cardOf (audioProcessor.defaultCard()) == page_model::kSmr4Card)
+                        audioProcessor.setDefaultCard (page_model::storedCard (page_model::kSmr4Card, two));
+                    dirty = true; repaint();
+                });
             l.choiceNotes = { "every smr4 card: 24 db/oct", "every smr4 card: 12 db/oct" };
+            lines.push_back (l);
+        }
+        {
+            // As the hardware, presets play through the cards fitted; LOAD
+            // gives each program and multi its own saved cards instead.
+            const bool load = audioProcessor.loadsPresetCards();
+            ListLine l;
+            l.name = "PRESET CARDS";
+            l.note = "IGNORE: PRESETS PLAY THROUGH THE FITTED CARDS, AS THE HARDWARE";
+            l.choices = { { "IGNORE", ! load }, { "LOAD", load } };
+            l.actions = { [this] { audioProcessor.setLoadsPresetCards (false); dirty = true; repaint(); },
+                          [this] { audioProcessor.setLoadsPresetCards (true); dirty = true; repaint(); } };
+            l.choiceNotes = { "programs and multis keep the cards fitted now", "programs and multis load the cards saved with them" };
             lines.push_back (l);
         }
         lines.push_back ({});

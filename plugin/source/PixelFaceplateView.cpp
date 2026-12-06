@@ -1407,8 +1407,8 @@ namespace ambika_plugin
             const juce::StringArray names[] = { voiceCardNames(), poleMixNames(), flavourNames() };
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
-                if (page_model::k4PHidden && s != page_model::kPartCard)
-                    continue;  // POLE MIX and FLAVOUR act only on the hidden 4P card
+                if (page_model::kPoleMixHidden && s != page_model::kPartCard)
+                    continue;  // POLE MIX and FLAVOUR: Shruthi additions, hidden
                 const int kx = kLeft + (2 + s) * kPitch + layout::kInset, ky = kRowY[1], kw = kPitch - 2 * layout::kInset;
                 const bool on = ! cards.voices.empty() && (s == page_model::kPartCard || (modes && cards.fourPole));
                 const int value = cards.value[s];
@@ -1764,7 +1764,7 @@ namespace ambika_plugin
                 hits.push_back (std::move (h));
                 drawWell (k, (int) knobs.size() - 1, x + 59, wellY);
             }
-            const bool settings = (fourPole && fourPoleModes && ! page_model::k4PHidden) || smr4Card;
+            const bool settings = (fourPole && fourPoleModes && ! page_model::kPoleMixHidden) || smr4Card;
             const int sx = x + 79, sy = wellY - 18;
             if (settings)
                 canvas.selectorWell (sx, sy, 16, 36);
@@ -1778,6 +1778,7 @@ namespace ambika_plugin
                 if (! settings)
                     return notify (! fourPole ? "The SVF card has no settings of its own"
                                    : page_model::k4PHidden ? "Legacy card: plays as saved"
+                                   : page_model::kMissionHidden ? "The 4P card is a 4-pole low-pass, with no settings of its own"
                                                            : "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour",
                                    ! fourPole ? false : true);
                 showCardSettings (v);
@@ -3101,7 +3102,7 @@ namespace ambika_plugin
     {
         const int v = cardSettingsVoice;
         const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
-        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes) && ! page_model::k4PHidden;
+        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes) && ! page_model::kPoleMixHidden;
         const bool smr4 = page_model::cardOf (card) == page_model::kSmr4Card;
         if (! fourPole && ! smr4)
         {
@@ -3267,13 +3268,16 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets", "program rx", "import as", "info" };
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "preset cards", "colours", "presets", "program rx", "import as", "info" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "SPLIT 1/2", "ALL ON 1" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
-                                                       { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
+                                                       { "4-POLE", "2-POLE" }, { "IGNORE", "LOAD" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
                                                        { "OFF", "ON" }, { "STOCK", "YAM" }, { "HELP", "ABOUT" } };
-        constexpr int rows = 11, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
+        // Twelve rows and the path: 20 px rows (the other popups' 22 would
+        // run past the window's foot).
+        constexpr int rows = 12, pathRow = rows, y = kPopY, rowH = 20, h = 12 + kPopBandH + (rows + 1) * rowH;
+        const auto popRowY = [] (int r) { return kPopY + 7 + kPopBandH + r * rowH; };
         int captionW = 0, bw = 0;
         for (int r = 0; r < rows; ++r)
         {
@@ -3376,7 +3380,8 @@ namespace ambika_plugin
                     setIndex (k, i);
                     p->endChangeGesture();
                 }
-            notify ("All six voices: " + voiceCardNames()[page_model::offeredCard (i)] + " filter card");
+            audioProcessor.setDefaultCard (rawInt (voiceCardId (0)));
+            notify ("All six voices: " + voiceCardNames()[page_model::offeredCard (i)] + " filter card (also the default for new sounds)");
         });
         // The SMR4 jumper of every SMR4 card. Lit when they all agree.
         row (5, "jumper", { "4-POLE", "2-POLE" }, smr4Cards == 0 ? -1 : twoPole == smr4Cards ? 1 : twoPole == 0 ? 0 : -1,
@@ -3384,14 +3389,22 @@ namespace ambika_plugin
         {
             for (int v = 0; v < kNumVoices; ++v)
                 setJumper (v, i == 1);
+            if (page_model::cardOf (audioProcessor.defaultCard()) == page_model::kSmr4Card)
+                audioProcessor.setDefaultCard (page_model::storedCard (page_model::kSmr4Card, i == 1));
             notify (page_model::kJumperNote);
+        });
+        row (6, "preset cards", { "IGNORE", "LOAD" }, audioProcessor.loadsPresetCards() ? 1 : 0, [this] (int i)
+        {
+            audioProcessor.setLoadsPresetCards (i == 1);
+            notify (i ? "Programs and multis load their own filter cards"
+                      : "Programs and multis play through the cards fitted, as the hardware");
         });
         // EXTRAS has one home, its key in the header (a second press returns).
         // The colours are the plug-in's look, not an EXTRA.
         // Two keys, not a choice: CHOOSE opens the picker, DEFAULT puts the
         // default colours back (greyed while they are already the defaults).
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (6, "colours", { "CHOOSE", "DEFAULT" }, -1, [this, custom] (int i)
+        row (7, "colours", { "CHOOSE", "DEFAULT" }, -1, [this, custom] (int i)
         {
             if (i == 0)
                 dialog = Dialog::Colours;
@@ -3404,7 +3417,7 @@ namespace ambika_plugin
         if (! custom)
         {
             const auto xs = equalRow (bx, bw, 2);
-            const int ry = popRowY (6), bxs = xs[1].getStart(), bws = xs[1].getLength();
+            const int ry = popRowY (7), bxs = xs[1].getStart(), bws = xs[1].getLength();
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
         }
@@ -3412,7 +3425,7 @@ namespace ambika_plugin
         // CHOOSE opens the folder picker, DEFAULT goes back to
         // Documents/Shambika/Presets (greyed while it is the default).
         const bool defaultFolder = audioProcessor.presetFolderIsDefault();
-        row (7, "presets", { "CHOOSE", "DEFAULT" }, -1, [this, defaultFolder] (int i)
+        row (8, "presets", { "CHOOSE", "DEFAULT" }, -1, [this, defaultFolder] (int i)
         {
             if (i == 0)
                 choosePresetFolder();
@@ -3426,16 +3439,16 @@ namespace ambika_plugin
         if (defaultFolder)
         {
             const auto xs = equalRow (bx, bw, 2);
-            const int ry = popRowY (7), bxs = xs[1].getStart(), bws = xs[1].getLength();
+            const int ry = popRowY (8), bxs = xs[1].getStart(), bws = xs[1].getLength();
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);
         }
-        row (8, "program rx", { "OFF", "ON" }, audioProcessor.receivesPrograms() ? 1 : 0,
+        row (9, "program rx", { "OFF", "ON" }, audioProcessor.receivesPrograms() ? 1 : 0,
              [this] (int i) { audioProcessor.setReceivesPrograms (i == 1); notify (i ? "MIDI program receive on" : "MIDI program receive off"); });
-        row (9, "import as", { "STOCK", "YAM" }, audioProcessor.importsYam() ? 1 : 0,
+        row (10, "import as", { "STOCK", "YAM" }, audioProcessor.importsYam() ? 1 : 0,
              [this] (int i) { audioProcessor.setImportsYam (i == 1); notify (i ? "Import hardware files as YAM" : "Import hardware files as stock Ambika"); });
         // HELP (the adapted Ambika manual) and ABOUT (the credits): two keys, not a choice.
-        row (10, "info", { "HELP", "ABOUT" }, -1, [this] (int i) { dialog = Dialog::None; showInfo (i == 1); });
+        row (11, "info", { "HELP", "ABOUT" }, -1, [this] (int i) { dialog = Dialog::None; showInfo (i == 1); });
         {
             // The path, as much of its end as fits the key column.
             // The 5x7 font has no backslash: Windows paths show with /.

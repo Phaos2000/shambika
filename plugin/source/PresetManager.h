@@ -237,6 +237,15 @@ namespace ambika_plugin
         // without it, the built-in defaults.
         std::function<ExtrasDefaults()> extrasDefaults;
         ExtrasDefaults userExtrasDefaults() const { return extrasDefaults ? extrasDefaults() : ExtrasDefaults(); }
+        // The filter cards, as on the hardware: they are the installed
+        // voicecards, so programs and multis play through them (the per-user
+        // PRESET CARDS setting off). With it on, a preset's own cards load.
+        std::function<bool()> presetCardsLoad;
+        bool loadsPresetCards() const { return presetCardsLoad && presetCardsLoad(); }
+        // The per-user default card (stored choice: SVF, 4P, SMR4, SMR4
+        // 2-pole) that new instances and INIT ALL PARTS fit to every voice.
+        std::function<int()> defaultCard;
+        void fitDefaultCards();
 
         juce::Result rename (const juce::File& file, const juce::String& newName,
                              juce::File* renamedFile = nullptr,

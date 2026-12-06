@@ -124,10 +124,17 @@ namespace ambika_plugin::page_model
     // and the parameters keep it either way, so presets and songs that use
     // it still load and play. Shown (false) since the 4P work was finished.
     inline constexpr bool k4PHidden = false;
+    // true hides the Shruthi 4-Pole Mission additions on the 4P card (POLE
+    // MIX, FLAVOUR and the 4P MODES extra): the Ambika 4P card has only its
+    // 4-pole low-pass, and Shambika keeps to the Ambika's own cards (phaos,
+    // 2026-12-06). The engine and the parameters keep them, so old presets
+    // still load, but the extra is never on, so they play LP4 liquid.
+    inline constexpr bool kMissionHidden = true;
+    inline constexpr bool kPoleMixHidden = k4PHidden || kMissionHidden;
     inline constexpr int kOfferedCards = k4PHidden ? 2 : 3;
     inline bool cardOffered (int card) { return ! (k4PHidden && card == k4PCard); }
     inline bool storedCardOffered (int stored) { return cardOffered (cardOf (stored)); }
-    inline bool extraOffered (AdditionId id) { return ! (k4PHidden && id == AdditionId::FourPoleModes); }
+    inline bool extraOffered (AdditionId id) { return ! (kPoleMixHidden && id == AdditionId::FourPoleModes); }
     // A card's place among the offered cards (-1: not offered), and back.
     inline int cardPosition (int card) { return ! k4PHidden || card < k4PCard ? card : card == k4PCard ? -1 : card - 1; }
     inline int offeredCard (int position) { return k4PHidden && position >= k4PCard ? position + 1 : position; }

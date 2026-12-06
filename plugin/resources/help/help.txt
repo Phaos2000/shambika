@@ -77,8 +77,8 @@ panel| - (1) VOICES, PART: which part each voice belongs to (or off). A voice be
 pixel| - (1) VOICE 1 to 6, PART: which part each voice belongs to (or off). A voice belongs to one part only: choosing a part takes it from its old one. Give a part more voices for more polyphony. A change stops the notes of the parts concerned.
 panel| - (2) OUTPUT: MIX sends the voice to the main output; OWN to its own output. OWN needs EXTRAS > OWN OUTS (greyed while that is off) and a host that has the plug-in's extra outputs enabled.
 pixel| - (2) MIX sends the voice to the main output; OWN to its own output. OWN needs EXTRAS > OWN OUTS (struck through while that is off) and a host that has the plug-in's extra outputs enabled. The two lights beside the voice's display show that it is playing and that it is on its own output.
-panel| - (3) FILTER: the filter card fitted to each voice (SVF, 4P or SMR4), with the 4P card's POLE MIX and FLAVOUR (greyed unless EXTRAS > 4P MODES is on) and the SMR4 card's JUMPER (24 or 12 dB). See FILTER.
-pixel| - (3) CARD: the filter card fitted to each voice (SVF, 4P or SMR4). The arrow beside it opens the card's own settings: the 4P card's POLE MIX and FLAVOUR (with EXTRAS > 4P MODES on), or the SMR4 card's jumper. See FILTER.
+panel| - (3) FILTER: the filter card fitted to each voice (SVF, 4P or SMR4), with the SMR4 card's JUMPER (24 or 12 dB). See FILTER.
+pixel| - (3) CARD: the filter card fitted to each voice (SVF, 4P or SMR4). The arrow beside the SMR4 card opens its jumper. See FILTER.
 panel| - (4) PARTS: the MIDI channel (omni or 1 to 16) and the lowest and highest key of each part. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
 pixel| - (4) MIDI CHANNELS AND KEY RANGES: each part's MIDI channel (omni or 1 to 16: click it for its list) and its key range, drawn as a bar with the part's program name. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
 panel| - (5) KEY RANGES: drag the end of a bar to set a part's lowest and highest key. There is one bar per part, numbered on the left, dark for a part with no voice.
@@ -152,20 +152,19 @@ pixel| On this theme BALANCE reads BAL and SUB LVL reads SUB LV.
 ! filter
 - (1) CUTOFF: filter frequency, 0 to 127. It follows the keyboard 1:1; to reduce that, send a negative note modulation to frequency in the MOD page (-63 cancels it).
 - (2) RESO: resonance, 0 to 63.
-- (3) MODE: LP, BP or HP. Only the SVF card has these modes. The SMR4 card is always low-pass, as on the hardware: when every voice of the part has it, BP and HP are struck through. The 4P card ignores MODE: when every voice of the part has it, no key is lit and all three are struck through. POLE MIX chooses its response.
+- (3) MODE: LP, BP or HP. Only the SVF card has these modes. The SMR4 card is always low-pass, as on the hardware: when every voice of the part has it, BP and HP are struck through. The 4P card ignores MODE: when every voice of the part has it, no key is lit and all three are struck through. It is always a 4-pole low-pass, as on the hardware.
 - (4) ENV 2 and LFO 2: how much envelope 2 and LFO 2 move the cutoff, 0 to 63. For a negative amount, patch them in the MOD page instead.
 panel| - (5) CARD (the list under MODE): the filter card of every voice playing this part, set at once: SVF, 4P, SMR4 or SMR4 2-POLE (the SMR4 with its jumper on 2-pole; the box reads SMR4P or SMR2P). It reads MIXED when they differ; set single voices on the MULTI page.
 pixel| - (5) CARD (the first name in the strip): the filter card of every voice playing this part, set at once: SVF, 4P, SMR4 or SMR4 2-POLE (the SMR4 with its jumper on 2-pole; the key reads SMR4P or SMR2P). It reads MIXED when they differ; set single voices on the MULTI page.
-4p| - (6) POLE MIX and FLAVOUR of the 4P card, for every voice of this part. They are greyed unless EXTRAS > 4P MODES is on and a voice of this part has the 4P card.
 With EXTRAS > YAM on, the MOD page adds YAM VCF: VELO (velocity to cutoff) and KEY (extra keyboard tracking, -63 to +63).
 
 # Filter cards
 Each Ambika voice is a voicecard with its own analog filter. Shambika models the cards from their schematics:
 - SVF: 2-pole state-variable filter, with LP, BP and HP.
 - SMR4: 4-pole low-pass. Its JUMPER selects 24 dB (4-pole) or 12 dB (2-pole), as the jumper on the real card.
-4p| - 4P: a model of the 4-pole card with the Shruthi 4-Pole Mission's modes. POLE MIX picks the response (lp4, lp3, lp2, lp1, hp1, hp2, hp3, bp2, bp4, notch, phaser, h2lp, h3lp, n+lp, p+lp) when EXTRAS > 4P MODES is on; otherwise it is a 4-pole low-pass. FLAVOUR picks the character: liquid, ms, wobbly or whacky. Its lp4 liquid response is matched to recordings of a real card; the other modes and flavours are still being checked.
-panel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > ALL CARDS (and OPTIONS > SMR4 JUMPER).
-pixel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > CARDS (and OPTIONS > JUMPER).
+4p| - 4P: a model of the 4-pole card: a 4-pole (24 dB) low-pass, as on the hardware, with no mode of its own. Its response is matched to recordings of a real 4-pole Mission filter core.
+panel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > ALL CARDS (and OPTIONS > SMR4 JUMPER). Programs and multis play through the cards fitted, as on the hardware, unless OPTIONS > PRESET CARDS is on LOAD.
+pixel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > CARDS (and OPTIONS > JUMPER). Programs and multis play through the cards fitted, as on the hardware, unless OPTIONS > PRESET CARDS is on LOAD.
 
 These are models, matched by ear and against recordings of real cards; small differences from a given hardware unit remain. Two EXTRAS change the filters: RESO TUNE tunes the SMR4 and 4P self-oscillation to the cutoff pitch, and LEVEL MATCH evens out the levels of the cards: it tames the SVF low-pass resonance peak, levels the SMR4, and raises the 4P self-oscillation at high resonance. The oversampling option in OPTIONS runs the analog stage at 2x or 4x (4x is smoother at high resonance and costs more CPU).
 
@@ -305,8 +304,8 @@ A dot marks the preset loaded in the edited part, and a * after it means you hav
 
 Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELETE (not for ROM presets; DELETE asks again) and MIDI SLOT (programs and multis).
 
-panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
-pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, the 4P modes, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
+panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
+pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
 
 # Ambika files
 Original .PAT, .SEQ, .PRO and .MUL files from an Ambika SD card, and SysEx dumps (.syx), load directly or import into the library. Imported files go to the Imported folder with the tag Ambika (origin AMBIKA). Set OPTIONS > IMPORT AS to YAM before you load or import files made with the YAM firmware; an imported file keeps the setting it was imported with.
@@ -348,8 +347,10 @@ pixel| - OVERSAMP: the analog stage at 2X or 4X. Saved with the project, and the
 panel| - VOICE LAYOUT: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now; it is also what INIT > ALL PARTS gives.
 panel| - INIT: PART (with the edited part's number) puts that part back to the starting program; ALL PARTS starts everything again (see LIBRARY > Saving).
 pixel| - VOICES: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now; it is also what INIT > INIT ALL PARTS gives.
-panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE).
-pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE).
+panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > ALL PARTS fit it to every voice.
+panel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
+pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > INIT ALL PARTS fit it to every voice.
+pixel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
 pixel| - COLOURS: CHOOSE the display and light colours, or go back to the DEFAULT ones.
 panel| - PRESET FOLDER: CHOOSE the preset folder, or go back to the DEFAULT one. The FILES line shows where it is.
 pixel| - PRESETS: CHOOSE the preset folder, or go back to the DEFAULT one. Its path is shown at the bottom.

@@ -221,6 +221,25 @@ namespace ambika_plugin
         int presetSortOf (const juce::PropertiesFile& settings) { return juce::jlimit (0, 5, settings.getIntValue (kPresetSortKey, 0)); }
     }
 
+    void AmbikaAudioProcessor::setDefaultCard (int stored)
+    {
+        stored = juce::jlimit (0, kNumVoiceCards - 1, stored);
+        if (defaultCardSetting == stored)
+            return;
+        defaultCardSetting = stored;
+        prepareUserSettings();
+        openUserSettings()->setValue ("defaultCard", stored);
+    }
+
+    void AmbikaAudioProcessor::setLoadsPresetCards (bool on)
+    {
+        if (presetCardsSetting == on)
+            return;
+        presetCardsSetting = on;
+        prepareUserSettings();
+        openUserSettings()->setValue ("presetCards", on);
+    }
+
     void AmbikaAudioProcessor::setPresetSortOrder (int order)
     {
         order = juce::jlimit (0, 5, order);
@@ -259,7 +278,7 @@ namespace ambika_plugin
             return 0;
         uint32_t mask = 0;
         for (int i = 0; i < kNumAdditions; ++i)
-            if (extraSwitch (additionAt (i)))
+            if (extraSwitch (additionAt (i)) && page_model::extraOffered (additionAt (i)))
                 mask |= additionBit (additionAt (i));
         return mask;
     }
@@ -358,6 +377,8 @@ namespace ambika_plugin
                                       ? hardwareQuarters (settings->getIntValue ("hardwareZoomQuarters", 4))
                                       : hardwareQuarters (2 * settings->getIntValue ("hardwareZoomHalves", 2));
             presetSortSetting = presetSortOf (*settings);
+            defaultCardSetting = juce::jlimit (0, kNumVoiceCards - 1, settings->getIntValue ("defaultCard", 0));
+            presetCardsSetting = settings->getBoolValue ("presetCards", false);
             loadPresetFolderSetting (*settings);
         }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
@@ -367,6 +388,9 @@ namespace ambika_plugin
         // New instances: the EXTRAS switches and the layout option as the
         // user's default.
         presetManager.extrasDefaults = [this] { return extrasDefaults(); };
+        presetManager.presetCardsLoad = [this] { return presetCardsSetting; };
+        presetManager.defaultCard = [this] { return defaultCardSetting; };
+        presetManager.fitDefaultCards();  // a new instance: the default card on every voice
         {
             const auto defaults = extrasDefaults();
             for (const auto& id : extrasHostIds())
@@ -1992,6 +2016,8 @@ namespace ambika_plugin
         themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
         showKnobValuesSetting = settings->getBoolValue ("showKnobValues", themeSetting == "hardware");
         presetSortSetting = presetSortOf (*settings);
+        defaultCardSetting = juce::jlimit (0, kNumVoiceCards - 1, settings->getIntValue ("defaultCard", 0));
+        presetCardsSetting = settings->getBoolValue ("presetCards", false);
         loadPresetFolderSetting (*settings);
         return new AmbikaAudioProcessorEditor (*this);
     }

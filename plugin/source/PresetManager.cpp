@@ -706,7 +706,7 @@ namespace ambika_plugin
     {
         std::vector<std::array<float, 3>> result;
         const auto* list = filter.getArray();
-        if (list == nullptr || list->isEmpty()) return result;
+        if (list == nullptr || list->isEmpty() || ! loadsPresetCards()) return result;
         const std::array<juce::String, 3> ids { voiceCardId (0), voicePoleMixId (0), voiceFlavourId (0) };
         const std::array<const char*, 3> keys { "card", "mode", "flavour" };
         // Only six voices can ever consume entries. Keep modulo behaviour
@@ -732,9 +732,12 @@ namespace ambika_plugin
         std::vector<std::pair<size_t, float>> result;
         const auto ids = multiParameterIds();
         const auto defaults = userExtrasDefaults();
+        const bool cards = loadsPresetCards();
         for (int i = 0; i < ids.size(); ++i)
         {
             const auto& id = ids[i];
+            if (! cards && (id.endsWith ("_card") || id.endsWith ("_4p_mode") || id.endsWith ("_4p_flavour")))
+                continue;  // the installed cards stay, as on the hardware
             if (auto* parameter = state.getParameter (id))
             {
                 bool extra = false;
@@ -1540,6 +1543,23 @@ namespace ambika_plugin
         takeSnapshot (part);
     }
 
+    void PresetManager::fitDefaultCards()
+    {
+        if (! defaultCard)
+            return;
+        const int stored = defaultCard();
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            if (auto* parameter = state.getParameter (voiceCardId (voice)))
+            {
+                const float value = parameter->convertTo0to1 ((float) juce::jlimit (0, juce::jmax (0, parameter->getNumSteps() - 1), stored));
+                if (juce::exactlyEqual (parameter->getValue(), value))
+                    continue;
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (value);
+                parameter->endChangeGesture();
+            }
+    }
+
     void PresetManager::initialiseAll()
     {
         for (int part = 0; part < kNumParts; ++part)
@@ -1551,8 +1571,8 @@ namespace ambika_plugin
         }
         // Everything a multi or the voice routing sets, plus the output
         // gain, each voice's output, and the 4-Pole Mission mode and flavour
-        // (back to the hardware sound, LP4 liquid). The filter card is the
-        // installed hardware and stays.
+        // (back to the hardware sound, LP4 liquid). Every voice gets the
+        // per-user default card (OPTIONS > CARDS), as a freshly fitted unit.
         juce::StringArray routing { kVoiceModeId, kUnisonId, kTempoId, kGrooveTemplateId, kGrooveAmountId, kClockReleaseId, kOutputGainId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
@@ -1588,6 +1608,7 @@ namespace ambika_plugin
                 parameter->endChangeGesture();
             }
         }
+        fitDefaultCards();
         applyLayout (initLayoutAllOnPart1());
     }
 

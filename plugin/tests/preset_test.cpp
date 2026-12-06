@@ -143,6 +143,9 @@ int main()
     PresetManager::documentsFolder() = docs;
 
     AmbikaAudioProcessor processor;
+    // Most checks below load presets' own cards (OPTIONS > PRESET CARDS on
+    // LOAD); the hardware default (IGNORE) is checked on its own at the end.
+    processor.setLoadsPresetCards (true);
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
@@ -272,7 +275,7 @@ int main()
     for (const auto& id : resetIds)
         allReset = allReset && std::abs (normalised (id) - defaultOf (id)) < 1e-6f;
     check (allReset, "init everything resets the output gain and each voice's output");
-    check (get (processor, ambika_plugin::voiceCardId (1)) == 2.0f, "init everything keeps the installed filter cards");
+    check (get (processor, ambika_plugin::voiceCardId (1)) == 0.0f, "init everything fits the default card (SVF) to every voice");
     check (get (processor, ambika_plugin::voicePartId (3)) == 2.0f && get (processor, ambika_plugin::kVoiceModeId) == 0.0f
                && get (processor, ambika_plugin::kUnisonId) == 1.0f && get (processor, ambika_plugin::partKeyLowId (1)) == 0.0f,
            "init everything resets voice cards (hardware split), voice mode (per part), unison and splits");
@@ -1186,10 +1189,10 @@ int main()
         presets.initialiseAll();
         set (processor, voiceOutputId (3), 0.0f);
         check (get (processor, voicePartId (0)) == 1.0f, "(everything initialised)");
-        // Initialising the sounds leaves the hardware as built: the cards stay.
-        check (get (processor, voiceCardId (1)) == 2.0f && get (processor, voiceCardId (4)) == 3.0f
-                   && get (processor, voiceCardId (2)) == 1.0f,
-               "initialising all parts keeps the voices' filter cards");
+        // INIT ALL PARTS fits the default card (OPTIONS > CARDS; SVF here).
+        check (get (processor, voiceCardId (1)) == 0.0f && get (processor, voiceCardId (4)) == 0.0f
+                   && get (processor, voiceCardId (2)) == 0.0f,
+               "initialising all parts fits the default card to every voice");
         check (get (processor, voicePoleMixId (2)) == 0.0f && get (processor, voiceFlavourId (2)) == 0.0f,
                "initialising all parts resets the 4P mode and flavour to the hardware sound (lp4, liquid)");
         for (int voice = 0; voice < kNumVoices; ++voice)
@@ -1591,8 +1594,8 @@ int main()
                "part-card aggregation retains the jumper and reports mixed pole settings");
         check (! pm::k4PHidden && pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 3 && pm::offeredCard (1) == pm::k4PCard
                    && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::k4PCard && pm::stepStoredCard (2, -1, kNumVoiceCards) == pm::k4PCard
-                   && pm::extraOffered (AdditionId::FourPoleModes),
-               "the card choices offer the 4P card, and EXTRAS offers 4P MODES");
+                   && ! pm::extraOffered (AdditionId::FourPoleModes) && pm::kPoleMixHidden,
+               "the card choices offer the 4P card; the Shruthi 4P MODES extra is hidden");
         AmbikaAudioProcessor a;
         for (int v = 0; v < kNumVoices; ++v)
             set (a, voiceCardId (v), (float) pm::k4PCard);
@@ -2009,6 +2012,32 @@ int main()
         check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
                    && same (filterOf (2), { 2.0f, 9.0f, 3.0f }) && ! presets.isModified (part),
                "loading a multi gives exactly its saved cards");
+
+        // OPTIONS > PRESET CARDS on IGNORE (the default, as the hardware):
+        // programs and multis play through the cards fitted now.
+        processor.setLoadsPresetCards (false);
+        setFilter (1, 1.0f, 0.0f, 0.0f);
+        setFilter (2, 1.0f, 0.0f, 0.0f);
+        check (presets.load (part, solo).wasOk() && same (filterOf (1), { 1.0f, 0.0f, 0.0f }),
+               "PRESET CARDS IGNORE: a program keeps the fitted card");
+        check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
+                   && same (filterOf (2), { 1.0f, 0.0f, 0.0f }),
+               "PRESET CARDS IGNORE: a multi keeps the fitted cards");
+        processor.setDefaultCard (2);
+        presets.initialiseAll();
+        bool allSmr4 = true;
+        for (int v = 0; v < kNumVoices; ++v)
+            allSmr4 = allSmr4 && get (processor, voiceCardId (v)) == 2.0f;
+        check (allSmr4, "INIT ALL PARTS fits the default card (SMR4) to every voice");
+        {
+            AmbikaAudioProcessor fresh;
+            bool freshSmr4 = true;
+            for (int v = 0; v < kNumVoices; ++v)
+                freshSmr4 = freshSmr4 && get (fresh, voiceCardId (v)) == 2.0f;
+            check (freshSmr4 && ! fresh.loadsPresetCards(), "a new instance starts with the default card, PRESET CARDS on IGNORE");
+        }
+        processor.setDefaultCard (0);
+        processor.setLoadsPresetCards (true);
     }
 
     // Native partial storage: all registered fields, both scopes, part isolation.

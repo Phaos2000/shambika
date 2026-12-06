@@ -11,6 +11,7 @@
 
 #include "Extras.h"
 #include "MidiClock.h"
+#include "PageModel.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
 #include "StorageClipboard.h"
@@ -115,6 +116,15 @@ namespace ambika_plugin
         // by both themes: a per-user setting ("presetSort"). Message thread only.
         int presetSortOrder() const { return presetSortSetting; }
         void setPresetSortOrder (int order);
+        // Per-user filter card settings. The default card (stored choice:
+        // SVF, 4P, SMR4, SMR4 2-pole) goes on every voice of a new instance
+        // and on INIT ALL PARTS; OPTIONS > CARDS sets it. PRESET CARDS off
+        // (the default, as the hardware): programs and multis play through
+        // the cards fitted; on: they load their own cards.
+        int defaultCard() const { return defaultCardSetting; }
+        void setDefaultCard (int stored);
+        bool loadsPresetCards() const { return presetCardsSetting; }
+        void setLoadsPresetCards (bool on);
         // Voice layout INIT ALL gives (host parameter multi_all_voices_on_part1,
         // saved with the song): off = the hardware's (voices 1, 3, 5 on part 1
         // / channel 1, voices 2, 4, 6 on part 2 / channel 2), on = all six
@@ -143,7 +153,7 @@ namespace ambika_plugin
         // default, which only saveExtrasAsDefault() writes.
         bool extrasMasterOn() const { return rawExtrasMaster->load (std::memory_order_relaxed) >= 0.5f; }
         bool extraSwitch (AdditionId id) const { return rawExtras[(size_t) id]->load (std::memory_order_relaxed) >= 0.5f; }
-        bool extraOn (AdditionId id) const { return extrasMasterOn() && extraSwitch (id); }
+        bool extraOn (AdditionId id) const { return extrasMasterOn() && extraSwitch (id) && page_model::extraOffered (id); }
         uint32_t extrasMask() const;  // bit n = extraOn (AdditionId n)
         // Editor clicks: this instance only, as one host gesture each.
         void setExtrasMaster (bool on);
@@ -334,6 +344,8 @@ namespace ambika_plugin
         bool showKnobValuesSetting = false;
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;
+        int defaultCardSetting = 0;
+        bool presetCardsSetting = false;
         std::array<int, kNumVoices> appliedVoiceParts {};
         // Filter card per voice: card, 4P mode, 4P flavour.
         std::array<std::array<std::atomic<float>*, 3>, kNumVoices> rawVoiceCards {};

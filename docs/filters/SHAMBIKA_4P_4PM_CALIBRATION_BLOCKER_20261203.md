@@ -1,0 +1,3 @@
+# Calibration checkpoint
+CPU coordination confirms 49/49 release and 8/8 scalar gates; preserve existing netlist and midpoint fix. No calibrated board data found in inspected references. Nominal component candidate matches SPICE within 0.133 dB yet fails LP4 MS spread (5.4 dB), response (67.34%) and onset. Keep both component and costly FOH candidates isolated.
+Required bench data: fitted diode and switch IDs; pair I(V) 0.01-1000 uA and biased admittance; loaded cutoff Zener voltage; first-pole response 10/220 pF (priority 10 pF with Zeners); LP3/LP4 onset and level across cutoff. Record unit, bias, temperature and calibration. Existing musical clips cannot establish these. Zero-current CV startup unresolved. No DSP, gate, commit, push or installation changes.

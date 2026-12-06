@@ -614,11 +614,12 @@ namespace ambika_plugin
         const auto& mt = p.m;
         const int W = style.baseWidth, H = style.baseHeight;
         const bool px = style.pixel;
-        const int k = px ? 1 : 2;                      // the theme's text size
-        const int cw = 6 * k;                          // one character's advance
+        const int k = 1;                               // one text size for all of it, the UI's own
         const int line = 7 * k + (px ? 3 : 4);
+        const int cw = 6;                              // the rest is the UI's text size:
+        const int bline = px ? 10 : 12;                // one character's advance, and line
         const int pad = px ? 12 : 18;
-        const int rowGap = line / 3;
+        const int rowGap = bline / 4;
         auto balanced = [] (const juce::String& text, int columns)
         {
             const int lines = wrapText (text, columns).size();
@@ -649,7 +650,7 @@ namespace ambika_plugin
 
         // Width: a name and a role of up to 30 (panel 26) characters side by side, and
         // room for the scroll bar, within half to 85% of the plug-in.
-        const int want = (longestName + 2 + juce::jmin (px ? 30 : 26, longestRole)) * cw + mt.bar + mt.gap + 2 * pad;
+        const int want = (longestName + 2 + juce::jmin (56, longestRole)) * cw + mt.bar + mt.gap + 2 * pad;
         const int dw = juce::jlimit (W / 2, W * 17 / 20, want);
         const int iw = dw - 2 * pad;
         const int listW = iw - mt.bar - mt.gap;
@@ -664,9 +665,9 @@ namespace ambika_plugin
             licence << (licence.isEmpty() ? "" : " ") << juce::String::fromUTF8 (l);
         const auto taglineLines = balanced (juce::String::fromUTF8 (credits::kTagline), iw / cw - 2);
         const auto licenceLines = balanced (licence, iw / cw);
-        int headH = mt.band + pad * 2 / 3 + (logo.x > 0 ? logo.y + line / 2 : 0) + taglineLines.size() * line;
+        int headH = mt.band + pad * 2 / 3 + (logo.x > 0 ? logo.y + line / 2 : 0) + taglineLines.size() * bline;
 #ifdef JucePlugin_VersionString
-        headH += line;
+        headH += bline;
 #endif
         headH += line / 2;
         struct Row2 { juce::StringArray name, role; int height; };
@@ -675,17 +676,17 @@ namespace ambika_plugin
         for (size_t s = 0; s < lists.size(); ++s)
         {
             if (s > 0) listH += line / 2;
-            listH += line + rowGap;                    // heading and rule
+            listH += line + bline / 2;                   // heading and rule
             auto& rs = rowsOf.emplace_back();
             for (const auto& e : lists[s].second)
             {
                 Row2 r { wrapText (e.name, nameCols), wrapText (e.role, roleCols), 0 };
-                r.height = line * juce::jmax (r.name.size(), r.role.size()) + rowGap;
+                r.height = bline * juce::jmax (r.name.size(), r.role.size()) + rowGap;
                 listH += r.height;
                 rs.push_back (std::move (r));
             }
         }
-        const int footH = line / 3 + line / 2 + licenceLines.size() * line + mt.gap / 2 + mt.key + pad / 2;
+        const int footH = bline / 2 + bline / 2 + licenceLines.size() * bline + mt.gap / 2 + mt.key + pad / 2;
         const int cap = H * 4 / 5;
         const int viewH = juce::jmin (listH, cap - headH - footH);
         const int dh = headH + viewH + footH;
@@ -693,7 +694,7 @@ namespace ambika_plugin
         const int dx = dialog.getX(), dy = dialog.getY(), x0 = dx + pad;
         auto centred = [&] (const juce::String& s, int y, int role)
         {
-            p.textK (s, dx + (dw - (s.length() * cw - k)) / 2, y, role, k);
+            p.textK (s, dx + (dw - (s.length() * cw - 1)) / 2, y, role, 1);
         };
 
         p.fill (Ground, 0, 0, W, H);
@@ -711,11 +712,11 @@ namespace ambika_plugin
         for (const auto& l : taglineLines)
         {
             centred (l, y, Text);
-            y += line;
+            y += bline;
         }
 #ifdef JucePlugin_VersionString
         centred (juce::String ("version ") + JucePlugin_VersionString, y, Dim);
-        y += line;
+        y += bline;
 #endif
         y += line / 2;
 
@@ -723,25 +724,25 @@ namespace ambika_plugin
         textArea = { x0, y, listW, viewH };
         maxScroll = juce::jmax (0, listH - viewH);
         scroll = juce::jlimit (0, maxScroll, scroll);
-        auto visible = [&] (int yy) { return yy >= textArea.getY() && yy + 7 * k <= textArea.getBottom(); };
+        auto visible = [&] (int yy, int h = 7) { return yy >= textArea.getY() && yy + h <= textArea.getBottom(); };
         int ry = y - scroll;
         for (size_t s = 0; s < lists.size(); ++s)
         {
             if (s > 0) ry += line / 2;
-            if (visible (ry))
+            if (visible (ry, 7 * k))
                 p.textK (lists[s].first, x0, ry, Heading, k);
             const int ruleY = ry + line - (line - 7 * k) / 2 - 1;
             if (ruleY >= textArea.getY() && ruleY < textArea.getBottom())
                 p.fill (Rule, x0, ruleY, listW, 1);
-            ry += line + rowGap;
+            ry += line + bline / 2;
             for (const auto& r : rowsOf[s])
             {
                 for (int i = 0; i < r.name.size(); ++i)
-                    if (visible (ry + i * line))
-                        p.textK (r.name[i], x0, ry + i * line, Text, k);
+                    if (visible (ry + i * bline))
+                        p.textK (r.name[i], x0, ry + i * bline, Text, 1);
                 for (int i = 0; i < r.role.size(); ++i)
-                    if (visible (ry + i * line))
-                        p.textK (r.role[i], x0 + nameW, ry + i * line, Dim, k);
+                    if (visible (ry + i * bline))
+                        p.textK (r.role[i], x0 + nameW, ry + i * bline, Dim, 1);
                 ry += r.height;
             }
         }
@@ -763,12 +764,12 @@ namespace ambika_plugin
         }
 
         // Foot: a rule, the licences, then a hint and the keys.
-        p.fill (Rule, x0, textArea.getBottom() + line / 3, listW, 1);
-        y = textArea.getBottom() + line / 3 + line / 2;
+        p.fill (Rule, x0, textArea.getBottom() + bline / 2, listW, 1);
+        y = textArea.getBottom() + bline / 2 + bline / 2;
         for (const auto& l : licenceLines)
         {
             centred (l, y, Dim);
-            y += line;
+            y += bline;
         }
         const int keyW = px ? 54 : 64, keyY = dy + dh - pad / 2 - mt.key;
         int kx = dx + dw - pad - 2 * keyW - 4;

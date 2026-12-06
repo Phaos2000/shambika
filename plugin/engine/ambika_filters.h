@@ -1659,20 +1659,22 @@ class VoiceFilter {
     // The 4PM summing op-amp uses R10=22k and the mode-selected resistor
     // networks. These are the actual resistor gains (22k/R), including the
     // lower LP4/LP2 levels; the integer table in the paper is normalized.
+    // LP2, BP2, HP2+LP1 and PHASER+LP1 are trimmed by -4.73 / -5.06 / -1.90 /
+    // -2.71 dB to MZD's 4PM card (2026-12-06; whistle and open saw agree).
     static const float mix[PM_COUNT][4] = {
       {0, 0, 0, 0.3235294f}, {0, 0, 0, 0.3235294f},
-      {0, 0.2682927f, 0, 0}, {0, 0.2682927f, 0, 0},
+      {0, 0.1556356f, 0, 0}, {0, 0.2682927f, 0, 0},
       {0.2200000f, 0.2200000f, 0, 0},
       {0.2200000f, 0.4408818f, 0.2200000f, 0},
       {0.2200000f, 0.6626506f, 0.6626506f, 0.2200000f},
-      {0.2200000f, 0.2200000f, 0, 0},
+      {0.1228634f, 0.1228634f, 0, 0},
       {0, 0.2200000f, 0.4408818f, 0.2200000f},
       {0.2200000f, 0.4408818f, 0.4408818f, 0},
       {0.2200000f, 0.6626506f, 1.3333333f, 0.8835341f},
-      {0.2200000f, 0.4408818f, 0.2200000f, 0},
+      {0.1767757f, 0.3542600f, 0.1767757f, 0},
       {0.2200000f, 0.6626506f, 0.6626506f, 0.2200000f},
       {0.2200000f, 0.4408818f, 0.4408818f, 0},
-      {0.2200000f, 0.6626506f, 1.3333333f, 0.8835341f},
+      {0.1610359f, 0.4850479f, 0.9759751f, 0.6467305f},
     };
     return mix[pm];
   }

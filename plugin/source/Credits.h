@@ -3,7 +3,7 @@
 #pragma once
 
 // The ABOUT panel's credits, in one place. To credit someone, add a line to
-// kCredits: { "name or handle", "what they did" }. Text is UTF-8; of the
+// kCredits: { "name or handle", "a few general words" }. Text is UTF-8; of the
 // accented letters only É and é are drawn (written "\xc3\x89" and
 // "\xc3\xa9" here, so every compiler reads them the same), so keep to plain
 // ASCII otherwise. Public handles only: no e-mail addresses or other
@@ -20,12 +20,12 @@ namespace ambika_plugin::credits
     };
 
     inline constexpr Credit kCredits[] {
-        { "\xc3\x89milie Gillet / Mutable Instruments", "original Ambika design, firmware and manual" },
-        { "Milkman8008 (Tootable Instruments)", "eureka!, the plug-in Shambika grew from" },
-        { "Phaos", "Shambika: the hardware-parity engine, filter models, CPU work, both themes, presets and Help" },
-        { "MZD", "hardware filter recordings that the filter models are matched against" },
-        { "Piszpunta", "testing and bug reports (window scaling, Panel preset display, init filter), the knob value readouts and A/B filter comparisons" },
-        { "Pink Cheese", "Ambika, SMR4 and 4PM hardware advice, and the per-voice filter and output ideas" },
+        { "\xc3\x89milie Gillet / Mutable Instruments", "original design and firmware" },
+        { "Milkman8008 (Tootable Instruments)", "eureka! plug-in" },
+        { "Phaos", "development" },
+        { "MZD", "hardware recordings for filter accuracy, thanks!" },
+        { "Piszpunta", "testing and feedback" },
+        { "Pink Cheese", "hardware advice" },
     };
 
     inline constexpr const char* kTitle = "SHAMBIKA";

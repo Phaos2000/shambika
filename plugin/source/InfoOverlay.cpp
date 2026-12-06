@@ -521,7 +521,7 @@ namespace ambika_plugin
         else
             drawAbout (p, body);
         // Hint line, left of the keys.
-        const juce::String hint = shownMode == Mode::Help ? "WHEEL / ARROWS SCROLL  ESC CLOSES" : "ESC CLOSES";
+        const juce::String hint = maxScroll > 0 ? "WHEEL / ARROWS SCROLL  ESC CLOSES" : "ESC CLOSES";
         p.text (hint, M + mt.gap / 2, keyY + (mt.key - 7) / 2, Dim);
     }
 
@@ -602,117 +602,110 @@ namespace ambika_plugin
 
     void InfoOverlay::drawAbout (Painter& p, juce::Rectangle<int> body)
     {
-        // The logo and tagline at the top, the credits as a grid of cards
-        // (two columns) filling the middle, the licences at the foot.
+        // The logo and tagline at the top, the licences at the foot, and
+        // between them the credits as a plain two-column list (name, role),
+        // one entry after another, scrolling when it outgrows the space.
         const auto& mt = p.m;
-        textArea = {};
-        barArea = {};
-        thumbArea = {};
         p.fill (Ground, body.getX(), body.getY(), body.getWidth(), body.getHeight());
         const bool px = style.pixel;
-        const int nameK = 2;                 // names: font pixels 2 x 2
-        const int roleK = px ? 1 : 2;        // roles: the panel has room for 2 x 2
-        const int pad = px ? 6 : 10, colGap = px ? 8 : 16, rowGap = px ? 6 : 10;
-        const int inner = body.reduced (px ? 8 : 20, px ? 6 : 14).getWidth();
-        const auto in = body.reduced (px ? 8 : 20, px ? 6 : 14);
+        const int k = px ? 1 : 2;                      // the theme's text size
+        const int line = 7 * k + (px ? 3 : 5);
+        const auto in = body.reduced (px ? 10 : 24, px ? 8 : 14);
         const int cx = in.getCentreX();
-        auto lineH = [] (int k) { return 7 * k + (k == 1 ? 3 : 5); };
-        auto centredK = [&] (const juce::String& s, int y, int role, int k)
+        auto centred = [&] (const juce::String& s, int y, int role)
         {
             p.textK (s, cx - (s.length() * 6 * k - k) / 2, y, role, k);
         };
-
-        // Top: the logo, then the tagline.
-        int y = in.getY();
-        const auto logo = p.logoK (0, 0, 2, true);
-        if (logo.x > 0)
-        {
-            p.logoK (cx - logo.x / 2, y, 2, false);
-            y += logo.y + (px ? 6 : 12);
-        }
-        const int tagK = px ? 1 : 2;
-        // Wrapped into lines of about equal length, not a long line and an orphan.
+        // Lines of about equal length, not a long line and an orphan.
         auto balanced = [] (const juce::String& text, int columns)
         {
             const int lines = wrapText (text, columns).size();
             return lines <= 1 ? wrapText (text, columns)
                               : wrapText (text, juce::jmin (columns, text.length() / lines + 8));
         };
-        for (const auto& l : balanced (juce::String::fromUTF8 (credits::kTagline), inner / (6 * tagK)))
+
+        // Top.
+        int y = in.getY();
+        const auto logo = p.logoK (0, 0, 1, true);
+        if (logo.x > 0)
         {
-            centredK (l, y, Text, tagK);
-            y += lineH (tagK);
+            p.logoK (cx - logo.x / 2, y, 1, false);
+            y += logo.y + line / 2;
+        }
+        for (const auto& l : balanced (juce::String::fromUTF8 (credits::kTagline), in.getWidth() / (6 * k) - 4))
+        {
+            centred (l, y, Text);
+            y += line;
         }
 #ifdef JucePlugin_VersionString
-        centredK (juce::String ("version ") + JucePlugin_VersionString, y, Dim, 1);
-        y += lineH (1);
+        centred (juce::String ("version ") + JucePlugin_VersionString, y, Dim);
+        y += line;
 #endif
-        const int top = y + (px ? 6 : 12);
+        y += line / 2;
 
-        // Foot: the licences, anchored to the bottom.
-        juce::StringArray foot;
-        for (const auto* l : credits::kLicences)
-            foot.add (juce::String::fromUTF8 (l));
-        const int footK = px ? 1 : 2;
-        const int footLine = lineH (footK);
-        const int footTop = in.getBottom() - foot.size() * footLine;
-        for (int i = 0; i < foot.size(); ++i)
-            centredK (foot[i], footTop + i * footLine, Dim, footK);
+        // Foot.
+        const int footN = (int) std::size (credits::kLicences);
+        const int footTop = in.getBottom() - footN * line + (line - 7 * k);
+        for (int i = 0; i < footN; ++i)
+            centred (juce::String::fromUTF8 (credits::kLicences[i]), footTop + i * line, Dim);
 
-        // Middle: the cards.
-        const int n = (int) std::size (credits::kCredits);
-        const int cols = 2, rowsN = (n + cols - 1) / cols;
-        const int cardW = (in.getWidth() - colGap * (cols - 1)) / cols;
-        const int textW = cardW - 2 * pad;
-        struct Card { juce::StringArray name, role; bool special; };
-        std::vector<Card> cards;
-        for (const auto& c : credits::kCredits)
-            cards.push_back ({ wrapText (juce::String::fromUTF8 (c.name), textW / (6 * nameK)),
-                               wrapText (juce::String::fromUTF8 (c.role), textW / (6 * roleK)), c.special });
-        auto cardHeight = [&] (const Card& c)
+        // The list: CREDITS, a rule, then name | role rows.
+        std::vector<std::pair<juce::String, juce::String>> list = testCredits;
+        if (list.empty())
+            for (const auto& c : credits::kCredits)
+                list.push_back ({ juce::String::fromUTF8 (c.name), juce::String::fromUTF8 (c.role) });
+        p.textK ("CREDITS", in.getX(), y, Heading, k);
+        y += line;
+        p.fill (Rule, in.getX(), y - (line - 7 * k) / 2 - 1, in.getWidth(), 1);
+        y += line / 3;
+        textArea = { in.getX(), y, in.getWidth() - mt.bar - mt.gap, footTop - line / 2 - y };
+        const int nameCols = juce::jmax (8, textArea.getWidth() * 3 / 5 / (6 * k) - 2);
+        int longest = 0;
+        for (const auto& e : list)
+            longest = juce::jmax (longest, e.first.length());
+        const int nameW = (juce::jmin (nameCols, longest) + 2) * 6 * k;
+        const int roleCols = juce::jmax (8, (textArea.getWidth() - nameW) / (6 * k));
+        struct Row2 { juce::StringArray name, role; };
+        std::vector<Row2> rowsList;
+        int total = 0;
+        const int gap = line / 3;
+        for (const auto& e : list)
         {
-            return 2 * pad + c.name.size() * lineH (nameK) + 2 + c.role.size() * lineH (roleK);
-        };
-        std::vector<int> rowH ((size_t) rowsN, 0);
-        for (int i = 0; i < n; ++i)
-            rowH[(size_t) (i / cols)] = juce::jmax (rowH[(size_t) (i / cols)], cardHeight (cards[(size_t) i]));
-        int total = rowGap * (rowsN - 1);
-        for (const int h : rowH) total += h;
-        // Spread the spare height: taller cards, then the gaps around the grid.
-        const int space = footTop - (px ? 8 : 16) - top;
-        const int extra = juce::jmax (0, space - total);
-        const int grow = juce::jmin (extra / juce::jmax (1, rowsN + 1), px ? 10 : 24);
-        for (auto& h : rowH) h += grow;
-        total += grow * rowsN;
-        int cy = top + juce::jmax (0, (space - total) / 2);
-        for (int r = 0; r < rowsN; ++r)
-        {
-            for (int c = 0; c < cols; ++c)
-            {
-                const int i = r * cols + c;
-                if (i >= n) break;
-                // A lone last card sits centred.
-                const int x = (i == n - 1 && n % cols == 1) ? cx - cardW / 2 : in.getX() + c * (cardW + colGap);
-                const auto& card = cards[(size_t) i];
-                p.fill (Face, x, cy, cardW, rowH[(size_t) r]);
-                p.frame (Rule, x, cy, cardW, rowH[(size_t) r]);
-                const int content = cardHeight (card) - 2 * pad;
-                int ty = cy + (rowH[(size_t) r] - content) / 2;
-                for (const auto& l : card.name)
-                {
-                    p.textK (l, x + pad, ty, Heading, nameK);
-                    ty += lineH (nameK);
-                }
-                ty += 2;
-                for (const auto& l : card.role)
-                {
-                    p.textK (l, x + pad, ty, Text, roleK);
-                    ty += lineH (roleK);
-                }
-            }
-            cy += rowH[(size_t) r] + rowGap;
+            Row2 r { wrapText (e.first, juce::jmin (nameCols, longest)), wrapText (e.second, roleCols) };
+            total += line * juce::jmax (r.name.size(), r.role.size()) + gap;
+            rowsList.push_back (std::move (r));
         }
-        juce::ignoreUnused (mt);
+        maxScroll = juce::jmax (0, total - textArea.getHeight());
+        scroll = juce::jlimit (0, maxScroll, scroll);
+        int ry = textArea.getY() - scroll;
+        auto visible = [&] (int yy) { return yy >= textArea.getY() && yy + 7 * k <= textArea.getBottom(); };
+        for (const auto& r : rowsList)
+        {
+            for (int i = 0; i < r.name.size(); ++i)
+                if (visible (ry + i * line))
+                    p.textK (r.name[i], textArea.getX(), ry + i * line, Heading, k);
+            for (int i = 0; i < r.role.size(); ++i)
+                if (visible (ry + i * line))
+                    p.textK (r.role[i], textArea.getX() + nameW, ry + i * line, Text, k);
+            ry += line * juce::jmax (r.name.size(), r.role.size()) + gap;
+        }
+        // The scroll bar, only when the list is longer than the space.
+        if (maxScroll > 0)
+        {
+            barArea = { in.getRight() - mt.bar, textArea.getY(), mt.bar, textArea.getHeight() };
+            p.fill (Ground, barArea.getX(), barArea.getY(), barArea.getWidth(), barArea.getHeight());
+            p.frame (Rule, barArea.getX(), barArea.getY(), barArea.getWidth(), barArea.getHeight());
+            const int track = barArea.getHeight() - 2;
+            const int thumbH = juce::jmax (12, track * textArea.getHeight() / juce::jmax (1, total));
+            const int thumbY = barArea.getY() + 1 + (track - thumbH) * scroll / maxScroll;
+            thumbArea = { barArea.getX() + 1, thumbY, barArea.getWidth() - 2, thumbH };
+            p.fill (Thumb, thumbArea.getX(), thumbArea.getY(), thumbArea.getWidth(), thumbArea.getHeight());
+        }
+        else
+        {
+            barArea = {};
+            thumbArea = {};
+        }
     }
 
     juce::Image InfoOverlay::renderBase()
@@ -817,8 +810,6 @@ namespace ambika_plugin
 
     void InfoOverlay::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
     {
-        if (shownMode != Mode::Help)
-            return;
         const auto& mt = style.pixel ? kPixelMetrics : kPanelMetrics;
         const float delta = wheel.isReversed ? -wheel.deltaY : wheel.deltaY;
         const int lines = juce::jmax (1, juce::roundToInt (std::abs (delta) / page_model::kWheelNotch)) * 3;
@@ -831,14 +822,14 @@ namespace ambika_plugin
         const int page = juce::jmax (mt.line, textArea.getHeight() - 2 * mt.line);
         if (k == juce::KeyPress::escapeKey || k.getKeyCode() == juce::KeyPress::F1Key)
             close();
-        else if (shownMode != Mode::Help)
-            return k.getKeyCode() != juce::KeyPress::tabKey;
         else if (k == juce::KeyPress::upKey) scrollBy (-mt.line);
         else if (k == juce::KeyPress::downKey) scrollBy (mt.line);
         else if (k == juce::KeyPress::pageUpKey) scrollBy (-page);
         else if (k == juce::KeyPress::pageDownKey || k == juce::KeyPress::spaceKey) scrollBy (page);
         else if (k == juce::KeyPress::homeKey) scrollBy (-maxScroll);
         else if (k == juce::KeyPress::endKey) scrollBy (maxScroll);
+        else if (shownMode != Mode::Help)
+            return true;
         else if (k == juce::KeyPress::leftKey || (k.getKeyCode() == juce::KeyPress::tabKey && k.getModifiers().isShiftDown()))
             showTopic (topicIndex - 1);
         else if (k == juce::KeyPress::rightKey || k.getKeyCode() == juce::KeyPress::tabKey)

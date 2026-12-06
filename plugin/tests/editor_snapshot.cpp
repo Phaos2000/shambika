@@ -1530,6 +1530,19 @@ int main (int argc, char** argv)
             }
             overlay->setMode (InfoOverlay::Mode::About);
             writePng (overlay->renderBase(), views.getChildFile (prefix + "about.png"));
+            // A long list scrolls instead of breaking the layout.
+            for (int i = 0; i < 20; ++i)
+                InfoOverlay::testCredits.push_back ({ "Contributor " + juce::String (i + 1),
+                                                      i % 3 == 0 ? "a longer role that runs over more than one line of the list to test wrapping in the role column"
+                                                                 : "testing and ideas" });
+            writePng (overlay->renderBase(), views.getChildFile (prefix + "about-20.png"));
+            check (overlay->scrollable(), "a 20-name credit list scrolls");
+            overlay->keyPressed (juce::KeyPress (juce::KeyPress::endKey));
+            writePng (overlay->renderBase(), views.getChildFile (prefix + "about-20-end.png"));
+            InfoOverlay::testCredits.clear();
+            overlay->setMode (InfoOverlay::Mode::About);
+            overlay->renderBase();
+            check (! overlay->scrollable(), "the real credit list fits without scrolling");
             view->hideInfo();
         }
         shell->switchTheme (themes::pixel);

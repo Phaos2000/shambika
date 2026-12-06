@@ -50,6 +50,7 @@ namespace ambika_plugin
         void showTopic (int index);
         int topic() const { return topicIndex; }
         int topicCount() const;
+        bool scrollable() const { return maxScroll > 0; }  // as last drawn
         juce::String topicTitle (int index) const;
         // The view sets this: called when the layer closes (it removes it then).
         std::function<void()> onClose;
@@ -78,6 +79,8 @@ namespace ambika_plugin
         static std::vector<Topic> parseHelp (const juce::String& text, bool pixelTheme);
         static juce::String helpText();
         static juce::Image picture (const juce::String& name, bool pixelTheme);  // invalid if missing
+        // Tests: when not empty, ABOUT lists these (name, role) instead of Credits.h.
+        static inline std::vector<std::pair<juce::String, juce::String>> testCredits;
 
     private:
         struct Painter;

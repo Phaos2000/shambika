@@ -18,9 +18,10 @@ Method: `docs/filters/tools/mzd-full/gap.py` (takes 1-3: whistle pitch and level
 Changes: (1) the SLP first cell (C21 path) pole ratio 22 -> 5 and a cell gain of 1.03 (`AMBIKA_4PM_FAST_RATIO`, `AMBIKA_4PM_FAST_GAIN`): with 22 the 3-cell loop never reached onset. Ratio 5 reads as C21 plus about 34 pF stray; the gain is fitted. Ratio near 5.5-8 would put pitch exact but then the loop stays below onset, so this is a compromise: pitch -12 to -23 cents, whistle level -1.8 to +5.8 dB. (2) Output trims of the four mixes above (uniform offsets, whistle and saw agree).
 
 ## Not fitted, and why
-- SVF: MZD's Shruthi SVF board whistles about 480 cents higher than the Ambika SVF card and only at resonance 63 (the Ambika card whistles from 51 up). It is a different board, so these takes inform the Dual SVF decision and do not retarget the Ambika SVF card.
-- Polivoks, Yellow Magic: the plug-in has no such cards (decision Q75).
+- SVF, Polivoks, Yellow Magic: Shruthi boards, not Ambika cards. phaos decided (2026-12-06) the plug-in keeps the Ambika cards only, so these takes are not used. (Measured once: the Shruthi SVF whistles about 480 cents above the Ambika SVF card and only at resonance 63.)
 
 ## Open
 - NOTCH+LP1 notch depth; HP3 open-saw level (9 dB); the SLP-mode whistle level (mean +1 to +2.7 dB in LP3/LP1/NOTCH).
 - Takes 4/5 (sweeps) not yet used for the non-LP4 modes.
+
+Tests: engine_test (4PM linear-response reference now carries the fitted ratio, gain and trims) and note_level_test (LP3 resonance-63 spread limit 8 dB: the whistle stops at low cutoff, as on the card) pass.

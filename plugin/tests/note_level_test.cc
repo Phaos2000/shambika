@@ -543,6 +543,9 @@ int main(int argc, char** argv) {
   // follows the cutoff as on the hardware (VOL take 1: -4.9 dB from cutoff 80
   // to 40), so the Liquid resonance-63 spread gets its own limit.
   const double kExactWhistleSpreadLimit = 6.5;   // dB
+  // LP3 (3-cell loop) sits just over onset at resonance 63: MZD's 4PM card
+  // whistles at cutoff 60-100 and is silent at 40, so low notes lose it.
+  const double kSlpWhistleSpreadLimit = 8.0;   // dB
   const bool mission_exact = ambika_filters::FourPmExactEnabled();
   const double kPeakLimit = 0.5;     // DAC full scale = 1
   const int kSpreadTop = 84;
@@ -598,7 +601,7 @@ int main(int argc, char** argv) {
     }
     const double spread_limit =
         (mission_exact && s.card == 1 && s.flavour == 0 && s.resonance == 63)
-            ? kExactWhistleSpreadLimit : kSpreadLimit;
+            ? (s.pole_mix == 1 ? kSlpWhistleSpreadLimit : kExactWhistleSpreadLimit) : kSpreadLimit;
     const bool spread_bad = spread_checked(s) && hi - lo > spread_limit;
     const bool bad = !finite || max_peak > kPeakLimit || spread_bad;
     std::printf("%-30s spread %5.1f dB (low %5.1f @%d, high %5.1f @%d) peak %.2f%s%s\n",

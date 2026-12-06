@@ -630,17 +630,19 @@ std::complex<double> MissionPoleMixResponse(double frequency_hz, double cutoff_h
   // network: gains are 22k/R10 for each selected LP tap.
   static const double gains[af::PM_COUNT][4] = {
       {0,0,0,22.0/68.0}, {0,0,0,22.0/68.0},
-      {0,22.0/82.0,0,0}, {0,22.0/82.0,0,0},
+      {0,22.0/82.0*0.5800,0,0}, {0,22.0/82.0,0,0},
       {0.22,0.22,0,0}, {0.22,22.0/49.9,0.22,0},
-      {0.22,22.0/33.2,22.0/33.2,0.22}, {0.22,0.22,0,0},
+      {0.22,22.0/33.2,22.0/33.2,0.22}, {0.22*0.5585,0.22*0.5585,0,0},
       {0,0.22,22.0/49.9,0.22},
       {0.22,22.0/49.9,22.0/49.9,0},
       {0.22,22.0/33.2,22.0/16.5,22.0/24.9},
-      {0.22,22.0/49.9,0.22,0},
+      {0.22*0.8035,22.0/49.9*0.8035,0.22*0.8035,0},
       {0.22,22.0/33.2,22.0/33.2,0.22},
       {0.22,22.0/49.9,22.0/49.9,0},
-      {0.22,22.0/33.2,22.0/16.5,22.0/24.9},
+      {0.22*0.7320,22.0/33.2*0.7320,22.0/16.5*0.7320,22.0/24.9*0.7320},
   };
+  // LP2, BP2, HP2+LP1, PHASER+LP1 carry the output trims fitted to MZD's
+  // card (-4.73, -5.06, -1.90, -2.71 dB).
   static const bool first_on[af::PM_COUNT] = {
       true,false,true,false,false,false,false,true,true,false,false,
       true,true,true,true};
@@ -651,8 +653,10 @@ std::complex<double> MissionPoleMixResponse(double frequency_hz, double cutoff_h
   const double mission_loop = af::FourPoleMissionLoopGain(resonance / 255.0f);
   const std::complex<double> hp_ff = s / (s + 2.0 * af::kPi * 7.1627);
   std::complex<double> poles[4];
-  const double first_w = first_on[mode] ? w : 22.0 * w;
-  const std::complex<double> first_cell = -first_w / (s + first_w);
+  // SLP: C21 path, pole ratio and cell gain fitted to MZD's card (5, 1.03).
+  const double first_w = first_on[mode] ? w : af::FourPmFastRatio() * w;
+  const double first_g = first_on[mode] ? 1.0 : af::FourPmFastGain();
+  const std::complex<double> first_cell = -first_g * first_w / (s + first_w);
   const std::complex<double> cell = -w / (s + w);
   const std::complex<double> loop = first_cell * cell * cell * cell;
   const std::complex<double> x = input *

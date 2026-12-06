@@ -10,11 +10,11 @@ Marking: **[verified]** = measured or read from a primary source listed below; *
 
 | | Pixel faceplate (this branch) | Vector "Eureka" GUI (`fork/eureka-plugin`) |
 |---|---|---|
-| Files | `D:\000 software projects\eureka-vst\plugin\source\PixelGfx.*`, `PluginEditor.*` | `Controls.*`, `EurekaLookAndFeel.*`, `Skin.*`, `PresetBrowser.*`, own `PluginEditor.*` on the fork; dead copies in `D:\000 software projects\eureka-vst\plugin\source\` on this branch (not compiled) |
+| Files | `<repo>\plugin\source\PixelGfx.*`, `PluginEditor.*` | `Controls.*`, `EurekaLookAndFeel.*`, `Skin.*`, `PresetBrowser.*`, own `PluginEditor.*` on the fork; dead copies in `<repo>\plugin\source\` on this branch (not compiled) |
 | Drawing | 640x400 canvas, 16 indexed inks, nearest-neighbour zoom in half steps | JUCE components, `LookAndFeel_V4`, Dark/Light palette, optional image skin from `Documents\eureka\skin\` |
 | Colour work | Step 9 (commit 7738b2e): colour wheel and random palettes by changing the display and LED inks (`setTint`) | `Palette` namespace globals, `currentSkin()` global |
 | Parameters | Full parity set (YAM, voice routing, additions switch) | Old engine (surge filter), no YAM, no parity parameters. Branch differs by 31 files, about +5258/-1670 lines |
-| Build | `D:\000 software projects\eureka-vst\plugin\CMakeLists.txt`, one `juce_add_plugin(AmbikaPlugin ... PLUGIN_CODE Akv1)` | Same target name and the same `PLUGIN_CODE Akv1`, plus font/skin binary data |
+| Build | `<repo>\plugin\CMakeLists.txt`, one `juce_add_plugin(AmbikaPlugin ... PLUGIN_CODE Akv1)` | Same target name and the same `PLUGIN_CODE Akv1`, plus font/skin binary data |
 
 Consequence: the two builds today carry the same plug-in identity. A host that scans both sees one plug-in twice and may load the wrong one. A single build is required anyway.
 
@@ -54,7 +54,7 @@ Printed legend text on the stock panel: **[unverified]** (the case drawing `case
 - Datasheet: module 182.0 x 33.5 mm, viewing area 152.5 x 16.5 mm, character 3.20 x 5.55 mm, dot 0.60 x 0.65 mm, about 0.05 mm gap between dots, 5x8 dot cells (bottom row is the cursor row), KS0066U controller (HD44780 compatible), 1/16 duty, line 1 at display memory 0x00 to 0x27, line 2 at 0x40 to 0x67 **[verified]**.
 - Derived cell pitch: about 3.7 mm across, 5.95 mm down **[verified, derived]**. In pixels: a 5x8 cell drawn with 1-pixel dots needs a 6x9 pitch at minimum; at true proportions a dot is close to square (0.60 x 0.65) with a narrow gap.
 - Character set: HD44780 ROM A00 (Japanese). Code 0x5C is a yen sign, so the firmware defines its own backslash; 0x7E is a right arrow, 0x7F a left arrow **[verified, datasheet/standard]**.
-- Firmware custom characters (`D:\000 software projects\eureka-vst\controller\resources\characters.py`, loaded by `controller\ui.cc` line 194 into codes 1 to 7) **[verified]**: 1 note, 2 small hill, 3 wave, 4 tied note (legato), 5 rest, 6 backslash, 7 dotted vertical bar (column separator `kDelimiter`).
+- Firmware custom characters (`<repo>\controller\resources\characters.py`, loaded by `controller\ui.cc` line 194 into codes 1 to 7) **[verified]**: 1 note, 2 small hill, 3 wave, 4 tied note (legato), 5 rest, 6 backslash, 7 dotted vertical bar (column separator `kDelimiter`).
 - Cursor: full block, blinking (code 0xFF) for selection; underscore for edit mode; position 0 can carry a status character (`avrlib\devices\buffered_display.h`) **[verified]**.
 - Page format example (manual): `wave squa|para  32|rang  -12|tune  12` on line 1; four 10-character columns separated by the dotted bar; the selected parameter name is shown capitalised.
 
@@ -106,7 +106,7 @@ Where the 80 bytes come from:
 2. **Switch timing**: never destroy the view from inside its own mouse handler or paint. The theme row posts the change (`juce::AsyncUpdater` or `MessageManager::callAsync` with a `SafePointer` to the shell); the shell then stops the timer, destroys the old view, creates the new one, resizes, restarts the timer. All on the message thread; the audio thread is not involved (views only read parameters and the processor's lock-free state, as today).
 3. **LookAndFeel lifetime** (vector view): the LookAndFeel must outlive every child using it; set `setLookAndFeel(nullptr)` on children in the view destructor before the LookAndFeel member is destroyed (declare it first in the class). Remove the global `currentSkin()` / `Palette` statics for the same multi-instance reason as point 1.
 4. **Window size**: views have different natural sizes (pixel 640x400; hardware about 1.66:1, see 4.3). The shell calls `setSize` after the switch; hosts that refuse resizes still get a correct layout because each view scales to the box it is given.
-5. **Snapshot test** (`D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp`): loop over every theme and zoom, write `<theme>-<page>-<zoom>.png`. **Palette checker** (`plugin\tests\check-palette.js`): take the allowed colour list per theme (read from a JSON written by the snapshot tool) instead of one hard-coded list; anti-aliased vector themes are excluded from that check.
+5. **Snapshot test** (`<repo>\plugin\tests\editor_snapshot.cpp`): loop over every theme and zoom, write `<theme>-<page>-<zoom>.png`. **Palette checker** (`plugin\tests\check-palette.js`): take the allowed colour list per theme (read from a JSON written by the snapshot tool) instead of one hard-coded list; anti-aliased vector themes are excluded from that check.
 6. **One build**: keep the single `AmbikaPlugin` target with `PLUGIN_CODE Akv1`; drop the second build. If the fork GUI is kept, its sources and binary data (fonts, skin) join this target.
 7. **Host state**: the theme is a user preference (settings file), not part of the saved song, so a project opened on another computer uses that computer's theme. **[decision needed, see open questions]**
 
@@ -135,7 +135,7 @@ Same view as 4.2 with the Raystar OLED palette: yellow (or white) dots, unlit do
 Only the LCD, the 8 knobs and S1 to S8, cropped (no part LED group, no board edge), for small screens: about 200 x 105 mm of panel, 1.9:1. Same view, a layout table switch. Grid as 4.2.
 
 ### 4.5 Eureka vector (optional, costs a port)
-The fork's dark/light vector GUI. Only worth keeping if the user still wants it: needs porting to the parity parameter set (YAM, routing, additions) and removing its global statics. Otherwise drop it and delete the dead copies in `D:\000 software projects\eureka-vst\plugin\source\`.
+The fork's dark/light vector GUI. Only worth keeping if the user still wants it: needs porting to the parity parameter set (YAM, routing, additions) and removing its global statics. Otherwise drop it and delete the dead copies in `<repo>\plugin\source\`.
 
 Sizes: at 96 dpi true scale the hardware panel is about 981 x 590 pixels; at 4 pixels per mm about 1039 x 625. Suggested default: fit to 960 x 577 with zoom steps like the pixel view.
 
@@ -173,5 +173,5 @@ Sizes: at 96 dpi true scale the hardware panel is about 981 x 590 pixels; at 4 p
 - midibox forum, 40x2 LCD colours: https://midibox.org/forums/topic/18739-b-or-x-40x2-blue-lcd ; https://midibox.org/forums/topic/13129-40x2-green-on-black-optrex-displays-ordering-instructions/page/3
 - Custom build with stock screen described as green/black: https://www.matrixsynth.com/2014/11/mutable-instruments-ambika.html
 - Alternate enclosures: https://github.com/barnabywalters/ambika-enclosure ; https://www.printables.com/model/731628-case-for-the-mutable-instruments-ambika-synthesize ; https://waterpigs.co.uk/notes/4uSCa6
-- Firmware (in this repository): `D:\000 software projects\eureka-vst\controller\hardware_config.h`, `controller\ui.h`, `controller\ui.cc`, `controller\leds.h`, `controller\display.h`, `controller\resources\characters.py`, `avrlib\devices\buffered_display.h`, `controller\hardware_design\case\case-rev07-golden-master.eps.gz`.
-- Design rule: `D:\000 software projects\TECH-WIKI\design\EURYTHMY_DESIGN_NECESSITY_20261121.md`; related look: `D:\000 software projects\TECH-WIKI\design\VFD_CHARACTER_DISPLAY_LOOK_20261120.md`.
+- Firmware (in this repository): `<repo>\controller\hardware_config.h`, `controller\ui.h`, `controller\ui.cc`, `controller\leds.h`, `controller\display.h`, `controller\resources\characters.py`, `avrlib\devices\buffered_display.h`, `controller\hardware_design\case\case-rev07-golden-master.eps.gz`.
+- Design rule: `<repo>\TECH-WIKI\design\EURYTHMY_DESIGN_NECESSITY_20261121.md`; related look: `<repo>\TECH-WIKI\design\VFD_CHARACTER_DISPLAY_LOOK_20261120.md`.

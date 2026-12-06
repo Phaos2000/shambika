@@ -4,7 +4,7 @@ Status: done, except where marked open. Fixes are in commits 5c1e464 (presets an
 
 ## M22: LFO tempo sync (user report)
 
-- Part LFOs 1-3 do have tempo sync. RATE values 0-14 are synced divisions with names, from "1/1" to "1/96", and the rest are 0-127. They follow the host tempo (`D:\000 software projects\eureka-vst\plugin\source\PluginProcessor.cpp:426-439`) and the transport.
+- Part LFOs 1-3 do have tempo sync. RATE values 0-14 are synced divisions with names, from "1/1" to "1/96", and the rest are 0-127. They follow the host tempo (`<repo>\plugin\source\PluginProcessor.cpp:426-439`) and the transport.
 - The voice LFO is free-running only. That matches the hardware, where the patch voice LFO rate is 0-127.
 - Labelling: the "SYNC" knob was the retrigger mode, not tempo sync. **Fixed (c84919a):** it is now labelled TRIG on both themes.
 - Gap: the standalone app always runs at 120 BPM (see engine finding E1).
@@ -36,22 +36,22 @@ A test now fails if the folded lines come back.
 
 | # | Finding | Kind | Plan |
 |---|---|---|---|
-| E1 | The standalone app has no tempo of its own: it is fixed at 120 BPM, and it ignores MIDI clock, start and stop. The hardware has an internal tempo of 40-240 BPM, a groove setting and a clock release setting. | Parity gap | **Not implemented; question for the user** (an internal BPM setting, following MIDI clock, or both). | (2026-12-06: groove and clock release now done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
+| E1 | The standalone app has no tempo of its own: it is fixed at 120 BPM, and it ignores MIDI clock, start and stop. The hardware has an internal tempo of 40-240 BPM, a groove setting and a clock release setting. | Parity gap | **Not implemented; question for the user** (an internal BPM setting, following MIDI clock, or both). | (2026-12-06: groove and clock release now done, see <repo>\plugin\source\PluginParameters.cpp lines 191-196)
 | E2 | With a synced rate, the LFO keeps its old speed until a clock tick. The firmware does the same. With the host transport stopped, part LFOs freeze between notes. | Nit | List it. |
 | E3 | Synced timing of two LFOs: the firmware resets the tick counter inside the loop, so a second synced LFO divides by 0. The port resets it once and treats 0 as 1. This change is not recorded in the decisions document. | Undeclared difference | **Recorded as a deliberate fix** (copying a division by zero is not useful). |
 | E4 | Ragas (scale tables) and receiving NRPN are missing (decision Q19). | Parity gap | **Listed; question for the user** (now or later). |
 | E5 | The idle-clock stop counts every allocated voice instead of only keys actually held. The release length is fixed at 96 ticks. | Nit | Listed. |
 | E6 | Changing the sequencer mode releases held keys. The firmware keeps them. | Nit | Already known. List it. |
 
-Found matching: the voice card code against `D:\000 software projects\eureka-vst\voicecard\voice.cc`, part setting defaults, the sequence length clamp, the arpeggiator divider, and the synced step on transport start.
+Found matching: the voice card code against `<repo>\voicecard\voice.cc`, part setting defaults, the sequence length clamp, the arpeggiator divider, and the synced step on transport start.
 
 ## EXTRAS all off = hardware (reviewer report, from reading the code, not yet re-checked)
 
 | # | Finding | Kind | Plan |
 |---|---|---|---|
-| X1 | The hardware-panel theme does not grey out or lock the controls of an addition that is switched off. You can still pick the YAM shapes, the pan destination, pan, gain, output, mode, unison, pole mix and flavour. The engine mutes them, so the sound is right but the panel is not. The pixel theme does this correctly (`D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp:501-527`). | UI parity gap | **Fixed (c84919a)**, with a snapshot test. |
-| X2 | With YAM off, oscillator 1 set to yam_fmfb plays as "none" but still loses the sub-oscillator range transpose (`D:\000 software projects\eureka-vst\plugin\engine\voice_card.cc:382-383`). | Bug (minor) | **Fixed (5c1e464)**, with a test. |
-| X3 | Switching VoiceRouting releases held notes, although it only changes the INIT ALL layout (`D:\000 software projects\eureka-vst\plugin\source\PluginProcessor.cpp:306-309`). | Nit | **Fixed (5c1e464).** |
+| X1 | The hardware-panel theme does not grey out or lock the controls of an addition that is switched off. You can still pick the YAM shapes, the pan destination, pan, gain, output, mode, unison, pole mix and flavour. The engine mutes them, so the sound is right but the panel is not. The pixel theme does this correctly (`<repo>\plugin\source\PixelFaceplateView.cpp:501-527`). | UI parity gap | **Fixed (c84919a)**, with a snapshot test. |
+| X2 | With YAM off, oscillator 1 set to yam_fmfb plays as "none" but still loses the sub-oscillator range transpose (`<repo>\plugin\engine\voice_card.cc:382-383`). | Bug (minor) | **Fixed (5c1e464)**, with a test. |
+| X3 | Switching VoiceRouting releases held notes, although it only changes the INIT ALL layout (`<repo>\plugin\source\PluginProcessor.cpp:306-309`). | Nit | **Fixed (5c1e464).** |
 | X4 | Loading a multi re-applies that multi's EXTRAS switches, silently. | Design note | List it for the user. |
 | X5 | INIT ALL does not reset output gain, the per-voice outputs, or the pole mix and flavour. | Nit | **Narrowed and fixed (5c1e464):** INIT ALL now resets the output gain and each voice output. The filter card, 4P mode and flavour stay, because they stand for the installed hardware (an existing test expects this). Question for the user. |
 
@@ -61,9 +61,9 @@ Found correct: one gate per addition in the engine; with pan off the output is e
 
 | # | Finding | Kind | Plan |
 |---|---|---|---|
-| S1 | Loading a .SEQ file does not set the part's polyphony mode. The firmware's sequence block includes byte 15 (polyphony mode), so on hardware a MONO .SEQ makes a POLY part MONO. The cause is that isSequenceField starts at PART_ARP_DIRECTION (`D:\000 software projects\eureka-vst\plugin\source\PresetManager.cpp:665-682`). | Parity gap | **Fixed (5c1e464)**, with a test. |
+| S1 | Loading a .SEQ file does not set the part's polyphony mode. The firmware's sequence block includes byte 15 (polyphony mode), so on hardware a MONO .SEQ makes a POLY part MONO. The cause is that isSequenceField starts at PART_ARP_DIRECTION (`<repo>\plugin\source\PresetManager.cpp:665-682`). | Parity gap | **Fixed (5c1e464)**, with a test. |
 | S2 | Raga (part byte 4) is not imported and has no host parameter. | Parity gap | Same as E4. |
-| S3 | Projects saved with state version 1-3 take the per-addition switches from the user's current default instead of all on, which is how those versions behaved (`D:\000 software projects\eureka-vst\plugin\source\PluginProcessor.cpp:556-571`). | Bug | **Fixed (5c1e464)**, with a test. |
+| S3 | Projects saved with state version 1-3 take the per-addition switches from the user's current default instead of all on, which is how those versions behaved (`<repo>\plugin\source\PluginProcessor.cpp:556-571`). | Bug | **Fixed (5c1e464)**, with a test. |
 | S4 | Oversampling (2x or 4x) is a per-user setting, not saved in the project. Renders and reported latency then differ between machines. | Nit | **Question for the user.** |
 | S5 | writeState reads the preset name and path without a lock while the editor may write them. | Bug (low) | **Fixed (5c1e464).** |
 | S6 | A preset load sets parameters one at a time, so one audio block can play half old and half new. | Nit | List it. |
@@ -82,7 +82,7 @@ Matches the schematic; nothing to change.
 
 ## M31: analog path, stage by stage
 
-Each stage is checked against the schematic (`D:\000 software projects\eureka-vst\docs\filters\REFERENCES.md`, section 8). The model code is in `D:\000 software projects\eureka-vst\plugin\engine\analog.cc` and `D:\000 software projects\eureka-vst\plugin\engine\ambika_filters.h`.
+Each stage is checked against the schematic (`<repo>\docs\filters\REFERENCES.md`, section 8). The model code is in `<repo>\plugin\engine\analog.cc` and `<repo>\plugin\engine\ambika_filters.h`.
 
 | Stage | Schematic | Model | Verdict |
 |---|---|---|---|
@@ -118,7 +118,7 @@ The hardware has no drive control. The filter is pushed harder only by the oscil
 | All | converter steps and hold | exact | none | Survives |
 | All | DC offsets | none (perfectly symmetric) | real cards have offsets: even harmonics, thumps when the VCA moves | Would not survive |
 
-The claims most likely to fail a measurement are the self-oscillation onset and level on every card, the SVF rail-clip shape, and the absence of even harmonics. The tests in `D:\000 software projects\eureka-vst\docs\filters\HARDWARE_TEST_PROTOCOL.md` are written to settle them.
+The claims most likely to fail a measurement are the self-oscillation onset and level on every card, the SVF rail-clip shape, and the absence of even harmonics. The tests in `<repo>\docs\filters\HARDWARE_TEST_PROTOCOL.md` are written to settle them.
 
 ## CPU (filter only)
 
@@ -126,13 +126,13 @@ Microseconds per second of audio per voice at 2x / 4x: SVF 5212 / 5807, 4P 19769
 
 ## Checks
 
-- UI at 1x, 1.5x and 2x, both themes: all pass (snapshots in `D:\000 software projects\eureka-vst\mockups\snapshots\audit-20261129`).
+- UI at 1x, 1.5x and 2x, both themes: all pass (snapshots in `<repo>\mockups\snapshots\audit-20261129`).
 - Engine tests pass. Release build, ctest and pluginval: see below.
 
 ## The user's answers, carried out
 
 - S4: the oversampling setting is saved in each project (state property `oversampling`; older projects keep the per-user default).
-- E1: an internal BPM (host parameter `multi_bpm`, 40-240, default 120; knob BPM on the SEQ page in both themes). The host's tempo and transport win when the host gives them; with no host transport (the standalone app) incoming MIDI clock, start, continue, stop and song position win while clock ticks arrive. A .MUL multi's clock byte (40 and above) sets the BPM; below 40 means external clock on the hardware and leaves the BPM alone. Not done: the multi's groove template and amount, and the clock release setting (bytes 25-27). (2026-12-06: groove now done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
+- E1: an internal BPM (host parameter `multi_bpm`, 40-240, default 120; knob BPM on the SEQ page in both themes). The host's tempo and transport win when the host gives them; with no host transport (the standalone app) incoming MIDI clock, start, continue, stop and song position win while clock ticks arrive. A .MUL multi's clock byte (40 and above) sets the BPM; below 40 means external clock on the hardware and leaves the BPM alone. Not done: the multi's groove template and amount, and the clock release setting (bytes 25-27). (2026-12-06: groove now done, see <repo>\plugin\source\PluginParameters.cpp lines 191-196)
 - E4: the 32 ragas of the hardware (part byte 4, host parameter `part_raga`, knob RAGA on the SEQ page in both themes). Notes a raga leaves out are not played; the others are retuned in 1/128 semitone steps as in the firmware. NRPN was declined and is not built.
 - X5: INIT ALL resets each voice's 4P mode and flavour to LP4 / liquid and keeps the fitted card.
 
@@ -142,10 +142,10 @@ X4, S2, S4, S6, S8, S10, S11, S12, E2, E4, E5, E6.
 
 ## Still open
 
-- Groove template and amount, and the clock release setting, from the multi (E1). (2026-12-06: done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
+- Groove template and amount, and the clock release setting, from the multi (E1). (2026-12-06: done, see <repo>\plugin\source\PluginParameters.cpp lines 191-196)
 
 ## Hardware test protocol
 
 The protocol was rewritten in front-panel units, as the hardware shows them (cutoff 0-127 at one step per semitone, resonance 0-63, Osc Mix 0-63). The earlier text used the firmware's internal values (cutoff 0-255, resonance 160-255), named ENV 1 and ENV 2 where the hardware uses ENV 2 (to cutoff) and ENV 3 (the VCA), and asked for both oscillators at full level, which the Ambika's crossfading mixer cannot do; that step is dropped. The filter tests are played at E4, the note at which the key-tracked cutoff equals the panel value. T5's 5.27 kHz note is E8 (MIDI 112), not E7.
 
-Patch files: `D:\000 software projects\eureka-vst\plugin\tests\data\hardware-test-patches` (T1-T7, T4b, T5b, written by make.js there, copied to `D:\000 software projects\eureka-vst\docs\filters\test-patches`). Each is INIT PATCH with the protocol's edits, as a patch dump to the current part. The preset test checks each file against the engine's INIT patch plus the same edits, that it encodes back to the same bytes, and that it loads into every patch parameter.
+Patch files: `<repo>\plugin\tests\data\hardware-test-patches` (T1-T7, T4b, T5b, written by make.js there, copied to `<repo>\docs\filters\test-patches`). Each is INIT PATCH with the protocol's edits, as a patch dump to the current part. The preset test checks each file against the engine's INIT patch plus the same edits, that it encodes back to the same bytes, and that it loads into every patch parameter.

@@ -2,12 +2,12 @@
 
 Reviewer 02, read-only. Angle: should each module be outlined, and if so exactly how.
 
-Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (inks 18-23, loadGeometry 216-254,
+Sources: <repo>\plugin\source\HardwarePanelView.cpp (inks 18-23, loadGeometry 216-254,
 head 424-429, section 439-442, knob 444-469, key 544-562, drawStatic 564-578, render 777-860, synthPage 877-928),
-D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h (Geometry 61-69),
-D:\000 software projects\eureka-vst\mockups\themes\sprites\make_sprites.js (palette), and the pictures in
-D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\. All "measured" numbers were read out of
-D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png by decoding it with a node
+<repo>\plugin\source\HardwarePanelView.h (Geometry 61-69),
+<repo>\mockups\themes\sprites\make_sprites.js (palette), and the pictures in
+<repo>\docs\review\panel-layout\current\hardware\. All "measured" numbers were read out of
+<repo>\docs\review\panel-layout\current\hardware\synth-1x.png by decoding it with a node
 script; the same script redrew the page with outlines from the real sprites so the choice below was looked at, not
 imagined. Those mock-up pictures are temporary (I may write only this file): folder
 C:\Users\<user>\AppData\Local\Temp\claude\ae98c5086917d5ee\c52c865e-8373-472a-9f84-b741a59e4e07\scratchpad\, files
@@ -50,8 +50,8 @@ dark letters means "key label" or "the knob being edited" (knob() 444-469, key()
 edges means "a window sunk into the plate" (LCD bezel, library list 1212-1222, MOD list 1591-1624).
 
 **Why the earlier rounds left this standing.** They checked whether each part obeyed the panel's own rules, and it
-does. D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md lists "section gutters: 16 px
-between every pair of adjacent sections" under "checked and holding". D:\000 software projects\eureka-vst\docs\review\
+does. <repo>\docs\review\eurythmy\r03-grid-hardware.md lists "section gutters: 16 px
+between every pair of adjacent sections" under "checked and holding". <repo>\docs\review\
 eurythmy\r17-hw-synth.md (R17-2) asked for ENV and LFO to be split by one more 16 px break, which was done (lines
 914-915) and added four more separators of the same too-weak kind. Nobody asked whether a break equal to the knob gap,
 drawn only in a hairline above the knobs, can separate anything. The rule system was audited; the rule was not.

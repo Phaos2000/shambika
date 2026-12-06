@@ -19,7 +19,7 @@ These changes are mixed in shared files with work that has not been built, so no
 Not ours, leave alone: CMakeLists.txt, engine.cc/.h, analog.*, resampler.*, dsp_cpu.*, *_avx2.cc (CPU thread); ambika_filters.h, ambika_whistle_table.h, filter_bench.cc, filter_render.cc, docs\filters\ (filter thread); note_level_test.cc. Also untracked and not to be committed: tools\ (VST3 SDK clone used for the validator, 47 passed / 0 failed).
 
 ## Copy, paste, swap and undo: progress
-Firmware study: D:\000 software projects\eureka-vst\work\decide\clipboard-firmware.md.
+Firmware study: <repo>\work\decide\clipboard-firmware.md.
 Hardware model being copied: one clipboard per object type (PATCH, SEQUENCE = part bytes 8-79, PROGRAM, MULTI) plus one "previous" slot. SWAP = snapshot, copy, then load the previous clipboard. A snapshot is taken before paste, swap, INIT and loading a modified library item. VERSIONS keys: copy | swap | paste | << | >> | keep.
 
 Done in source: the StorageClipboard class; processor ownership and accessor; VERSIONS box on the library page in both themes (ACTIONS moved to rows 1-2); snapshot hooks on INIT and library load; ui_test --clipboard tests.
@@ -29,8 +29,8 @@ Not done: first compile and fixes; snapshots of the library page in both themes;
 Known differences from hardware (to note in PARITY_DECISIONS once it works): no persistence across sessions; no hold-S8 shortcuts; no EXIT key; object type follows the library filter; << enters VERSIONS and steps back in one press.
 
 ## Resume order
-1. decide-engine: run D:\000 software projects\eureka-vst\work\decide\build-engine\build.cmd (low priority), then preset_test plain and with AMBIKA_AUDIT=1, and engine_test. Expect the 8 MB audit test to report a clean refusal.
-2. decide-clipboard: run D:\000 software projects\eureka-vst\work\decide\clip\build.ps1 (builds into work\decide\build-clip), fix compile errors, snapshot into work\decide\clip-snapshots, run the four ui_test modes and the page audit.
+1. decide-engine: run <repo>\work\decide\build-engine\build.cmd (low priority), then preset_test plain and with AMBIKA_AUDIT=1, and engine_test. Expect the 8 MB audit test to report a clean refusal.
+2. decide-clipboard: run <repo>\work\decide\clip\build.ps1 (builds into work\decide\build-clip), fix compile errors, snapshot into work\decide\clip-snapshots, run the four ui_test modes and the page audit.
 3. Commit locally in three groups, using partial staging where files are shared: (a) wording/4P/layout UI, (b) engine and preset fixes, (c) clipboard.
 4. Report to phaos.
 

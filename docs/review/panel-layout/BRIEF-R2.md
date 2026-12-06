@@ -1,6 +1,6 @@
 # Round 2: cross-examination
 
-Read BRIEF.md (scope additions and the binding constraint M58: keep the sprites, LCD, fonts, logo, 16-ink palette and look; change only layout and controls). Then read ALL round-1 files in D:\000 software projects\eureka-vst\docs\review\panel-layout\:
+Read BRIEF.md (scope additions and the binding constraint M58: keep the sprites, LCD, fonts, logo, 16-ink palette and look; change only layout and controls). Then read ALL round-1 files in <repo>\docs\review\panel-layout\:
 r1-01-grid, r1-02-outlining, r1-03-grouping, r1-04-width, r1-05-hierarchy, r1-06-type, r1-07-vertical, r1-08-pages, r1-09-precedent, r1-10-redteam, r1-11-mod-matrix, r1-12-sparse-pages, r1-13-multi-seq. Sketches some reviewers drew are in r1-sketches\.
 
 ## Where round 1 converged (attack this)

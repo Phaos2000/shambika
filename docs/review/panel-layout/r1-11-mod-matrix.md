@@ -4,13 +4,13 @@ Reviewer 11 of 12, read-only. Angle: replace the 14 x 3 knob grid with a list.
 All coordinates are 1x panel pixels (unit U = 16, panel 1088 x 672) unless stated.
 
 Sources read:
-- D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (`modPage` 930-977, `drawModList` 1572-1665, `drawLcd` 634-775, `drawList` 1209-1249, mouse and key handling 1340-1560)
-- D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h, PageModel.cpp, PageModel.h
-- D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp (`drawModPage` 965-1084, the other theme's table)
-- D:\000 software projects\eureka-vst\plugin\engine\parameters.cc 107-131, 271-293 (names and ranges), plugin\engine\voice_card.cc 275-277
-- The real firmware, vendored: D:\000 software projects\eureka-vst\controller\ui.cc 75-79, controller\parameter.cc 174-272 and 595-649, controller\ui_pages\parameter_editor.cc 109-230, controller\resources.cc 35-56, 92-93, 173-220
-- Pictures: D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\mod-1x.png, mod-modifiers-1x.png, mod-list-source-1x.png, mod-list-destination-1x.png
-- Earlier round: D:\000 software projects\eureka-vst\docs\review\eurythmy\r18-hw-mod.md
+- <repo>\plugin\source\HardwarePanelView.cpp (`modPage` 930-977, `drawModList` 1572-1665, `drawLcd` 634-775, `drawList` 1209-1249, mouse and key handling 1340-1560)
+- <repo>\plugin\source\HardwarePanelView.h, PageModel.cpp, PageModel.h
+- <repo>\plugin\source\PixelFaceplateView.cpp (`drawModPage` 965-1084, the other theme's table)
+- <repo>\plugin\engine\parameters.cc 107-131, 271-293 (names and ranges), plugin\engine\voice_card.cc 275-277
+- The real firmware, vendored: <repo>\controller\ui.cc 75-79, controller\parameter.cc 174-272 and 595-649, controller\ui_pages\parameter_editor.cc 109-230, controller\resources.cc 35-56, 92-93, 173-220
+- Pictures: <repo>\docs\review\panel-layout\current\hardware\mod-1x.png, mod-modifiers-1x.png, mod-list-source-1x.png, mod-list-destination-1x.png
+- Earlier round: <repo>\docs\review\eurythmy\r18-hw-mod.md
 
 ## 1. Findings, ranked
 

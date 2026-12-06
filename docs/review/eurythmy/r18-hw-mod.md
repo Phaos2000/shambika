@@ -1,8 +1,8 @@
 # r18 - hardware MOD page (both halves) and the source / destination lists
 
-Reviewer r18, read-only. Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp
+Reviewer r18, read-only. Sources: <repo>\plugin\source\HardwarePanelView.cpp
 (`modPage` 840-876, `tick` 1437-1445, `drawModList` 1447-1535, `drawList` 1078 ff, `loadGeometry` 216-236),
-D:\000 software projects\eureka-vst\plugin\source\PageModel.cpp (`modSourceGroups`, `modDestinationGroups` 62-84).
+<repo>\plugin\source\PageModel.cpp (`modSourceGroups`, `modDestinationGroups` 62-84).
 Snapshots: C:\Users\<user>\AppData\Local\Temp\hardware\mod-*, mod-modifiers-*, mod-list-source-*,
 mod-list-destination-* at 1x, 1h5x, 2x. Pixel rows were read out of the PNGs with System.Drawing.
 Coordinates are 1x unless stated (column pitch 64, colX(0) = 64, HK = 24, U = 16).

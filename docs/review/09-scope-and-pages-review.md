@@ -16,7 +16,7 @@
 
 ## Q59: the "scope"
 
-- All five reviews: `drawScope` (D:\000 software projects\eureka-vst\plugin\source\PluginEditor.cpp, about lines 801-919) is not an audio oscilloscope. It previews the focused section from its parameters (oscillator wave, filter response 20 Hz-20 kHz, ADSR curve, LFO shape). It is not an EXTRAS feature and changes no sound.
+- All five reviews: `drawScope` (<repo>\plugin\source\PluginEditor.cpp, about lines 801-919) is not an audio oscilloscope. It previews the focused section from its parameters (oscillator wave, filter response 20 Hz-20 kHz, ADSR curve, LFO shape). It is not an EXTRAS feature and changes no sound.
 - All five reject a pop-up that snaps to the main window: JUCE cannot see host frame moves (timer polling lags); z-order needs a Win32 owned window; Bitwig runs plug-ins out of process; the pop-up steals host shortcuts; mixed DPI breaks snapping; Ableton hides plug-in windows on track change. Cost: 150-250 lines for an owned pop-up, about 150 more plus Win32 code to follow the main window.
 - Leaving it out is acceptable only if the hardware theme still offers the curve somewhere; "switch theme" does not count, since the theme is a per-user setting.
 - Recommended: a VIEW key with LED beside the DATA encoder (column 15, LCD row) that draws the preview in the LCD's own dots (200 x 16). Tap latches, hold peeks; off by default; no window resize. Declared non-hardware exception.

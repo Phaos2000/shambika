@@ -3,7 +3,7 @@
 Reviewer angle: the pixel faceplate MOD page (matrix 1-8 and 9-14, SLOT, PAGE, NOTES,
 MODIFIER boxes) and the source / destination list popups, 1x / 1.5x / 2x, as one whole.
 Evidence: `C:\Users\<user>\AppData\Local\Temp\snaps\mod-*.png` and
-`D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp` drawModPage
+`<repo>\plugin\source\PixelFaceplateView.cpp` drawModPage
 (941-1078), drawModList (1802-1847), showMatrixPage (2162-2171), display grouping (757-785).
 Coordinates are 1x canvas pixels (2x PNG / 2).
 

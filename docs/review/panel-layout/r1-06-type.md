@@ -1,12 +1,12 @@
 # Round 1, reviewer 06: typography and labels (hardware panel)
 
-Scope: the lettering of the hardware theme: titles, knob labels, key captions, the white plate, abbreviations, and what the planned 0.75x size does to a 5 x 7 pixel font. Nothing in `plugin\` was changed. Measurements were taken from `D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png` by decoding the picture with a node script, and from `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp` / `.h`.
+Scope: the lettering of the hardware theme: titles, knob labels, key captions, the white plate, abbreviations, and what the planned 0.75x size does to a 5 x 7 pixel font. Nothing in `plugin\` was changed. Measurements were taken from `<repo>\docs\review\panel-layout\current\hardware\synth-1x.png` by decoding the picture with a node script, and from `<repo>\plugin\source\HardwarePanelView.cpp` / `.h`.
 
 Short answer: the panel has 87 pieces of text on the synth page and exactly one type style. A module title is the same face, size, weight and colour as a knob label, so nothing says "this is a module". The one emphasis device the panel owns, the white plate, is spent on key captions and part numbers. My proposal moves the plate from the key captions to the module titles, leaves labels plain, shows focus in the display's own lime, caps labels at 7 characters, and draws the 0.75x size with unscaled type on a 48 px column pitch, because scaling the picture destroys the font.
 
 ## Why the earlier rounds did not catch this
 
-The lettering round (`D:\000 software projects\eureka-vst\docs\review\eurythmy\r08-lettering.md`) checked sameness: every hardware title is 5 x 7, white, on a rule, so it recorded "consistent" and raised no finding. Rounds R11 to R22 checked one screen at a time for overlaps, off-by-one edges and unequal margins. All of those checks pass on a panel whose text is perfectly uniform and has no levels at all. Nobody asked the two questions that decide whether a panel reads as modules: does a title look different from a label, and is the mark between two modules stronger than the spacing inside one. Both answers are no (findings 1 and 2). The 9-character plate limit (fix H1) was also set against the 64 px pitch only; it was never tested against a smaller size (finding 7).
+The lettering round (`<repo>\docs\review\eurythmy\r08-lettering.md`) checked sameness: every hardware title is 5 x 7, white, on a rule, so it recorded "consistent" and raised no finding. Rounds R11 to R22 checked one screen at a time for overlaps, off-by-one edges and unequal margins. All of those checks pass on a panel whose text is perfectly uniform and has no levels at all. Nobody asked the two questions that decide whether a panel reads as modules: does a title look different from a label, and is the mark between two modules stronger than the spacing inside one. Both answers are no (findings 1 and 2). The 9-character plate limit (fix H1) was also set against the 64 px pitch only; it was never tested against a smaller size (finding 7).
 
 ## 1. Findings, ranked
 
@@ -32,9 +32,9 @@ The lettering round (`D:\000 software projects\eureka-vst\docs\review\eurythmy\r
 - Row 3 plates are 33, 21, 21, 33, 45, 39, 45 and 27 px wide (white runs at y 638) under eight keys that are all 32 px wide (x 560..591 and so on). The 5-character plate (33 px) overhangs its key by 1 px on the right. Five widths in one row of like controls.
 
 ### F6 (medium) Abbreviations follow no rule
-- In MIXER: NOISE is the noise level, SUB is the sub oscillator's shape, SUB LVL is its level (HardwarePanelView.cpp 877-928: `mix_sub_shape` "SUB", `mix_sub_level` "SUB LVL"). SUB LVL is the only label that drops vowels and one of two that need two words. The instrument's own table calls the first "waveform" and the second "sub osc." (`D:\000 software projects\eureka-vst\controller\parameter.cc` 439 and 446), so the plug-in has given the short name to the wrong knob.
+- In MIXER: NOISE is the noise level, SUB is the sub oscillator's shape, SUB LVL is its level (HardwarePanelView.cpp 877-928: `mix_sub_shape` "SUB", `mix_sub_level` "SUB LVL"). SUB LVL is the only label that drops vowels and one of two that need two words. The instrument's own table calls the first "waveform" and the second "sub osc." (`<repo>\controller\parameter.cc` 439 and 446), so the plug-in has given the short name to the wrong knob.
 - RESO and PARAM are cut words, XMOD is the instrument's own word, SUB LVL is vowel-dropped: three different ways to shorten, no stated rule, although 9 characters (53 px) fit the 64 px pitch.
-- EXTRAS captions "OWN OUTS", "OUT GAIN", "4P MODES", "PAN MOD" (`D:\000 software projects\eureka-vst\plugin\source\Extras.cpp` 15-39) were shortened to fit a plate, not to read well.
+- EXTRAS captions "OWN OUTS", "OUT GAIN", "4P MODES", "PAN MOD" (`<repo>\plugin\source\Extras.cpp` 15-39) were shortened to fit a plate, not to read well.
 
 ### F7 (high for the size the user will actually use) Scaling the picture to 0.75x destroys the font; a native small size sets a 7-character limit
 - The user's window is narrower than 1088 (`user-screenshot-panel.png` is cut at the right), so their real size is the small one.
@@ -49,7 +49,7 @@ The lettering round (`D:\000 software projects\eureka-vst\docs\review\eurythmy\r
 - SIZE and VIEW captions: text rows 120..126 (plate y 118..128). DATA label, between them: rows 128..134. Three captions in one row of three controls on two lines 8 px apart, because a key caption hangs 24 px below the key centre and a knob label 32 px below the knob centre. In row 3 the keys are drawn 8 px lower, so captions and labels share rows 640..646 there. One rule in row 3, another in the top block.
 
 ### F9 (low) The printed lettering and the display use one glyph table
-- `drawText` (390-422) reads `char_lcd::glyph` from `D:\000 software projects\eureka-vst\plugin\source\CharLcd.cpp`. Nothing separates print on the panel from dots on the display except colour and case. The user likes the font, so I do not propose a second face; the proposal instead gives print and display distinct jobs (see the type table).
+- `drawText` (390-422) reads `char_lcd::glyph` from `<repo>\plugin\source\CharLcd.cpp`. Nothing separates print on the panel from dots on the display except colour and case. The user likes the font, so I do not propose a second face; the proposal instead gives print and display distinct jobs (see the type table).
 
 ### F10 (low) Already recorded, not repeated
 - Half-pixel centring: text is always an odd number of pixels wide (6n - 1, HardwarePanelView.h 95) against even sprites (48, 32), so every label sits half a pixel right of its control. Cannot be fixed without changing the font advance; ignore.
@@ -104,7 +104,7 @@ Three text styles and no more: the tab (module titles), print (labels and captio
 1. A label is one word of at most 7 characters; a trailing number is allowed (ENV 2).
 2. The title carries the noun. A label never repeats it and never needs a second word; if it does, the module is cut wrong (this is why SUB and XMOD become modules).
 3. A word longer than 7 letters is cut at a syllable (RESO, PARAM, DEST) or uses the instrument's own short word (XMOD). Vowels are never dropped (no LVL, no AMT).
-4. "ENV 2" and "LFO 2" under FILTER stay: they are the instrument's own names for those two amounts ("env2", "lfo2" in `D:\000 software projects\eureka-vst\controller\resources.cc` 174 and 177), and with titles on tabs they can no longer be taken for titles. I tried "ENV AMT" and "LFO AMT": at the small size two 7-character two-word labels side by side run together as "ENV AMT LFO AMT", which is how rule 1 was found.
+4. "ENV 2" and "LFO 2" under FILTER stay: they are the instrument's own names for those two amounts ("env2", "lfo2" in `<repo>\controller\resources.cc` 174 and 177), and with titles on tabs they can no longer be taken for titles. I tried "ENV AMT" and "LFO AMT": at the small size two 7-character two-word labels side by side run together as "ENV AMT LFO AMT", which is how rule 1 was found.
 5. Lists and tables print full names (OUTPUT GAIN, TUNED WHISTLE); the 7-character rule applies only to text that sits under a control on the column pitch.
 
 ### 2.6 The small size (0.75x, 816 x 504) and fit-to-screen
@@ -129,7 +129,7 @@ Three text styles and no more: the tab (module titles), print (labels and captio
 3. Shared dividers read as a spreadsheet. The user asked for each module to be outlined and may mean separate boxes. Separate boxes work at 1x (colX +/- 28, 8 px gutter) but not at the small size, where a 7-character edge label has 3 px to spare. If boxes are required, the small size needs a 6-character limit, and SUSTAIN, RELEASE, BALANCE and VOICING all break it.
 4. The native small size is real work: a third geometry, new 36 px knob, 24 x 12 key, LED and logo sprites from the sprite script, and a display at 11 px advance whose characters are 1 px apart, which may look cramped. If the art does not hold at 36 px, the alternative is a 1024 px wide 1x (60 px pitch, 1x sprites) and no small size at all.
 5. The 7-character limit bites later. Any new parameter with a long name must be cut or moved to a list. It also forces the EXTRAS redesign before the small size ships.
-6. Splitting MIXER departs from the instrument's page, which holds all eight as one mixer page (`D:\000 software projects\eureka-vst\controller\parameter.cc` 418-467), and adds two titles. If the split is refused, the fallback labels inside one MIXER are SUB (level) and SUB WAVE cannot be used (8 characters, two words); the shape knob would have to be WAVE, which is ambiguous beside two oscillators.
+6. Splitting MIXER departs from the instrument's page, which holds all eight as one mixer page (`<repo>\controller\parameter.cc` 418-467), and adds two titles. If the split is refused, the fallback labels inside one MIXER are SUB (level) and SUB WAVE cannot be used (8 characters, two words); the shape knob would have to be WAVE, which is ambiguous beside two oscillators.
 7. Rows moved up 16 px: anything placed by a fixed y rather than by rowY (pop-up lists, the save dialog, the library frame) must be rechecked. The bottom margin (24 px) still differs from the side margin (32 px).
 8. Framing shows the holes. Row 1 columns 14-15 and the second cell of OUT become visibly empty compartments; that is honest, but it needs the grouping reviewers' answer for what goes there.
 9. Titles are left-aligned on the corner while labels are centred: two alignments on one panel. I accept it because the tab is part of the frame, not of the knob row.

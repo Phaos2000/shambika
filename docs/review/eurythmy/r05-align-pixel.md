@@ -1,8 +1,8 @@
 # r05: pixel faceplate, alignment and spacing of labels, values, captions and text baselines
 
-Sources: D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp (drawHeader 656-736,
+Sources: <repo>\plugin\source\PixelFaceplateView.cpp (drawHeader 656-736,
 drawModPage 941-1078, drawMultiPage 1083-1282, drawSeqPage 1298-1429, textField 1703-1721,
-drawDialog 1736-1795), D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp (band, button, vfd, text).
+drawDialog 1736-1795), <repo>\plugin\source\PixelGfx.cpp (band, button, vfd, text).
 PNGs: C:\Users\<user>\AppData\Local\Temp\snaps\*-{1x,1h5x,2x}.png. All coordinates are 1x canvas pixels,
 measured per pixel from the 1x PNGs and checked against the 2x PNGs. Nearest-neighbour scaling means every
 1x offset appears as 1.5x / 2x the same offset at the other sizes, so all findings apply to all sizes.

@@ -30,7 +30,7 @@ How close to a real card, by aspect:
 
 ## 2. Constants: schematic against code
 
-Device figures are datasheet typical values at 25 C: V2164 33 mV per dB, LM13700 transconductance 19.2 per volt times the bias current. The complete table (46 derivations) is in `D:\000 software projects\eureka-vst\docs\filters\tools\audit-results.md`, part A, written by `D:\000 software projects\eureka-vst\docs\filters\tools\audit.js`. The constants that set the sound:
+Device figures are datasheet typical values at 25 C: V2164 33 mV per dB, LM13700 transconductance 19.2 per volt times the bias current. The complete table (46 derivations) is in `<repo>\docs\filters\tools\audit-results.md`, part A, written by `<repo>\docs\filters\tools\audit.js`. The constants that set the sound:
 
 | Card | Item | Derivation | Derived | Code | Code against derived |
 |---|---|---|---|---|---|
@@ -60,7 +60,7 @@ The firmware author's tables use a rounded V2164 constant (30 dB per volt). With
 
 ## 3. The built model against its laws
 
-Measured with `D:\000 software projects\eureka-vst\plugin\build\win\Release\ambika_filter_bench.exe audit` as shipped (2x, two solver steps). Complete table (109 measurements): the same file, part B. Result: no measurement disagrees with its law.
+Measured with `<repo>\plugin\build\win\Release\ambika_filter_bench.exe audit` as shipped (2x, two solver steps). Complete table (109 measurements): the same file, part B. Result: no measurement disagrees with its law.
 
 | Measurement | SVF | 4P | SMR4 |
 |---|---|---|---|
@@ -137,7 +137,7 @@ The SVF solver is exact in frequency (trapezoidal, pre-warped), so its cutoff do
 
 ## 7. What the audit changed in the models
 
-All in commit 8417afb; each has a check in `D:\000 software projects\eureka-vst\plugin\tests\engine_test.cc` and a row in the audit table.
+All in commit 8417afb; each has a check in `<repo>\plugin\tests\engine_test.cc` and a row in the audit table.
 
 | Change | Before | After | Verified by |
 |---|---|---|---|
@@ -161,7 +161,7 @@ A preliminary finding (number 4 of the first audit pass, about the SVF band-pass
 
 ## 9. Corrections to the design document
 
-`D:\000 software projects\eureka-vst\docs\filters\FILTER_BUILD_DESIGN.md` says, and should say:
+`<repo>\docs\filters\FILTER_BUILD_DESIGN.md` says, and should say:
 
 | It says | Correct |
 |---|---|
@@ -189,9 +189,9 @@ In-tune whistle. Off by default, so the circuit behaviour stays. With it on, the
 | Just below the table's first resonance column, high cutoff, 2x | up to 5 cents | up to 13 cents (31 at cutoff 240, resonance byte 201) |
 | Level | unchanged | unchanged |
 
-It works by a table of the measured offset over resonance and cutoff (`D:\000 software projects\eureka-vst\plugin\engine\ambika_whistle_table.h`, written by `ambika_filter_bench whistle-table`; to be regenerated after any change to the 4P or SMR4 model). It leaves the SVF, resonance below the onset, and the 4-Pole Mission flavours other than "liquid" alone. Name: `Engine::SetTunedWhistle(bool)` in `D:\000 software projects\eureka-vst\plugin\engine\engine.h`; it reaches `VoiceFilter::SetTunedWhistle` and the gate `TunedWhistleEnabled()` in `D:\000 software projects\eureka-vst\plugin\engine\ambika_filters.h`. It is heard only while the additions are on. Nothing in the plug-in switches it on yet.
+It works by a table of the measured offset over resonance and cutoff (`<repo>\plugin\engine\ambika_whistle_table.h`, written by `ambika_filter_bench whistle-table`; to be regenerated after any change to the 4P or SMR4 model). It leaves the SVF, resonance below the onset, and the 4-Pole Mission flavours other than "liquid" alone. Name: `Engine::SetTunedWhistle(bool)` in `<repo>\plugin\engine\engine.h`; it reaches `VoiceFilter::SetTunedWhistle` and the gate `TunedWhistleEnabled()` in `<repo>\plugin\engine\ambika_filters.h`. It is heard only while the additions are on. Nothing in the plug-in switches it on yet.
 
-4x quality setting. 2x stays the default. Name: plug-in setting "oversampling" (2 or 4), kept per user in eureka.settings; `AmbikaAudioProcessor::oversampling()` and `setOversampling(int)` in `D:\000 software projects\eureka-vst\plugin\source\PluginProcessor.h`; `Engine::SetOversampling(int)`. It applies at once, keeps held notes, the patch, the cards and the voice outputs, and the latency is 18 samples at 48 kHz at both settings. The OPTIONS popup still has to offer it.
+4x quality setting. 2x stays the default. Name: plug-in setting "oversampling" (2 or 4), kept per user in eureka.settings; `AmbikaAudioProcessor::oversampling()` and `setOversampling(int)` in `<repo>\plugin\source\PluginProcessor.h`; `Engine::SetOversampling(int)`. It applies at once, keeps held notes, the patch, the cards and the voice outputs, and the latency is 18 samples at 48 kHz at both settings. The OPTIONS popup still has to offer it.
 
 | One voice, whole analog path, share of one processor core | 1x | 2x (default) | 4x |
 |---|---|---|---|
@@ -200,22 +200,22 @@ It works by a table of the measured offset over resonance and cutoff (`D:\000 so
 | SMR4 | 0.67 % | 1.17 % | 2.24 % |
 | Six SMR4 voices | 4.0 % | 7.0 % | 13.4 % |
 
-What 4x buys: the ladder solver reaches the whole cutoff range, the top-octave bend falls to a few cents, aliasing falls by 3 to 9 dB from an already inaudible level. Same level as 2x (rms equal to four digits on all three cards). Full table: `D:\000 software projects\eureka-vst\docs\filters\tools\bench-results.txt`.
+What 4x buys: the ladder solver reaches the whole cutoff range, the top-octave bend falls to a few cents, aliasing falls by 3 to 9 dB from an already inaudible level. Same level as 2x (rms equal to four digits on all three cards). Full table: `<repo>\docs\filters\tools\bench-results.txt`.
 
 ## 11. Open
 
 | Question | Default until answered | Where |
 |---|---|---|
 | Cutoff position: schematic value, most probable real card, or a trim per card | schematic value | section 4 |
-| SVF loudness of very resonant sounds (up to 15 dB over the old filter) | keep the circuit behaviour; the user dismissed the question on 2026-11-28 (Review Q77, relayed by the parent session) | `D:\000 software projects\eureka-vst\docs\filters\FILTER_COMPARISON.md`, section 6 |
-| Level of the self-oscillation on the SVF and 4P: the 3.6 V Zener knee is the datasheet value at 5 mA, but the integrator feeds the diodes microamps, where such a diode conducts well below 3.6 V. A real SVF probably whistles 1 to 4 dB below the model's 2.82 V rms (estimate from the parent session's read-only audit, not re-derived here); the 4P uses the same clamp constants | keep the model as it is | same place; `D:\000 software projects\eureka-vst\plugin\engine\ambika_filters.h` lines 415 and 482 |
+| SVF loudness of very resonant sounds (up to 15 dB over the old filter) | keep the circuit behaviour; the user dismissed the question on 2026-11-28 (Review Q77, relayed by the parent session) | `<repo>\docs\filters\FILTER_COMPARISON.md`, section 6 |
+| Level of the self-oscillation on the SVF and 4P: the 3.6 V Zener knee is the datasheet value at 5 mA, but the integrator feeds the diodes microamps, where such a diode conducts well below 3.6 V. A real SVF probably whistles 1 to 4 dB below the model's 2.82 V rms (estimate from the parent session's read-only audit, not re-derived here); the 4P uses the same clamp constants | keep the model as it is | same place; `<repo>\plugin\engine\ambika_filters.h` lines 415 and 482 |
 
-Follow-ups outside this task: the filter response display (`D:\000 software projects\eureka-vst\plugin\engine\preview.cc`) draws the SVF law for every card and assumes 2x; `D:\000 software projects\eureka-vst\plugin\source\Controls.cpp` and `Controls.h` are not compiled and refer to the removed filter.
+Follow-ups outside this task: the filter response display (`<repo>\plugin\engine\preview.cc`) draws the SVF law for every card and assumes 2x; `<repo>\plugin\source\Controls.cpp` and `Controls.h` are not compiled and refer to the removed filter.
 
 ## 12. Sources
 
-- Schematics: Voicecard-SVF-v05, Voicecard-4P-v01, Voicecard-SMR-v04 (renders in `D:\000 software projects\eureka-vst\docs\filters\refs\png\`).
+- Schematics: Voicecard-SVF-v05, Voicecard-4P-v01, Voicecard-SMR-v04 (renders in `<repo>\docs\filters\refs\png\`).
 - Firmware: `voicecard\voicecard.cc`, `voicecard\resources\lookup_tables.py` (Mutable Instruments Ambika, as in the repository).
 - Datasheets: V2164 (33 mV per dB, 5k control pin), LM13700 (19.2 per volt), MCP4822 (1 mV per code), BZX79C4V7 and 1N5230B (4.7 V at 5 mA and 20 mA).
 - Assembly page of the SMR4 card: https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/smr4
-- Reference notes: `D:\000 software projects\TECH-WIKI\electronics\AMBIKA_FILTER_CARD_REFERENCES_20261128.md`.
+- Reference notes: `<repo>\TECH-WIKI\electronics\AMBIKA_FILTER_CARD_REFERENCES_20261128.md`.

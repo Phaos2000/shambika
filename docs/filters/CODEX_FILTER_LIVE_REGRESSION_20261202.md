@@ -25,7 +25,7 @@ The previous SRC change was already present before this work. The present work m
 
 ## Reproduce
 
-Project root: D:\000 software projects\eureka-vst (ambika-parity).
+Project root: <repo> (ambika-parity).
 Archive: plugin/build/cpu-10-four-voice/codex-filter-accuracy-review-20261202.
 Fresh isolated harness and data: plugin/build/cpu-10-four-voice/filter-regression-live-20261202.
 The fresh harness copies the review CMakeLists and render code, expanding Spot to every CV216–255 for all five configurations; only production paths are swept. From the fresh directory:

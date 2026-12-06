@@ -1,6 +1,6 @@
 # Council member 3: readability and information hierarchy
 
-Screens read: D:\000 software projects\eureka-vst\mockups\snapshots\m75\after\hardware\ (synth, mod, multi, seq) and ...\pixel\ (synth, mod-1-8).
+Screens read: <repo>\mockups\snapshots\m75\after\hardware\ (synth, mod, multi, seq) and ...\pixel\ (synth, mod-1-8).
 
 ## 1. Recommended plan
 
@@ -10,14 +10,14 @@ What the eye should find, in order: (1) which part is being edited (LED + LCD, a
 
 ## 2. Where colour goes, and where it must not
 
-Hardware theme (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp)
+Hardware theme (<repo>\plugin\source\HardwarePanelView.cpp)
 - YES: the "on" chip in every button group (LP/BP/HP, OFF/ON, FREE/ENV>LFO, MIX/OWN, SVF/4P/SMR4, KEYS/ARPEGGIO/PATTERN, PER PART/CYCLIC/POLY). Today these are near-white #F6F6F2 fills, which read as "brightest thing on the panel" with no hue; swap to accent fill with dark text.
 - YES: mod-matrix AMOUNT bars (today grey #7A7E85) and the centre tick; the edited part's bar in KEY RANGES (today white); the selected/edited matrix row highlight as a 1 px accent edge, not a full fill.
 - YES: last-touched control's legend text, for kTouchMs (2500 ms), then back to grey.
 - NO: frame title bars, panel plate, knob bodies and caps, knob pointer lines (the pointer is the value; keep it white for maximum contrast), static legends, LED housings, page/program buttons themselves (their LED already says which is current), the logo.
 - NO: rows with amount 0 in the mod matrix; they stay greyed, so "coloured bar" = "this routing is doing something".
 
-Pixel theme (D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp)
+Pixel theme (<repo>\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp)
 - It is not greyscale: red title bars (#5A1008 / #FF3A2A), teal selection and scope (#2F8F78 / #5FF0C8). The readability fault is that the loudest colour (red) sits on the least informative thing, the section titles, which never change.
 - YES: keep teal as the single "live" accent and apply it the same way as above (on-chip, amount bars, edited row, touched label). It already does this in the mod matrix; extend it to LP/BP/HP, FREE/E>LFO, OFF/ON and the part/page buttons.
 - Change: tone title bars down to the dark red #5A1008 with grey #C0C0C0 text, keeping red as theme identity but below the teal in loudness. Bright #FF3A2A then belongs to unsaved/destructive only (as on hardware).

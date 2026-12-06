@@ -2,7 +2,7 @@
 
 Scope: cross-examination of the twelve other round-1 files against the user's constraint M58 (keep sprites, display, fonts, logo, 16 inks and look; change only layout and controls) and the 1024 px limit, then one combined design.
 
-Code read this round (read-only): D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp. The line numbers in the brief have drifted: the size clamp is now line 177 (`halves = juce::jlimit (2, 4, ...)`), `preferredSize()` is lines 254-257, the geometry is built from line 259, the SIZE key is line 869, the PART keys are lines 832-851, row 3 is lines 878-903.
+Code read this round (read-only): <repo>\plugin\source\HardwarePanelView.cpp. The line numbers in the brief have drifted: the size clamp is now line 177 (`halves = juce::jlimit (2, 4, ...)`), `preferredSize()` is lines 254-257, the geometry is built from line 259, the SIZE key is line 869, the PART keys are lines 832-851, row 3 is lines 878-903.
 
 ## 0. What I withdraw from my own round-1 file
 
@@ -17,7 +17,7 @@ Each line ends with the two checks: M58, and whether 1x fits 1024.
 
 **r1-01 grid (1088, 64 x 128 cells, boxes inset 4, 8 px across, 24 px down).** Two gutter values, and on the other pages it keeps whole empty cells between modules, so boxes sit 72 px apart beside boxes 8 px apart: the fault the user named, still there. Its top-block box is 112 high where every other box is 104. It widens the display from 624 to 632. Its 1024 version deletes the side margins (boxes from x 4 to 1019: 4 px at the sides, 24 px top and bottom). M58: fails (display redrawn). 1024: only without margins.
 
-**r1-02 outlining (1088, shared walls on x = 32+64k, box 80 high, 0 px across, 48 px down).** The widest gap between two gutter values of any proposal (0 and 48). The title is notched into the top line, so text interrupts the one thing that is supposed to be a clean frame. Holes stay at a different x per row (column 8 in row 1, columns 7-8 in row 2; visible in D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\B-grey-lift.png between OUT at 544 and ENV 1 at 608). It admits the top band cannot fit a 60 px pitch (needs 996 of 960). M58: passes. 1024: fails. It is right on one point I adopt: ink 7 walls, and no tint.
+**r1-02 outlining (1088, shared walls on x = 32+64k, box 80 high, 0 px across, 48 px down).** The widest gap between two gutter values of any proposal (0 and 48). The title is notched into the top line, so text interrupts the one thing that is supposed to be a clean frame. Holes stay at a different x per row (column 8 in row 1, columns 7-8 in row 2; visible in <repo>\docs\review\panel-layout\r1-sketches\B-grey-lift.png between OUT at 544 and ENV 1 at 608). It admits the top band cannot fit a 60 px pitch (needs 996 of 960). M58: passes. 1024: fails. It is right on one point I adopt: ink 7 walls, and no tint.
 
 **r1-03 grouping (1088, two blocks with an empty column 8).** Gaps of 16 px inside a block and 80 px between blocks. The outline is white (ink 8, 18:1): the same weight as every legend, and it fuses with the white plate of a focused label. Box edges at knob centre plus or minus 24 touch the 48 px knob sprite. Titles sit outside the box. M58: passes. 1024: its variant leaves the top block, row 3 and the sequencer unchecked.
 
@@ -100,6 +100,6 @@ All numbers are 1x pixels. E(k) = 32 + 60k is the left edge of column k (k = 0 t
 5. **SIZE removed from the top block.** A user at 2x on this screen must reach OPTIONS to come back; "fit" has to be applied when the window opens.
 6. **Captions longer than 7 characters.** The code allows plates up to 62 px. Every caption must be listed and checked before drawing.
 7. **Traps from r1-10 that any version must respect:** frames must be paint only (an untitled control fails the snapshot test; section names choose VIEW curves and screen-reader titles, so "ENV n" and "LFO n" stay separate sections under one painted frame); the modulation list window and library list are tied to row positions and must move with the rows; there is no picture-comparing test, so the list of controls should be dumped before and after; the whole panel repaints on every change, so the frames and bands belong in a fixed background layer before any table page is built.
-8. **About 14 frames on the synth page in ink 7.** My round-1 sketch (D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\r08-mock-synth-A7.png) read calm at 1088; it has not been drawn at 60 px columns with the ink 6 band.
+8. **About 14 frames on the synth page in ink 7.** My round-1 sketch (<repo>\docs\review\panel-layout\r1-sketches\r08-mock-synth-A7.png) read calm at 1088; it has not been drawn at 60 px columns with the ink 6 band.
 9. **Grey has two meanings** (not available; not chosen in an option strip). Zero-amount rows should not also be greyed.
 10. **The pixel theme** should get the same module list and page content, or the two themes drift apart again.

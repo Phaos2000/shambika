@@ -1,11 +1,11 @@
 # r1-10: red team (what a relayout can break, the case against hairline boxes, a low-risk alternative)
 
 Reviewer 10, read-only. Nothing was built or rendered; every number is from the code or the 1x pictures.
-Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h (line
-numbers as read today; another session is editing the file), D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp,
-D:\000 software projects\eureka-vst\mockups\themes\sprites\make_sprites.js (the 16 inks), the pictures in
-D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\, and the earlier rounds in
-D:\000 software projects\eureka-vst\docs\review\eurythmy\ (r03, r10, r17).
+Sources: <repo>\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h (line
+numbers as read today; another session is editing the file), <repo>\plugin\tests\editor_snapshot.cpp,
+<repo>\mockups\themes\sprites\make_sprites.js (the 16 inks), the pictures in
+<repo>\docs\review\panel-layout\current\hardware\, and the earlier rounds in
+<repo>\docs\review\eurythmy\ (r03, r10, r17).
 
 ## Why the earlier rounds left the panel incoherent
 

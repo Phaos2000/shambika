@@ -1,14 +1,14 @@
 # SVF and 4P self-oscillation limiter level (2026-12-04)
 
-Work session: `filter-parity-fable` (child of `cpu-opt-qualify`). Isolated candidate only; nothing in `D:\000 software projects\eureka-vst\plugin\` was edited, nothing installed or committed.
-Work folder: `D:\000 software projects\eureka-vst\work\filter-parity-fable-20261204\` (candidate tree `cand\`, logs, scripts).
+Work session: `filter-parity-fable` (child of `cpu-opt-qualify`). Isolated candidate only; nothing in `<repo>\plugin\` was edited, nothing installed or committed.
+Work folder: `<repo>\work\filter-parity-fable-20261204\` (candidate tree `cand\`, logs, scripts).
 
 **Result in one paragraph.** The SVF and plain-4P whistle level is set by a voltage clamp that does not behave like the real back-to-back 3.6 V Zener pair. A datasheet-anchored current law for that pair makes the **SVF** whistle 5.7–12.5 dB quieter (louder at high cutoff, quieter at low cutoff) and moves its pitch from −4…−14 cents to −1…−2.5 cents; this SVF-only candidate is gate-tested below. The same law on the **4P** fails three engine checks (pitch +114…+158 cents, in-tune table, passband sine level) and puts the 4P whistle at or below the SMR4 at low cutoff, which contradicts owner reports; it is rejected, and the evidence points at the 4P resonance loop rather than its limiter. **No hardware recording in the project can confirm or refute either change**: none contains an identified SVF or 4P self-oscillation with known settings and level. All law parameters therefore stay at their datasheet nominal values and are **unverified against hardware**. A volunteer recording procedure for a Shruthi Dual SVF (same limiter parts) is the route to verification.
 
 ## 1. Settled before choosing this gap
 
 1. **Why the 4PM component candidate fails the gates.** The nominal-part 4PM model (SPICE-matched within 0.133 dB) fails the LP4 MS spread, response and onset gates because those gates encode the current idealised model's behaviour, not a hardware measurement. With no calibrated board data the conflict cannot be resolved either way; `SHAMBIKA_4P_4PM_CALIBRATION_BLOCKER_20261203.md` stands. Not reworked here.
-2. **"Acquired recordings" versus "missing measurements".** The project holds acquired hardware audio (`D:\000 software projects\eureka-vst\docs\filters\HARDWARE_RECORDINGS_SEARCH.md`): musical clips with unknown input, note, cutoff, resonance and gain. Section 6 tests what they can constrain. "Missing" refers only to controlled electrical measurements. The project owner has no Ambika or other hardware; no measurement is requested from them.
+2. **"Acquired recordings" versus "missing measurements".** The project holds acquired hardware audio (`<repo>\docs\filters\HARDWARE_RECORDINGS_SEARCH.md`): musical clips with unknown input, note, cutoff, resonance and gain. Section 6 tests what they can constrain. "Missing" refers only to controlled electrical measurements. The project owner has no Ambika or other hardware; no measurement is requested from them.
 3. **Gap chosen.** The SVF and plain-4P whistle level is set entirely by the limiter model. Production uses a hard voltage clamp (`ZenerClamp`) that is not a current law, and the two cards use inconsistent knees for the same part pair (SVF 3.6 V, 4P 4.3 V).
 
 ## 2. Reference target
@@ -73,7 +73,7 @@ SVF ordering against SMR4 holds everywhere (candidate SVF ≥ −4.04 dBV; SMR4 
 
 ## 5. Gates
 
-All runs: Release build of the isolated copy `D:\000 software projects\eureka-vst\work\filter-parity-fable-20261204\cand\`, full `ctest` (8 suites). `ambika_analog_batch_test` compares the scalar and AVX2 voice paths sample for sample, so a pass means they are identical.
+All runs: Release build of the isolated copy `<repo>\work\filter-parity-fable-20261204\cand\`, full `ctest` (8 suites). `ambika_analog_batch_test` compares the scalar and AVX2 voice paths sample for sample, so a pass means they are identical.
 
 | Run | Log | Result |
 |---|---|---|
@@ -98,7 +98,7 @@ Card spread at resonance 63 with level match on is back to 1.4 dB (SVF −25.75,
 
 ## 6. What the existing hardware recordings can constrain
 
-Inventory: all decoded clips in `D:\000 software projects\eureka-vst\plugin\build\cpu-10-four-voice\online-hardware-analysis-20261202\decoded\` (read only; sources and licences in `D:\000 software projects\eureka-vst\docs\filters\refs\mutable-filter-audio-20261202\manifest.csv`). The 4PM band-reject and rmmedia P4/Polivoks clips are not decoded and have no documented settings either.
+Inventory: all decoded clips in `<repo>\plugin\build\cpu-10-four-voice\online-hardware-analysis-20261202\decoded\` (read only; sources and licences in `<repo>\docs\filters\refs\mutable-filter-audio-20261202\manifest.csv`). The 4PM band-reject and rmmedia P4/Polivoks clips are not decoded and have no documented settings either.
 
 | Clip | Board | Known settings | Gain chain | Self-oscillation found |
 |---|---|---|---|---|
@@ -125,7 +125,7 @@ No fit was possible, so there is no held-out validation to report: the identifia
 
 ## 7. Verification route: volunteer Shruthi boards (no Ambika needed)
 
-Request sent to the volunteer: `D:\000 software projects\eureka-vst\work\filter-parity-fable-20261204\RECORDING_REQUEST_short.md` (Dual SVF and 4PM, three takes each: resonance 63 at cutoff 100/80/60/40; resonance stepped down by 4 at cutoff 80 until the whistle stops; a saw reference at resonance 0, cutoff 127). The earlier long guide `RECORDING_PROCEDURE_volunteer.md` is superseded and contains page-name and test-note errors; do not use it.
+Request sent to the volunteer: `<repo>\work\filter-parity-fable-20261204\RECORDING_REQUEST_short.md` (Dual SVF and 4PM, three takes each: resonance 63 at cutoff 100/80/60/40; resonance stepped down by 4 at cutoff 80 until the whistle stops; a saw reference at resonance 0, cutoff 127). The earlier long guide `RECORDING_PROCEDURE_volunteer.md` is superseded and contains page-name and test-note errors; do not use it.
 
 Analysis plan for the returned takes (no settings beyond those three takes are assumed):
 - **Whistle-to-saw ratio** (take 1 against take 3, same input gain): the calibration-free number that separates the laws by about 10 dB. Compare per cutoff step with the model rendered at the same Shruthi values.
@@ -149,7 +149,7 @@ Analysis plan for the returned takes (no settings beyond those three takes are a
 - the whistle stays louder than the SMR4 at every cutoff (owner fact);
 - the jump in level as resonance crosses the oscillation point shrinks from about 8 dB to about 2.4 dB.
 
-All 8 regression suites pass, scalar and AVX2 are identical, the level-match addition gives the same matched level as before, and `AMBIKA_PAIR_LAW=0` restores production exactly. Moving it into `D:\000 software projects\eureka-vst\plugin\` needs the user's typed approval. The patches to carry over are `apply_pair_law_candidate.py`, `fix_pair_law_storage.py`, `apply_svf_only.py` and `apply_level_match.py`, applied in that order.
+All 8 regression suites pass, scalar and AVX2 are identical, the level-match addition gives the same matched level as before, and `AMBIKA_PAIR_LAW=0` restores production exactly. Moving it into `<repo>\plugin\` needs the user's typed approval. The patches to carry over are `apply_pair_law_candidate.py`, `fix_pair_law_storage.py`, `apply_svf_only.py` and `apply_level_match.py`, applied in that order.
 
 **Rejected: the same law on the 4P.** It detunes the whistle by +114…+158 cents, misses the passband level (2.094 against 2.15 V), and makes the 4P quieter than the SMR4 at low cutoff, which contradicts the owner. The production 4P whistle is already +39…+48 cents sharp, so the 4P resonance loop gain or feedback scaling is the next gap to work, not its limiter.
 
@@ -167,5 +167,5 @@ All 8 regression suites pass, scalar and AVX2 are identical, the level-match add
 - Shruthi-1 manual (init patch, test note, page names, parameter ranges): https://pichenettes.github.io/mutable-instruments-diy-archive/static/documents/shruthi1_manual.pdf
 - Ripples (2020) module page: https://pichenettes.github.io/mutable-instruments-documentation/modules/ripples_2020/
 - VCV Rack community thread on Ripples circuit values: https://community.vcvrack.com/t/mutable-instruments-ripples-analysis/
-- Recording inventory: `D:\000 software projects\eureka-vst\docs\filters\HARDWARE_RECORDINGS_SEARCH.md` (owner statements, sources and licences per clip).
+- Recording inventory: `<repo>\docs\filters\HARDWARE_RECORDINGS_SEARCH.md` (owner statements, sources and licences per clip).
 - Maker SPICE model pages (Nexperia, Vishay, onsemi) refused automated download (HTTP 403/404) on 2026-12-04; no maker macro-model was used.

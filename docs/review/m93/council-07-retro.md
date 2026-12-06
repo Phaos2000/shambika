@@ -1,10 +1,10 @@
 # Council 07 - the retro view (trackers, Workbench, demoscene, VFD/LCD)
 
 ## 1. Recommended plan
-Do what Workbench 2, FastTracker 2 and ProTracker did: the built parts stay grey, and colour lives in a few things with a job. Workbench had four pens with one job each (grey face, white light, black shadow, blue/orange selection); FT2 had 16 entries, mostly grey ramps plus one or two accents. Colour came from ramps of 2-3 shades of one hue, not from many hues, and from light-giving parts (LEDs, displays) that were coloured on real hardware anyway. So: one accent (option B), but as an Amiga palette trick. The accent is a 3-shade ramp held in 3 palette slots, and its hue is the colour of the part being edited. Pick part 3 and the whole page turns coral. The pixels stay the same and only the palette changes (the Deluxe Paint day-to-night trick). Section identity stays with the frames and their position, not with hue. The six part hues already exist, unused, in D:\000 software projects\eureka-vst\plugin\source\EurekaLookAndFeel.cpp (lines 110-115). Hardware borrows the light-giving rule: coloured LEDs, a selectable backlit display tint with a one-step halo, and accent-filled selected chips. Panel, knobs and legends stay as they are.
+Do what Workbench 2, FastTracker 2 and ProTracker did: the built parts stay grey, and colour lives in a few things with a job. Workbench had four pens with one job each (grey face, white light, black shadow, blue/orange selection); FT2 had 16 entries, mostly grey ramps plus one or two accents. Colour came from ramps of 2-3 shades of one hue, not from many hues, and from light-giving parts (LEDs, displays) that were coloured on real hardware anyway. So: one accent (option B), but as an Amiga palette trick. The accent is a 3-shade ramp held in 3 palette slots, and its hue is the colour of the part being edited. Pick part 3 and the whole page turns coral. The pixels stay the same and only the palette changes (the Deluxe Paint day-to-night trick). Section identity stays with the frames and their position, not with hue. The six part hues already exist, unused, in <repo>\plugin\source\EurekaLookAndFeel.cpp (lines 110-115). Hardware borrows the light-giving rule: coloured LEDs, a selectable backlit display tint with a one-step halo, and accent-filled selected chips. Panel, knobs and legends stay as they are.
 
 ## 2. Where colour goes, and where it must not
-Pixel theme (D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp, D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp)
+Pixel theme (<repo>\plugin\source\PixelFaceplateView.cpp, <repo>\plugin\source\PixelGfx.cpp)
 - Frame title strips (now LED_OFF maroon 0xff5a1008): deep accent, drawn as a 3-row copper bar (deep / mid / deep), with title text in white.
 - Selected option cells (SAW/SHAPE, KEYS-ARP-PATT, LP-BP-HP, FREE, PART/CARD): bright accent fill, black text. The bevel inversion stays, so colour is never the only cue.
 - Knob tick dots and the step-position dot (now red LED_ON): mid accent. Playing step: bright accent.
@@ -12,11 +12,11 @@ Pixel theme (D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateVie
 - Part LEDs flash in their own part hue on each note.
 - Must NOT get colour: background, frame bodies, bevels, knob bodies, labels, list text, the LCD/VFD contents (the scope, rhythm grid and MIDI range bars stay in display phosphor), or SAVE/INIT. Red stays only for warning and clip.
 
-Hardware theme (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp)
+Hardware theme (<repo>\plugin\source\HardwarePanelView.cpp)
 - LEDs: part LEDs in their part hue. Page and setup LEDs (now green 0xff3cdc3c) in the current part's bright accent.
 - Selected chips (FREE, LP, OFF, now kLegend 0xfff6f6f2): bright accent fill with kOutline text.
 - Frame title bars (kLit 0xff474a50): stay grey, with a 2 px deep-accent rule under the bar. Nothing more.
-- LCD: user picks the backlight from three period tints (current yellow-green, amber, VFD teal). Each is 3 inks (back, unlit dot, lit dot) plus a hand-placed 1-ink halo, per D:\000 software projects\TECH-WIKI\design\VFD_CHARACTER_DISPLAY_LOOK_20261120.md. No smooth glow.
+- LCD: user picks the backlight from three period tints (current yellow-green, amber, VFD teal). Each is 3 inks (back, unlit dot, lit dot) plus a hand-placed 1-ink halo, per <repo>\TECH-WIKI\design\VFD_CHARACTER_DISPLAY_LOOK_20261120.md. No smooth glow.
 - Must NOT get colour: plate, knob caps and pointers, legends, screws, the logo.
 
 ## 3. Palette (sits with the existing greys)

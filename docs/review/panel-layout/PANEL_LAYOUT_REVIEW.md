@@ -1,6 +1,6 @@
 # Hardware panel layout review (2026-11-29)
 
-Two rounds, 13 reviewers each (Fable, high effort): D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-*.md and r2-*.md. Mockups drawn from the real sprites, font, palette and LCD: D:\000 software projects\eureka-vst\docs\review\panel-layout\mockups\ (each page at 1x and 0.75x; the renderer is tools\mk.js). Nothing in plugin\ was changed.
+Two rounds, 13 reviewers each (Fable, high effort): <repo>\docs\review\panel-layout\r1-*.md and r2-*.md. Mockups drawn from the real sprites, font, palette and LCD: <repo>\docs\review\panel-layout\mockups\ (each page at 1x and 0.75x; the renderer is tools\mk.js). Nothing in plugin\ was changed.
 
 Binding rule from the user (M58): keep the art, font, logo, LCD, sprites and the 16-ink palette; change only layout, grouping, hierarchy and framing. Every pixel in the mockups uses one of the existing 16 inks; no sprite is redrawn.
 
@@ -16,7 +16,7 @@ Binding rule from the user (M58): keep the art, font, logo, LCD, sprites and the
 
 ## 2. Why the earlier rounds failed
 
-D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md and the eurythmy\r01-r21 rounds checked that each part obeyed the existing grid, not whether the grid grouped anything. r03 listed "16 px between every pair of adjacent sections" as holding without setting it beside the identical 16 px between knobs. r17 split ENV n and LFO n into two rules, adding four more breaks of that same size, and concluded there was "no clean move on the 16-column grid". Each fix (OUT rule width, PART block, plate lines) was correct alone; none touched placement, the module marker, the width, or the knobs-for-discrete-values problem, and the sparse pages were never in scope.
+<repo>\docs\review\EURYTHMY_REVIEW.md and the eurythmy\r01-r21 rounds checked that each part obeyed the existing grid, not whether the grid grouped anything. r03 listed "16 px between every pair of adjacent sections" as holding without setting it beside the identical 16 px between knobs. r17 split ENV n and LFO n into two rules, adding four more breaks of that same size, and concluded there was "no clean move on the 16-column grid". Each fix (OUT rule width, PART block, plate lines) was correct alone; none touched placement, the module marker, the width, or the knobs-for-discrete-values problem, and the sparse pages were never in scope.
 
 ## 3. What survived both rounds
 
@@ -66,4 +66,4 @@ D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md and the euryt
 
 ## 7. Decisions needed from the user
 
-Listed in D:\000 software projects\eureka-vst\.inbox\incoming\panel-layout-review.md: panel size, frame style, the synth-page rearrangement, and arrow keys moving a cursor on every page.
+Listed in <repo>\.inbox\incoming\panel-layout-review.md: panel size, frame style, the synth-page rearrangement, and arrow keys moving a cursor on every page.

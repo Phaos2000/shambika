@@ -1,6 +1,6 @@
 # Round 2, reviewer 10: red team
 
-Nothing here was rendered or built. Every number is arithmetic on the current geometry in D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (read only) and on the round-1 files in D:\000 software projects\eureka-vst\docs\review\panel-layout\. Sketches looked at: B-grey-lift.png, B-grey-lift-075.png, mock-28-ink4.png, r08-mock-synth-A.png in D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\. The other sketches were not viewed.
+Nothing here was rendered or built. Every number is arithmetic on the current geometry in <repo>\plugin\source\HardwarePanelView.cpp (read only) and on the round-1 files in <repo>\docs\review\panel-layout\. Sketches looked at: B-grey-lift.png, B-grey-lift-075.png, mock-28-ink4.png, r08-mock-synth-A.png in <repo>\docs\review\panel-layout\r1-sketches\. The other sketches were not viewed.
 
 Inks by number: 2 plate, 3 sunk window fill, 4 unlit LED body, 5 knob body, 6 dark grey, 7 mid grey, 8 white.
 
@@ -34,7 +34,7 @@ Inks by number: 2 plate, 3 sunk window fill, 4 unlit LED body, 5 knob body, 6 da
 6. Tables arrived with three cursor marks (white plate, 1 px white frame, inverted glass cell) and three row heights (16, 24, 30).
 7. Arrow keys today step the focused value (HardwarePanelView.cpp lines 1597 to 1608). Making them move a cursor on table pages only gives one key two meanings.
 8. 0.75x cannot exist: the size is an integer number of halves clamped 2 to 4 (lines 134 and 258). Drawn natively it needs redrawn sprites (rejected). Resampled, the frames survive but the lettering does not (B-grey-lift-075.png and the r1-06 test: FILTER, CUTOFF, ATTACK unreadable with nearest-pixel, off-palette greys when smoothed).
-9. The tests in D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp check no geometry, so a wall through a sprite passes.
+9. The tests in <repo>\plugin\tests\editor_snapshot.cpp check no geometry, so a wall through a sprite passes.
 
 ## 2. Decisions
 

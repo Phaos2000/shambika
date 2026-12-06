@@ -1,6 +1,6 @@
 # r17: Hardware panel SYNTH page plus VIEW
 
-Reviewer r17, read-only. Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp
+Reviewer r17, read-only. Sources: <repo>\plugin\source\HardwarePanelView.cpp
 (working tree: loadGeometry 216-254, drawLcd 577-687, render 689-771, synthPage 788-838) and
 C:\Users\<user>\AppData\Local\Temp\hardware\synth-<1x|1h5x|2x>.png and view-<1x|1h5x|2x>.png (written 01:19,
 complete). Display dots measured by decoding the PNGs (lit-dot rows and columns); 1x unless stated.

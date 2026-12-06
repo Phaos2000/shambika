@@ -1,8 +1,8 @@
 # r11 - Pixel faceplate, SYNTH page, 1x / 1.5x / 2x as one whole
 
 Reviewer: r11 (read-only). Snapshots: C:\Users\<user>\AppData\Local\Temp\snaps\synth*-{1x,1h5x,2x}.png.
-Code: D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp (drawSynthPage 808-893,
-drawScope 895-936), D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp (headerBand 476-501,
+Code: <repo>\plugin\source\PixelFaceplateView.cpp (drawSynthPage 808-893,
+drawScope 895-936), <repo>\plugin\source\PixelGfx.cpp (headerBand 476-501,
 bandLabel 587-599). Only items missed by r01-r10 are listed. Coordinates are canvas (1x) pixels unless noted.
 
 ## R11-1 - Focus highlight runs into the section frame (refines P14)

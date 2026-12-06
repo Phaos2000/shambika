@@ -50,7 +50,7 @@ installed build (M36-M39). Status column is updated as fixes land; last re-check
 
 ## Rounds R11-R21 (second pass, one screen at a time)
 
-Each round's evidence and proposed fix are in D:\000 software projects\eureka-vst\docs\review\eurythmy\rNN-*.md. Status after the re-check of 2026-11-29.
+Each round's evidence and proposed fix are in <repo>\docs\review\eurythmy\rNN-*.md. Status after the re-check of 2026-11-29.
 
 | # | Sev | Finding (short) | Status |
 |---|---|---|---|

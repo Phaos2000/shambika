@@ -1,15 +1,15 @@
 # Round 2, reviewer 05 (visual hierarchy / "dreary"): cross-examination
 
-Scope: hardware theme only. Read-only on `D:\000 software projects\eureka-vst\plugin\`; nothing built, nothing committed.
+Scope: hardware theme only. Read-only on `<repo>\plugin\`; nothing built, nothing committed.
 All pixel numbers are at 1x. "Plate" means the filled, outlined rectangle behind one module.
 
 New facts measured this round (read-only):
 
-- The sprites are cut out, not painted on panel black. `D:\000 software projects\eureka-vst\plugin\resources\hardware\knob_1x.png` has 960 of 2304 pixels transparent per frame and its visible part is x 4..43, y 4..45; no sprite contains the panel ink #0a0b0d. So a tinted plate behind the controls needs no sprite redrawn.
+- The sprites are cut out, not painted on panel black. `<repo>\plugin\resources\hardware\knob_1x.png` has 960 of 2304 pixels transparent per frame and its visible part is x 4..43, y 4..45; no sprite contains the panel ink #0a0b0d. So a tinted plate behind the controls needs no sprite redrawn.
 - `ledoff_1x.png` is 28 px black ring, 23 px ink 4 (#1c1f23), 1 px ink 6. On an ink 4 plate the unlit LED's face equals the plate; only the black ring is left.
 - The logo is 162 x 24 (`logo_1x.png`). The display is 624 x 80 (39 x 5 units). PART needs 2 key columns of 72 px.
 - The screws are placed from the panel size (8 px in from each edge, and centre); they follow a new width without any change.
-- `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp` is being edited while we review: `synthPage` moved from line 924 to 982 between two of my reads. The size clamp BRIEF-R2 cites at 134/258 was at 177 (`jlimit (2, 4, ...)`) and 256 when I looked. Treat every line number in this review as approximate.
+- `<repo>\plugin\source\HardwarePanelView.cpp` is being edited while we review: `synthPage` moved from line 924 to 982 between two of my reads. The size clamp BRIEF-R2 cites at 134/258 was at 177 (`jlimit (2, 4, ...)`) and 256 when I looked. Treat every line number in this review as approximate.
 
 ## 1. Breaking the proposals
 
@@ -80,7 +80,7 @@ In a knob row: plate top y0 = centre - 48; sprite y0+24..y0+71; label y0+80..y0+
 
 **Ink shares on the synth page, by arithmetic (not measured, not drawn):** plates cover 58.2% of the panel (400,768 of 688,128 px); title bars 43,186 px of ink 6 (6.3%, today 0.31%); outlines 11,704 px of ink 7 (1.7%); today's 4,060 px of white rule drop to zero, so white is left to letters, pointers and the logo.
 
-Code touch points for whoever builds it: width constant 1088 to 1024 and the column formula (4 + 4c) to (2 + 4c) units in `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h` (lines 45 and 69 when read), panel width 68 to 64 units and the row centres in `HardwarePanelView.cpp`. Plates must be painted only, never added as controls (r1-10: a control with an empty title fails the editor test).
+Code touch points for whoever builds it: width constant 1088 to 1024 and the column formula (4 + 4c) to (2 + 4c) units in `<repo>\plugin\source\HardwarePanelView.h` (lines 45 and 69 when read), panel width 68 to 64 units and the row centres in `HardwarePanelView.cpp`. Plates must be painted only, never added as controls (r1-10: a control with an empty title fails the editor test).
 
 ## What still worries me
 

@@ -166,8 +166,8 @@ A small benchmark in `plugin\tests` runs `AnalogVoice` alone for each card at 1x
 
 ## 6. Draft code (prepared while `plugin\` was locked)
 
-- `D:\000 software projects\eureka-vst\docs\filters\draft\ambika_filters.h`: header-only draft of the shared front end and the three card models (plus the 15 pole mixes and 4 flavours behind `FourPoleExtrasEnabled()`), written from sections 2 and 3. NOT YET COMPILED: no compiler was reachable outside the plug-in build (no g++, Visual Studio not found by vswhere).
-- `D:\000 software projects\eureka-vst\docs\filters\draft\selftest.cc`: stand-alone check (self-oscillation pitch per card, resonance onset, slopes). Not yet run. First step after "clear": add it as a ctest target, run it, fix what it shows, then wire `VoiceFilter` into `AnalogVoice`.
+- `<repo>\docs\filters\draft\ambika_filters.h`: header-only draft of the shared front end and the three card models (plus the 15 pole mixes and 4 flavours behind `FourPoleExtrasEnabled()`), written from sections 2 and 3. NOT YET COMPILED: no compiler was reachable outside the plug-in build (no g++, Visual Studio not found by vswhere).
+- `<repo>\docs\filters\draft\selftest.cc`: stand-alone check (self-oscillation pitch per card, resonance onset, slopes). Not yet run. First step after "clear": add it as a ctest target, run it, fix what it shows, then wire `VoiceFilter` into `AnalogVoice`.
 - Known simplifications in the draft: `std::tanh` (replace with a fast approximation after the CPU measurement); Coy's 0.01 cell self-modulation term not yet included; solver cutoff ceiling `w*h <= 0.7` (limits the top cutoff at low oversampling: part of the Q37 measurement).
 
 ## 7. First stand-alone run of the draft (2026-11-28, MSVC 14.51, 78.4 kHz, 2 solver steps)

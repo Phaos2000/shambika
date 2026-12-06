@@ -3,7 +3,7 @@
 Scope: how a user knows which page is current, and how to get back.
 Checked against the PNGs in `C:\Users\<user>\AppData\Local\Temp\snaps` (pixel) and
 `C:\Users\<user>\AppData\Local\Temp\hardware` (hardware), and against
-`D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp`,
+`<repo>\plugin\source\PixelFaceplateView.cpp`,
 `HardwarePanelView.cpp`, `PageModel.h/.cpp` (line numbers as of the current working tree).
 
 Not reopened (settled by the user): a second press of EXTRAS returns to the page it was
@@ -38,18 +38,18 @@ Reasons:
 
 **Exactly what to remove / change**
 
-`D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp`, function `PixelFaceplateView::drawOptionsPopup()`:
+`<repo>\plugin\source\PixelFaceplateView.cpp`, function `PixelFaceplateView::drawOptionsPopup()`:
 - Delete lines 1955-1961 (the comment `// The EXTRAS in one word; the button opens their page.`, the `const auto summary = ...` line, and the whole `row (4, "extras", { summary }, -1, ...)` call).
 - Line 1964: `row (5, "colours", ...` becomes `row (4, "colours", ...`.
 - Line 1884: `rows = 6` becomes `rows = 5` (popup height 144 -> 122 px at 1x; it then ends at y 219 instead of 241, covering one row less of the page beneath).
 - Leave `drawColoursPopup()` alone: it has its own `rows = 9` (line 2035) and its own row indices.
 
-`D:\000 software projects\eureka-vst\plugin\source\PageModel.h`:
+`<repo>\plugin\source\PageModel.h`:
 - Lines 83-85: the comment calls `extrasSummary` `The OPTIONS "extras" row`. Reword to "The EXTRAS band summary". Keep the function: `drawExtrasPage` (PixelFaceplateView.cpp 1451) still uses it.
 
 Keep unchanged: the pixel key (lines 718-728), `toggleExtras()` (2147-2150), `pageBeforeExtras` bookkeeping in `showPage` (2156-2157), the hardware key (753-755), and `kExtrasKey` in PageModel.h line 47.
 
-`D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp` lines 539-541: the `options-extras-mixed` snapshot existed to show the summary inside OPTIONS; after the removal it duplicates `options` and can be dropped (lines 539-541: `showOptions`, `snapshot`, `hideOptions`).
+`<repo>\plugin\tests\editor_snapshot.cpp` lines 539-541: the `options-extras-mixed` snapshot existed to show the summary inside OPTIONS; after the removal it duplicates `options` and can be dropped (lines 539-541: `showOptions`, `snapshot`, `hideOptions`).
 
 ---
 

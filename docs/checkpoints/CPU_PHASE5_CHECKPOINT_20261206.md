@@ -4,27 +4,27 @@ Task: option A, run the Mission filter core at 1.5x instead of 2x for Liquid, MS
 
 ## State of plugin\
 
-The patch is NOT applied. D:\000 software projects\eureka-vst\plugin is untouched by this thread; nothing is committed.
-The patch is D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\cut15.patch. It touches only
+The patch is NOT applied. <repo>\plugin is untouched by this thread; nothing is committed.
+The patch is <repo>\work\cpu-phase5-20261206\cut15.patch. It touches only
 plugin/engine/ambika_filters.h and plugin/engine/analog.cc. `git apply --check` passed against plugin\ at about 13:02.
 
 ## What was done
 
 1. At 12:34 the first work copies were taken. At 12:36 another thread promoted the "exact 4PM" model in
    ambika_filters.h, so all earlier results were thrown away. Both copies were refreshed from the current tree.
-   The snapshot time is in D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\snapshot-time.txt.
+   The snapshot time is in <repo>\work\cpu-phase5-20261206\snapshot-time.txt.
    - The 1.5x cut was applied to the cut copy and the patch was regenerated.
-   - Both copies were built: D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\exact\build\Release and
-     D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\cut\build\Release.
+   - Both copies were built: <repo>\work\cpu-phase5-20261206\exact\build\Release and
+     <repo>\work\cpu-phase5-20261206\cut\build\Release.
 2. Unchanged modes: 150 of 150 renders are bit-identical. This covers Whacky in all 15 pole mixes, the phaser mixes,
    plain SVF, 4P and SMR4, and 4P with extras off, at 2x and 4x oversampling, single voice and polyphonic. The log is
-   D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\np\bitid.txt.
+   <repo>\work\cpu-phase5-20261206\np\bitid.txt.
 3. Fold (aliasing) bench with the new model: 0 failures in both builds. In the cut build the MS BP4 square case rises
-   from no folded line to -60.9 dB. The logs are D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\np\fold_exact.txt
-   and D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\np\fold_cut.txt.
+   from no folded line to -60.9 dB. The logs are <repo>\work\cpu-phase5-20261206\np\fold_exact.txt
+   and <repo>\work\cpu-phase5-20261206\np\fold_cut.txt.
 4. Parity sweep: 39 combinations x 45 cases, covering self-oscillation across cutoff 20-127 and resonance, plus driven
-   saws. The results are D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\np\sweep.json, and the table is
-   D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\np\report.txt. The renders are cached in np\raw.
+   saws. The results are <repo>\work\cpu-phase5-20261206\np\sweep.json, and the table is
+   <repo>\work\cpu-phase5-20261206\np\report.txt. The renders are cached in np\raw.
 
 ## Result so far: the cut FAILS parity with the new exact 4PM model
 
@@ -43,7 +43,7 @@ plugin/engine/ambika_filters.h and plugin/engine/analog.cc. `git apply --check` 
 
 ## Running when paused
 
-- D:\000 software projects\eureka-vst\work\cpu-phase5-20261206\build-cpu.cmd is running at BelowNormal. It builds
+- <repo>\work\cpu-phase5-20261206\build-cpu.cmd is running at BelowNormal. It builds
   the unpatched VST3 and the bench in the phase-3 build folder, build-cand. Its status file is status-cpu.txt.
 - It was edited to stop after the base build. It will write "PAUSED BY COORDINATOR, CUT NOT BUILT" and will not apply
   the patch or start the cut build.
@@ -62,7 +62,7 @@ plugin/engine/ambika_filters.h and plugin/engine/analog.cc. `git apply --check` 
 4. Then apply the patch to plugin\ with git apply --check first.
 5. Run the full plug-in build and the 18 host suites (`ctest -LE ui`), once with pair law on and once with
    AMBIKA_PAIR_LAW=0. The recipe is
-   D:\000 software projects\eureka-vst\work\cpu-plugin-host-20261205\run2.cmd. The build must use --parallel 1 -- /m:1.
+   <repo>\work\cpu-plugin-host-20261205\run2.cmd. The build must use --parallel 1 -- /m:1.
 6. Build the cut VST3 (the second half of build-cpu.cmd; remove the pause line first).
 7. Time the base VST3 against the cut VST3 on a quiet machine with the phase-4 timing script, then write the report
    and the inbox file, and run work.js done cpu-phase5.

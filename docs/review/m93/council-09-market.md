@@ -4,10 +4,10 @@
 Do B first, with a light touch of A on titles only. The plugins people love on dark panels get colour from two places: the source hardware's own colour (TAL U-NO-LX and Repro copy the Juno's and the Prophet's printed colours and button caps), and light that means something (LEDs, the display, modulation rings in Pigments, Serum and Vital, step lights in Elektron recreations). They do not get it from paint. Shambika's real-world model is a black panel with a lit display and LEDs, so the honest move is to make "live and selected" glow in one colour that comes from the display, so the panel looks switched on. Then give each section a low-chroma tint on its title strip only, the way a Juno prints a coloured band over each section. Knobs stay black. The pixel theme already has red section headers and a teal scope, so it needs less: make teal its single "live" colour and stop using red for every header.
 
 ## 2. Where colour goes, and where it must not
-Hardware theme (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp):
+Hardware theme (<repo>\plugin\source\HardwarePanelView.cpp):
 - GOES: the selected chip in a stack (LP/BP/HP, FREE/ENV>LFO, OFF/ON, KEYS/ARPEGGIO) uses the accent fill with dark text, replacing white fill. The knob pointer line of the knob being touched (for the 2.5 s touch window, kTouchMs) uses the accent. The SEQ step light and the page LEDs use the accent. The section title strip gets its tint (table below). Drop-down arrows and spinner arrows on hover use the accent.
 - MUST NOT: the plate, frames, knob bodies, knob caps, legends, table grid or the logo box. Never give two different meanings the same hue. No glow halos, no gradients. Part LEDs keep their own green/orange note-flash meaning, so the accent must not be that green.
-Pixel theme (D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp):
+Pixel theme (<repo>\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp):
 - GOES: the existing teal ramp becomes the one "live" colour: selected chips, the highlighted SHAPE label, the active page/part button, MIDI key-range bars (already teal), the scope. Section header bars use the section tint at the same row (dither allowed).
 - MUST NOT: red (0xff5a1008 / 0xffff3a2a) on every header. Keep red for errors, clip and "edited*". Knob bodies and the LCD panels stay as they are.
 

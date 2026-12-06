@@ -1,6 +1,6 @@
 # r1-07: vertical rhythm of the hardware panel
 
-Reviewer 07 of 10, read-only. Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp and .h (working tree of 2026-11-29) and the 1x pictures in D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\ (synth, mod, mod-modifiers, mod-list-source, mod-list-destination, seq, seq-arp, multi, multi-cards, library, extras, options). Every pixel number below was read from the picture with a small PNG reader and checked against the code; they agree. All numbers are at 1x; "y 182-188" means the first and last pixel row that carries ink.
+Reviewer 07 of 10, read-only. Sources: <repo>\plugin\source\HardwarePanelView.cpp and .h (working tree of 2026-11-29) and the 1x pictures in <repo>\docs\review\panel-layout\current\hardware\ (synth, mod, mod-modifiers, mod-list-source, mod-list-destination, seq, seq-arp, multi, multi-cards, library, extras, options). Every pixel number below was read from the picture with a small PNG reader and checked against the code; they agree. All numbers are at 1x; "y 182-188" means the first and last pixel row that carries ink.
 
 ## 1. Findings, ranked
 
@@ -56,7 +56,7 @@ The lamp-plus-key pair (208-241) is centred on the row line; a bare key hangs 8 
 Clear plate under the last control down to the PART SETUP title: extras 173 px, mod-modifiers 175 px, options 301 px. Because the stripe has no floor (V1), these do not read as "an empty module slot"; they read as the page having slid upward.
 
 ### Why the earlier rounds left this standing
-D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md lists the vertical facts under "Checked and holding": rules at `rowY - 2U`, labels at `rowY + 2U`, keys on the label line. Its findings then ask for more obedience to the same grid (shift every y by 8 px, declare the y 48 rule, move two plates). Every earlier round asked "does each part sit on the declared grid?" and none asked "does the declared grid make a closed shape?". Nobody put the inside distances (3, 11, 10) next to the outside distances (16 across, 47 down). A grid can be obeyed to the pixel and still have the wrong proportion: an 81 px object on a 128 px pitch with a mark on one side only. The earlier empty-space reviewer was pointed at empty columns, not at the empty stripe under every row. The fixes were also made one page and one element at a time, so the pitch itself was never on the table.
+<repo>\docs\review\eurythmy\r03-grid-hardware.md lists the vertical facts under "Checked and holding": rules at `rowY - 2U`, labels at `rowY + 2U`, keys on the label line. Its findings then ask for more obedience to the same grid (shift every y by 8 px, declare the y 48 rule, move two plates). Every earlier round asked "does each part sit on the declared grid?" and none asked "does the declared grid make a closed shape?". Nobody put the inside distances (3, 11, 10) next to the outside distances (16 across, 47 down). A grid can be obeyed to the pixel and still have the wrong proportion: an 81 px object on a 128 px pitch with a mark on one side only. The earlier empty-space reviewer was pointed at empty columns, not at the empty stripe under every row. The fixes were also made one page and one element at a time, so the pitch itself was never on the table.
 
 ## 2. Proposal
 
@@ -167,4 +167,4 @@ Stack: 27 + 90 + 18 + 78 + 6 + 78 + 6 + 78 + 18 + 78 + 27 = 504. In a box: line 
 7. The logo is assumed to stand 8 px above the box top instead of 4 px above its rule; if the logo art includes that underline, it cannot be dropped and the right-hand box must start lower or lose its top line.
 8. Width: the vertical spec does not care about the column pitch. A 1024-wide variant (pitch 60, boxes at centre +- 26, margins still 36) works at 1x but puts column centres on half pixels at 0.75x; that is for the width reviewers to settle.
 9. Empty rows on EXTRAS and OPTIONS stay empty; this proposal only makes the emptiness honest (a clear bare band of known height), it does not fill it.
-10. Another session is editing D:\000 software projects\eureka-vst\plugin\ now; the line numbers above are from today's working tree and may drift.
+10. Another session is editing <repo>\plugin\ now; the line numbers above are from today's working tree and may drift.

@@ -1,6 +1,6 @@
 # r08 - lettering and title size (both themes)
 
-Reviewer angle r08. Read-only. Sources: `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp`,
+Reviewer angle r08. Read-only. Sources: `<repo>\plugin\source\HardwarePanelView.cpp`,
 `PixelFaceplateView.cpp`, `PixelGfx.cpp`, `PageModel.h`, `PageModel.cpp`, `Extras.cpp`, `CharLcd.cpp` (same folder),
 and the snapshots in `C:\Users\<user>\AppData\Local\Temp\snaps` (pixel) and
 `C:\Users\<user>\AppData\Local\Temp\hardware` (hardware). Line numbers are from the working tree on branch

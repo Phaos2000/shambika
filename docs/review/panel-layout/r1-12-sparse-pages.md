@@ -2,7 +2,7 @@
 
 Reviewer 12 of 12. Angle: LIBRARY, OPTIONS, EXTRAS, SEQ (both halves), MULTI (both halves), VIEW and the save dialog, as one system with the rest.
 
-All numbers are pixels at 1x. A range "x 34-510" means the left edge is at 34 and the right edge at 510 (width 476). Code references are to D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp unless a file is named. Pictures are in D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\.
+All numbers are pixels at 1x. A range "x 34-510" means the left edge is at 34 and the right edge at 510 (width 476). Code references are to <repo>\plugin\source\HardwarePanelView.cpp unless a file is named. Pictures are in <repo>\docs\review\panel-layout\current\hardware\.
 
 ## 1. Measured faults today, ranked
 
@@ -30,7 +30,7 @@ Today's page area is 16 knob columns by 3 knob rows = 48 places (columns at x = 
 9. **VIEW has no layout fault of its own.** It is a latch that draws the scope in the display's second line (200 x 8 dots, 400 x 16 px). It owns no page area. Its only layout problem is that its key sits in the unframed top-right corner.
 
 ### Why the earlier rounds left this standing
-Rounds r17 to r21 (D:\000 software projects\eureka-vst\docs\review\eurythmy\) each took one page and checked it against the rules the panel already had: overlapping label plates, LED states, a missing page number, stepped knobs. None was asked whether the 64 x 128 lattice, the heading rule, or "a page is three knob rows whatever it holds" were right, so the fixes were local and each page kept its own edges. R18-3 (two empty columns on MOD) and R20-3 (no page number in the library) saw symptoms of the same cause and were filed as single findings.
+Rounds r17 to r21 (<repo>\docs\review\eurythmy\) each took one page and checked it against the rules the panel already had: overlapping label plates, LED states, a missing page number, stepped knobs. None was asked whether the 64 x 128 lattice, the heading rule, or "a page is three knob rows whatever it holds" were right, so the fixes were local and each page kept its own edges. R18-3 (two empty columns on MOD) and R20-3 (no page number in the library) saw symptoms of the same cause and were filed as single findings.
 
 ## 2. The proposal
 

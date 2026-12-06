@@ -1,9 +1,9 @@
 # Round 2, reviewer 12: every page as one system (sparse pages)
 
 Read: BRIEF.md, BRIEF-R2.md, all thirteen round-1 files, and four sketches in
-D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\
+<repo>\docs\review\panel-layout\r1-sketches\
 (r08-mock-synth-A.png, r08-mock-extras.png, B-grey-lift.png, mock-28-ink4-075.png).
-Nothing under D:\000 software projects\eureka-vst\plugin\ was changed. Nothing was built.
+Nothing under <repo>\plugin\ was changed. Nothing was built.
 
 Inks referred to below (existing palette only): 2 plate #0a0b0d, 3 #131518, 4 #1c1f23,
 5 #272a2e knob body, 6 #474a50 (2.22:1 on the plate), 7 #7a7e85 (4.83:1), 8 #f6f6f2 legend white.
@@ -32,7 +32,7 @@ Inks referred to below (existing palette only): 2 plate #0a0b0d, 3 #131518, 4 #1
 
 ### My own round-1 file, broken
 
-D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-12-sparse-pages.md
+<repo>\docs\review\panel-layout\r1-12-sparse-pages.md
 
 - Tables and count windows drawn "on glass" in display lime, and the touched cell drawn reversed in lime: that is display colour outside the display. Fails M58. Withdrawn.
 - Outline in ink 6: too faint (2.22:1). Withdrawn for ink 7.
@@ -66,7 +66,7 @@ What survives: the 60 x 120 px cell, 32 px margins, 4 px gutter, the fixed top a
 
 **Table line height.** 24 px. One, two or three rows of cells hold 4, 9 or 14 lines with 2 px spare above and below. 14 lines is exactly the 14 modulation slots, because column heads live in the title strip and not in a line.
 
-**0.75x.** Not offered. Reasons: (a) the size is stored as whole halves, limited to 2, 3 or 4 (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp, now at line 177 `jlimit (2, 4, ...)` and line 256; the brief's 134/258 have drifted), and 0.75x is one and a half halves; (b) drawn natively it needs a third sprite set and a smaller font, which M58 forbids; (c) resampled by dropping pixels, one row and column in four vanishes, so a 1 px outline loses whole sides and the 5 x 7 letters lose stems; (d) the reason for wanting it was that 1088 did not fit a 1024 px screen, and a 1024 px 1x removes that reason. Sizes stay 1x, 1.5x, 2x. If a smaller size is demanded later, the only route inside M58 is the finished 1x picture reduced with smoothing (as 2x is today the 1x picture doubled, lines 1304-1309), with the stored unit changed to quarters and old values 2, 3, 4 converted to 4, 6, 8. Never dropped pixels, never new sprites.
+**0.75x.** Not offered. Reasons: (a) the size is stored as whole halves, limited to 2, 3 or 4 (<repo>\plugin\source\HardwarePanelView.cpp, now at line 177 `jlimit (2, 4, ...)` and line 256; the brief's 134/258 have drifted), and 0.75x is one and a half halves; (b) drawn natively it needs a third sprite set and a smaller font, which M58 forbids; (c) resampled by dropping pixels, one row and column in four vanishes, so a 1 px outline loses whole sides and the 5 x 7 letters lose stems; (d) the reason for wanting it was that 1088 did not fit a 1024 px screen, and a 1024 px 1x removes that reason. Sizes stay 1x, 1.5x, 2x. If a smaller size is demanded later, the only route inside M58 is the finished 1x picture reduced with smoothing (as 2x is today the 1x picture doubled, lines 1304-1309), with the stored unit changed to quarters and old values 2, 3, 4 converted to 4, 6, 8. Never dropped pixels, never new sprites.
 
 ---
 
@@ -124,6 +124,6 @@ For a module covering columns a..b and rows starting at row top Y (covering n ro
 3. Column 15 on SYNTH is 56 x 356 of bare plate. It is the tidiest home for three spare places, but it makes the page rows look 60 px short of the top and bottom rows.
 4. OPTIONS ends two lines early, and the print on EXTRAS and MULTI could turn the panel into a manual. Limit: two lines per item, consequences only.
 5. Any knob label longer than 8 characters has to be shortened; I did not list them.
-6. Code consequences named by reviewer 10 and not solved here: the knob click area is 65 px wide and must be recomputed for 60 px pitch; arrow keys change a value today and would move the cursor in tables; folding the cards and modifier pages into MULTI and MOD changes the page count that D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp checks at lines 130-134; module titles must keep today's words because they select the VIEW curve and name controls for screen readers.
+6. Code consequences named by reviewer 10 and not solved here: the knob click area is 65 px wide and must be recomputed for 60 px pitch; arrow keys change a value today and would move the cursor in tables; folding the cards and modifier pages into MULTI and MOD changes the page count that <repo>\plugin\tests\editor_snapshot.cpp checks at lines 130-134; module titles must keep today's words because they select the VIEW curve and name controls for screen readers.
 7. How a 1 px line is drawn at 1.5x (1 or 2 screen pixels) must follow whatever today's section rule does; I did not check.
 8. On SEQ the STEPS read-out runs at 30 px per step above knob rows at 60 px per step. Exactly half scale, but not aligned step for step.

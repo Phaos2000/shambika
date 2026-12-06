@@ -1,7 +1,7 @@
 # r15: pixel faceplate SEQ page as one whole (all sizes)
 
-Sources: D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp (drawSeqPage 1298-1429,
-display cells 757-796, valueText 438-458), D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp
+Sources: <repo>\plugin\source\PixelFaceplateView.cpp (drawSeqPage 1298-1429,
+display cells 757-796, valueText 438-458), <repo>\plugin\source\PixelGfx.cpp
 (Canvas::led 520-525, Canvas::knob 553-585). PNGs: C:\Users\<user>\AppData\Local\Temp\snaps\seq-{1x,1h5x,2x}.png
 and seq-pattern-edit-{1x,1h5x,2x}.png, decoded pixel by pixel. Coordinates are 1x canvas pixels unless stated.
 

@@ -1,6 +1,6 @@
 # r20 - hardware panel: LIBRARY, EXTRAS and OPTIONS pages
 
-Reviewer angle 20. Read-only review of `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp`
+Reviewer angle 20. Read-only review of `<repo>\plugin\source\HardwarePanelView.cpp`
 (`libraryPage` 1040-1076, `drawList` 1078-1123, `extrasPage` 962-998, `optionsPage` 1000-1038, `rescan` 305-318,
 `key` 543-558) against the snapshots in `C:\Users\<user>\AppData\Local\Temp\hardware\`
 (`library-*.png`, `extras-*.png`, `options-*.png`, written 2026-11-29 01:19). Pixel values were read from the

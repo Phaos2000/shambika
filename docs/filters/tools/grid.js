@@ -3,8 +3,8 @@
 // model over a grid of settings, with the statistics of slopes.js.
 const { execFileSync } = require('child_process');
 const path = require('path');
-const work = 'D:/000 software projects/eureka-vst/plugin/build/mp3tool';
-const render = 'D:/000 software projects/eureka-vst/plugin/build/win/Release/ambika_filter_render.exe';
+const work = '<repo>/plugin/build/mp3tool';
+const render = '<repo>/plugin/build/win/Release/ambika_filter_render.exe';
 const slopes = path.join(__dirname, 'slopes.js');
 const stats = (file, from, to) => JSON.parse(execFileSync('node', [slopes, file, '48000', String(from), String(to)],
   { env: { ...process.env, JSON: '1' }, maxBuffer: 1 << 26 }).toString());

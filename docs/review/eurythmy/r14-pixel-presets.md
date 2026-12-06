@@ -9,7 +9,7 @@ at y 97), R08-4 (name casing), N4 (page names).
 Method: colour runs read along single pixel rows and columns of the 1x PNGs in
 C:\Users\<user>\AppData\Local\Temp\snaps (presets-1x, save-dialog-1x, options-1x, synth-1x),
 spot-checked at 1.5x and 2x (the canvas is scaled whole, so every number below scales by 1.5
-and 2). Code: D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp,
+and 2). Code: <repo>\plugin\source\PixelFaceplateView.cpp,
 drawPresetsPage 1550-1698, drawDialog 1736-1795, drawInitPopup 1863-1881.
 
 | id | theme | page | sizes | finding | severity |

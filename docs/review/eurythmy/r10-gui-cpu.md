@@ -1,6 +1,6 @@
 # r10 - GUI CPU in the Shambika editor (read-only review)
 
-Scope: `D:\000 software projects\eureka-vst\plugin\source` (PluginEditor, PixelFaceplateView, PixelGfx, HardwarePanelView, Scope, and what they call per frame). Nothing was built, run or measured: every cost below is an estimate from reading the code, and should be confirmed with a profiler before and after each fix. Line numbers are from the working tree on branch `ambika-parity` on 2026-11-29.
+Scope: `<repo>\plugin\source` (PluginEditor, PixelFaceplateView, PixelGfx, HardwarePanelView, Scope, and what they call per frame). Nothing was built, run or measured: every cost below is an estimate from reading the code, and should be confirmed with a profiler before and after each fix. Line numbers are from the working tree on branch `ambika-parity` on 2026-11-29.
 
 Counts: 2 high, 6 medium, 6 low. The hardware-panel theme is by far the more expensive of the two; the pixel theme is already built around a dirty-rectangle scheme and is mostly fine.
 
@@ -79,7 +79,7 @@ Short answer: I found nothing in the reviewed code that grows without bound. The
 
 ### Ruled out
 
-- Denormals. `PluginProcessor.cpp:395` has `juce::ScopedNoDenormals noDenormals;` as the first statement of `processBlock`, and the whole engine render runs inside it on the same thread (`PluginProcessor.cpp:444-463`; no worker threads exist in `source` or `engine`). The filter smoothing also snaps to its target so it cannot decay forever (`D:\000 software projects\eureka-vst\plugin\engine\ambika_filters.h:353-360`). Not verified: whether SaviHost calls anything other than `processBlock` on the audio thread; if a bypass path were added later it would need the same guard.
+- Denormals. `PluginProcessor.cpp:395` has `juce::ScopedNoDenormals noDenormals;` as the first statement of `processBlock`, and the whole engine render runs inside it on the same thread (`PluginProcessor.cpp:444-463`; no worker threads exist in `source` or `engine`). The filter smoothing also snaps to its target so it cannot decay forever (`<repo>\plugin\engine\ambika_filters.h:353-360`). Not verified: whether SaviHost calls anything other than `processBlock` on the audio thread; if a bypass path were added later it would need the same guard.
 - Listeners. There is no `addListener`, `addParameterListener` or any `Listener` subclass anywhere in `source`; both themes poll through the hash. Nothing can accumulate on page or theme switches.
 - Timers. Exactly one, in the editor (`PluginEditor.cpp:19`); a theme switch stops and restarts the same timer (`61-63`) and destroys the old view (`35-39`).
 - Child components. The only dynamic children are the hardware theme's accessibility proxies, and their number is trimmed to the current control count on every render (`HardwarePanelView.cpp:142-151`).

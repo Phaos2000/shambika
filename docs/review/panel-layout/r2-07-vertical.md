@@ -1,8 +1,8 @@
 # Round 2, reviewer 07: vertical rhythm, cross-examination
 
-Read: `D:\000 software projects\eureka-vst\docs\review\panel-layout\BRIEF.md`, `BRIEF-R2.md`, all thirteen round-1 files, and the sketches `B-grey-lift.png`, `r08-mock-synth-A.png`, `mock-28-ink4.png` in `D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\`. Nothing under `D:\000 software projects\eureka-vst\plugin\` was changed.
+Read: `<repo>\docs\review\panel-layout\BRIEF.md`, `BRIEF-R2.md`, all thirteen round-1 files, and the sketches `B-grey-lift.png`, `r08-mock-synth-A.png`, `mock-28-ink4.png` in `<repo>\docs\review\panel-layout\r1-sketches\`. Nothing under `<repo>\plugin\` was changed.
 
-Note on line numbers: another session is editing `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp`, so the brief's 134/258 have moved. The size is still a whole number of halves clamped 2 to 4 (now line 177), and the window size is still `kWidth * halves / 2` (now line 256).
+Note on line numbers: another session is editing `<repo>\plugin\source\HardwarePanelView.cpp`, so the brief's 134/258 have moved. The size is still a whole number of halves clamped 2 to 4 (now line 177), and the window size is still `kWidth * halves / 2` (now line 256).
 
 ## 0. What I withdraw from my own round 1
 

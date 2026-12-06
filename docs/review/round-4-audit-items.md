@@ -1,6 +1,6 @@
 # Round 4 extra items from the decision audit (decided by eureka-parent, 2026-11-29)
 
-Background: D:\000 software projects\eureka-vst\mockups\snapshots\decision-audit\AUDIT.md
+Background: <repo>\mockups\snapshots\decision-audit\AUDIT.md
 User rule behind these: no smoothing or blur anywhere ("smooth resampling always looks blurry").
 
 1. UA-024 (hardware 0.75x): remove 0.75x from the OPTIONS SIZE row. Keep it only as the automatic fallback when 1x does not fit the screen (nextFittingSize/fitToScreen). No other change.

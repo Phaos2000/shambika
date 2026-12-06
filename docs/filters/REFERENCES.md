@@ -1,6 +1,6 @@
 # Ambika filter cards: published reference material (Q33, no hardware)
 
-Date: 2026-11-28. Read-only collection; nothing downloaded. Builds on `D:\000 software projects\eureka-vst\docs\filters\FILTER_MODELS_RESEARCH.md` (not repeated here).
+Date: 2026-11-28. Read-only collection; nothing downloaded. Builds on `<repo>\docs\filters\FILTER_MODELS_RESEARCH.md` (not repeated here).
 
 Evidence labels: **READ** (page text read this pass), **LINK** (URL known from a page, content not read), **BLOCKED** (could not be read), **INFERENCE**.
 
@@ -46,7 +46,7 @@ Initial status below reflects the Nov 28 collection pass. The Ambika schematic w
 | Source | URL | Use |
 |---|---|---|
 | Ambika 4P schematic | https://pichenettes.github.io/mutable-instruments-diy-archive/static/schematics/Ambika-4P-v01.pdf | READ from the local rendered copy; component paths summarized in §8.1 and compared to Ripples in §9. |
-| Ambika 4P Eagle file (in repo) | `D:\000 software projects\eureka-vst\voicecard\hardware_design\pcb\Voicecard-4P-v01.sch` | SOURCE; the text file holds part strings and nets; the net list can be read without a PDF viewer. Best route to component values. |
+| Ambika 4P Eagle file (in repo) | `<repo>\voicecard\hardware_design\pcb\Voicecard-4P-v01.sch` | SOURCE; the text file holds part strings and nets; the net list can be read without a PDF viewer. Best route to component values. |
 | Shruthi 4PM / pole-mixing board schematic | https://pichenettes.github.io/mutable-instruments-diy-archive/static/schematics/Shruthi-Analog-PoleMixing-v02.pdf | READ from the local rendered copy; it shares the filter-cell family but has distinct resonance, input, limiter, switching and mixing circuits (§9). |
 | Ripples (original) | https://mutable-instruments.net/modules/ripples1 ; https://pichenette.readthedocs.io/en/latest/modules/ripples_original/original_blurb/ | Product description (READ). Gillet's statement that Ripples shares the core with the 4P/4PM is in the synth-diy post https://synth-diy.org/pipermail/synth-diy/2013-November/103875.html (BLOCKED here, Anubis challenge page; recorded in PARITY_DECISIONS Q12 from an earlier read). |
 | Ripples schematic | Mutable Instruments Ripples v1 schematic in the module's GitHub/archive (not located this pass) | To find: search "Ripples schematic pichenettes" in the archive. Needed to compare R, C and resonance divider with the 4P card. |
@@ -85,7 +85,7 @@ Source READ: https://pichenettes.github.io/mutable-instruments-diy-archive/shrut
 
 ## 8. Update: files obtained and schematics read (user-authorised download, same day)
 
-Downloaded into `D:\000 software projects\eureka-vst\docs\filters\refs\`: `audio\ambika_filters.mp3` (1,272,600 bytes, MPEG layer III, 48 kHz mono, VBR; fetched and confirmed to exist), `pdf\` (the five schematic PDFs, `svf_analysis.pdf`, `pole_mixing.pdf`, `smr4mkII_analysis.pdf`), `txt\` (pdftotext output for the three analysis documents; the schematic PDFs have no text layer), `png\` (4491x3173 renders of the five schematics made with the Windows PDF renderer) and `png\crops\` (legible crops: `Ambika-4P-v01_a.png`, `_b.png`, `Ambika-SVF-v05_full.png`, `Ambika-SMR-v04_low.png`). Not committed. The original Eagle files in `voicecard\hardware_design\pcb` are binary, not XML, so the PDFs are the readable source.
+Downloaded into `<repo>\docs\filters\refs\`: `audio\ambika_filters.mp3` (1,272,600 bytes, MPEG layer III, 48 kHz mono, VBR; fetched and confirmed to exist), `pdf\` (the five schematic PDFs, `svf_analysis.pdf`, `pole_mixing.pdf`, `smr4mkII_analysis.pdf`), `txt\` (pdftotext output for the three analysis documents; the schematic PDFs have no text layer), `png\` (4491x3173 renders of the five schematics made with the Windows PDF renderer) and `png\crops\` (legible crops: `Ambika-4P-v01_a.png`, `_b.png`, `Ambika-SVF-v05_full.png`, `Ambika-SMR-v04_low.png`). Not committed. The original Eagle files in `voicecard\hardware_design\pcb` are binary, not XML, so the PDFs are the readable source.
 
 Component values below were read by eye from the renders (labels are clear; one or two pin numbers were not checked). Labels: **READ** = read from the schematic image.
 

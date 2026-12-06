@@ -1,9 +1,9 @@
 # r1-04: width and size budget (hardware panel)
 
 Reviewer 04, read-only. All numbers are 1x pixels unless a size is named. Sources:
-- code: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h, D:\000 software projects\eureka-vst\plugin\source\PluginEditor.cpp
-- pictures: D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png (1088 x 672), D:\000 software projects\eureka-vst\docs\review\panel-layout\user-screenshot-panel.png (1006 x 299)
-- sprites: D:\000 software projects\eureka-vst\plugin\resources\hardware\ (knob 48 x 48, key 32 x 18, LED 8 x 8, screw 16 x 16, logo 162 x 24)
+- code: <repo>\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h, <repo>\plugin\source\PluginEditor.cpp
+- pictures: <repo>\docs\review\panel-layout\current\hardware\synth-1x.png (1088 x 672), <repo>\docs\review\panel-layout\user-screenshot-panel.png (1006 x 299)
+- sprites: <repo>\plugin\resources\hardware\ (knob 48 x 48, key 32 x 18, LED 8 x 8, screw 16 x 16, logo 162 x 24)
 
 Words used: a "slot" is one knob place; a "box" is the outline round one module; a "cell" is a box of four slots.
 
@@ -57,7 +57,7 @@ Words used: a "slot" is one knob place; a "box" is the outline round one module;
 - Pure content sizing gives a different right edge on every row (that is F4). Pure equal cells cannot hold FILTER. The proposal below uses one law that allows both.
 
 ### Why the earlier rounds left this standing
-D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md lists "Left and right content margins: 40 px both sides" and "Section gutters: 16 px between every pair of adjacent sections on every page" under "Checked and holding (no finding)". The earlier rounds asked whether every part sits on the 16 px lattice, and it does. They never asked whether a module gap equal to the knob gap can be seen as a boundary, and no file in D:\000 software projects\eureka-vst\docs\review\eurythmy\ or D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md mentions the 1024 px screen at all. A grid can be perfectly regular and still say nothing about grouping; the fixes of those rounds (rule y, plate lines, the OUT rule) polished a lattice that had no room for groups.
+<repo>\docs\review\eurythmy\r03-grid-hardware.md lists "Left and right content margins: 40 px both sides" and "Section gutters: 16 px between every pair of adjacent sections on every page" under "Checked and holding (no finding)". The earlier rounds asked whether every part sits on the 16 px lattice, and it does. They never asked whether a module gap equal to the knob gap can be seen as a boundary, and no file in <repo>\docs\review\eurythmy\ or <repo>\docs\review\EURYTHMY_REVIEW.md mentions the 1024 px screen at all. A grid can be perfectly regular and still say nothing about grouping; the fixes of those rounds (rule y, plate lines, the OUT rule) polished a lattice that had no room for groups.
 
 ## 2. Proposal: a 1008 x 608 panel, 8 px unit, four boxes per row
 
@@ -146,7 +146,7 @@ In units: centre line of row r = (25 + 14r) x 8; top block centre 11 x 8. The ga
 - LIBRARY: 15 tag keys on slots 0..14 of row 0; the list is one box across cells 1 to 3 (16..744, rows 1 and 2, y 264..472); ACTIONS is cell 4 (760..992) over the same two rows, so list, tags and actions share edges.
 
 ### Lettering at the new pitch
-- 1x: a 7-letter knob label is 41 px on 56: 15 px between neighbours (today 23). An 8-letter key plate (HARDWARE, OWN OUTS, OUT GAIN, 4P MODES; D:\000 software projects\eureka-vst\plugin\source\PageModel.h:94, D:\000 software projects\eureka-vst\plugin\source\Extras.cpp:12-39) is 47 + 4 = 51 on 56: 5 px between two such neighbours. The check at HardwarePanelView.cpp:553 becomes "plate no wider than 54", which allows 8 letters and refuses 9 (57).
+- 1x: a 7-letter knob label is 41 px on 56: 15 px between neighbours (today 23). An 8-letter key plate (HARDWARE, OWN OUTS, OUT GAIN, 4P MODES; <repo>\plugin\source\PageModel.h:94, <repo>\plugin\source\Extras.cpp:12-39) is 47 + 4 = 51 on 56: 5 px between two such neighbours. The check at HardwarePanelView.cpp:553 becomes "plate no wider than 54", which allows 8 letters and refuses 9 (57).
 - 1.5x: 8 x 10 font, 9 px advance: 7 letters = 62 on 84. Fine.
 - 0.75x: needs the 4 x 5 font. 7 letters = 34 on 42: 8 px between neighbours. With the 5 x 7 font it would be 41 on 42: unusable, so the small font is a condition of the 0.75x size, not an option. Two neighbouring 8-letter key plates would be 41 on 42, 1 px apart: either no two neighbouring keys both carry 8 letters, or key labels are capped at 7 (OWN OUTS -> OUTS, OUT GAIN -> GAIN, 4P MODES -> 4P MODE).
 - 0.75x display: window 444 x 60, bezel 6, glass 432 x 48; 1 px dots, 40 characters 278 px wide, centred. The letters are then the same size as the 1x panel lettering (5 x 7), so they read, but the glass is a third empty either side.
@@ -177,4 +177,4 @@ Keep 1088 and the 64 px pitch, widen each module gap to 32, cut the margins to 1
 - The MIXER order rests on my memory of the Ambika's mixer page; if it is wrong the pause falls between unrelated knobs.
 - Shrinking the bezel to 8 px changes the look of the display the user likes; keeping 16 leaves the characters 2 px from the bezel, which is worse.
 - 0.75x depends on a 4 x 5 font and a third sprite set that do not exist yet; until they do, this panel has exactly one size that fits the user's screen (1x), which is one more than today.
-- Another session is editing D:\000 software projects\eureka-vst\plugin\ now; line numbers and the geometry may have changed since I read them.
+- Another session is editing <repo>\plugin\ now; line numbers and the geometry may have changed since I read them.

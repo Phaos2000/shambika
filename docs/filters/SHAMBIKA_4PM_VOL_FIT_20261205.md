@@ -1,12 +1,12 @@
 # Shambika 4PM (Shruthi 4-Pole Mission) circuit fit to the VOL recordings, 2026-12-05
 
 Status: isolated candidate, not promoted. Default off; enabled only with environment variable `AMBIKA_4PM_FIT=1`.
-Work folder: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\` (source copy in `src\plugin`, pristine engine in `engine-orig\`, patch `4pm-fit.patch`).
-Nothing in `D:\000 software projects\eureka-vst\plugin\` was changed. No install, commit or push.
+Work folder: `<repo>\work\4pm-fit-20261205\` (source copy in `src\plugin`, pristine engine in `engine-orig\`, patch `4pm-fit.patch`).
+Nothing in `<repo>\plugin\` was changed. No install, commit or push.
 
 ## 1. Baseline reproduced
 
-Renderer settings as in `D:\000 software projects\eureka-vst\work\4pm-vol-hardware-20261204\README.md`: `AMBIKA_PAIR_LAW=0`, card=1 4pm=1 polemix=0 flavour=0 (LP4 Liquid), velocity 127, shape=0 shape2=0, 3 s (6 s for the resonance cases), 48 kHz. Open saw: shape=1 cutoff 127 resonance 0. Measurement: the last 1 s, Hann-windowed FFT peak (same estimator as the hardware `measure.py`). Script: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\render_table.py`.
+Renderer settings as in `<repo>\work\4pm-vol-hardware-20261204\README.md`: `AMBIKA_PAIR_LAW=0`, card=1 4pm=1 polemix=0 flavour=0 (LP4 Liquid), velocity 127, shape=0 shape2=0, 3 s (6 s for the resonance cases), 48 kHz. Open saw: shape=1 cutoff 127 resonance 0. Measurement: the last 1 s, Hann-windowed FFT peak (same estimator as the hardware `measure.py`). Script: `<repo>\work\4pm-fit-20261205\render_table.py`.
 
 The existing renderer and this build with the switch off give identical numbers (`base64.txt`, `off64.txt`); the whistle-to-saw values 8.05/8.14/8.27/8.40 dB match the README exactly.
 
@@ -35,9 +35,9 @@ Shruthi firmware, 4-Pole Mission board, flavour bit 0 clear (Liquid and Wobbly):
 For MS and Whacky (bit 0 set) the firmware keeps the full resonance and instead squares the inverted VCA gain (`gain = ~gain; gain = U8U8MulShift8(gain, gain); gain = ~gain`). The candidate keeps the full resonance for MS/Whacky but does NOT yet model that VCA gain transform: flagged, untested against hardware (no MS/Whacky recordings).
 
 ### 2b. Soft 2.4 V Zener pair across C22 (explains pitch versus resonance and most of the amplitude curve)
-Netlist (`D:\000 software projects\eureka-vst\work\shambika-spice-reference-20261203\package\dsp-validation\verified-netlists.txt`): two 1N5221B (2.4 V) in series, back to back, from CAP_IN to LP1 through 4053 Y0, directly across C22 = 220 pF in Liquid. A 2.4 V Zener breaks down by band-to-band tunnelling, which has no sharp knee: I = A * Vr * exp(-B / Vr). Anchored to the datasheet point VZ = 2.4 V at IZT = 20 mA, with the partner diode's forward junction (IS 85.8 pA, N 1.1) and RS = (2.4 V - Vj) / 20 mA in series. Because the current already flows at well under 1 V, the oscillation amplitude is set by a conductance that competes with the cell drive current 2 pi f C22 Vpeak. At low cutoff the cell current is small, so the same leakage costs more level: this is the circuit mechanism of the level-versus-cutoff slope. The leakage also lowers the effective loop gain near threshold, which pulls the pitch down as resonance falls, matching the hardware within 2-3 cents for resonance 59-51.
+Netlist (`<repo>\work\shambika-spice-reference-20261203\package\dsp-validation\verified-netlists.txt`): two 1N5221B (2.4 V) in series, back to back, from CAP_IN to LP1 through 4053 Y0, directly across C22 = 220 pF in Liquid. A 2.4 V Zener breaks down by band-to-band tunnelling, which has no sharp knee: I = A * Vr * exp(-B / Vr). Anchored to the datasheet point VZ = 2.4 V at IZT = 20 mA, with the partner diode's forward junction (IS 85.8 pA, N 1.1) and RS = (2.4 V - Vj) / 20 mA in series. Because the current already flows at well under 1 V, the oscillation amplitude is set by a conductance that competes with the cell drive current 2 pi f C22 Vpeak. At low cutoff the cell current is small, so the same leakage costs more level: this is the circuit mechanism of the level-versus-cutoff slope. The leakage also lowers the effective loop gain near threshold, which pulls the pitch down as resonance falls, matching the hardware within 2-3 cents for resonance 59-51.
 
-Rejected alternatives (standalone loop model `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\sim\loop4pm.cc`, fitter `sim\fit.py`, all runs in `sim\fit_log.jsonl`):
+Rejected alternatives (standalone loop model `<repo>\work\4pm-fit-20261205\sim\loop4pm.cc`, fitter `sim\fit.py`, all runs in `sim\fit_log.jsonl`):
 - Pure tanh limiting, no Zener: level flat with cutoff (0 of the 6.42 dB slope).
 - KiCad 1N5221B SPICE law (breakdown N = 3): only +1.09 dB slope; its 388 pF junction capacitance raises the threshold so resonance 47 stops oscillating.
 - Linear conductance across C22: 1/f slope, far too steep at low cutoff, and no circuit element justifies it.
@@ -55,7 +55,7 @@ Rejected alternatives (standalone loop model `D:\000 software projects\eureka-vs
 Datasheet check of the fitted law (single 1N5221B): dynamic impedance at 0.25 mA = 514 ohm (limit 1200, passes); at 20 mA = 49 ohm (limit 30, fails by 1.6x); reverse current at 1 V = 1.0 mA (limit 100 uA, fails by 10x). So the fitted leakage is softer than an in-specification 1N5221B can be. Either the real parts are outside their datasheet maximums at the very low currents involved (the limits are rarely tested there), or part of the loss comes from another element in parallel with C22 (4053 off-channel leakage and protection diodes, the D2/D3 1N4148 branch through 4053 Y1, OTA output impedance). The recordings cannot tell these apart. This is the main reason the candidate is not ready to promote.
 
 ## 3. Implementation (behind `AMBIKA_4PM_FIT=1`, default off)
-Files (copy only): `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\src\plugin\engine\ambika_filters.h` and `ambika_filters_avx2.cc`; diff in `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\4pm-fit.patch`.
+Files (copy only): `<repo>\work\4pm-fit-20261205\src\plugin\engine\ambika_filters.h` and `ambika_filters_avx2.cc`; diff in `<repo>\work\4pm-fit-20261205\4pm-fit.patch`.
 - `FourPmFitEnabled()` reads the environment once.
 - `LoopGain4P()` returns the firmware-scaled loop gain (times 0.96) for the 4PM when enabled, otherwise the unchanged `k_`. Used by the scalar `Process4P` and by the AVX2 `ProcessMissionSixImpl` lane packing.
 - `BuildFitInverse()` tabulates the implicit (backward-Euler) step of the fitted pair current on 220 pF, y + (h / C22) I(y) = x, from 0 to 12 V at 1/256 V, one table per polarity (VZ mismatch), cached per step size like the existing `PairInverse`. `FitLimit()` replaces the Liquid/Wobbly `ZenerClamp` on the first cell. The AVX2 path calls the same `FitLimit` lane by lane, so scalar and AVX2 stay identical.
@@ -110,12 +110,12 @@ Same unit, note 64, same gain, LP4:
 Not ready to promote as a default. The firmware resonance scaling (2a) is a firmware fact and could be promoted on its own, together with an updated onset test. The tunnelling-law limiter is a good behavioural fit, but its parameters are outside the datasheet and the level-versus-cutoff gap remains; keep it as an opt-in study until one of the recordings above settles it.
 
 ## 9. Source verification (parent, 2026-12-05)
-Section 2a confirmed against the Shruthi firmware, github.com/pichenettes/shruthi-1 commit 56bfe78a27cd7430ab4531439d4efc2834353b17, `shruthi/shruthi.cc` lines 179-195: for `FILTER_BOARD_4PM`, when `(filter_2_mode_ & 1) == 0` the firmware applies `resonance = U8U8MulShift8(resonance, 92)`; otherwise (resonance overdrive) resonance is unscaled and the VCA gain is reshaped as `gain = ~gain; gain = U8U8MulShift8(gain, gain); gain = ~gain;` (that is 255 - (255-g)^2/256). That else branch is the MS/Whacky VCA transform listed as gap 7. Local copy of the firmware sources: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\shruthi-src\`.
+Section 2a confirmed against the Shruthi firmware, github.com/pichenettes/shruthi-1 commit 56bfe78a27cd7430ab4531439d4efc2834353b17, `shruthi/shruthi.cc` lines 179-195: for `FILTER_BOARD_4PM`, when `(filter_2_mode_ & 1) == 0` the firmware applies `resonance = U8U8MulShift8(resonance, 92)`; otherwise (resonance overdrive) resonance is unscaled and the VCA gain is reshaped as `gain = ~gain; gain = U8U8MulShift8(gain, gain); gain = ~gain;` (that is 255 - (255-g)^2/256). That else branch is the MS/Whacky VCA transform listed as gap 7. Local copy of the firmware sources: `<repo>\work\4pm-fit-20261205\shruthi-src\`.
 
 ## 10. Firmware-only candidate, `AMBIKA_4PM_FIRMWARE=1` (filter-4pm-fit2)
 Only the two firmware facts from section 9, nothing fitted: Liquid/Wobbly loop gain k = 16 * ((byte * 92) >> 8) / 255; MS/Whacky keep k = 16 * byte / 255 and the VCA level byte goes through `255 - ((255 - g)^2 >> 8)` before the existing 4PM VCA law. No tunnelling-law limiter, no 0.96 scale, no Zener mismatch; the existing `ZenerClamp` stays. Default off. If `AMBIKA_4PM_FIT=1` is also set, the fit takes over the loop gain (it already contains the scaling).
-Code (work copy only): `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\src\plugin\engine\ambika_filters.h`: `FourPmFirmwareEnabled()`, `FourPmFirmwareResonanceCode()`, `FourPmOverdriveVca()`, `LoopGain4P()`, `Overdrive4PM()`, `VcaTarget()`, `SetExtras()` (recomputes the VCA target when the flavour changes), member `firmware_4pm_`. The AVX2 path (`ProcessMissionSixImpl`) already takes `LoopGain4P()` and `vca_gain_` from each voice, so scalar and AVX2 are identical; `ambika_analog_batch_test` (scalar equals AVX2) passes with the switch on.
-Patch: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\4pm-firmware.patch` (against `plugin\`, paths `a/plugin/...`). It holds both switches, because they share `LoopGain4P()`, plus the onset-test change; it supersedes `4pm-fit.patch`. A firmware-only promotion drops the `fit_4pm_` branch, the `FitInverse`/`FitLimit` code and the `FitLimit` lines in `Process4P` and `ProcessMissionSixImpl`; that reduced form was not built separately.
+Code (work copy only): `<repo>\work\4pm-fit-20261205\src\plugin\engine\ambika_filters.h`: `FourPmFirmwareEnabled()`, `FourPmFirmwareResonanceCode()`, `FourPmOverdriveVca()`, `LoopGain4P()`, `Overdrive4PM()`, `VcaTarget()`, `SetExtras()` (recomputes the VCA target when the flavour changes), member `firmware_4pm_`. The AVX2 path (`ProcessMissionSixImpl`) already takes `LoopGain4P()` and `vca_gain_` from each voice, so scalar and AVX2 are identical; `ambika_analog_batch_test` (scalar equals AVX2) passes with the switch on.
+Patch: `<repo>\work\4pm-fit-20261205\4pm-firmware.patch` (against `plugin\`, paths `a/plugin/...`). It holds both switches, because they share `LoopGain4P()`, plus the onset-test change; it supersedes `4pm-fit.patch`. A firmware-only promotion drops the `fit_4pm_` branch, the `FitInverse`/`FitLimit` code and the `FitLimit` lines in `Process4P` and `ProcessMissionSixImpl`; that reduced form was not built separately.
 
 ### 10a. Against the VOL recordings (note 64; `fw64.txt`, switch off `off64c.txt`, full fit `fit64b.txt`)
 Errors are model minus hardware.
@@ -159,8 +159,8 @@ Also flag: pitch versus resonance gets worse (up to 84 cents sharp at resonance 
 ## 11. Refit against the second VOL session (filter-4pm-fit3, 2026-12-05)
 
 ### 11a. Inputs, rebase and the key correction
-- Recordings: `D:\000 software projects\eureka-vst\work\4pm-vol-hardware-20261205\` (checked against its `sha256.txt`). Takes 1 and 4 are byte-identical to the 2026-12-04 files; take 2 (cutoff 80, resonance 63 stepped down to 0) and take 3 (saw, velocity 127) are new.
-- Rebase: `D:\000 software projects\eureka-vst\plugin\engine` and `plugin\tests` have not changed since the candidate copy was taken (newest engine file 2026-12-04 14:56, already in the base). The section 10 patch still applies cleanly, and the new patch below does too (dry run on a fresh copy of the three plugin files).
+- Recordings: `<repo>\work\4pm-vol-hardware-20261205\` (checked against its `sha256.txt`). Takes 1 and 4 are byte-identical to the 2026-12-04 files; take 2 (cutoff 80, resonance 63 stepped down to 0) and take 3 (saw, velocity 127) are new.
+- Rebase: `<repo>\plugin\engine` and `plugin\tests` have not changed since the candidate copy was taken (newest engine file 2026-12-04 14:56, already in the base). The section 10 patch still applies cleanly, and the new patch below does too (dry run on a fresh copy of the three plugin files).
 - Take 3 is MIDI 64 as stated: the fundamental measures 329.63 Hz (expected 329.63). Fundamental -12.99 dBFS, RMS -14.05 dBFS, H2 -6.07 dBc, H3 -9.76 dBc. Yesterday's saw measured 659 Hz, so it was MIDI 76, not 64.
 - Take 2 at resonance 63 does **not** match yesterday's take 1 at cutoff 80: 1130.8 Hz against 2416.7 Hz (-1315 cents). Cutoff tracks the key at one cutoff code per semitone (`cutoff += pitch_value_ - 8192` in the Shruthi/Ambika voice code; the system octave setting moves only the oscillator). So yesterday's resonance and cutoff takes were played on the same key as yesterday's saw, MIDI 76, and all of yesterday's absolute pitch comparisons at note 64 were one octave off. The remaining 115 cents beyond 12 semitones shows up identically in every model (the current default gives -257 cents at note 76 against -372 at note 64), so either the hardware key tracking is about 110 % or the cutoff knob was one code off between sessions. Flagged, not fitted.
 - Level does match within capture tolerance: the fundamental is 0.71 dB louder today; H2 -51.5 against -53.4 dBc, H3 -56.4 against -59.3 dBc. At the same frequency yesterday's RMS was 2.04 dB lower, which points to a capture-gain difference between the sessions, so cross-session level anchors are given both ways below.
@@ -210,7 +210,7 @@ Saw anchor (whistle RMS minus saw RMS, same key):
 - So the default whistle is about 6-7 dB too loud against the saw, the firmware about 3-4 dB too loud, and the fit about 7 dB too quiet. None is circuit-justified to correct here: the whistle level depends on the limiter's clamp voltage and the output VCA, and fitting it would be a gain fit.
 
 ### 11e. Refit of the loop-gain scale
-Only one parameter was refitted: `kFit4pmKScale`, the loop-gain tolerance that section 3 introduced at 0.96. The resonance-47 point is the cessation edge, and the simulator (`D:\000 software projects\eureka-vst\work\4pm-fit-20261205\sim\fit11.py`) gives:
+Only one parameter was refitted: `kFit4pmKScale`, the loop-gain tolerance that section 3 introduced at 0.96. The resonance-47 point is the cessation edge, and the simulator (`<repo>\work\4pm-fit-20261205\sim\fit11.py`) gives:
 
 | Scale | Level error at 59/55/51/47 (dB) | Pitch error (cents) | Edge |
 |---|---|---|---|
@@ -237,10 +237,10 @@ Promote both together, as `AMBIKA_4PM_FIT` (which already contains the firmware 
 - Either promotion must update the onset test (it keys on the firmware switch and expects bytes 63-65) and the MS/Whacky transfer-response test (section 10c).
 
 ### 11i. Files
-- Patch (both candidates, scale 0.955, against the current `plugin\`): `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\4pm-candidates-s11.patch`.
-- Analysis: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\an11\` (`hw11.py` and `hw11.json` hardware medians, `frames.py`, `decay.py`, `sweeps.py`, `render11.py`, results `s11-off.txt`, `s11-fw.txt`, `s11-fit.txt`, `s11-fit955.txt`, renders in `renders\`).
-- Simulator: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\sim\fit11.py`.
-- Logs: `D:\000 software projects\eureka-vst\work\4pm-fit-20261205\build-s11.log`, `ctest-s11-fit-on.log`, `ctest-s11-off.log`, `ctest-s11-batch-fit-on.log`.
+- Patch (both candidates, scale 0.955, against the current `plugin\`): `<repo>\work\4pm-fit-20261205\4pm-candidates-s11.patch`.
+- Analysis: `<repo>\work\4pm-fit-20261205\an11\` (`hw11.py` and `hw11.json` hardware medians, `frames.py`, `decay.py`, `sweeps.py`, `render11.py`, results `s11-off.txt`, `s11-fw.txt`, `s11-fit.txt`, `s11-fit955.txt`, renders in `renders\`).
+- Simulator: `<repo>\work\4pm-fit-20261205\sim\fit11.py`.
+- Logs: `<repo>\work\4pm-fit-20261205\build-s11.log`, `ctest-s11-fit-on.log`, `ctest-s11-off.log`, `ctest-s11-batch-fit-on.log`.
 
 ## 12. Exact-match candidate, `AMBIKA_4PM_EXACT=1` (filter-4pm-exact, 2026-12-05)
 Goal: close the whistle-to-saw level gap (-6.7 dB in section 11) from physical causes, not an output gain, while keeping onset, pitch and harmonics; then re-check everything else. The candidate is opt-in; the default sound and `plugin\` are unchanged.
@@ -255,7 +255,7 @@ The firmware scaling (resonance x 92 >> 8) is kept. Loop-gain scale 1.5079 again
 Caveat: Cj0 = 1500 pF is an effective value, several times what a small-signal Zener of this class is usually quoted at; I found no datasheet figure to confirm or refute it. It may be absorbing other loading at that node (layout, the OTA output capacitance, the following stage). Treat it as a fitted value with a physical form, not a measured part value.
 
 ### 12b. Implementation
-In `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\src\plugin\engine\ambika_filters.h` only (scratch copy):
+In `<repo>\work\4pm-exact-20261205\src\plugin\engine\ambika_filters.h` only (scratch copy):
 - switches: `AMBIKA_4PM_EXACT=1` turns the candidate on; `AMBIKA_4PM_EXACT_OSC=0` turns off only the Shruthi input scale; `AMBIKA_4PM_EXACT_TB`, `AMBIKA_4PM_EXACT_CJ` (pF), `AMBIKA_4PM_EXACT_KSCALE` override 11.5 / 1500 / 1.5079 for experiments;
 - the pair limiter's inverse table takes the tunnelling constant; 16 limiter tables are built over the range of total capacitance and interpolated per sample from a 1/256 V capacitance table;
 - cell 1's integration step is multiplied by 220 pF / (220 pF + Cpair(v));
@@ -308,14 +308,14 @@ Test limits that must change on promotion:
 - The linear-response check ("4PM all 15 modes x 4 flavours match published linear responses"): either its reference must include the pair capacitance, or the capacitance law must be revised so small-signal behaviour stays near the published response (see 12d). The batch and note-level tests need no change.
 
 ### 12f. Files
-- Listening set (16-bit, 48 kHz, one common gain 2.7994 = -1 dBFS at the loudest peak): `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\listen\` (`res63/59/55/51/47/45`, `saw`, `sweep_take1`, each `_default` and `_candidate`; `README.txt`).
-- Patches: `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\4pm-exact-cumulative.patch` (against the current `plugin\`, includes the section 11 changes) and `4pm-exact-incremental-over-s11.patch`.
-- Simulator and fit log: `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\sim\fit13.py`, `fit13.jsonl`.
-- Analysis: `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\an12\` (`render12.py`, results `s12-off.txt`, `s12-exact.txt`, `s12-exactB.txt`, `s12-exactC.txt`, `s12-exact-osc0.txt`).
-- Build and logs: `D:\000 software projects\eureka-vst\work\4pm-exact-20261205\build\`, `build.log`, `ctest-exact-off.log`, `ctest-exact-on.log`.
+- Listening set (16-bit, 48 kHz, one common gain 2.7994 = -1 dBFS at the loudest peak): `<repo>\work\4pm-exact-20261205\listen\` (`res63/59/55/51/47/45`, `saw`, `sweep_take1`, each `_default` and `_candidate`; `README.txt`).
+- Patches: `<repo>\work\4pm-exact-20261205\4pm-exact-cumulative.patch` (against the current `plugin\`, includes the section 11 changes) and `4pm-exact-incremental-over-s11.patch`.
+- Simulator and fit log: `<repo>\work\4pm-exact-20261205\sim\fit13.py`, `fit13.jsonl`.
+- Analysis: `<repo>\work\4pm-exact-20261205\an12\` (`render12.py`, results `s12-off.txt`, `s12-exact.txt`, `s12-exactB.txt`, `s12-exactC.txt`, `s12-exact-osc0.txt`).
+- Build and logs: `<repo>\work\4pm-exact-20261205\build\`, `build.log`, `ctest-exact-off.log`, `ctest-exact-on.log`.
 
 ## 13. Exact candidate, second pass: no added capacitance, soft Zener leakage (filter-4pm-exact2, 2026-12-05)
-Work folder: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\` (scratch copy of section 12; `D:\000 software projects\eureka-vst\plugin\` is not touched). The candidate stays opt-in: with no switches the plug-in is unchanged.
+Work folder: `<repo>\work\4pm-exact2-20261205\` (scratch copy of section 12; `<repo>\plugin\` is not touched). The candidate stays opt-in: with no switches the plug-in is unchanged.
 
 ### 13a. What changed and why
 Section 12 needed an effective 1500 pF across the Zener pair and a loop-gain scale of 1.5079. Both are gone:
@@ -328,7 +328,7 @@ Section 12 needed an effective 1500 pF across the Zener pair and a loop-gain sca
 Switches (scratch copy only): `AMBIKA_4PM_EXACT=1` turns the candidate on. Experiment overrides: `AMBIKA_4PM_EXACT_I1` (A), `_M`, `_ASYM`, `_DV` (V), `_INFIT`, `_KSCALE`, `_CJ` (pF; above 0 brings back section 12's capacitance path), `_TB`, `_TRIM`, `_TRIM_C`, `_TRIM_S`. Exact mode still runs on the scalar path only; the AVX2 batch path skips it.
 
 ### 13b. Errors against VOL takes (model minus hardware)
-Results: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\an13\s13-final.txt` (candidate), `s13-final-trim.txt` (candidate with trim), `s13-default.txt` (shipping default). Take 2 is note 64, cutoff 80; levels are relative to resonance 63 of the same render; whistle/saw compares each plateau with the take 3 saw.
+Results: `<repo>\work\4pm-exact2-20261205\an13\s13-final.txt` (candidate), `s13-final-trim.txt` (candidate with trim), `s13-default.txt` (shipping default). Take 2 is note 64, cutoff 80; levels are relative to resonance 63 of the same render; whistle/saw compares each plateau with the take 3 saw.
 
 Take 2, resonance plateaus:
 
@@ -359,7 +359,7 @@ Onset robustness: in the plug-in, code 67 starts to oscillate between loop-gain 
 The whistle sits about 99 cents above the cell frequency, set by the loop gain alone; the cutoff map itself is the shipping one. Without trim the candidate is +228 cents sharp on take 2 and +78..+124 cents sharp on take 1. The take 1 error grows with cutoff at 0.3815 cents per cutoff byte (the hardware cutoff law is 0.38 cents per byte shallower than the model's). Extrapolated to cutoff byte 160, take 1 is +98.8 cents against take 2's +228.2, so the two sessions differ by about 129 cents (the brief's estimate was 115). The firmware's key tracking is exact, so this is a session or hardware effect: temperature drift of the exponential converter, a moved cutoff knob, or a setting that was not as noted. One offset cannot match both sessions. The trim is anchored to take 2 (the longer, cleaner reference) and leaves take 1 at a constant -128 cents, with the slope corrected (take 1 spread across cutoff 40-100 is 1.2 cents). Without a third session I cannot say which session is right, so the trim stays off by default.
 
 ### 13d. Tests
-Final build (input residual 0.931), logs in `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\`:
+Final build (input residual 0.931), logs in `<repo>\work\4pm-exact2-20261205\`:
 - **Switch off** (`ctest-exact-off.log`): all 8 tests pass. The default is unchanged.
 - **Switch on** (`AMBIKA_4PM_EXACT=1`, `ctest-exact-on.log`): 6 of 8 pass (analog batch, filter fold, SVF/SMR schematic and reference, wave sequence, sample-rate accuracy). Two fail, all expected:
   - `ambika_engine_test`, "4PM all 15 modes x 4 flavours match published linear responses": worst 43.24 %. This is the flat input scale only (1 - 0.568 = 0.432). Re-run with the scale set to unity (`AMBIKA_4PM_EXACT_INFIT=1.6384`, log `tmp\engine_exact_g1.log`): worst 0.11 %, check passes. Section 12's 70.99 % shape error from the added capacitance is gone; quiet signals are no longer darker.
@@ -369,7 +369,7 @@ Final build (input residual 0.931), logs in `D:\000 software projects\eureka-vst
 - Earlier run with residual 0.944 (`ctest-exact-off-infit0944.log`, `ctest-exact-on-infit0944.log`): same pattern.
 
 ### 13e. CPU
-`ambika_filter_bench cpu-4pm` (6 voices, 2x oversampled filter path, 400 blocks of 128 samples = 1.306 s of audio; each figure the median of 5 timings), run 3 times interleaved off / on / on with trim; log `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\tmp\cpu13.log`. The machine was shared with other test runs during the timing, so absolute figures are inflated; the ratios are the useful part.
+`ambika_filter_bench cpu-4pm` (6 voices, 2x oversampled filter path, 400 blocks of 128 samples = 1.306 s of audio; each figure the median of 5 timings), run 3 times interleaved off / on / on with trim; log `<repo>\work\4pm-exact2-20261205\tmp\cpu13.log`. The machine was shared with other test runs during the timing, so absolute figures are inflated; the ratios are the useful part.
 
 | Case (6 voices) | Default (3 runs, ms) | Candidate | Candidate with trim | Candidate / default (medians) |
 |---|---|---|---|---|
@@ -399,15 +399,15 @@ Test limits that change on promotion:
 - The MS/Whacky transfer-response check from section 10c, if exact replaces the fit (exact leaves the soft flavours on the old limiter).
 
 ### 13h. Files
-- Patches: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\patch\4pm-exact2-cumulative.patch` (against the current `D:\000 software projects\eureka-vst\plugin\`, `engine\ambika_filters.h` and `engine\ambika_filters_avx2.cc` only, includes sections 11-13; `git apply --check` passes) and `4pm-exact2-incremental-over-s12.patch`. The live plug-in's `engine.h`, `part.cc`, `part.h` and `parameters.cc` have since changed in other work; the patch does not touch them.
-- Build: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\build\Release\` (0 warnings, `build.log`).
+- Patches: `<repo>\work\4pm-exact2-20261205\patch\4pm-exact2-cumulative.patch` (against the current `<repo>\plugin\`, `engine\ambika_filters.h` and `engine\ambika_filters_avx2.cc` only, includes sections 11-13; `git apply --check` passes) and `4pm-exact2-incremental-over-s12.patch`. The live plug-in's `engine.h`, `part.cc`, `part.h` and `parameters.cc` have since changed in other work; the patch does not touch them.
+- Build: `<repo>\work\4pm-exact2-20261205\build\Release\` (0 warnings, `build.log`).
 - Tests: `ctest-exact-off.log`, `ctest-exact-on.log`, `ctest-exact-on-trim.log` in the work folder; earlier run with input residual 0.944: `ctest-exact-off-infit0944.log`, `ctest-exact-on-infit0944.log`; unscaled linear check: `tmp\engine_exact_g1.log`.
-- Analysis: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\an13\` (`render13.py`, `hw11.json`, results `s13-*.txt`); onset renders `renders\onset\`; circuit simulator and fit `sim\chain4pm.cc`, `sim\fit2.py`, `sim\fit2.jsonl` (`sim\fit13.*` are the section 12 files).
-- Listening set: `D:\000 software projects\eureka-vst\work\4pm-exact2-20261205\listen\` (16-bit, 48 kHz; `res63/59/55/51/47/45`, `saw`, `sweep_take1`, each `_default`, `_candidate` (with trim) and `_hardware`, plus `res47_to_end_hardware`; `README.txt` lists every file's level). Model files share one gain (2.7994, -1 dBFS at the loudest peak); hardware files share one gain (0.6462) chosen so the hardware saw RMS equals the candidate saw RMS.
+- Analysis: `<repo>\work\4pm-exact2-20261205\an13\` (`render13.py`, `hw11.json`, results `s13-*.txt`); onset renders `renders\onset\`; circuit simulator and fit `sim\chain4pm.cc`, `sim\fit2.py`, `sim\fit2.jsonl` (`sim\fit13.*` are the section 12 files).
+- Listening set: `<repo>\work\4pm-exact2-20261205\listen\` (16-bit, 48 kHz; `res63/59/55/51/47/45`, `saw`, `sweep_take1`, each `_default`, `_candidate` (with trim) and `_hardware`, plus `res47_to_end_hardware`; `README.txt` lists every file's level). Model files share one gain (2.7994, -1 dBFS at the loudest peak); hardware files share one gain (0.6462) chosen so the hardware saw RMS equals the candidate saw RMS.
 
 
 ## 14. Exact candidate, third pass: AVX2 batch path, physical cutoff law, output-VCA offset (filter-4pm-exact3, 2026-12-05)
-Work folder: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\`. Still opt-in (`AMBIKA_4PM_EXACT=1`); with the switch off the plug-in is unchanged (14e). Every section 13 match is kept or improved (14b).
+Work folder: `<repo>\work\4pm-exact3-20261205\`. Still opt-in (`AMBIKA_4PM_EXACT=1`); with the switch off the plug-in is unchanged (14e). Every section 13 match is kept or improved (14b).
 
 ### 14a. What changed and why
 1. **Exact mode in the AVX2 batch path** (`engine\ambika_filters_avx2.cc`). Section 13 skipped the batch path whenever the switch was on. Both Mission kernels (uniform and mixed-lane) now run the exact law: the Shruthi input gain, and the sign-selected pair inverse (`ExactPairLimit8`: one gather from the positive or negative table per lane; both tables sit in the same static array, so one gather with a per-lane offset serves both signs). Each kernel is a separate template instance (`exact = true/false`), so the default instance compiles to the same code as before. A batch is only formed from voices with the same switch state. Result: bit-identical to the scalar path (`ambika_analog_batch_test`, 858,480,000 sample-exact comparisons, switch off and on).
@@ -419,7 +419,7 @@ Work folder: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\`. St
 3. **Output VCA offset** (`FourPmExactVcaOfs`, `AMBIKA_4PM_EXACT_VOS`, default -0.35 mV) and **asymmetry 1.30** (was 1.537). The output VCA is the LM13700 behind the 10k/1k divider, modelled as tanh(v / 2VT). An input offset makes it slightly even: tanh(v/2VT + d) - tanh(d) (the DC is removed). This is the only even-harmonic source that does not vanish at the oscillation threshold. Every limiter-side asymmetry (ASYM, MNEG, DV) scales with the Zener leakage, which goes to zero at threshold, so H2 at resonance 47 could not be raised from the loop (best tried: 29.6 dB fall from 63 to 47 against the hardware's 22 dB). The OTA offset gives H2 about d u / 2 relative to the fundamental at every level. -0.35 mV is inside the LM13700 datasheet range (0.4 mV typical, 4 mV maximum); its sign adds in phase with the leakage asymmetry, so the asymmetry is lowered to 1.30 to keep resonances 63-51. The offset sits outside the loop: levels, pitch, onset and H3 do not move (checked: all identical to 0.01 dB with VOS 0 / 0.5 / 1 / 2 / 4 mV).
 
 ### 14b. Errors against VOL takes (model minus hardware)
-Results: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\an14\s14-final.txt` (runs `exact3` = candidate defaults, `s13law` = section 13 law without trim, `default` = shipping model). Take 2 is note 64, cutoff 80.
+Results: `<repo>\work\4pm-exact3-20261205\an14\s14-final.txt` (runs `exact3` = candidate defaults, `s13law` = section 13 law without trim, `default` = shipping model). Take 2 is note 64, cutoff 80.
 
 Take 2, resonance plateaus (candidate):
 
@@ -451,7 +451,7 @@ Goal 4 status: H2 at 47 fixed (-74.7 against -73.5); take 1 H2 at cutoff 40 now 
 Measured in the plug-in with the exact3 defaults (20 s renders, loop-gain scale `AMBIKA_4PM_EXACT_KSCALE` scanned): resonance 47 stops oscillating between 0.950 and 0.951, resonance 46 starts between 0.965 and 0.966. At the default 0.960 the margins are +1.0 % above the 47 threshold and 0.5-0.6 % below the 46 threshold, as in section 13. The window between the two firmware codes (67/66) is only 1.5 % wide, set by the code quantisation (code = byte x 92 >> 8); the hardware sits in the same window. Moving to the centre (about 0.958) costs about 1 dB of the resonance-47 level, which depends steeply on the margin. No physical parameter widens the window: anything that adds small-signal leakage (lower MNEG, an offset) raises the gain needed at 47 and shrinks the 46 margin; the output-VCA offset is outside the loop and does not affect it. Kept at 0.960 and documented: a 0.5 % loop-gain drift (component tolerance on a real card) moves the onset by one code, which the hardware is likely to do too.
 
 ### 14d. CPU
-`ambika_filter_bench cpu-4pm` (6 voices, 2x oversampled filter path; each figure the bench's own median of 5 timings of 400 blocks of 128 samples). Three builds interleaved in alternating order: `base` = unmodified engine (`D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\build-base\`, engine files from `engine-base-snapshot\`), `off` and `on` = this candidate with the switch off and on. 16 rounds over two runs (logs `logs\cpu-bench-3way-b.txt`, `logs\cpu-bench-3way-c.txt`); the machine was shared with the test run, so absolute figures carry about +/-5 % noise.
+`ambika_filter_bench cpu-4pm` (6 voices, 2x oversampled filter path; each figure the bench's own median of 5 timings of 400 blocks of 128 samples). Three builds interleaved in alternating order: `base` = unmodified engine (`<repo>\work\4pm-exact3-20261205\build-base\`, engine files from `engine-base-snapshot\`), `off` and `on` = this candidate with the switch off and on. 16 rounds over two runs (logs `logs\cpu-bench-3way-b.txt`, `logs\cpu-bench-3way-c.txt`); the machine was shared with the test run, so absolute figures carry about +/-5 % noise.
 
 | Case (6 voices) | base (median ms) | off | on | off / base | on / base |
 |---|---:|---:|---:|---:|---:|
@@ -477,7 +477,7 @@ Full suite (`ctest`, 8 tests, Release, final build), run twice on the final sour
 - **Fitted, not measured:** the -0.35 mV offset and the 1.30 asymmetry (in addition to section 13's I1, m and loop-gain scale). The offset value and its sign are plausible for an LM13700 but are card-specific.
 
 ### 14g. Recommendation
-The exact candidate is now affordable (1.26x per voice, no cost with the switch off) and matches take 2 within 0.2 dB in level, 2.5 cents in pitch (absolute and relative) and 2 dB in H2/H3 at every resonance plateau, with onset at 47/46 and the saw unchanged. I recommend it as the next 4PM default **after listening** (`D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\listen\`), with the user's explicit yes. Audible things to judge are the same as section 13 plus the absolute pitch, which is now right for take 2 by default.
+The exact candidate is now affordable (1.26x per voice, no cost with the switch off) and matches take 2 within 0.2 dB in level, 2.5 cents in pitch (absolute and relative) and 2 dB in H2/H3 at every resonance plateau, with onset at 47/46 and the saw unchanged. I recommend it as the next 4PM default **after listening** (`<repo>\work\4pm-exact3-20261205\listen\`), with the user's explicit yes. Audible things to judge are the same as section 13 plus the absolute pitch, which is now right for take 2 by default.
 
 Test limits that change on promotion:
 These edits are in the work copy and in the patch. They are conditional on `FourPmExactEnabled()`, so they serve both "exact opt-in" (this patch) and "exact as default" with no further change:
@@ -489,16 +489,16 @@ No change is needed in the batch, fold, SVF or other tests; MS and Whacky pass u
 To make exact the default, one line changes: in `plugin\engine\ambika_filters.h` (line 273 of the patched file), the default of `FourPmEnvDouble("AMBIKA_4PM_EXACT", ...)` goes from 0.0 to 1.0. Keeping the old model behind the switch is then trivial: `AMBIKA_4PM_EXACT=0` restores it, because both kernel instances stay compiled and the scalar path keeps both branches. The test edits above need nothing more.
 
 ### 14h. Files
-- Patch: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\filter-4pm-exact3.patch` (cumulative, sections 11-14, 898 lines, sha256 a091add96dc34e9e5a02a781f575ed0e56f45d6e62e78d3424fb169bed38918b), against the current `D:\000 software projects\eureka-vst\plugin\`. It touches `engine\ambika_filters.h`, `engine\ambika_filters_avx2.cc` (CRLF), `tests\engine_test.cc` (LF, as the live file) and `tests\note_level_test.cc` (CRLF). `git apply --check` passes from `D:\000 software projects\eureka-vst\`. Applying it to copies of the live files gives byte-identical results for three files; `engine_test.cc` comes out CRLF under git's `core.autocrlf=true` with identical content. The patched files are also in `patched-files\plugin\` for direct copying. The previous engine-only patch is kept as `filter-4pm-exact3-20261205-engine-only.patch`.
-- Build: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\build\Release\`; baseline for CPU: `build-base\Release\ambika_filter_bench.exe`.
+- Patch: `<repo>\work\4pm-exact3-20261205\filter-4pm-exact3.patch` (cumulative, sections 11-14, 898 lines, sha256 a091add96dc34e9e5a02a781f575ed0e56f45d6e62e78d3424fb169bed38918b), against the current `<repo>\plugin\`. It touches `engine\ambika_filters.h`, `engine\ambika_filters_avx2.cc` (CRLF), `tests\engine_test.cc` (LF, as the live file) and `tests\note_level_test.cc` (CRLF). `git apply --check` passes from `<repo>\`. Applying it to copies of the live files gives byte-identical results for three files; `engine_test.cc` comes out CRLF under git's `core.autocrlf=true` with identical content. The patched files are also in `patched-files\plugin\` for direct copying. The previous engine-only patch is kept as `filter-4pm-exact3-20261205-engine-only.patch`.
+- Build: `<repo>\work\4pm-exact3-20261205\build\Release\`; baseline for CPU: `build-base\Release\ambika_filter_bench.exe`.
 - Tests: final `ctest-r3-exact-off.log`, `ctest-r3-exact-on.log`, `tests_r3_status.txt`; before the test edits `ctest-exact-off.log`, `ctest-exact-on.log`, `ctest-exact-on-r2.log`, `ctest-exact-on-s13.log` (switch on with `VCA=0 VOS=0 ASYM=1.537`), `tests_status.txt`; batch bit-identity: `logs\batch-off.log`, `logs\batch-on.log`.
 - Analysis: `an14\render14.py`, `an14\quick14.py` (5 s check of the main numbers), `an14\s14-final.txt`, scan outputs `an14\s14-cand.txt`; onset renders `renders\onset\`.
-- Listening set: `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\listen\`, same files and gains as exact2 (model 2.7994, hardware 0.6462; `README.txt` lists every level). `_candidate` is exact3 with its defaults; compare with exact2's `_candidate` (section 13 law with trim) for the H2 change.
+- Listening set: `<repo>\work\4pm-exact3-20261205\listen\`, same files and gains as exact2 (model 2.7994, hardware 0.6462; `README.txt` lists every level). `_candidate` is exact3 with its defaults; compare with exact2's `_candidate` (section 13 law with trim) for the H2 change.
 - Unit logs for the edited engine test: `logs\engine-exact1-edit12.log`, `logs\engine-exact0-edit12.log`.
 - Overrides (environment): `AMBIKA_4PM_EXACT_VCA` (0 = shipping cutoff map), `_VCA_DT` (K, default 2.29), `_VCA_DB` (dB, default -1.336), `_VOS` (mV, default -0.35), `_ASYM` (default 1.30), `_MNEG` (negative-side exponent, default = `_M`), plus section 13's `_I1`, `_M`, `_DV`, `_INFIT`, `_KSCALE`, `_TB`, `_CJ`, `_OSC`.
 
 ### 14i. New VOL take 1 (LP4 Liquid, resonance 63, cutoff 100-80-60-40, received 2026-12-06)
-File: `D:\000 software projects\eureka-vst\work\4pm-vol-hardware-20261206\raw\4pm_lp4_liquid_take1_reso63_cutoff_100-80-60-40.wav` (16-bit, 44.1 kHz, 17.3 s; a different recording from the earlier take 1). Scripts `an14\newtake1.py` (hardware) and `an14\newtake1_model.py` (model renders in `renders\newtake1\`). The played note is not stated; the model was rendered at note 64 as in take 2.
+File: `<repo>\work\4pm-vol-hardware-20261206\raw\4pm_lp4_liquid_take1_reso63_cutoff_100-80-60-40.wav` (16-bit, 44.1 kHz, 17.3 s; a different recording from the earlier take 1). Scripts `an14\newtake1.py` (hardware) and `an14\newtake1_model.py` (model renders in `renders\newtake1\`). The played note is not stated; the model was rendered at note 64 as in take 2.
 
 | Cutoff | Hardware pitch | RMS | H2 / H3 dBc | exact3 pitch (note 64) | Hardware minus model |
 |---:|---:|---:|---|---:|---:|

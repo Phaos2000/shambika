@@ -3,8 +3,8 @@
 Scope: everything outside the filters and outside the CPU work. That covers the part
 logic (arpeggiator, sequencer, clock, LFOs), the parameter tables, the MIDI input,
 preset and project import, state save and load, threading and sample-rate changes.
-Working copy: D:\000 software projects\eureka-vst\work\audit-refine-20261205\repo.
-Baseline (untouched) copy: D:\000 software projects\eureka-vst\work\audit-refine-20261205\base.
+Working copy: <repo>\work\audit-refine-20261205\repo.
+Baseline (untouched) copy: <repo>\work\audit-refine-20261205\base.
 
 ## Changes made
 
@@ -26,7 +26,7 @@ NRPN messages. Shambika ignored them. It now follows the firmware
 - These controllers are no longer passed on as ordinary controllers. That matches the
   hardware, where they never act as modulation sources.
 
-Files: D:\000 software projects\eureka-vst\plugin\source\PluginProcessor.cpp and
+Files: <repo>\plugin\source\PluginProcessor.cpp and
 PluginProcessor.h (handleNrpn, applyNrpnValue, publishNrpnToHost, clearNrpnPending).
 Test: plugin_host_test now opens a closed filter by NRPN and checks that a rejected
 address changes nothing.
@@ -41,13 +41,13 @@ Known simplifications, none of which changes what the hardware does with valid d
   from the save.
 
 ### 2. Arpeggiator pattern names built safely across threads
-D:\000 software projects\eureka-vst\plugin\engine\parameters.cc, ArpeggiatorPatternName.
+<repo>\plugin\engine\parameters.cc, ArpeggiatorPatternName.
 The list of pattern names was filled on first use without a lock. A host that asks for
 parameter text from two threads at once could corrupt it or crash. It is now built once
 by a thread-safe initializer. No sound change.
 
 ### 3. Clock-synced LFOs step as on the hardware (phaos approved), with an EXTRAS switch
-D:\000 software projects\eureka-vst\plugin\engine\part.cc (Part::Clock), against the
+<repo>\plugin\engine\part.cc (Part::Clock), against the
 firmware's controller/part.cc lines 605-613.
 In the firmware, the loop that sets clock-synced LFO speeds resets the clock-tick
 counter after the first synced LFO, so every later synced LFO in the patch divides by
@@ -86,11 +86,11 @@ engine.h is the CPU thread's file, so that one line is applied on top of its edi
   entries fall back to defaults; wrong-sized snapshots are dropped.
 - Sample-rate changes: prepareToPlay re-initialises the engine and pushes every
   parameter again, so a new rate never keeps stale values.
-- Voice card behaviour is covered by D:\000 software projects\eureka-vst\docs\PARITY_AUDIT.md.
+- Voice card behaviour is covered by <repo>\docs\PARITY_AUDIT.md.
 
 ## Gates
 Both copies were built in Release with the AVX2 batch path on (build folders under
-D:\000 software projects\eureka-vst\work\audit-refine-20261205).
+<repo>\work\audit-refine-20261205).
 - Render check: 128 programs, 5 variants each, rendered with the changed build and
   compared with the untouched build: 0 differences, nothing silent or non-finite. (The
   render does not run a MIDI clock with two synced LFOs, so the LFO change does not
@@ -105,7 +105,7 @@ D:\000 software projects\eureka-vst\work\audit-refine-20261205).
   existed before this work, not a fault introduced by it.
 
 ## Merge
-The ten changed files were unchanged in D:\000 software projects\eureka-vst\plugin since
+The ten changed files were unchanged in <repo>\plugin since
 this work started (checked by hash), so they were copied in directly and verified by
 hash: engine\engine.h, engine\parameters.cc, engine\part.cc, engine\part.h,
 source\Extras.cpp, source\Extras.h, source\PixelFaceplateView.cpp,

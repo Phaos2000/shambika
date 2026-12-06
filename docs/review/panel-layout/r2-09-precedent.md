@@ -1,6 +1,6 @@
 # Round 2, reviewer 09: hardware-synth precedent. Cross-examination
 
-Read: D:\000 software projects\eureka-vst\docs\review\panel-layout\BRIEF.md, BRIEF-R2.md, all thirteen round-1 files and the sketches in D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\. Nothing in plugin\ was changed, nothing built, nothing committed. I drew nothing this round; every number below is arithmetic, not a measured picture.
+Read: <repo>\docs\review\panel-layout\BRIEF.md, BRIEF-R2.md, all thirteen round-1 files and the sketches in <repo>\docs\review\panel-layout\r1-sketches\. Nothing in plugin\ was changed, nothing built, nothing committed. I drew nothing this round; every number below is arithmetic, not a measured picture.
 
 The test I apply is the one from my round-1 file: what would a factory have printed on a black steel panel. Four habits of real panels decide most of the open choices:
 
@@ -53,7 +53,7 @@ Reason: it is the only width that keeps all of these: sixteen columns (row 3 and
 
 **One cursor mark on every page: the existing white plate with dark lettering**, meaning "DATA edits this". No line outline, no line fill, no lime.
 
-**0.75x: not offered.** The size is stored as an integer count of halves, clamped 2..4 (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp line 177 today, cited as 134 in the brief; the window size is derived from it at lines 254-257, cited as 258). 0.75 is one and a half halves and cannot be stored without changing the unit and migrating saved settings. Drawing it natively needs a third sprite set and a smaller font (M58 forbids both). Resampling 1x leaves the 16 inks and r1-06's test shows FILTER, CUTOFF, RESO and MODE become unreadable. With 1x at 1024 x 672 there is no need for it. The SIZE key should offer only the drawn sizes that fit the screen it is on; on a 1024 x 728 screen that is 1x alone (1.5x is 1536 x 1008).
+**0.75x: not offered.** The size is stored as an integer count of halves, clamped 2..4 (<repo>\plugin\source\HardwarePanelView.cpp line 177 today, cited as 134 in the brief; the window size is derived from it at lines 254-257, cited as 258). 0.75 is one and a half halves and cannot be stored without changing the unit and migrating saved settings. Drawing it natively needs a third sprite set and a smaller font (M58 forbids both). Resampling 1x leaves the 16 inks and r1-06's test shows FILTER, CUTOFF, RESO and MODE become unreadable. With 1x at 1024 x 672 there is no need for it. The SIZE key should offer only the drawn sizes that fit the screen it is on; on a 1024 x 728 screen that is 1x alone (1.5x is 1536 x 1008).
 
 ## 3. The one design I would accept
 

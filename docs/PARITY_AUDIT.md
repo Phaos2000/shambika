@@ -2,7 +2,7 @@
 
 Date: 2026-11-28. Nothing in the source was changed, merged, deleted or committed for this audit.
 
-The user's decisions on the open questions are recorded in `D:\000 software projects\eureka-vst\docs\PARITY_DECISIONS.md` and folded into the "Proposed action" column below (Qnn = question number there). The work list is `D:\000 software projects\eureka-vst\docs\PORT_LIST.md`. Phase 2 is not approved yet (Q11). Additions that are not on the hardware but are kept get one small symbol in the interface and are switched on or off together by one options-menu setting (Q22). (2026-12-06: done, phase 2 shipped and approved; see D:\000 software projects\eureka-vst\work\audit-20261205\LOOSE_ENDS.md)
+The user's decisions on the open questions are recorded in `<repo>\docs\PARITY_DECISIONS.md` and folded into the "Proposed action" column below (Qnn = question number there). The work list is `<repo>\docs\PORT_LIST.md`. Phase 2 is not approved yet (Q11). Additions that are not on the hardware but are kept get one small symbol in the interface and are switched on or off together by one options-menu setting (Q22). (2026-12-06: done, phase 2 shipped and approved; see <repo>\work\audit-20261205\LOOSE_ENDS.md)
 
 Goal: the plug-in should be the Mutable Instruments Ambika and nothing more.
 
@@ -10,7 +10,7 @@ Goal: the plug-in should be the Mutable Instruments Ambika and nothing more.
 
 | Item | Meaning |
 |---|---|
-| Repository root | `D:\000 software projects\eureka-vst` — every path below is relative to it |
+| Repository root | `<repo>` — every path below is relative to it |
 | Ours | branch `master` at commit `2fb971d` (remote `fork`, Phaos2000/eureka-vst) |
 | Milkman | `milkman/master` at commit `5c44547` (Milkman8008/eureka-vst); shared ancestor `03da84a` |
 | Firmware | the original Ambika sources in `controller\`, `voicecard\`, `common\` |
@@ -156,4 +156,4 @@ Further rules: a new patch always starts with model 0 (Milkman's default of 9 is
 
 ## Open questions
 
-All UNCLEAR items and the approval request are in `D:\000 software projects\eureka-vst\.inbox\incoming\parity-audit.md`.
+All UNCLEAR items and the approval request are in `<repo>\.inbox\incoming\parity-audit.md`.

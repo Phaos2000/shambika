@@ -1,6 +1,6 @@
 # r03: Hardware panel grid and proportion
 
-Reviewer r03, read-only. Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp/.h
+Reviewer r03, read-only. Sources: <repo>\plugin\source\HardwarePanelView.cpp/.h
 (current working tree) and the snapshots in C:\Users\<user>\AppData\Local\Temp\hardware\ (every page,
 list and sub-page at 1x, 1.5x, 2x). Measurements are at 1x unless stated; 1.5x is the same rule times 1.5
 (U 24, HK 36), 2x is 1x doubled.

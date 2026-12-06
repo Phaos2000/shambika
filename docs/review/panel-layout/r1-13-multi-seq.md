@@ -4,13 +4,13 @@ Reviewer 13, read-only. Angle: the MULTI page, then the SEQ page.
 All coordinates are 1x panel pixels (unit 16 px). x ranges are "left..right" with the right edge exclusive.
 
 Sources read:
-- D:\000 software projects\eureka-vst\docs\review\panel-layout\BRIEF.md (all, including the widened scope and the binding constraint M58)
-- D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (`multiPage` 1042-1091, `seqPage` 979-1040, `knob` 444-469, `cardKnob` and card helpers 471-542, `drawLcd` 634-775, `drawText` 395-422, part keys 785-804) and HardwarePanelView.h
-- D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp 60-187 (multi parameters), D:\000 software projects\eureka-vst\plugin\engine\parameters.cc 133-153 and 285-354 (part and sequencer parameters), D:\000 software projects\eureka-vst\plugin\engine\controller_tables.h 21, D:\000 software projects\eureka-vst\plugin\source\PageModel.h, D:\000 software projects\eureka-vst\plugin\source\Extras.cpp 19-21
-- D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp 1110-1309 (multi) and 1325-1456 (seq): the other theme
-- Pictures in D:\000 software projects\eureka-vst\docs\review\panel-layout\: user-screenshot-multi.png, current\hardware\multi-1x.png, multi-cards-1x.png, seq-1x.png, seq-arp-1x.png
-- D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-11-mod-matrix.md (the MOD table proposal; I use its row pitch, window style and keys so the three table pages are one system) and r1-04-width.md
-- Earlier rounds, by search only, not read in full: D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md and D:\000 software projects\eureka-vst\docs\review\eurythmy\r03, r19, r20, r21
+- <repo>\docs\review\panel-layout\BRIEF.md (all, including the widened scope and the binding constraint M58)
+- <repo>\plugin\source\HardwarePanelView.cpp (`multiPage` 1042-1091, `seqPage` 979-1040, `knob` 444-469, `cardKnob` and card helpers 471-542, `drawLcd` 634-775, `drawText` 395-422, part keys 785-804) and HardwarePanelView.h
+- <repo>\plugin\source\PluginParameters.cpp 60-187 (multi parameters), <repo>\plugin\engine\parameters.cc 133-153 and 285-354 (part and sequencer parameters), <repo>\plugin\engine\controller_tables.h 21, <repo>\plugin\source\PageModel.h, <repo>\plugin\source\Extras.cpp 19-21
+- <repo>\plugin\source\PixelFaceplateView.cpp 1110-1309 (multi) and 1325-1456 (seq): the other theme
+- Pictures in <repo>\docs\review\panel-layout\: user-screenshot-multi.png, current\hardware\multi-1x.png, multi-cards-1x.png, seq-1x.png, seq-arp-1x.png
+- <repo>\docs\review\panel-layout\r1-11-mod-matrix.md (the MOD table proposal; I use its row pitch, window style and keys so the three table pages are one system) and r1-04-width.md
+- Earlier rounds, by search only, not read in full: <repo>\docs\review\EURYTHMY_REVIEW.md and <repo>\docs\review\eurythmy\r03, r19, r20, r21
 
 Not done: nothing was built or drawn. All numbers are from the code and from arithmetic, not from a rendering.
 
@@ -227,7 +227,7 @@ The LED sprite, the 5x7 font (the panel text uses the display's full letter set,
 4. **Arrow keys.** On knob pages arrows change the value; here they move the cursor. r1-11 has the same break and the same fallback (Tab and Ctrl + arrows).
 5. **One click changes a voice's part.** A slip on the PART strip re-routes a voice at once and may cut a held note. A knob needs a drag. There is no undo.
 6. **POLE MIX holds two different settings.** The cell edits the pole mix on a 4P row and the jumper on an SMR4 row, and on an SMR4 row a two-way choice sits in a value cell, against the "up to 7 values is a strip" rule. `Control` (HardwarePanelView.h 78-88) and the screen-reader children need per-row logic, in a file another session is editing.
-7. **Unknowns in the engine that I did not settle.** (a) Whether the PART column still matters in CYCLIC and POLY mode; if not it must show "-". (b) Which rows the arp mode switches off (rhythm in PATTERN mode, notes in ARPEGGIO mode?); see D:\000 software projects\eureka-vst\plugin\engine\part.cc 231 and 451. (c) What a length of 17 to 32 does with 16 steps: the end mark can only show 1 to 16, so above 16 only the LENGTH number shows it. (d) Low above high: the bar would be empty; the two cells should refuse to cross.
+7. **Unknowns in the engine that I did not settle.** (a) Whether the PART column still matters in CYCLIC and POLY mode; if not it must show "-". (b) Which rows the arp mode switches off (rhythm in PATTERN mode, notes in ARPEGGIO mode?); see <repo>\plugin\engine\part.cc 231 and 451. (c) What a length of 17 to 32 does with 16 steps: the end mark can only show 1 to 16, so above 16 only the LENGTH number shows it. (d) Low above high: the bar would be empty; the two cells should refuse to cross.
 8. **The bars cannot show the MIDI channel.** Two parts with the same range on different channels look like a layer and are not. The CH column is 64 px to the left; the picture alone misleads.
 9. **16 characters of program name.** Longer names are cut.
 10. **Redraw load.** Four playing-step marks moving at their own lengths, plus six voice LEDs, change the picture more often than today; the panel redraws whole on every change.

@@ -1,25 +1,25 @@
 # r1-03: grouping and signal flow (hardware theme, synth page)
 
 Reviewer 03 of 10. Read-only on plugin\; nothing built, nothing committed. All pixel numbers are at 1x and come from
-the geometry in D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h lines 66-67
+the geometry in <repo>\plugin\source\HardwarePanelView.h lines 66-67
 (column centre = (4 + 4c) x 16, row centre = (14 + 8r) x 16) and the section rule in
-D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp lines 439-442 (rule from column centre - 24 to
-column centre + 24). Picture: D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png.
+<repo>\plugin\source\HardwarePanelView.cpp lines 439-442 (rule from column centre - 24 to
+column centre + 24). Picture: <repo>\docs\review\panel-layout\current\hardware\synth-1x.png.
 
 ## What each module really is (from the engine, not the panel)
 
 | Module | What it does | Evidence |
 |---|---|---|
 | OSC 1, OSC 2, MIXER | The sound source: two oscillators, then balance, cross-modulation, sub oscillator, noise, fuzz, crush | synthPage, HardwarePanelView.cpp:898-905 |
-| FILTER | Cutoff is always moved by ENV 2 and LFO 2; that is wired in, not a routing choice. The knobs labelled ENV 2 and LFO 2 are the two amounts | D:\000 software projects\eureka-vst\plugin\engine\voice_card.cc:316-322; parameters.cc:241-243 |
-| Amplifier | Has no knobs on this page. Its level is VOLUME in PART SETUP (row 3) times whatever the modulation list sends to it; in the starting patch that is ENV 3 (amount 63) and velocity (16) | voice_card.cc:241, 300-312; D:\000 software projects\eureka-vst\plugin\engine\parameters.cc:50-51 |
+| FILTER | Cutoff is always moved by ENV 2 and LFO 2; that is wired in, not a routing choice. The knobs labelled ENV 2 and LFO 2 are the two amounts | <repo>\plugin\engine\voice_card.cc:316-322; parameters.cc:241-243 |
+| Amplifier | Has no knobs on this page. Its level is VOLUME in PART SETUP (row 3) times whatever the modulation list sends to it; in the starting patch that is ENV 3 (amount 63) and velocity (16) | voice_card.cc:241, 300-312; <repo>\plugin\engine\parameters.cc:50-51 |
 | ENV 1 | Free. Starting patch sends it to the oscillator PARAM knobs at amount 0 | parameters.cc:39-40 |
-| ENV n + LFO n | One stored record of 8 values per pair, and the LFO's SYNC knob ties the two together (the LFO restarts the envelope, or a note restarts the LFO) | parameters.cc:105, 246-264; D:\000 software projects\eureka-vst\plugin\engine\part.cc:726-771 |
+| ENV n + LFO n | One stored record of 8 values per pair, and the LFO's SYNC knob ties the two together (the LFO restarts the envelope, or a note restarts the LFO) | parameters.cc:105, 246-264; <repo>\plugin\engine\part.cc:726-771 |
 | VOICE LFO | A fourth LFO, one per voice, two knobs. Starting patch: vibrato on the mod wheel (amount 16) and cutoff at amount 0. Nothing ties it to the filter | parameters.cc:46, 53, 266-269; voice_card.cc:189-198 |
 | OUT GAIN | The whole plug-in's output level, not part of the selected part | HardwarePanelView.cpp:927 uses `parameter (kOutputGainId)`; every other knob on the page is a part parameter |
 
 On the real instrument the knob pages are: oscillators and mixer on one switch; filter on the next; ENV/LFO and
-VOICE LFO together on the third (D:\000 software projects\eureka-vst\controller\ui.cc:44-158, the page table: both
+VOICE LFO together on the third (<repo>\controller\ui.cc:44-158, the page table: both
 have group 2). So Ambika itself files VOICE LFO with the envelopes and LFOs, not with the filter.
 
 ## 1. Findings, ranked
@@ -51,17 +51,17 @@ filter's end and a row down, with five modulation modules in between. The part's
 
 **F5 (medium). VOICE LFO is filed in the wrong place for a wrong reason.** It sits at 360..472 between FILTER and
 ENV 1. The pixel theme says why: "VOICE LFO follows FILTER, as on the hardware"
-(D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp:889). The hardware does not do that (page
+(<repo>\plugin\source\PixelFaceplateView.cpp:889). The hardware does not do that (page
 table above). Side effect, already measured as R17-3: its SHAPE and RATE (x 384, 448) stand over LFO 2's RATE and
 SYNC, one column out of step.
 
 **F6 (medium). Three empty cells and one over-wide rule, none declared.** 45 knobs in 48 cells. Row 1 columns 14-15
 are empty (nothing between x 920 and 1048). On row 2 the OUT rule runs 936..1048 over one knob that ends at 984
 (64 px of rule over nothing; line 926 is still `section (gr, "OUT", 14, 2, 2)`, although
-D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md lists H4 as fixed).
+<repo>\docs\review\EURYTHMY_REVIEW.md lists H4 as fixed).
 
 **F7 (medium). The two themes disagree about OUT GAIN.** The pixel theme has it in the fixed header
-(D:\000 software projects\eureka-vst\docs\review\panel-layout\current\snaps\synth-1x.png, top right); the hardware
+(<repo>\docs\review\panel-layout\current\snaps\synth-1x.png, top right); the hardware
 theme has it inside the per-part page. The pixel theme is right about what it is.
 
 **F8 (low). A module break is no stronger than a knob gap.** The break in the rule is 16 px, the same as the gap
@@ -69,7 +69,7 @@ between two knob sprites, and it is marked only by 16 x 1 px of missing line. Th
 
 ### Why the earlier rounds left this incoherent
 
-D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md, r04-grouping.md and r17-hw-synth.md
+<repo>\docs\review\eurythmy\r03-grid-hardware.md, r04-grouping.md and r17-hw-synth.md
 took the placement of modules as given and repaired things inside it: one rule split in two (R17-2), a rule width
 (H4), a comment to declare an offset (R17-3). r17 even concluded "there is no clean move on the 16-column grid".
 That is true only if FILTER stays at columns 0-4 of row 1 and ENV 1 stays over ENV 3. Nobody asked whether the order
@@ -87,7 +87,7 @@ Two gaps, declared:
 - between two modules of one block: 16 px (as today);
 - between two blocks: one empty column, 80 px edge to edge. The MULTI page already does exactly this (VOICE TO PART
   40..408, MIDI CHANNEL 488..856, VOICES 936..1048 in
-  D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\multi-1x.png), so it is the panel's
+  <repo>\docs\review\panel-layout\current\hardware\multi-1x.png), so it is the panel's
   own idiom, used here on purpose instead of by accident.
 
 ### Placement: two blocks

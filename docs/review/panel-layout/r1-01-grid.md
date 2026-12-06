@@ -1,8 +1,8 @@
 # r1-01: Grid and measurement (hardware panel, synth page, fixed top block, row 3)
 
 Reviewer 01, read-only. Sources:
-- Code: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h lines 61-69 (grid functions), D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp lines 216-238 (sizes), 424-442 (title and rule), 444-469 (knob), 544-562 (key), 574-577 (screws), 634-651 (display), 786-856 (top block and row 3), 877-928 (synth page).
-- Picture: D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png, decoded pixel by pixel with a small node script (PNG inflate, then bounding boxes of everything that is not the plate colour #0a0b0d). Other pages checked by eye: extras-1x.png, seq-1x.png, mod-1x.png, multi-1x.png in the same folder.
+- Code: <repo>\plugin\source\HardwarePanelView.h lines 61-69 (grid functions), <repo>\plugin\source\HardwarePanelView.cpp lines 216-238 (sizes), 424-442 (title and rule), 444-469 (knob), 544-562 (key), 574-577 (screws), 634-651 (display), 786-856 (top block and row 3), 877-928 (synth page).
+- Picture: <repo>\docs\review\panel-layout\current\hardware\synth-1x.png, decoded pixel by pixel with a small node script (PNG inflate, then bounding boxes of everything that is not the plate colour #0a0b0d). Other pages checked by eye: extras-1x.png, seq-1x.png, mod-1x.png, multi-1x.png in the same folder.
 
 All numbers are pixels at 1x. "Ink" means any pixel that is not the plate colour. Ranges are inclusive.
 

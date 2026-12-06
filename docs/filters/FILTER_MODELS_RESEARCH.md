@@ -1,6 +1,6 @@
 # Ambika voicecard filters: research for schematic-based models
 
-Date: 2026-11-28. Scope: research only (phase 2, decision Q18 in `D:\000 software projects\eureka-vst\docs\PARITY_DECISIONS.md`). No code changed.
+Date: 2026-11-28. Scope: research only (phase 2, decision Q18 in `<repo>\docs\PARITY_DECISIONS.md`). No code changed.
 
 **Status update (2026-12-03):** The schematic-reading TODOs in this snapshot were later completed. Ambika 4P remains LP4-only; the optional Shruthi 4PM path now has a separate electrical reconstruction rather than sharing Ambika-specific resonance, limiter and input values. See [SHAMBIKA_4P_4PM_HARDWARE_PARITY_20261203.md](SHAMBIKA_4P_4PM_HARDWARE_PARITY_20261203.md). The original plan below is historical.
 
@@ -19,10 +19,10 @@ Evidence labels follow the TECH-WIKI taxonomy: **SOURCE** (firmware or schematic
 
 | Fact | Label | Source |
 |---|---|---|
-| Cutoff, resonance, VCA PWM pins 6, 5, 3; Timers 0/1/2 at prescaler 1, phase-correct PWM: 20 MHz / 510 = 39.2 kHz carrier | SOURCE | `D:\000 software projects\eureka-vst\voicecard\voicecard.cc` lines 35-41, 119-126 |
-| Cutoff 8-bit value = `((patch_cutoff * 128) + pitch - 8192 + env/lfo mods) >> 6`. With pitch = note * 128 this is `2 * (patch_cutoff + note - 64)` plus modulation, clipped 0..255: **2 steps per semitone** | SOURCE + DERIVED | `D:\000 software projects\eureka-vst\voicecard\voice.cc` lines 253-255, 311-318 |
+| Cutoff, resonance, VCA PWM pins 6, 5, 3; Timers 0/1/2 at prescaler 1, phase-correct PWM: 20 MHz / 510 = 39.2 kHz carrier | SOURCE | `<repo>\voicecard\voicecard.cc` lines 35-41, 119-126 |
+| Cutoff 8-bit value = `((patch_cutoff * 128) + pitch - 8192 + env/lfo mods) >> 6`. With pitch = note * 128 this is `2 * (patch_cutoff + note - 64)` plus modulation, clipped 0..255: **2 steps per semitone** | SOURCE + DERIVED | `<repo>\voicecard\voice.cc` lines 253-255, 311-318 |
 | Resonance 8-bit value = `(resonance << 8) >> 6` = `4 * resonance` (patch 0..63 gives 0..252) plus modulation | SOURCE + DERIVED | same, lines 255, 319-320 |
-| Mode: `vcf_mode` = 3-bit parallel port on PortC low bits, written with codes 0..3 (LP, BP, HP, NOTCH); the UI exposes LP..HP only | SOURCE | `voicecard.cc` lines 43, 129, 143; `D:\000 software projects\eureka-vst\common\patch.h` line 230; `controller\parameter.cc` line 486 |
+| Mode: `vcf_mode` = 3-bit parallel port on PortC low bits, written with codes 0..3 (LP, BP, HP, NOTCH); the UI exposes LP..HP only | SOURCE | `voicecard.cc` lines 43, 129, 143; `<repo>\common\patch.h` line 230; `controller\parameter.cc` line 486 |
 | VCA: 12-bit DAC channel; if `log_vca` (PB0, ATmega pin 14) is low, the value goes through `lut_res_vca_linearization`, else `vca * 16` | SOURCE | `voicecard.cc` lines 62-70 |
 | **The SVF card ties pin 14 to ground** (its SSM2164 VCA is exponential, linearised in software); the other cards leave it open (LM13700 linear VCA) | DOC (resolves the earlier open question in the TECH-WIKI inbox note) | [Ambika voicecards](https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/voicecards) |
 | CV smoothing: SVF card C19, "68nF is recommended" (original 33nF gave "snappier, clickier" envelopes); resistor value not stated | DOC | same page |
@@ -33,7 +33,7 @@ Evidence labels follow the TECH-WIKI taxonomy: **SOURCE** (firmware or schematic
 
 ### How our code compares
 
-`D:\000 software projects\eureka-vst\plugin\engine\analog.cc` (driven from `engine.cc` line 450 with the voicecard's 8-bit cutoff, resonance, mode and VCA):
+`<repo>\plugin\engine\analog.cc` (driven from `engine.cc` line 450 with the voicecard's 8-bit cutoff, resonance, mode and VCA):
 
 | Item | Ours | Hardware | Change needed |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Evidence labels follow the TECH-WIKI taxonomy: **SOURCE** (firmware or schematic
 
 **Hardware.**
 - "2-pole multimode SVF"; VCA is an "SSM2164 expo gain cell"; a "digitally controlled SPQT switch (half 4052)" commutes LP, HP and BP, driven through MOSFET level shifters from +/-8 V. (DOC, Ambika voicecards page.)
-- Parts in the Eagle file: SSM2164 (V2164), 4052, TL072, TL084, 33k, 15k, 560p. No LM13700 (SOURCE: `D:\000 software projects\eureka-vst\voicecard\hardware_design\pcb\Voicecard-SVF-v05.sch`, part strings only). The task brief's "LM13700 + SSM2164" for this card is not supported by the parts list.
+- Parts in the Eagle file: SSM2164 (V2164), 4052, TL072, TL084, 33k, 15k, 560p. No LM13700 (SOURCE: `<repo>\voicecard\hardware_design\pcb\Voicecard-SVF-v05.sch`, part strings only). The task brief's "LM13700 + SSM2164" for this card is not supported by the parts list.
 - INFERENCE: the 2164's four cells are used as two integrator gains, one resonance (damping) gain and the VCA. A 2164 cell with 33k / 560p gives 1/(2 pi 33k 560p) = 8.6 kHz at unity gain; the 2164's gain above unity extends this to the top of the range. To be confirmed in `svf_analysis.pdf`.
 - The 4th switch position (firmware code 3, "notch") is not described; what it outputs on hardware is unknown.
 
@@ -127,7 +127,7 @@ Evidence labels follow the TECH-WIKI taxonomy: **SOURCE** (firmware or schematic
 - Reference audio: https://pichenettes.github.io/mutable-instruments-diy-archive/static/audio/ambika_filters.mp3
 - BOMs (Google Sheets, one key, gid 1 = SMR4, 2 = SVF, 3 = 4P): https://docs.google.com/spreadsheet/pub?key=0Ai4xPbRS5YZjdHl4MG1PWkxONzg2ZFdRYXJrMzZvTWc&single=true&gid=2&output=html
 - Papers: V. Zavalishin, *The Art of VA Filter Design* (Native Instruments, rev. 2.1.2, 2020): SVF and ladder chapters; A. Huovilainen, "Non-linear digital implementation of the Moog ladder filter", DAFx 2004; S. D'Angelo and V. Valimaki, "Generalized Moog ladder filter" (IEEE/ACM TASLP 2014) and "An improved virtual analog model of the Moog ladder filter" (ICASSP 2013); T. Stilson and J. Smith, "Analyzing the Moog VCF with considerations for digital implementation", ICMC 1996. (General background; not re-read in this pass.)
-- Firmware: `D:\000 software projects\eureka-vst\voicecard\voicecard.cc`, `voicecard\voice.cc`, `common\patch.h`.
+- Firmware: `<repo>\voicecard\voicecard.cc`, `voicecard\voice.cc`, `common\patch.h`.
 
 ## 7. Open questions for the user
 

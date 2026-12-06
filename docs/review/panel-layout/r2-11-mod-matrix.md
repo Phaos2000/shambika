@@ -1,7 +1,7 @@
 # r2-11 - cross-examination, and the MOD table on the shared grid
 
-Reviewer 11, round 2. Read-only on D:\000 software projects\eureka-vst\plugin\. Nothing built, nothing drawn: every number below is arithmetic.
-Read: BRIEF.md, BRIEF-R2.md, all thirteen round-1 files, four sketches in D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\ (r08-mock-mod.png, B-grey-lift.png, B-grey-lift-075.png, mock-28-ink4.png), and the present D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h.
+Reviewer 11, round 2. Read-only on <repo>\plugin\. Nothing built, nothing drawn: every number below is arithmetic.
+Read: BRIEF.md, BRIEF-R2.md, all thirteen round-1 files, four sketches in <repo>\docs\review\panel-layout\r1-sketches\ (r08-mock-mod.png, B-grey-lift.png, B-grey-lift-075.png, mock-28-ink4.png), and the present <repo>\plugin\source\HardwarePanelView.cpp and HardwarePanelView.h.
 
 Notation: 1x panel pixels. A wall "at x 752" is a 1 px line in pixel column 752. E(k) = 32 + 60k is a cell line; a control centre is 62 + 60c.
 
@@ -9,8 +9,8 @@ Notation: 1x panel pixels. A wall "at x 752" is a 1 px line in pixel column 752.
 
 BRIEF-R2 asks how 0.75x can be produced "given the integer-halves size limit at HardwarePanelView.cpp:134/258". That limit is no longer in the working copy. Another session has edited the file (uncommitted) since the brief was written:
 
-- D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h 52-56: sizes are stored in quarters, `kSizes = { 3, 4, 6, 8 }`, and the comment reads "0.75x is the 1.5x drawing averaged down 2:1".
-- D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp 293 (`g.big = quarters == 6 || quarters == 3`), 1369-1372 (`halveInto`), 1421 (pointer position doubled at 0.75x), 1251 (the SIZE keys), and PluginProcessor.cpp 59-66 (`hardwareZoomQuarters` stored).
+- <repo>\plugin\source\HardwarePanelView.h 52-56: sizes are stored in quarters, `kSizes = { 3, 4, 6, 8 }`, and the comment reads "0.75x is the 1.5x drawing averaged down 2:1".
+- <repo>\plugin\source\HardwarePanelView.cpp 293 (`g.big = quarters == 6 || quarters == 3`), 1369-1372 (`halveInto`), 1421 (pointer position doubled at 0.75x), 1251 (the SIZE keys), and PluginProcessor.cpp 59-66 (`hardwareZoomQuarters` stored).
 
 So 0.75x already exists: the natively drawn 1.5x picture (8x10 letters, 2 px lines, the 1.5x sprites) is averaged in 2 x 2 blocks. No new sprite, no new font. Every round-1 argument that 0.75x "needs a third sprite set and a 4x5 font" (r1-04, r1-06, r1-08, r1-10, r1-13) or "cannot be stored" (r1-10 F3, my own r1) is out of date. Kept panel width is still 1088 (HardwarePanelView.h 45), so 0.75x today is 816 x 504.
 
@@ -103,7 +103,7 @@ Four modules. Left: ROUTES, cells 0-11, all three rows. Right, cells 12-15: MODU
 | SOURCE | 92..212 | "SOURCE" 98 | name, text left 98 (longest 8 letters, ends 144). ">" at x 200..204. Frame 94..210. |
 | DESTINATION | 212..332 | "DESTINATION" 218 | name, text left 218 (longest 9 letters, ends 270). Frame 214..330. |
 | AMOUNT | 332..692 | "AMOUNT" 338 | number -63..63, right edge x 385. Track x 415..668: left half 415..540, zero mark 541..542 (ink 8, y line + 6..17), right half 543..668; 2 px per step. The zero mark is on control column 8. Frame 334..690. |
-| note | 692..752 | none | line 13 only: "X WHEEL" at 698 (slot 14's amount is scaled by the mod wheel, D:\000 software projects\eureka-vst\plugin\engine\voice_card.cc 275-277). |
+| note | 692..752 | none | line 13 only: "X WHEEL" at 698 (slot 14's amount is scaled by the mod wheel, <repo>\plugin\engine\voice_card.cc 275-277). |
 
 Three editable cells per line: SOURCE, DESTINATION, AMOUNT. The round-1 note that spelled out a modifier ("= LFO 2 PROD ENV 1") is dropped; the modifier table 60 px to the right says it.
 
@@ -125,7 +125,7 @@ Count: 58 controls and two half-pages become 8 knobs and two tables on one page.
 
 1. **Nothing is drawn.** A panel ruled edge to edge at 60 px pitch with knobs 12 px apart may read as a form rather than as modules. It needs one sketch each of SYNTH and MOD at 1x and at 0.75x before any code.
 2. **The LCD trim (2.2) is the user's decision**, and the fallback is off the lattice.
-3. **Legend lengths.** At pitch 60 a label over 9 characters or a key caption over 8 collides. The existing plate check is a debug-only assert. A list of every label and caption with its length is needed first. The modifier table's IN cells hold 8 letters before the text meets the cursor frame; I have not checked the 31 input names in D:\000 software projects\eureka-vst\controller\resources.cc.
+3. **Legend lengths.** At pitch 60 a label over 9 characters or a key caption over 8 collides. The existing plate check is a debug-only assert. A list of every label and caption with its length is needed first. The modifier table's IN cells hold 8 letters before the text meets the cursor frame; I have not checked the 31 input names in <repo>\controller\resources.cc.
 4. **1024 px on a 1024 px screen** leaves 0 px for a host's window border.
 5. **0.75x softness.** Walls and table lines are clean (multiples of 4). Knob sprites are not: their left edge at 1x is 38 + 60c, at 1.5x 57 + 90c, always odd, so every knob edge is averaged across half a pixel. The cursor frame (line top + 3) also lands on an odd pixel and comes out 2 px wide at half strength; the ink 5 line fill is what still marks the row there. Text is the 8x10 letter averaged to 4 x 5 greys.
 6. **The selected-line fill is weak**: ink 5 on ink 3 is about 1.27:1. The frame carries the mark at 1x.

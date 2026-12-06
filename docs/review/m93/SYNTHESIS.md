@@ -1,6 +1,6 @@
 # Colour council (m93) - synthesis
 Complaint: "the synth is SO greyscale". Ten papers: council-01 to council-10 in this folder.
-Pictures: D:\000 software projects\eureka-vst\mockups\colour\compare-hardware-synth.png,
+Pictures: <repo>\mockups\colour\compare-hardware-synth.png,
 compare-hardware-mod.png, compare-pixel-synth.png (same folder: each variant at full size). They are real m75
 snapshots with only the named inks swapped; variants 1 to 4 include both accessibility fixes.
 

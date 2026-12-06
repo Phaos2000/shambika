@@ -1,10 +1,10 @@
 # Round 2, reviewer 02 (module outlining): cross-examination
 
-All numbers are pixels at the 1x size unless stated. "Ink n" is the nth colour of the existing 16-colour palette (ink 7 = mid grey #7a7e85, ink 8 = legend white #f6f6f2, ink 2 = the plate). "M58" is the user's binding constraint in D:\000 software projects\eureka-vst\docs\review\panel-layout\BRIEF.md: keep the sprites, the display, the fonts, the logo, the palette and the look; change only layout and controls.
+All numbers are pixels at the 1x size unless stated. "Ink n" is the nth colour of the existing 16-colour palette (ink 7 = mid grey #7a7e85, ink 8 = legend white #f6f6f2, ink 2 = the plate). "M58" is the user's binding constraint in <repo>\docs\review\panel-layout\BRIEF.md: keep the sprites, the display, the fonts, the logo, the palette and the look; change only layout and controls.
 
 ## 0. Two facts in the source that change the question
 
-Read today in D:\000 software projects\eureka-vst\plugin\source\ (read-only, nothing touched):
+Read today in <repo>\plugin\source\ (read-only, nothing touched):
 
 1. **The 0.75x size already exists.** HardwarePanelView.h line 56 now holds the sizes in quarters, `{ 3, 4, 6, 8 }` (0.75x, 1x, 1.5x, 2x). HardwarePanelView.cpp line 293 draws 0.75x with the 1.5x artwork (8 x 10 font, 1.5x sprites, 2 px rules) and lines 61-89 (`halveInto`) then average every 2 x 2 block into one pixel. So the round-2 brief's "integer-halves limit at lines 134/258" is out of date, and no proposal needs new small sprites or a new small font any more.
 2. **The plug-in decides what fits with an allowance of 16 px wide and 80 px high for the host's window frame** (PluginEditor.h line 42, PluginEditor.cpp lines 72-81: panel width + 16 and panel height + 80 must both be within the screen's usable area). On the user's 1024 x 728 usable screen the largest panel that passes is therefore **1008 x 648**. Today's 1088 x 672 fails on both counts, so the user currently gets 0.75x (816 x 504) automatically. A panel exactly 1024 wide also fails this test, by 16 px. A panel 672 high fails by 24 px even if its width is cured. Any round-1 proposal that says "1024 fits" or keeps 672 high has not passed the test the code actually applies.
@@ -17,7 +17,7 @@ Read today in D:\000 software projects\eureka-vst\plugin\source\ (read-only, not
 - **"Title inside or in a band."** A filled band in ink 4 has 1.19:1 contrast against the plate, which is invisible on an ordinary monitor; a band in ink 6 is close to the knob-body grey (ink 5) and makes the title bar look like a control. Only "inside, as plain text" survives.
 - **"1024 or less."** See fact 2: nobody tested against the 16 px allowance, and only reviewer 04's 1008 passes it as the code stands.
 - **"Move ENV/LFO 1 and 3 one cell."** Correct, but most versions leave single empty cells scattered (cell 7 on two rows, cell 15 on one). Three stray holes in three places is the "incoherent spacing" complaint in a smaller form.
-- **My own round-1 file** (D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-02-outlining.md) fails too: it was drawn at 1088, which does not fit; its 48 px channels between rows keep the rows floating exactly as today; and a title notched into the top line cannot work once that line is shared with the module above. I withdraw the notch and the channels and keep the line itself (1 px, ink 7, shared, square).
+- **My own round-1 file** (<repo>\docs\review\panel-layout\r1-02-outlining.md) fails too: it was drawn at 1088, which does not fit; its 48 px channels between rows keep the rows floating exactly as today; and a title notched into the top line cannot work once that line is shared with the module above. I withdraw the notch and the channels and keep the line itself (1 px, ink 7, shared, square).
 
 ### Each competing grid and frame
 
@@ -94,5 +94,5 @@ Each LFO box is four cells wide with its three knobs (SHAPE, RATE, TRIG) on the 
 3. **Three empty LFO slots** (64 x 120 each). Honest and regular, but still empty. I do not know a truthful fourth LFO control.
 4. **Logo away from the right-hand box**, and that box untitled. A drawing may show the logo wants to be left-aligned over the display (x 192) instead.
 5. **White plates 8 px above the white line at y 128** (part numbers, SIZE and VIEW captions), and the six part items packed at 24 px pitch instead of today's 32; both tight and need to be seen drawn.
-6. **Code risks from r1-10 that any version must answer:** pop-up and list positions are tied to today's rows and must be re-derived from the page area; section names drive the display text, the screen-reader titles and the VIEW curve; the tests in D:\000 software projects\eureka-vst\plugin\tests\editor_snapshot.cpp check sizes and stored size, never pictures, so a wrong layout passes them; the panel size constants and stored sizes change.
+6. **Code risks from r1-10 that any version must answer:** pop-up and list positions are tied to today's rows and must be re-derived from the page area; section names drive the display text, the screen-reader titles and the VIEW curve; the tests in <repo>\plugin\tests\editor_snapshot.cpp check sizes and stored size, never pictures, so a wrong layout passes them; the panel size constants and stored sizes change.
 7. **0.75x lettering** has only been reasoned about, not looked at on this lattice.

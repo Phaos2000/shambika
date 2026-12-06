@@ -1,10 +1,10 @@
 # r1-09: Hardware-synth precedent
 
 Reviewer 09, read-only. Sources:
-- Picture: D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png (decoded and measured pixel by pixel with a throw-away node script; all numbers below are at 1x).
-- Code: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (head() 424-429, section() 439-442, knob() 444-469, top block 786-825, row 3 832-853, synthPage() 877-928, palette 19-20) and D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.h (Geometry 61-69).
-- Palette: D:\000 software projects\eureka-vst\mockups\themes\sprites\make_sprites.js lines 11-27.
-- Earlier rounds: D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md and r17-hw-synth.md.
+- Picture: <repo>\docs\review\panel-layout\current\hardware\synth-1x.png (decoded and measured pixel by pixel with a throw-away node script; all numbers below are at 1x).
+- Code: <repo>\plugin\source\HardwarePanelView.cpp (head() 424-429, section() 439-442, knob() 444-469, top block 786-825, row 3 832-853, synthPage() 877-928, palette 19-20) and <repo>\plugin\source\HardwarePanelView.h (Geometry 61-69).
+- Palette: <repo>\mockups\themes\sprites\make_sprites.js lines 11-27.
+- Earlier rounds: <repo>\docs\review\eurythmy\r03-grid-hardware.md and r17-hw-synth.md.
 
 A caution on the precedent section: it is written from memory, with no photographs or drawings checked. Section names and the general treatment of each panel I am confident of; the ratios are my estimates and are marked as such. The argument rests on the pattern that all of them share, not on any one figure.
 
@@ -52,7 +52,7 @@ Both are the 5x7 face in legend white #f6f6f2 (head() line 428, knob() line 459)
 Colour count of synth-1x.png: below the top block (y 160..672) 83.8 % of the pixels are the one plate colour #0a0b0d; knob and key body #272a2e 9.0 %; legend white 2.0 %; pure black #000000 4.1 %. That black is the knob outlines and shadows, and black on this plate is a lightness step of 3 on a scale of 100 (plate L* 3.0), so 26,423 drawn pixels show as nothing. The three darkest palette entries after the plate (#131518, #1c1f23: L* 6.7 and 11.6) are barely used on the page (#1c1f23: 253 pixels). On the synth page the only hue below the display is one green LED (46 pixels). By rule 4, a real black panel always carries a second tone or ink; this one has the tones in its palette and does not spend them.
 
 ### 5. The earlier rounds measured sameness and called it coherence (medium; why the panel stayed incoherent)
-D:\000 software projects\eureka-vst\docs\review\eurythmy\r03-grid-hardware.md lists under "checked and holding": "Section gutters: 16 px between every pair of adjacent sections on every page." That is the very thing now complained of. Those rounds asked "is every like thing drawn alike?" and the answer was yes. They never asked "are unlike things drawn differently, in a declared proportion?" The gap inside a module and the gap between modules are two different relations and were given one number. Finding R17-2 in r17-hw-synth.md then split ENV n / LFO n into two sections "gutter 16 by construction", which added three more of the weak breaks. Proportion needs at least two measures and a ratio between them; the panel has one.
+<repo>\docs\review\eurythmy\r03-grid-hardware.md lists under "checked and holding": "Section gutters: 16 px between every pair of adjacent sections on every page." That is the very thing now complained of. Those rounds asked "is every like thing drawn alike?" and the answer was yes. They never asked "are unlike things drawn differently, in a declared proportion?" The gap inside a module and the gap between modules are two different relations and were given one number. Finding R17-2 in r17-hw-synth.md then split ENV n / LFO n into two sections "gutter 16 by construction", which added three more of the weak breaks. Proportion needs at least two measures and a ratio between them; the panel has one.
 
 ### 6. Forty-five identical controls (medium, noted only)
 Every parameter on the page is the same knob, including the stepped ones (SHAPE, MODE, SYNC, XMOD, SUB). Real one-knob panels mix knobs with switches and LEDs, and that mix is a large part of why they do not look monotonous. This is true to the Ambika (everything is a pot value) and was the subject of r21-stepped-knobs.md, so I do not reopen it; it does mean the module marking has to carry more of the visual interest than it would on a Prophet.

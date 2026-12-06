@@ -6,8 +6,8 @@ titles name what they hold, are like controls drawn alike. Read-only review.
 Sources checked for every finding: the snapshots in
 C:\Users\<user>\AppData\Local\Temp\snaps (pixel, 2x) and
 C:\Users\<user>\AppData\Local\Temp\hardware (hardware, 1x), and the code in
-D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp and
-D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp (line numbers are
+<repo>\plugin\source\PixelFaceplateView.cpp and
+<repo>\plugin\source\HardwarePanelView.cpp (line numbers are
 of the working tree on 2026-11-29 and may shift by a few lines with the edits in progress).
 
 Coordinates: pixel theme in 1x canvas pixels (640 x 400; kLeft 10, kRowY 112/184/256/328).

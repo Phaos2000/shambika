@@ -1,11 +1,11 @@
 # r21: stepped knobs (code review, both themes)
 
-Scope: `page_model::isSteppedKnob` in `D:\000 software projects\eureka-vst\plugin\source\PageModel.h`
+Scope: `page_model::isSteppedKnob` in `<repo>\plugin\source\PageModel.h`
 (lines 23-33) and its use in `PixelFaceplateView.cpp` (isStepped 375-384, mouseDrag 2289-2316,
 mouseWheelMove 2356-2390) and `HardwarePanelView.cpp` (steppedValues 1195-1207, stepParameter
 1209-1219, mouseDrag 1262-1314, mouseWheelMove 1363-1392), same folder. Parameter ranges from
-`D:\000 software projects\eureka-vst\plugin\engine\parameters.cc` and
-`D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp`. Code only, no snapshots.
+`<repo>\plugin\engine\parameters.cc` and
+`<repo>\plugin\source\PluginParameters.cpp`. Code only, no snapshots.
 None of these overlap H1-H10 / P2-P14 in `..\EURYTHMY_REVIEW.md`.
 
 Count: 2 high, 4 medium, 6 low.
@@ -42,7 +42,7 @@ parameter is made to step. The rest of the findings are about distance, scaling 
 
 ### R21-2 (high) Both themes, every knob: the wheel-notch rule never runs on Windows, so the wheel skips or stalls
 - JUCE's Windows backend always reports `wheel.isSmooth = false`
-  (`D:\000 software projects\eureka-vst\plugin\third_party\JUCE\modules\juce_gui_basics\native\juce_Windowing_windows.cpp`
+  (`<repo>\plugin\third_party\JUCE\modules\juce_gui_basics\native\juce_Windowing_windows.cpp`
   lines 2696-2703) and `deltaY = 0.5 * delta / 256`, which is 0.234 for one 120-unit notch.
 - Both views only accumulate into `wheelRest` when `isSmooth` is true (`PixelFaceplateView.cpp` 2362-2369,
   `HardwarePanelView.cpp` 1367-1374). On Windows each wheel message is therefore exactly one step whatever

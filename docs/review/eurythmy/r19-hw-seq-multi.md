@@ -1,7 +1,7 @@
 # r19 - hardware panel SEQ and MULTI pages (all sizes)
 
 Sources: `C:\Users\<user>\AppData\Local\Temp\hardware\seq-*.png`, `seq-arp-*.png`, `multi-*.png`,
-`multi-cards-*.png` (1x, 1h5x, 2x); `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp`
+`multi-cards-*.png` (1x, 1h5x, 2x); `<repo>\plugin\source\HardwarePanelView.cpp`
 `seqPage` (lines 879-912), `multiPage` (914-960), `knob` (443-468), `key` (543-559), `plateLabel` (430-436).
 Geometry at 1x: U 16, colX(c) = (4 + 4c) U, rowY(r) = (14 + 8r) U, PAD 2, FH 7; at 1.5x U 24, PAD 3, FH 10.
 

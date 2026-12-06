@@ -1,12 +1,12 @@
 # r1-05: visual hierarchy, or why the hardware panel reads dreary
 
-Reviewer 05 of 10, read-only. Nothing in `D:\000 software projects\eureka-vst\plugin\` was touched, nothing built, nothing committed.
+Reviewer 05 of 10, read-only. Nothing in `<repo>\plugin\` was touched, nothing built, nothing committed.
 
 Sources:
-- Picture measured: `D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png` (1088 x 672 = 731,136 px), every pixel counted by ink.
-- Code: `D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp` (inks 18-23, `head()` 424-429, `plateLabel()` 431-437, `section()` 439-442, `knob()` 444-469, top block and row 3 785-856, `synthPage()` 877-928).
-- Palette: `D:\000 software projects\eureka-vst\mockups\themes\sprites\make_sprites.js` lines 11-28.
-- Header styles already explored: `D:\000 software projects\eureka-vst\docs\review\panel-layout\current\header-options\sheet.png`, `mock-dark-red.png`, `mock-bright-red.png`, `mock-silver.png` (same files in `D:\000 software projects\eureka-vst\mockups\header-options\` and `D:\000 software projects\eureka-vst\plugin\build\header-options\`), and `D:\000 software projects\eureka-vst\docs\review\panel-layout\current\snaps\header-style-0-1x.png`, `-5-`, `-6-`, `-7-`.
+- Picture measured: `<repo>\docs\review\panel-layout\current\hardware\synth-1x.png` (1088 x 672 = 731,136 px), every pixel counted by ink.
+- Code: `<repo>\plugin\source\HardwarePanelView.cpp` (inks 18-23, `head()` 424-429, `plateLabel()` 431-437, `section()` 439-442, `knob()` 444-469, top block and row 3 785-856, `synthPage()` 877-928).
+- Palette: `<repo>\mockups\themes\sprites\make_sprites.js` lines 11-28.
+- Header styles already explored: `<repo>\docs\review\panel-layout\current\header-options\sheet.png`, `mock-dark-red.png`, `mock-bright-red.png`, `mock-silver.png` (same files in `<repo>\mockups\header-options\` and `<repo>\plugin\build\header-options\`), and `<repo>\docs\review\panel-layout\current\snaps\header-style-0-1x.png`, `-5-`, `-6-`, `-7-`.
 - Contrast figures are the usual luminance ratio (lighter + 0.05) / (darker + 0.05); 1.0 means identical, 21 is black on white.
 
 The proposal below was drawn, not only reasoned: a scratch script moved the pixels of the current picture into the proposed arrangement at 1x and at 0.75x, in three variants. The pictures are scratch and are not in the repository (the brief allows one file per reviewer); the script that redraws them is `C:\Users\<user>\AppData\Local\Temp\claude\ae98c5086917d5ee\c52c865e-8373-472a-9f84-b741a59e4e07\scratchpad\r05\mock.js` (`node mock.js <synth-1x.png> <output folder>`). The "after" percentages in part 2 are counted from that drawing.
@@ -57,7 +57,7 @@ Nothing codes what a module is. ENV and LFO alternate along rows 1 and 2 (`:914-
 
 ### F8. Why the earlier rounds left this standing
 
-The earlier rounds (`D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md` and r01-r21 in `D:\000 software projects\eureka-vst\docs\review\eurythmy\`) measured edges, centres and pitches. A search of all of them for tone, weight, contrast, hierarchy or focal point finds nothing. They were also working inside a layout whose only grouping device is a 16 px break in a rule that equals the 16 px between two knobs, so every alignment could be made exact while the groups stayed invisible. One accepted fix made it worse on this axis: R17-2 (`D:\000 software projects\eureka-vst\docs\review\eurythmy\r17-hw-synth.md`) split ENV n / LFO n into two rules, raising the stripe count from 9 to 12. R17-3 (SHAPE stacked over RATE) was declared unfixable only because "ENV 1 must sit over ENV 3" was taken as fixed; part 2 drops that premise and the fault disappears.
+The earlier rounds (`<repo>\docs\review\EURYTHMY_REVIEW.md` and r01-r21 in `<repo>\docs\review\eurythmy\`) measured edges, centres and pitches. A search of all of them for tone, weight, contrast, hierarchy or focal point finds nothing. They were also working inside a layout whose only grouping device is a 16 px break in a rule that equals the 16 px between two knobs, so every alignment could be made exact while the groups stayed invisible. One accepted fix made it worse on this axis: R17-2 (`<repo>\docs\review\eurythmy\r17-hw-synth.md`) split ENV n / LFO n into two rules, raising the stripe count from 9 to 12. R17-3 (SHAPE stacked over RATE) was declared unfixable only because "ENV 1 must sit over ENV 3" was taken as fixed; part 2 drops that premise and the fault disappears.
 
 ## 2. One proposal: tinted, outlined plates with a title bar, families by row, no new colour
 

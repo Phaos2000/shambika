@@ -1,6 +1,6 @@
 # Round 2, reviewer 03: grouping and signal flow
 
-Read: BRIEF.md (with M58), BRIEF-R2.md, all thirteen round-1 files, and the sketches r08-mock-synth-A.png, r08-mock-synth-A7.png, r08-mock-mod.png and r06-scale075-row1.png in D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\. Nothing in plugin\ was changed. Nothing here has been drawn or built: every number below is checked by arithmetic only.
+Read: BRIEF.md (with M58), BRIEF-R2.md, all thirteen round-1 files, and the sketches r08-mock-synth-A.png, r08-mock-synth-A7.png, r08-mock-mod.png and r06-scale075-row1.png in <repo>\docs\review\panel-layout\r1-sketches\. Nothing in plugin\ was changed. Nothing here has been drawn or built: every number below is checked by arithmetic only.
 
 All pixel numbers are at 1x. "Ink 7" is the existing mid grey #7a7e85, "ink 8" the existing legend white #f6f6f2, "ink 4" #1c1f23, "ink 6" #474a50.
 

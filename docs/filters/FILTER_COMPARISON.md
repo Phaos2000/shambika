@@ -1,6 +1,6 @@
 # Ambika filter card models: comparison with the published recording, cost and accuracy
 
-Date: 2026-11-28. Branch `ambika-parity`, commits cc38f08 (card models), a6b2016 (card per voice), 7a8eb59 (benchmark), ccdf3c6 (render tool), 8417afb (accuracy audit fixes), a3f77ed (in-tune whistle switch, 4x setting). Nothing is pushed. No hardware was available (decision Q33): everything here rests on published material only. The accuracy figures in sections 1, 4 and 5 are those of the audit: `D:\000 software projects\eureka-vst\docs\filters\FILTER_ACCURACY_AUDIT.md`.
+Date: 2026-11-28. Branch `ambika-parity`, commits cc38f08 (card models), a6b2016 (card per voice), 7a8eb59 (benchmark), ccdf3c6 (render tool), 8417afb (accuracy audit fixes), a3f77ed (in-tune whistle switch, 4x setting). Nothing is pushed. No hardware was available (decision Q33): everything here rests on published material only. The accuracy figures in sections 1, 4 and 5 are those of the audit: `<repo>\docs\filters\FILTER_ACCURACY_AUDIT.md`.
 
 ## 1. Summary
 
@@ -11,7 +11,7 @@ Date: 2026-11-28. Branch `ambika-parity`, commits cc38f08 (card models), a6b2016
 
 ## 2. The recording
 
-`D:\000 software projects\eureka-vst\docs\filters\refs\audio\ambika_filters.mp3` (from the Mutable Instruments voice cards page; order given there: SMR4, SVF low-pass, SVF band-pass, SVF high-pass, 4P). Decoded: 48 kHz, mono, 103.78 s.
+`<repo>\docs\filters\refs\audio\ambika_filters.mp3` (from the Mutable Instruments voice cards page; order given there: SMR4, SVF low-pass, SVF band-pass, SVF high-pass, 4P). Decoded: 48 kHz, mono, 103.78 s.
 
 | Section | Time | Card |
 |---|---|---|
@@ -46,7 +46,7 @@ Fall slope, dB per octave (lower quartile / median / upper quartile):
 | SVF high-pass | -5.1 / -4.2 / -3.6 | -6.5 / -5.0 / -4.2 | -6.7 | -4.9 | -4.9 | -4.8 |
 | 4P | -22.3 / -19.3 / -15.8 | -23.2 / -19.4 / -14.8 | -16.3 | -19.4 | -21.6 | -23.2 |
 
-(The single-resonance columns give the median only. All model figures in this section are from the run made after the audit fixes and the two options, commit a3f77ed, at the default 2x with the whistle switch off: `D:\000 software projects\eureka-vst\docs\filters\tools\grid-results.txt`. Against the run before the audit the pooled medians moved by 0.3 dB per octave or less on the SVF and 4P, and by 1.1 on the SMR4, whose cutoff now sits about 4 semitones higher at the same setting.)
+(The single-resonance columns give the median only. All model figures in this section are from the run made after the audit fixes and the two options, commit a3f77ed, at the default 2x with the whistle switch off: `<repo>\docs\filters\tools\grid-results.txt`. Against the run before the audit the pooled medians moved by 0.3 dB per octave or less on the SVF and 4P, and by 1.1 on the SMR4, whose cutoff now sits about 4 semitones higher at the same setting.)
 
 Resonance peak, dB (median / upper tenth), and rise slope of the high-pass:
 
@@ -88,7 +88,7 @@ Limits: the model renders were not MP3-coded; note choice and timing are similar
 
 ## 5. Cost (Q37)
 
-Whole analog path of one voice (converter, filter, VCA) as a share of one processor core on this machine; 1x is the firmware's own 39.2 kHz. Full table: `D:\000 software projects\eureka-vst\docs\filters\tools\bench-results.txt`; tool: `D:\000 software projects\eureka-vst\plugin\build\win\Release\ambika_filter_bench.exe`.
+Whole analog path of one voice (converter, filter, VCA) as a share of one processor core on this machine; 1x is the firmware's own 39.2 kHz. Full table: `<repo>\docs\filters\tools\bench-results.txt`; tool: `<repo>\plugin\build\win\Release\ambika_filter_bench.exe`.
 
 | Card | 1x | 2x (default) | 4x |
 |---|---|---|---|
@@ -110,7 +110,7 @@ Decided by the user (Review Q74, earlier Q37): 2x stays the default and 4x is a 
 
 The old filter was tuned by ear. With the SVF card model, the factory programs render 0.35 dB louder in the median, but the six most resonant programs (64, 44, 127, 110, 118, 50) are 11.7 to 15.6 dB louder, with a highest peak of 1.30 (full scale is 1.0). This follows the circuit: the SVF card has no level compensation and self-oscillates at 2.82 V rms against 1.44 V rms for a full-scale sine from the oscillator (2.04 V peak; a full-scale sawtooth is 1.18 V rms). Whether to tame it was put to the user, who dismissed the question on 2026-11-28 (Review Q77, relayed by the parent session): the level stays as the model gives it. The loudness figures of this section were measured before the audit fixes (commit 8417afb) and were not measured again; the audit moved the SVF cutoff down 1.4 semitones and made quiet SVF notes slightly quieter, and the 2.82 V rms is the audit's measurement.
 
-Open item (not changed, no hardware to settle it): the 2.82 V rms is probably too high. The level is set by the pair of 3.6 V Zener diodes across the band-pass capacitor, modelled as transparent up to 3.6 V with a soft ceiling at 4.3 V (`ZenerClamp(…, 3.6f, 0.7f)` at `D:\000 software projects\eureka-vst\plugin\engine\ambika_filters.h` line 415). 3.6 V is the datasheet voltage at 5 mA. The integrator feeds the diodes far less (a read-only audit by the parent session puts it at about 2 uA at 400 Hz and about 100 uA near 20 kHz; not re-derived here), and a low-voltage Zener conducts softly well below its rated voltage at such currents. That audit's estimate for a real card is 1.8 to 2.5 V rms at mid cutoffs, 1 to 4 dB below the model, and lower still at low cutoffs. A fix would be a softer knee near 2.5 to 3 V that scales with the cutoff, with 4.3 V kept as the ceiling, followed by re-measuring programs 64, 44, 127, 110, 118 and 50. The 4P model uses the same clamp constants on its first stage (line 482 of the same file), so its whistle level (1.12 V rms) and the sharp pitch offset that the clamp causes are open to the same doubt; a change there also means regenerating the in-tune whistle table.
+Open item (not changed, no hardware to settle it): the 2.82 V rms is probably too high. The level is set by the pair of 3.6 V Zener diodes across the band-pass capacitor, modelled as transparent up to 3.6 V with a soft ceiling at 4.3 V (`ZenerClamp(…, 3.6f, 0.7f)` at `<repo>\plugin\engine\ambika_filters.h` line 415). 3.6 V is the datasheet voltage at 5 mA. The integrator feeds the diodes far less (a read-only audit by the parent session puts it at about 2 uA at 400 Hz and about 100 uA near 20 kHz; not re-derived here), and a low-voltage Zener conducts softly well below its rated voltage at such currents. That audit's estimate for a real card is 1.8 to 2.5 V rms at mid cutoffs, 1 to 4 dB below the model, and lower still at low cutoffs. A fix would be a softer knee near 2.5 to 3 V that scales with the cutoff, with 4.3 V kept as the ceiling, followed by re-measuring programs 64, 44, 127, 110, 118 and 50. The 4P model uses the same clamp constants on its first stage (line 482 of the same file), so its whistle level (1.12 V rms) and the sharp pitch offset that the clamp causes are open to the same doubt; a change there also means regenerating the in-tune whistle table.
 
 ## 7. Things to know when rendering
 
@@ -119,6 +119,6 @@ Open item (not changed, no hardware to settle it): the 2.82 V rms is probably to
 
 ## 8. How to repeat
 
-- Render tool (in the plug-in build): `D:\000 software projects\eureka-vst\plugin\build\win\Release\ambika_filter_render.exe <out.f32> [key=value ...]`, source `D:\000 software projects\eureka-vst\plugin\tests\filter_render.cc` (arguments listed at the top of the file).
-- MP3 decoder (built from the JUCE copy in the repository, nothing downloaded): source in `D:\000 software projects\eureka-vst\docs\filters\tools\mp3tool\`.
-- Analysis scripts (node): `D:\000 software projects\eureka-vst\docs\filters\tools\` (`slopes.js` is the statistic, `grid.js` runs the whole comparison, `grid-results.txt` is its output).
+- Render tool (in the plug-in build): `<repo>\plugin\build\win\Release\ambika_filter_render.exe <out.f32> [key=value ...]`, source `<repo>\plugin\tests\filter_render.cc` (arguments listed at the top of the file).
+- MP3 decoder (built from the JUCE copy in the repository, nothing downloaded): source in `<repo>\docs\filters\tools\mp3tool\`.
+- Analysis scripts (node): `<repo>\docs\filters\tools\` (`slopes.js` is the statistic, `grid.js` runs the whole comparison, `grid-results.txt` is its output).

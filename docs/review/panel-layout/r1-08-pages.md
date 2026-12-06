@@ -1,6 +1,6 @@
 # Reviewer 08: consistency across pages and themes
 
-Scope: every hardware-theme page picture in D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\ (synth, mod, mod-modifiers, seq, seq-arp, multi, multi-cards, library, extras, options, view, mod-list-source, mod-list-destination, all at 1x) and the pixel-theme pictures in D:\000 software projects\eureka-vst\docs\review\panel-layout\current\snaps\. All pixel numbers below were measured from those pictures with a small node script (runs of the legend ink #f6f6f2, empty 64 x 68 cells, frame runs in the pixel theme) and checked against D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp and D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp. Nothing in plugin\ was changed.
+Scope: every hardware-theme page picture in <repo>\docs\review\panel-layout\current\hardware\ (synth, mod, mod-modifiers, seq, seq-arp, multi, multi-cards, library, extras, options, view, mod-list-source, mod-list-destination, all at 1x) and the pixel-theme pictures in <repo>\docs\review\panel-layout\current\snaps\. All pixel numbers below were measured from those pictures with a small node script (runs of the legend ink #f6f6f2, empty 64 x 68 cells, frame runs in the pixel theme) and checked against <repo>\plugin\source\HardwarePanelView.cpp and <repo>\plugin\source\PixelFaceplateView.cpp. Nothing in plugin\ was changed.
 
 Words used: a "cell" is one knob position (today 64 x 128 px). A "module" is a group of controls with one title. A "box" is a module's outline. A "band" is the tinted title strip at the top of a box. A "gutter" is the clear space between two boxes.
 
@@ -37,7 +37,7 @@ Empty cells out of 48 (three page rows of 16): synth 3, mod 2, seq-arp 0, librar
 Module left edges by row: 40, 296, 552 / 40, 360, 488, 744 / 40, 296, 488, 744, 936. ENV 1 (488) sits above ENV 3 (488) but ENV 2 is at 40. LFO 1 and LFO 3 are at 744, LFO 2 at 296. Three identical envelopes occupy two different columns; 360 and 552 are used once each.
 
 ### 1.6 Modules of one control, and groups with no title
-- OUT: a 112 px rule (936..1048) over one knob and one empty cell (synthPage, HardwarePanelView.cpp:877-928). Marked "fixed" as H4 in D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md.
+- OUT: a 112 px rule (936..1048) over one knob and one empty cell (synthPage, HardwarePanelView.cpp:877-928). Marked "fixed" as H4 in <repo>\docs\review\EURYTHMY_REVIEW.md.
 - EXTRAS: a 48 px rule (40..88) over the single MASTER key.
 - library: INIT and RESCAN on row 2 have no title; column 15 is empty.
 - top block: SIZE, DATA, VIEW have no title; their rule (872..1048) underlines the logo instead.
@@ -58,7 +58,7 @@ The pixel theme is not clean either: its header boxes (9..124, 129..320, 325..48
 Screw at x 536..552, y 648..664 (HardwarePanelView.cpp:564-578); the PART SETUP / PAGE boundary is x 544. Any outline taller than the key plates (bottom 648) runs through it. Bottom margin under the plates is about 23 px against 40 px at the sides (H7, open).
 
 ### Why the earlier rounds left this standing
-D:\000 software projects\eureka-vst\docs\review\EURYTHMY_REVIEW.md and the files in D:\000 software projects\eureka-vst\docs\review\eurythmy\ checked one screen at a time against the existing grid. A finding was closed when the part sat on rowY - 32 and colX +/- 24 (r19 lists such things as "checked and not reported"). Nobody asked whether the grid itself separates modules, so conformance was taken for coherence. Two fixes made it worse: R17-2 split ENV and LFO into two rules "16 px apart by construction", adding more rules that abut at the knob gap; the R07-1 note says the modifiers are "four columns apart like the synth page's sections", which is untrue (synth modules are 16 px apart), and so the second convention entered the code. No round compared pages with each other or the hardware theme with the pixel theme.
+<repo>\docs\review\EURYTHMY_REVIEW.md and the files in <repo>\docs\review\eurythmy\ checked one screen at a time against the existing grid. A finding was closed when the part sat on rowY - 32 and colX +/- 24 (r19 lists such things as "checked and not reported"). Nobody asked whether the grid itself separates modules, so conformance was taken for coherence. Two fixes made it worse: R17-2 split ENV and LFO into two rules "16 px apart by construction", adding more rules that abut at the knob gap; the R07-1 note says the modifiers are "four columns apart like the synth page's sections", which is untrue (synth modules are 16 px apart), and so the second convention entered the code. No round compared pages with each other or the hardware theme with the pixel theme.
 
 ## 2. Proposal: one cell, one box, one gutter, three kinds of module
 

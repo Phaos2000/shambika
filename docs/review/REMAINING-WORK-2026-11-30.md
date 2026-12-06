@@ -4,7 +4,7 @@ Main branch: ambika-parity, last commit b5b8060 (MOD page slot click + one-click
 Installed in C:\Program Files\Common Files\VST3\Shambika.vst3: the b5b8060 build.
 
 ## Paused child sessions (each on its own branch, not merged)
-Each child writes its exact state to D:\000 software projects\eureka-vst\.inbox\incoming\<name>.md when it pauses.
+Each child writes its exact state to <repo>\.inbox\incoming\<name>.md when it pauses.
 
 1. preset-distortion (M118-M120). Session: Preset distortion and uneven filter level.
    - Goal: fix distortion on some notes of TESTSHIT.eurekapreset (also with the whacky flavour), and uneven level across keys in all filters.
@@ -30,7 +30,7 @@ Each child writes its exact state to D:\000 software projects\eureka-vst\.inbox\
 7. Build, run ctest, install the whole bundle (including moduleinfo.json), and check both hashes.
 8. The user tests it in Renoise, including the one-click drop-down close from b5b8060, which is not yet checked there.
 9. Release:
-   - Fill line 20 of D:\000 software projects\eureka-vst\mockups\release\shambika-notes-draft.md.
+   - Fill line 20 of <repo>\mockups\release\shambika-notes-draft.md.
    - Make the release build and the zip.
    - Push only on a yes typed in session chat.
 

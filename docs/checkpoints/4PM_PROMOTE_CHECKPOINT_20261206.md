@@ -1,8 +1,8 @@
 # Exact 4PM promotion - checkpoint (paused 2026-12-06 by phaos)
 
 ## Done
-- Backup of the four files before promotion: `D:\000 software projects\eureka-vst\work\4pm-promote-20261206\backup-plugin-before\` (SHA256SUMS.txt).
-- `D:\000 software projects\eureka-vst\work\4pm-exact3-20261205\filter-4pm-exact3.patch` applied to `plugin\` (git apply, clean). `plugin\tests\engine_test.cc` also keeps another session's newer CC 121 test.
+- Backup of the four files before promotion: `<repo>\work\4pm-promote-20261206\backup-plugin-before\` (SHA256SUMS.txt).
+- `<repo>\work\4pm-exact3-20261205\filter-4pm-exact3.patch` applied to `plugin\` (git apply, clean). `plugin\tests\engine_test.cc` also keeps another session's newer CC 121 test.
 - `plugin\engine\ambika_filters.h` line 273: `AMBIKA_4PM_EXACT` default now 1.0 (exact on); `AMBIKA_4PM_EXACT=0` restores the old model. Comment at line 220 marks it promoted.
 - Item 28: exact mode already applies the firmware resonance x92/256 scaling (LoopGain4P). `AMBIKA_4PM_FIRMWARE` left opt-in: it only adds the MS/Whacky overdrive VCA reshape, with no recordings to check it against.
 - Nothing committed or installed.
@@ -11,7 +11,7 @@
 - Full build + suite (`build_and_gate.cmd` here) was stopped at phaos's pause. The partial run showed:
   - `error C1060: compiler is out of heap space` on JUCE units (machine memory; rerun with `--parallel 1` or with fewer other processes open);
   - `plugin\tests\preset_test.cpp(726)` and `(805)`: `PresetManager::loadScoped` / `saveMultiTo` are private. Not from this patch: another session is changing PresetManager. Check with that session before treating it as a failure.
-- Rerun: `cmd /d /c "D:\000 software projects\eureka-vst\work\4pm-promote-20261206\build_and_gate.cmd"` at BelowNormal; logs ctest-exact-default.log and ctest-exact-off.log.
+- Rerun: `cmd /d /c "<repo>\work\4pm-promote-20261206\build_and_gate.cmd"` at BelowNormal; logs ctest-exact-default.log and ctest-exact-off.log.
 
 ## New LP4 Liquid takes 2-5 (VOL, private link removed)
 - All five takes are on D: in `raw` (SHA256SUMS.txt there); the zip copy is in `zip-20261206` (sha256 5171531d...). The browser save landed late (13:47) after all.

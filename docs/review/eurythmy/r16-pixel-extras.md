@@ -2,7 +2,7 @@
 
 Reviewer r16, read-only. Measured on the 1x PNGs in C:\Users\<user>\AppData\Local\Temp\snaps
 (extras-1x, extras-mixed-1x, options-1x, synth-1x; 1.5x and 2x checked by eye, same layout scaled),
-by reading single pixel rows and columns. Code: D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp
+by reading single pixel rows and columns. Code: <repo>\plugin\source\PixelFaceplateView.cpp
 (constants 29-47, buttonRow 52-72, drawExtrasPage 1447-1545, drawOptionsPopup 1884-1982, drawColoursPopup 2041-2149).
 Not repeated: R02-11 (column 2 at 323, frame end 327), P6, P7 (caption case/ink), R04-11 (master drawn as a row),
 N1 (one EXTRAS home, settled), R10 L3 (colours popup CPU), R14-3 (INIT popup placement).

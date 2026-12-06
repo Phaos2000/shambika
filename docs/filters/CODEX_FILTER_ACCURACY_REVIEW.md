@@ -250,7 +250,7 @@ The highest-value missing measurements are the fitted SVF pair's I/V and capacit
 Run from the Eureka project root in PowerShell. The wrapper build uses stock production source from the audited tree, with all new files under the review directory. It builds only the console analysis and baseline batch test.
 
 ```powershell
-Set-Location 'D:\000 software projects\eureka-vst'
+Set-Location '<repo>'
 $evidence = '.\plugin\build\cpu-10-four-voice\codex-filter-accuracy-review-20261202'
 & "$evidence\reproduce.ps1"
 ```

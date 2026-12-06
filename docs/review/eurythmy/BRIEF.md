@@ -1,6 +1,6 @@
 # Eurythmy reviewer brief (read-only)
 
-Project: Shambika VST3 (D:\000 software projects\eureka-vst\plugin). Two themes:
+Project: Shambika VST3 (<repo>\plugin). Two themes:
 - Pixel faceplate: source\PixelFaceplateView.cpp/.h, drawing helpers source\PixelGfx.cpp/.h.
   Canvas is 640 x 400 pixels, drawn at 1x, 1.5x, 2x.
 - Hardware panel: source\HardwarePanelView.cpp/.h (sprite panel on a column/row grid g.colX/g.rowY).
@@ -22,7 +22,7 @@ and severity (high / medium / low). Verify each finding against both the PNG and
 code; drop anything you cannot verify. No style preferences without a measurement.
 
 Read-only: do NOT edit any file except your own findings file. Write the findings to
-D:\000 software projects\eureka-vst\docs\review\eurythmy\<your file>.md
+<repo>\docs\review\eurythmy\<your file>.md
 Your final reply: at most 8 lines, the count by severity and the top 3 findings.
 Already fixed in the current build (verify, do not re-report unless still wrong): pixel FILTER hole after FILTER
 (VOICE LFO moves to x 206 on a 35 pitch, maker's print centred over rows 1-2),

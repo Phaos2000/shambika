@@ -2,7 +2,7 @@
 
 Reviewer angle 2. All coordinates are canvas pixels (640 x 400, the 1x snapshot) unless marked
 "1.5x". Measured by decoding C:\Users\<user>\AppData\Local\Temp\snaps\*.png pixel by pixel
-and checked against D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp.
+and checked against <repo>\plugin\source\PixelFaceplateView.cpp.
 Snapshots use header style 5 (frames drawn in LED_OFF red); style 0 draws no section frames, so
 the frame findings (R02-01, R02-02) apply to styles 1-9 only.
 

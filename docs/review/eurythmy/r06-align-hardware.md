@@ -1,6 +1,6 @@
 # r06: Hardware panel alignment and spacing (plates, LEDs, keys, knobs, labels)
 
-Reviewer r06, read-only. Sources: D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp/.h
+Reviewer r06, read-only. Sources: <repo>\plugin\source\HardwarePanelView.cpp/.h
 (working tree: key() line 543, knob() 443, plateLabel() 430, head() 423, render() 689-771, loadGeometry 217-251)
 and C:\Users\<user>\AppData\Local\Temp\hardware\*.png (all pages, 1x and 1.5x measured pixel by pixel with
 System.Drawing; 2x is 1x doubled, so every 1x offset is doubled there). Coordinates are 1x unless stated.

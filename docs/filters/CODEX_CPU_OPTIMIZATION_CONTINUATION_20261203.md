@@ -412,7 +412,7 @@ Five speed-ups, all bit-exact, now sit on top of the current engine (with the Du
 | Heavy Mission (Wobbly/Whacky) patches, 20 cells | 0.748 × (0.738–0.757), about 25% less | 14.0% → 9.7% |
 | Mixed-filter multi-part patches, 16 cells | 0.403 × (0.399–0.408), about 60% less | 39.6% → 12.9% |
 
-Every timed run produced the same audio hash for old and new builds. Timing was interleaved A/B/B/A, 9 repeats, quiet machine (`abba.ps1`); logs: `D:\000 software projects\eureka-vst\work\cpu-fable-assault-20261204\campaign2\timing\rebase-mission\abba.log` and `...\timing\rebase-mixed\abba.log`.
+Every timed run produced the same audio hash for old and new builds. Timing was interleaved A/B/B/A, 9 repeats, quiet machine (`abba.ps1`); logs: `<repo>\work\cpu-fable-assault-20261204\campaign2\timing\rebase-mission\abba.log` and `...\timing\rebase-mixed\abba.log`.
 
 The 5–10% target is met for the Mission patches we measured (worst 9.7–10%) and nearly met for the worst mixed patch (12.9%, down from 39.6%). Further cuts that would change the sound were not made.
 
@@ -424,16 +424,16 @@ The 5–10% target is met for the Mission patches we measured (worst 9.7–10%) 
 All five are switched by one CMake option, `AMBIKA_CPU_FAST_PATHS` (ON by default in the patch).
 
 ### Sound-parity gates (all bit-identical to the current plugin, pair law on and off, AVX2 and scalar builds)
-Mission 720 + extra 240, plain 864, mixed 768, A3 scenarios 3,462 ids with flush-to-zero on and off, routing and silent oracles, engine CTest 8/8. Details: `D:\000 software projects\eureka-vst\work\cpu-rebase-20261205\RESULT.md`.
+Mission 720 + extra 240, plain 864, mixed 768, A3 scenarios 3,462 ids with flush-to-zero on and off, routing and silent oracles, engine CTest 8/8. Details: `<repo>\work\cpu-rebase-20261205\RESULT.md`.
 
 ### Promotion patch and hashes
-- Patch: `D:\000 software projects\eureka-vst\work\cpu-rebase-20261205\cpu-rebase.patch`, SHA-256 b09f564de1baade45f989b16575ba0f3fb42459b243b2ed3ce14204f9b57ed13. 16 files, +1095/−38. No file under `plugin\source` changes.
-- Apply (only after the user's yes): inside `D:\000 software projects\eureka-vst\plugin`, `git apply --check -p3 ..\work\cpu-rebase-20261205\cpu-rebase.patch` then `git apply -p3 ...`.
+- Patch: `<repo>\work\cpu-rebase-20261205\cpu-rebase.patch`, SHA-256 b09f564de1baade45f989b16575ba0f3fb42459b243b2ed3ce14204f9b57ed13. 16 files, +1095/−38. No file under `plugin\source` changes.
+- Apply (only after the user's yes): inside `<repo>\plugin`, `git apply --check -p3 ..\work\cpu-rebase-20261205\cpu-rebase.patch` then `git apply -p3 ...`.
 - Timed exes: ref mission_render 52a4f67a…, cand 0508db2a…; ref mixed_render 5419e050…, cand 4d94c648… (full list `...\cpu-rebase-20261205\work\sha256.txt`).
 
 ### Reproduce
-- Gates: `D:\000 software projects\eureka-vst\work\cpu-rebase-20261205\work\gate.sh`, `oracles.sh`, `ctest.sh`.
-- Timing: `powershell -File D:\000 software projects\eureka-vst\work\cpu-fable-assault-20261204\campaign2\abba.ps1 -Tag <t> -ExeA <ref exe> -ExeB <cand exe> -Reps 9 [-Cells 2885,2893,...]`.
+- Gates: `<repo>\work\cpu-rebase-20261205\work\gate.sh`, `oracles.sh`, `ctest.sh`.
+- Timing: `powershell -File <repo>\work\cpu-fable-assault-20261204\campaign2\abba.ps1 -Tag <t> -ExeA <ref exe> -ExeB <cand exe> -Reps 9 [-Cells 2885,2893,...]`.
 
 ### Rollback
 - Fast: configure with `-DAMBIKA_CPU_FAST_PATHS=OFF` (plain code, same output).
@@ -444,16 +444,16 @@ Mission 720 + extra 240, plain 864, mixed 768, A3 scenarios 3,462 ids with flush
 PGO (no gain: 0.9975 vs its control), `/favor:AMD64` (neutral), the ucrt-fingerprint decay guard (replaced by the bundled exp).
 
 ### Full plug-in build and host test suites (2026-12-05)
-The patch applied to a copy of today's `plugin\` (`D:\000 software projects\eureka-vst\work\cpu-plugin-host-20261205\repo`) builds the complete VST3 plug-in, and all 18 non-UI CTest suites pass, both with the pair law on (default) and with `AMBIKA_PAIR_LAW=0`. The UI test was skipped on purpose (it opens windows; the patch touches no file under `plugin\source`). Logs: `...\cpu-plugin-host-20261205\ctest-nonui-pairlaw.log`, `ctest-nonui-production.log`, `build.log`.
+The patch applied to a copy of today's `plugin\` (`<repo>\work\cpu-plugin-host-20261205\repo`) builds the complete VST3 plug-in, and all 18 non-UI CTest suites pass, both with the pair law on (default) and with `AMBIKA_PAIR_LAW=0`. The UI test was skipped on purpose (it opens windows; the patch touches no file under `plugin\source`). Logs: `...\cpu-plugin-host-20261205\ctest-nonui-pairlaw.log`, `ctest-nonui-production.log`, `build.log`.
 
 ### Promoted 2026-12-05
-**Correction (cpu-phase3, 2026-12-05 15:30):** this section originally said the patch had been applied to `D:\000 software projects\eureka-vst\plugin` after approval. That was not true: at 14:30 `D:\000 software projects\eureka-vst\plugin\engine\ambika_exp.h` did not exist and `git apply -R --check` of the patch failed, so `plugin\` was still unpatched. The original line was also garbled (control characters in the path). The actual application is recorded in the cpu-phase3 section below.
+**Correction (cpu-phase3, 2026-12-05 15:30):** this section originally said the patch had been applied to `<repo>\plugin` after approval. That was not true: at 14:30 `<repo>\plugin\engine\ambika_exp.h` did not exist and `git apply -R --check` of the patch failed, so `plugin\` was still unpatched. The original line was also garbled (control characters in the path). The actual application is recorded in the cpu-phase3 section below.
 
 
 ## 2026-12-05 — cpu-phase3: whole-plug-in CPU, one more exact speed-up, applied to plugin\
 
 ### Result in plain words
-Both speed-up sets are now in `D:\000 software projects\eureka-vst\plugin` (not committed, not installed): the five from `cpu-rebase.patch` above, plus one new one, the interleaved sample-rate converter (`src-run.patch`). The sound is unchanged: every timed run and every gate produced bit-identical output.
+Both speed-up sets are now in `<repo>\plugin` (not committed, not installed): the five from `cpu-rebase.patch` above, plus one new one, the interleaved sample-rate converter (`src-run.patch`). The sound is unchanged: every timed run and every gate produced bit-identical output.
 
 Whole plug-in, measured through the real VST3 (a small host loads each `Shambika.vst3` bundle and plays a heavy patch: six voices, notes held, cutoff and resonance high). 60 cells = 5 patches × host rate 44.1/48/96 kHz × block 64/512 × oversampling 2/4. ABBA interleaving, 2 repeats, 480 runs. Figures are thread CPU cycles as a percentage of one core's real-time budget, so other programs' load is excluded as far as possible; the machine was never quiet (other projects' builds and tests ran throughout), so absolute numbers are higher than on a quiet machine and only the before/after ratio is firm.
 
@@ -466,32 +466,32 @@ Whole plug-in, measured through the real VST3 (a small host loads each `Shambika
 | Three parts on different Mission settings (`mixed3`) | 67.2% (70.9%) | 42.1% (45.8%) | 0.626, 37% less |
 | All 60 cells | | | 0.7335 (95% interval 0.7295–0.7375) |
 
-Hashes were identical for all 60 cells (before = the unpatched plug-in built earlier today, after = current `plugin\` plus both patches). Logs: `D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\results\plugin-before-after\abba.log`, `summary.csv`, raw runs in `runs\`. Harness: `D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\plugin_abba.ps1` with bench `keep\ambika_cpu_bench.exe` (source `harness\cpu_bench_host.cpp`).
+Hashes were identical for all 60 cells (before = the unpatched plug-in built earlier today, after = current `plugin\` plus both patches). Logs: `<repo>\work\cpu-phase3-20261205\results\plugin-before-after\abba.log`, `summary.csv`, raw runs in `runs\`. Harness: `<repo>\work\cpu-phase3-20261205\plugin_abba.ps1` with bench `keep\ambika_cpu_bench.exe` (source `harness\cpu_bench_host.cpp`).
 
 These plug-in figures are much higher than the engine-only figures earlier in this report (for example Wobbly 14.0% → 9.7%), because the plug-in path adds parameter handling, the host wrapper and SRC, and because of the load at the time. The relative gain matches.
 
 ### What was added in this phase: interleaved sample-rate converter (exact)
 - Each SRC output sample is one long chain of dependent additions, limited by add latency. `Resampler::PopStereoRun` and `ConvolveRunAvx2` (`plugin\engine\resampler.cc`, `resampler.h`, `resampler_avx2.cc`, `dsp_cpu.h`; used from `Engine::Render` in `engine.cc` when voices go to the main mix) now compute 2 to 4 consecutive outputs side by side. Each output keeps exactly the same order of operations, so the bits are the same; the CPU just overlaps independent work.
 - Engine-level timing (paired_bench cell 120: six SVF voices, oversampling 4, 44.1 kHz, block 64, main mix; ABBA, 3 quads, thread cycles): 0.882, about 12% less total CPU in that cell. At whole-plug-in level on the SVF patch the gain is inside the noise (0.987), because SRC is only part of the work.
-- Patch: `D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\src-run.patch` (apply from the repository root with `git apply -p2`).
+- Patch: `<repo>\work\cpu-phase3-20261205\src-run.patch` (apply from the repository root with `git apply -p2`).
 
 ### Gates (bit-identical output)
-- Old tree (before the 14:20 audit merge), current engine vs both patches, AVX2 and scalar builds, pair law on and off: 4,212 of 4,224 grid rows equal, 0 different (the 12 missing rows were not run when the gate was stopped). Results: `D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\gate\results`.
+- Old tree (before the 14:20 audit merge), current engine vs both patches, AVX2 and scalar builds, pair law on and off: 4,212 of 4,224 grid rows equal, 0 different (the 12 missing rows were not run when the gate was stopped). Results: `<repo>\work\cpu-phase3-20261205\gate\results`.
 - Current tree (after the 14:20 audit merge, which added clock-synced LFO smoothing and one `engine.h` line, `kExtraSmoothSyncLfos`, both kept): 503 grid rows (mission-absolute and mission-extra, pair law on and off) all equal. One row first showed an empty hash for the scalar build under memory pressure; rerun on its own, all three builds gave the same hash. The rest of this grid was stopped: on the loaded machine it ran at about 4 rows a minute (about 17 hours for all 4,224). The audit changes do not touch any code the patches change (`git apply --check` of both patches succeeded on the current tree). Results: `...\gate\results3\grid-*.txt`.
 - Whole-plug-in timing above: 60/60 cells hash-identical through the real VST3.
 - Scenario/routing/silent oracles on the current tree were started but stopped to keep timing serial; they passed on the old tree in the cpu-rebase run (`...\work\cpu-rebase-20261205\RESULT.md`).
 
 ### Full build and host suites on the current tree
-`D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\build-cand3.cmd` mirrors the current `plugin\`, applies both patches, builds the full VST3 plug-in and all tests (`AMBIKA_CPU_FAST_PATHS=ON`), and runs the 18 non-UI suites:
+`<repo>\work\cpu-phase3-20261205\build-cand3.cmd` mirrors the current `plugin\`, applies both patches, builds the full VST3 plug-in and all tests (`AMBIKA_CPU_FAST_PATHS=ON`), and runs the 18 non-UI suites:
 - Production mode (`AMBIKA_PAIR_LAW=0`): 18 of 18 passed (`ctest-cand-production.log`).
 - Pair law on: 17 of 18 at first; `ambika_vst3_program_test` hit its 60-second time limit while the machine was swapping (the same suite run took 2,706 s against about 330 s normally; `ambika_preset_test` alone took 680 s). Rerun on its own it passed in 2.8 s (`ctest-cand-pairlaw.log`, `ctest-cand-pairlaw-rerun10.log`).
 - Two test files in `plugin\tests` (`preset_test.cpp` at 15:04, `editor_snapshot.cpp` at 14:59) were changed by another thread after the 14:32 mirror; `ambika_preset_test` was rebuilt with the newest file and rerun in both modes (see below). `editor_snapshot.cpp` belongs to the UI test, which was skipped on purpose (it opens windows).
 - Earlier, once, `ambika_preset_test` failed in production mode under heavy load (a concurrent-save timing race) and passed on two reruns.
-- Rerun with the newest `preset_test.cpp` (15:04), script `D:\000 software projects\eureka-vst\work\cpu-phase3-20261205\preset-rerun.cmd`: it built cleanly, but did not finish in either mode. With pair law on it ran out the 1,800-second limit; the process sat with no CPU progress right after the line "MIDI first delivery: P1=Init P2=007.PRO P3=007.PRO", which is the new MIDI slot-assignment and file-library section of the test (around line 2727 of `preset_test.cpp`), not sound code. In production mode the same build was stopped by me after 137 s (it had printed 386 passing checks, all render and state comparisons with zero error, and was moving slowly). Logs: `ctest-preset-pairlaw.log`, `ctest-preset-production.log` in the same folder.
-- This is not caused by the speed-ups: they change only sound-engine code and the build file; the other thread's own loop on that test (`D:\000 software projects\eureka-vst\work\audit-refine-20261205\ptloop.cmd`, `ptrun-cand.log`) also stopped mid-run at 15:04 with no end line; and with the 14:32 test file `ambika_preset_test` passed in both modes with the speed-ups in. Owner of the new test section should look at the hang.
+- Rerun with the newest `preset_test.cpp` (15:04), script `<repo>\work\cpu-phase3-20261205\preset-rerun.cmd`: it built cleanly, but did not finish in either mode. With pair law on it ran out the 1,800-second limit; the process sat with no CPU progress right after the line "MIDI first delivery: P1=Init P2=007.PRO P3=007.PRO", which is the new MIDI slot-assignment and file-library section of the test (around line 2727 of `preset_test.cpp`), not sound code. In production mode the same build was stopped by me after 137 s (it had printed 386 passing checks, all render and state comparisons with zero error, and was moving slowly). Logs: `ctest-preset-pairlaw.log`, `ctest-preset-production.log` in the same folder.
+- This is not caused by the speed-ups: they change only sound-engine code and the build file; the other thread's own loop on that test (`<repo>\work\audit-refine-20261205\ptloop.cmd`, `ptrun-cand.log`) also stopped mid-run at 15:04 with no end line; and with the 14:32 test file `ambika_preset_test` passed in both modes with the speed-ups in. Owner of the new test section should look at the hang.
 
 ### Applied to plugin\ (16:27, no commit)
-From `D:\000 software projects\eureka-vst`:
+From `<repo>`:
 1. `git apply --check -p3 --directory=plugin work/cpu-rebase-20261205/cpu-rebase.patch`, then the same without `--check`.
 2. `git apply --check -p2 work/cpu-phase3-20261205/src-run.patch`, then the same without `--check`.
 After this, `plugin\engine` is file-for-file identical to the tested copy `work\cpu-phase3-20261205\repo-cand\plugin\engine`, and the rest of `plugin\` differs only by the bench target the test copy adds. The `kExtraSmoothSyncLfos` line in `engine.h` is present.
@@ -501,7 +501,7 @@ Rollback: `-DAMBIKA_CPU_FAST_PATHS=OFF` turns off the five cpu-rebase paths (sam
 
 ### Rejected or deferred
 - Splitting the render across two threads: exact by construction, but it only lowers the meter reading by using a second core; total work is the same or higher, and a cross-thread hand-off inside the audio callback adds real-time risk (missed deadlines when the second thread is not scheduled in time, which the paced runs already show happens). Not done.
-- No other exact candidate was found that is worth more than the measurement noise on this machine; the scout's remaining items are each estimated under 20% of a small stage (`D:\000 software projects\eureka-vst\work\cpu-big-wins-20261205\SCOUT.md`, section 2).
+- No other exact candidate was found that is worth more than the measurement noise on this machine; the scout's remaining items are each estimated under 20% of a small stage (`<repo>\work\cpu-big-wins-20261205\SCOUT.md`, section 2).
 
 ### What reaching 5% would need (sound-changing; not done)
 - Plain cards are already near or under 10% at plug-in level under load, and 2-7% engine-only.
@@ -514,7 +514,7 @@ Rollback: `-DAMBIKA_CPU_FAST_PATHS=OFF` turns off the five cpu-rebase paths (sam
 - There is no real gap between the plug-in and the engine on its own. The same Wobbly setup costs 10.4% through the VST3 and 10.8% as an engine-only run. The plug-in wrapper (parameter handling, host glue) is too small to measure, so no wrapper speed-ups were attempted (step 3 skipped).
 - In Mission patches the analog filter solver is 90-95% of all engine time. It is the only big lever left. Shorter sample-rate converter filters are exact enough, but they save only 1-2% (about 9% on SVF patches).
 - Only one sound-changing cut stays inside what the same hardware unit varies by: running the Mission core at 1.5× instead of 2× the base rate, **for the Liquid, MS and Wobbly flavours in non-phaser modes only**. It saves about 23% (11.2% → 8.6%). Bigger cuts (40-64% less CPU) drift by more than one hardware unit's own repeatability. Some drift by more than unit-to-unit differences. None of them is parity.
-- Nothing was applied to `plugin\`. All prototypes are environment switches in the work copy `D:\000 software projects\eureka-vst\work\cpu-phase4-20261206\repo-near`.
+- Nothing was applied to `plugin\`. All prototypes are environment switches in the work copy `<repo>\work\cpu-phase4-20261206\repo-near`.
 
 ### Step 1: plug-in CPU, current tree, quiet machine
 - Setup: real VST3 (`work\cpu-phase4-20261206\keep\Shambika-cur.vst3`, built from the current `plugin\`) in the small host `keep\ambika_cpu_bench.exe`. 60 cells, 2 repeats (forward, then reverse order), 120 runs.
@@ -533,7 +533,7 @@ Rollback: `-DAMBIKA_CPU_FAST_PATHS=OFF` turns off the five cpu-rebase paths (sam
 - Spikes (99th percentile of blocks): 18-21% for six Mission voices at block 64, 12-14% at block 512, and up to 27% for `mixed3` at block 64.
 - Oversampling 2 against 4 changes Mission cost by only 0-0.4 points. The 4PM core runs at a fixed internal rate (313.6 kHz, doubled for Mission), whatever the oversampling setting.
 - There is no separate Liquid LP4 six-voice patch; `mixed3` includes a Liquid BP4 part. The engine-only Liquid BP4 setup below costs 7.1%.
-- Raw data: `D:\000 software projects\eureka-vst\work\cpu-phase4-20261206\timing\cur\run-<cell>-<rep>.csv`. Summary: `timing\summary.txt`. Script: `D:\000 software projects\eureka-vst\work\cpu-phase4-20261206\phase4_timing.ps1`, with `timing\analyse.py`.
+- Raw data: `<repo>\work\cpu-phase4-20261206\timing\cur\run-<cell>-<rep>.csv`. Summary: `timing\summary.txt`. Script: `<repo>\work\cpu-phase4-20261206\phase4_timing.ps1`, with `timing\analyse.py`.
 
 ### Step 2: where the Wobbly cost goes, and why the old figures disagreed
 Engine-only walk from the original measuring setup (`mission_render`) to the full plug-in setup, one difference at a time. Tool: `work\cpu-phase4-20261206\profile\profile4.cc`. Each step ran 3 times, interleaved, and its hash was identical across the 3 runs. Figures are the median of the 3 means; the shares are the engine's own stage timers.
@@ -568,7 +568,7 @@ Not done. The wrapper costs less than the run-to-run noise, about 0.3 points, so
 **Method.**
 - Renders at 48 kHz of 4PM self-oscillation at several cutoffs and resonances, plus driven-saw cases, for each flavour. Each cut was compared with the exact engine.
 - Measures: pitch, level, harmonics, inharmonic energy, third-octave bands, resonance onset step, and the oversampling fold-back test.
-- Tools are in `D:\000 software projects\eureka-vst\work\cpu-phase4-20261206\np\`: `np_measure.py`, `np_extra.py`, `np_onset.py`, `top_check.py`, `phaser_check.py` and `src_resp.py`. The fold-back test output is in `fold.txt`.
+- Tools are in `<repo>\work\cpu-phase4-20261206\np\`: `np_measure.py`, `np_extra.py`, `np_onset.py`, `top_check.py`, `phaser_check.py` and `src_resp.py`. The fold-back test output is in `fold.txt`.
 
 **CPU** (engine-only, median of 3 runs, `timing\np.csv`):
 

@@ -1,8 +1,8 @@
 # Round 2, reviewer 06: typography and labels
 
-Cross-examination of the thirteen round-1 files in `D:\000 software projects\eureka-vst\docs\review\panel-layout\`, under the user's constraint M58 (keep the sprites, the display, the fonts, the logo, the 16 inks and the look; change only layout and controls) and the 1024 px width limit.
+Cross-examination of the thirteen round-1 files in `<repo>\docs\review\panel-layout\`, under the user's constraint M58 (keep the sprites, the display, the fonts, the logo, the 16 inks and the look; change only layout and controls) and the 1024 px width limit.
 
-New measurements in this file were taken from `D:\000 software projects\eureka-vst\docs\review\panel-layout\current\hardware\synth-1x.png`. Nothing under `D:\000 software projects\eureka-vst\plugin\` was touched.
+New measurements in this file were taken from `<repo>\docs\review\panel-layout\current\hardware\synth-1x.png`. Nothing under `<repo>\plugin\` was touched.
 
 ## 0. What I withdraw from my own round 1
 
@@ -22,7 +22,7 @@ The yardstick I use throughout is the label plate, because it is the widest thin
 | File | Strongest flaw, in pixels | M58 | 1024 px |
 |---|---|---|---|
 | r1-01-grid | Boxes inset 4 px put each wall 28 px from the knob centre: a 57 px key plate lands on the wall, a focused 45 px plate clears it by 5 px, and two walls 8 px apart read as one fat stripe (1 + 8 + 1). The 1024 version deletes the side margins: boxes run x 4 to 1019, so the sides have 4 px against 24 px top and bottom and the corner screws (x 8 to 23) sit inside the boxes. | Display widened to 228..859 alters the display art. 0.75x assumes a new 4x5 font. | Only by deleting margins |
-| r1-02-outlining | The title is notched into the top wall, so the wall passes through the middle of the letters. Title and label stay the same size, ink and weight; in the sketch `D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\B-grey-lift.png` the titles still read as labels. Boxes are 80 px high with 48 px between rows, so over a third of the panel's row height is still unowned. | 0.75x needs 36 px knobs and a 4x5 font (new sprites, new font), or resampled walls of about `#5e6167` (not one of the 16 inks). | No: 1088 px, depends on 0.75x |
+| r1-02-outlining | The title is notched into the top wall, so the wall passes through the middle of the letters. Title and label stay the same size, ink and weight; in the sketch `<repo>\docs\review\panel-layout\r1-sketches\B-grey-lift.png` the titles still read as labels. Boxes are 80 px high with 48 px between rows, so over a third of the panel's row height is still unowned. | 0.75x needs 36 px knobs and a 4x5 font (new sprites, new font), or resampled walls of about `#5e6167` (not one of the 16 inks). | No: 1088 px, depends on 0.75x |
 | r1-03-grouping | Outlines in white, the lettering's own ink, with the wall 24 px from the centre: a focused 45 px white plate ends 1 px from a white line and fuses with it. Lines at 18.2:1 compete with every legend. The title sits outside the box, so it floats again. | 0.75x assumes a 4x5 font. | The 1024 version leaves the row-3 keys at a 54 px pitch: 45 px plates 9 px apart, 57 px plates overlapping by 3 px |
 | r1-04-width | A 56 px pitch: 51 px plates are 5 px apart and 57 px plates overlap by 1 px. The display is narrowed from 624 to 592 by shaving its surround from 16 to 8 px. The SIZE key is removed to make room for OUT GAIN. | The shaved surround changes the display art. 0.75x needs a hand-drawn 4x5 letter set, a third sprite set and 1 px display dots. | Yes (1008 px) |
 | r1-05-hierarchy | The module is marked by a fill in ink 4, which is 1.19:1 against the panel: invisible on a dim or uncalibrated screen. By its own figures the knob body drops from 1.37:1 to 1.15:1 on that fill. Two title styles (filled bar for the sound path, open bar for the rest) are a second code to learn, and row 3 and the top block keep the old title and rule, so one page has three systems. | The fill changes the flat black panel the user likes. 0.75x assumes 4x5 titles. | No: plates would run x 4 to 1020 and meet the corner screws |
@@ -77,9 +77,9 @@ A table module spanning one, two or three strips (96, 224 or 352 px including th
 
 ### 2.6 0.75x: not offered
 
-- The size is stored as a whole number of half-sizes clamped 2 to 4 (`D:\000 software projects\eureka-vst\plugin\source\ui\HardwarePanelView.cpp` lines 134 and 258); 0.75x would be 1.5 and cannot be expressed. At least six further places in that file assume exactly three sizes.
+- The size is stored as a whole number of half-sizes clamped 2 to 4 (`<repo>\plugin\source\ui\HardwarePanelView.cpp` lines 134 and 258); 0.75x would be 1.5 and cannot be expressed. At least six further places in that file assume exactly three sizes.
 - A drawn 0.75x needs letters about 4x5 and 36 px knobs: a new font and new sprites, both ruled out by M58.
-- A resampled 0.75x makes the 5x7 letters 3.75 x 5.25 px. In my round-1 tests (the files beginning `r06-` in `D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\`) nearest-neighbour scaling drops whole strokes and area averaging turns strokes 19 to 75 percent grey, so ENV reads as ENU, and the result is no longer in the 16 inks.
+- A resampled 0.75x makes the 5x7 letters 3.75 x 5.25 px. In my round-1 tests (the files beginning `r06-` in `<repo>\docs\review\panel-layout\r1-sketches\`) nearest-neighbour scaling drops whole strokes and area averaging turns strokes 19 to 75 percent grey, so ENV reads as ENU, and the result is no longer in the 16 inks.
 
 The need for 0.75x came from a 1088 px panel on a 1024 px screen. A 1024 px panel removes the need. Fit-to-screen then means: choose the largest of 1x, 1.5x and 2x (1024 x 672, 1536 x 1008, 2048 x 1344) that fits. If a smaller size must ship for screens narrower than 1024 px, it should be a plainly labelled resampled view of the 1x picture, and no layout decision may depend on it.
 

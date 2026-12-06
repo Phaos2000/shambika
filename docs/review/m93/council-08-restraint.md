@@ -2,11 +2,11 @@
 
 ## 1. Recommended plan
 
-Colour should come only from things that give off light. On the real Ambika the only colour is the backlit LCD and the green/orange bicolour LEDs (D:\000 software projects\TECH-WIKI\design\AMBIKA_FRONT_PANEL_AND_LCD_REFERENCE_20261128.md). The hardware theme already holds exactly those inks (LCD yellow-green, LED green, LED amber), but each covers only a few pixels, so the panel reads as grey. The smallest change that ends the greyscale feeling has three parts. (a) Every control that is "on" (selected chip, active LED, selected key-range bar) uses one light colour, amber, in place of today's white fill. (b) The LCD becomes a stronger lit block. (c) The greys move from slightly blue to slightly warm, so the panel, the legends and the lights share one temperature. No section colours, no coloured knobs, no new shapes. Every coloured pixel stays where a grey or white pixel already is, so the grid and proportions do not change. Pixel theme: it already has red headers and teal displays. It needs no new hue, only the same rule: lit or selected things take its existing accent, and its greys warm slightly.
+Colour should come only from things that give off light. On the real Ambika the only colour is the backlit LCD and the green/orange bicolour LEDs (<repo>\TECH-WIKI\design\AMBIKA_FRONT_PANEL_AND_LCD_REFERENCE_20261128.md). The hardware theme already holds exactly those inks (LCD yellow-green, LED green, LED amber), but each covers only a few pixels, so the panel reads as grey. The smallest change that ends the greyscale feeling has three parts. (a) Every control that is "on" (selected chip, active LED, selected key-range bar) uses one light colour, amber, in place of today's white fill. (b) The LCD becomes a stronger lit block. (c) The greys move from slightly blue to slightly warm, so the panel, the legends and the lights share one temperature. No section colours, no coloured knobs, no new shapes. Every coloured pixel stays where a grey or white pixel already is, so the grid and proportions do not change. Pixel theme: it already has red headers and teal displays. It needs no new hue, only the same rule: lit or selected things take its existing accent, and its greys warm slightly.
 
 ## 2. Where colour goes, and where it must not
 
-Hardware theme (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelView.cpp)
+Hardware theme (<repo>\plugin\source\HardwarePanelView.cpp)
 - YES: selected chips (FREE, LP, OFF/ON, MIX, CYCLIC, SVF, and so on): amber fill, near-black text. Unselected chips stay grey.
 - YES: page/setup/program LEDs and part LEDs: keep green = active page, amber = selected part, as on the hardware. Add a 1-ink soft halo inside the LED's own cell only.
 - YES: LCD: brighter backlight and off-dots, so the 40x2 window reads as one coloured block (the largest single area of colour, and authentic).
@@ -15,7 +15,7 @@ Hardware theme (D:\000 software projects\eureka-vst\plugin\source\HardwarePanelV
 - NO: frame title strips (kLit 0x474a50 bars), frame outlines, panel field, knob caps, legends, dividers, the logo, the keyboard graphic.
 - NO: per-section hues. Frames and spacing already group by function, and colour on top would repeat that while breaking "same control, same look".
 
-Pixel theme (D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp)
+Pixel theme (<repo>\plugin\source\PixelFaceplateView.cpp, PixelGfx.cpp)
 - Keep the two existing roles. Teal = what the synth shows you (LCDs, scope, key-range bars). Red = where you are (section headers, page/part LEDs).
 - YES: the selected button (SYNTH/MULTI, part number, EDIT, LP, FREE) gets red text and a red edge in place of the current white highlight.
 - YES: knob value dot or ring in teal, so knobs carry the "value" colour.
@@ -57,4 +57,4 @@ Pixel kDefaultPalette now: 000000, 101418, 2a2a2e, 4a4a50, 808084, c0c0c0, fffff
 - Too many lit chips at once (the VOICES table shows 6 MIX and 6 SVF) could make amber the new background. If so, use an amber edge and text on dark for table chips, and keep the full fill for single-row selectors. Write this down as a declared exception.
 - The LCD yellow-green next to amber is two neighbouring hues. Acceptable, but do not add a third light colour anywhere.
 - Pixel theme has a user palette editor, so these proposals change defaults only. Saved palettes must not be overwritten.
-- Screenshots to re-check after any change: D:\000 software projects\eureka-vst\mockups\snapshots\m75\after\hardware\synth-1x.png and multi-1x.png.
+- Screenshots to re-check after any change: <repo>\mockups\snapshots\m75\after\hardware\synth-1x.png and multi-1x.png.

@@ -1,7 +1,7 @@
 # R13 - pixel faceplate MULTI page as one whole (all sizes)
 
-Scope: drawMultiPage, D:\000 software projects\eureka-vst\plugin\source\PixelFaceplateView.cpp lines 1083-1282,
-buttonRow lines 52-72, Canvas::button in D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp 527-539.
+Scope: drawMultiPage, <repo>\plugin\source\PixelFaceplateView.cpp lines 1083-1282,
+buttonRow lines 52-72, Canvas::button in <repo>\plugin\source\PixelGfx.cpp 527-539.
 Snapshots: multi, multi-2parts, multi-cards, multi-cards-edit, multi-hardware at 1x / 1h5x / 2x.
 Coordinates are 1x canvas pixels unless stated. Pixel reads were done by decoding the PNGs.
 

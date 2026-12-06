@@ -1,6 +1,6 @@
 # r2-13: MULTI and SEQ as tables, round 2 (cross-examination)
 
-Reviewer 13, read-only. Nothing under D:\000 software projects\eureka-vst\plugin\ was touched, nothing built, nothing committed. Read for this round: BRIEF.md, BRIEF-R2.md and all thirteen round-1 files in D:\000 software projects\eureka-vst\docs\review\panel-layout\. Not opened: the folder D:\000 software projects\eureka-vst\docs\review\panel-layout\r1-sketches\. Nothing here was drawn; every number is arithmetic at 1x, pixel ranges inclusive.
+Reviewer 13, read-only. Nothing under <repo>\plugin\ was touched, nothing built, nothing committed. Read for this round: BRIEF.md, BRIEF-R2.md and all thirteen round-1 files in <repo>\docs\review\panel-layout\. Not opened: the folder <repo>\docs\review\panel-layout\r1-sketches\. Nothing here was drawn; every number is arithmetic at 1x, pixel ranges inclusive.
 
 Inks by number as in the brief: 2 plate, 3 window fill, 5 knob and key body, 6 dark grey, 7 mid grey, 8 lettering white.
 

@@ -60,7 +60,7 @@ Rule, now in both the hardware drop-down cells and knobs:
 | PARTS MIDI CHANNEL | 17 | Full-width box | Beside the cell, "1" level with it |
 | GROOVE | 6 | Full-width box, almost empty (the case the user found) | Under the cell |
 
-Snapshots: `D:\000 software projects\eureka-vst\mockups\snapshots\m68\after\hardware\` (groove-list, voice-part-list, channel-list, pole-mix-list, osc-shape-list, mod-list-*, at every size). The before images are in `...\m68\before\`.
+Snapshots: `<repo>\mockups\snapshots\m68\after\hardware\` (groove-list, voice-part-list, channel-list, pole-mix-list, osc-shape-list, mod-list-*, at every size). The before images are in `...\m68\before\`.
 
 ### Pixel theme (not yet done; see the asks file)
 

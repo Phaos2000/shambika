@@ -178,6 +178,8 @@ namespace ambika_plugin
                   const juce::String& section = {}, const juce::String& note = {}, bool active = true);
         // A module frame over columns c0..c0+n-1 and rows r0..r0+m-1; titles: name and the column it starts on.
         Box box (juce::Graphics&, std::initializer_list<std::pair<juce::String, int>> titles, int c0, int n, int r0, int m = 1);
+        // A box at a free height (1x units, outer frame from y to y + h).
+        Box boxSpan (juce::Graphics&, std::initializer_list<std::pair<juce::String, int>> titles, int c0, int n, int y, int h);
         // Tables: a ruled field of 24 px lines, one white-plate cursor.
         int line() const { return g.q (24); }
         void field (juce::Graphics&, const Box&, const std::vector<Col>&, int y, int lines, int selectedLine = -1, bool head = true);

@@ -1168,7 +1168,14 @@ namespace ambika_plugin
                                                    std::initializer_list<std::pair<juce::String, int>> titles,
                                                    int c0, int n, int r0, int m)
     {
-        Box b { e1 (c0) + 2, rt1 (r0) + 2, 60 * n - 4, 120 * m - 4, 0 };
+        return boxSpan (gr, titles, c0, n, rt1 (r0) + 2, 120 * m - 4);
+    }
+
+    HardwarePanelView::Box HardwarePanelView::boxSpan (juce::Graphics& gr,
+                                                       std::initializer_list<std::pair<juce::String, int>> titles,
+                                                       int c0, int n, int y, int h)
+    {
+        Box b { e1 (c0) + 2, y, 60 * n - 4, h, 0 };
         frame (gr, kGrey, b.x, b.y, b.w, b.h);
         const juce::String boxId = titles.size() > 0 ? titles.begin()->first : juce::String();
         fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
@@ -3230,9 +3237,14 @@ namespace ambika_plugin
             libraryScrollThumb = sc (trackX, thumbY, trackW, thumbH);
         }
 
-        box (gr, { { "ACTIONS", 13 } }, 13, 3, 1, 2);
-        // Three rows on the half-row pitch (60), centred on the box's two rows.
-        const auto ay = [this] (int r) { return g.q (76 + 120 * 1 + 60 + 60 * (r - 1)); };
+        // ACTIONS and VERSIONS share rows 1-3: five key rows on the half-row
+        // pitch (60), each box 13 px from its strip to its first key and from
+        // its last plate to its border (a VERSIONS box of one grid row cut
+        // its second row of plates off).
+        constexpr int actionsY = 24 + 120 + 2, actionsH = 205, versionsY = actionsY + actionsH + 4;
+        constexpr int versionsH = 24 + 120 * 4 - 2 - versionsY;
+        boxSpan (gr, { { "ACTIONS", 13 } }, 13, 3, actionsY, actionsH);
+        const auto ay = [this] (int r) { return g.q (actionsY + 30 + 60 * r); };
         key (gr, g.CX (13), ay (0), "LOAD", false, Led::None, [this]
         {
             loadLibrarySelection();
@@ -3276,11 +3288,11 @@ namespace ambika_plugin
         // (version_manager.cc:56-108), two rows on the half-row pitch, on the
         // object of the TYPE filter (ALL = PROGRAM, the hardware's default)
         // of the edited part.
-        box (gr, { { "VERSIONS", 13 } }, 13, 3, 3, 1);
+        boxSpan (gr, { { "VERSIONS", 13 } }, 13, 3, versionsY, versionsH);
         for (int a = 0; a < StorageClipboard::kNumActions; ++a)
         {
             const auto action = (StorageClipboard::Action) a;
-            key (gr, g.CX (13 + a % 3), g.CY (3) + g.q (60 * (a / 3) - 30), StorageClipboard::keyLabel (action), false, Led::None,
+            key (gr, g.CX (13 + a % 3), g.q (versionsY + 30 + 60 * (a / 3)), StorageClipboard::keyLabel (action), false, Led::None,
                  [this, action]
                  {
                      const auto object = StorageClipboard::objectForFilter (libraryType);

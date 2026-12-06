@@ -43,3 +43,10 @@ Ledger (work.js): decide-ui and decide-tidy done; decide-engine and decide-clipb
 ## Routed elsewhere
 - 28 (4PM resonance scaling): filter thread.
 - 32 (expf choice): CPU thread.
+
+## Update 2026-12-06 (cloud, Linux build)
+- Everything builds. engine_test 310 passed; preset_test 0 failures, plain and with AMBIKA_AUDIT=1 (the 8 MB file is refused cleanly; the MIDI slot section no longer hangs); ui_test --release-layout and --release-interactions ALL CLEAR; ui_test --clipboard 69 checks, 0 failures; editor_snapshot --audit-pages 0 failures.
+- Fixed: on the hardware theme the VERSIONS box was one grid row high and cut its second row of plates (<< >> KEEP) off; ACTIONS and VERSIONS now share rows 1-3 with five key rows on the 60 px pitch.
+- preset_test: the case-only duplicate check only expects a refusal on case-insensitive file systems, and the read-only overwrite check is skipped when the account can write read-only files (root). Both still run on Windows.
+- Clipboard declared differences recorded in docs/PARITY_DECISIONS.md.
+- Still for phaos at the PC: item 24 (install) and item 35 (C: cleanup). A Windows build should rerun the four ui_test modes once.

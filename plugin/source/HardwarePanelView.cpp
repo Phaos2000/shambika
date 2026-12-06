@@ -874,6 +874,11 @@ namespace ambika_plugin
     {
         if (centred)
             x -= textWidth (s) >> 1;
+        if (deferText)
+        {
+            textRuns.push_back ({ s, x, y, colour });
+            return;
+        }
         gr.setColour (colour);
         for (int k = 0; k < s.length(); ++k)
         {
@@ -3541,23 +3546,138 @@ namespace ambika_plugin
         }
     }
 
+    float HardwarePanelView::sharpTextScaleFor (float s)
+    {
+        return s > 1.01f && std::abs (s - std::round (s)) > 0.01f ? s : 0.0f;
+    }
+
+    void HardwarePanelView::drawDeviceText (juce::Graphics& device, float s)
+    {
+        const juce::Image::BitmapData with (textProbe, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData without (canvas, juce::Image::BitmapData::readOnly);
+        // One glyph dot in device pixels, and one stroke width for every label.
+        const float dot = g.big ? s * 1.5f : s;
+        const auto dev = [] (float v) { return (int) std::floor (v + 0.5f); };
+        const int stroke = juce::jmax (1, dev (dot));
+        for (const auto& run : textRuns)
+        {
+            juce::RectangleList<int> dots;
+            auto* list = &dots;
+            for (int k = 0; k < run.s.length(); ++k)
+            {
+                const auto c = run.s[k];
+                const auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
+                const int gx = run.x + k * g.FA;
+                // A dot shows where drawing the text changed the canvas: text
+                // under a pop-up or a cursor frame stays hidden.
+                bool shown[7][5] {};
+                int cy = run.y;
+                for (int r = 0; r < 7; ++r)
+                {
+                    int cx = gx;
+                    for (int n = 0; n < 5; ++n)
+                    {
+                        if (((rows[(size_t) r] >> n) & 1) && cx >= 0 && cy >= 0 && cx < canvas.getWidth() && cy < canvas.getHeight())
+                            shown[r][n] = with.getPixelColour (cx, cy) != without.getPixelColour (cx, cy);
+                        cx += g.big ? kWideCols[n] : 1;
+                    }
+                    cy += g.big ? kWideRows[r] : 1;
+                }
+                const int ox = dev ((float) gx * s), oy = dev ((float) run.y * s);
+                for (int r = 0; r < 7; ++r)
+                    for (int n = 0; n < 5; ++n)
+                    {
+                        if (! shown[r][n]) continue;
+                        const int x0 = ox + dev ((float) n * dot), y0 = oy + dev ((float) r * dot);
+                        list->addWithoutMerging ({ x0, y0, stroke, stroke });
+                        // Join a dot to its right and lower neighbours, so strokes stay unbroken.
+                        if (n < 4 && shown[r][n + 1])
+                            list->addWithoutMerging ({ x0, y0, ox + dev ((float) (n + 1) * dot) - x0, stroke });
+                        if (r < 6 && shown[r + 1][n])
+                            list->addWithoutMerging ({ x0, y0, stroke, oy + dev ((float) (r + 1) * dot) - y0 });
+                    }
+            }
+            device.setColour (run.colour);
+            device.fillRectList (dots);
+        }
+    }
+
+    void HardwarePanelView::buildDeviceFrame (float s)
+    {
+        // Nearest neighbour, as the host would stretch it, then the text on top.
+        const auto& source = scaledCanvas.isValid() ? scaledCanvas : canvas;
+        const float r = s * (float) canvas.getWidth() / (float) source.getWidth();  // device px per source px
+        const int w = (int) std::ceil ((float) source.getWidth() * r - 0.001f), h = (int) std::ceil ((float) source.getHeight() * r - 0.001f);
+        if (deviceFrame.getWidth() != w || deviceFrame.getHeight() != h)
+            deviceFrame = juce::Image (juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+        {
+            const juce::Image::BitmapData from (source, juce::Image::BitmapData::readOnly);
+            juce::Image::BitmapData to (deviceFrame, juce::Image::BitmapData::writeOnly);
+            std::vector<int> columns ((size_t) w);
+            for (int x = 0; x < w; ++x)
+                columns[(size_t) x] = juce::jmin (source.getWidth() - 1, (int) (((float) x + 0.5f) / r));
+            for (int y = 0; y < h; ++y)
+            {
+                const auto* in = reinterpret_cast<const juce::uint32*> (from.getLinePointer (juce::jmin (source.getHeight() - 1, (int) (((float) y + 0.5f) / r))));
+                auto* out = reinterpret_cast<juce::uint32*> (to.getLinePointer (y));
+                for (int x = 0; x < w; ++x)
+                    out[x] = in[columns[(size_t) x]];
+            }
+        }
+        juce::Graphics device (deviceFrame);
+        drawDeviceText (device, s);
+    }
+
+
     void HardwarePanelView::refresh()
     {
-        if (! dirty && ! canvas.isNull())
+        const float sharp = sharpTextScaleFor (devicePerCanvas);
+        if (! dirty && ! canvas.isNull() && dpi::near (sharp, sharpTextScale))
             return;
+        if (sharp > 0.0f)
+        {
+            // First the canvas as it always is, kept only to see which text pixels show.
+            if (textProbe.getBounds() != canvas.getBounds())
+                textProbe = juce::Image (juce::Image::ARGB, canvas.getWidth(), canvas.getHeight(), false, juce::SoftwareImageType());
+            std::swap (canvas, textProbe);
+            render();
+            std::swap (canvas, textProbe);
+        }
+        textRuns.clear();
+        deferText = sharp > 0.0f;
         render();
+        deferText = false;
+        sharpTextScale = sharp;
+        if (sharp <= 0.0f)
+        {
+            deviceFrame = {};
+            textProbe = {};
+        }
         if (quarters == 8)
             doubleInto (canvas, scaledCanvas);
         else if (quarters == 3)
             halveInto (canvas, scaledCanvas);
         else
             scaledCanvas = {};
+        if (sharp > 0.0f)
+            buildDeviceFrame (sharp);
     }
 
     void HardwarePanelView::paint (juce::Graphics& gr)
     {
         gr.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        const float device = gr.getInternalContext().getPhysicalPixelScaleFactor();
+        deviceScale = device > 0.0f ? device : 1.0f;
+        devicePerCanvas = deviceScale * (quarters == 8 ? 2.0f : quarters == 3 ? 0.5f : 1.0f);
         refresh();
+        if (sharpTextScale > 0.0f && deviceFrame.isValid())
+        {
+            // Already at device size: drawn one to one.
+            juce::Graphics::ScopedSaveState state (gr);
+            gr.addTransform (juce::AffineTransform::scale (1.0f / deviceScale));
+            gr.drawImageAt (deviceFrame, 0, 0);
+            return;
+        }
         gr.drawImageAt (scaledCanvas.isValid() ? scaledCanvas : canvas, 0, 0);
     }
 
@@ -3588,6 +3708,7 @@ namespace ambika_plugin
     juce::Image HardwarePanelView::renderImage()
     {
         render();
+        dirty = dirty || sharpTextScale > 0.0f;  // the canvas now has its text again
         if (quarters != 8 && quarters != 3)
             return canvas.createCopy();
         juce::Image out;

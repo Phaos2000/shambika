@@ -757,6 +757,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		add_test(NAME ambika_ui_release_layout COMMAND ambika_ui_test --release-layout)
 		add_test(NAME ambika_ui_selector_fit COMMAND ambika_editor_snapshot
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/selectors" --all-selector-fit)
+		add_test(NAME ambika_ui_panel_dpi_shots COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/panel-dpi" --panel-dpi-shots)
 		add_test(NAME ambika_ui_yam COMMAND ambika_editor_snapshot
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/yam" --yam-check)
 		add_test(NAME ambika_ui_extras COMMAND ambika_editor_snapshot

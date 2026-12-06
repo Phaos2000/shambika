@@ -155,6 +155,21 @@ namespace ambika_plugin
         void syncAccessibility();  // one invisible child per control, for screen readers
         void drawStatic (juce::Graphics&);
         void drawText (juce::Graphics&, const juce::String&, int x, int y, juce::Colour, bool centred) const;
+        // Sharp text at a fractional device scale (125%, 175%, ...). Stretching
+        // the canvas pixel by pixel gives each label 1 or 2 device pixels per
+        // stroke by where it lands, so some labels look bold and others thin.
+        // Then the canvas is rendered without text, and every label is drawn
+        // on the device grid with one stroke width. At whole-number scales
+        // none of this runs and the canvas is shown exactly as before.
+        struct TextRun { juce::String s; int x, y; juce::Colour colour; };
+        mutable std::vector<TextRun> textRuns;
+        mutable bool deferText = false;     // drawText records instead of drawing
+        float sharpTextScale = 0.0f;        // device px per canvas px the text was laid out for; 0 = off
+        juce::Image textProbe;              // the canvas with text, to find which text pixels stay visible
+        juce::Image deviceFrame;            // the panel at device size: canvas stretched, then the text
+        static float sharpTextScaleFor (float devicePerCanvas);
+        void drawDeviceText (juce::Graphics& device, float devicePerCanvas);
+        void buildDeviceFrame (float devicePerCanvas);
         int textWidth (const juce::String& s) const { return s.length() * g.FA - 1; }
         // Layout in 1x numbers: an ink rectangle, a scaled area, text at a 1x point.
         void fill (juce::Graphics&, int inkIndex, int x, int y, int w, int h) const;
@@ -445,6 +460,8 @@ namespace ambika_plugin
         // a press, a wheel notch or a key reads them (a click before the repaint
         // must not hit what was there before).
         void refresh();
+        float devicePerCanvas = 1.0f;  // device pixels per canvas pixel at the last paint
+        float deviceScale = 1.0f;      // device pixels per view pixel at the last paint
         void scrollListTo (int baseY);
 
         // A number cell's arrow held down: one step at once, then repeats after

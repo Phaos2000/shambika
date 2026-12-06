@@ -282,6 +282,37 @@ namespace
     }
 
 
+    // The panel as a screen at each host pixel scale shows it: the shell
+    // snapshotted at the device scale, so JUCE applies the same transforms as
+    // the peer. "legacy" is a build without host compensation (scale 1 in the
+    // view, 1.5 on the device), the case reported from a 150% laptop.
+    void panelDpiShots (Shell& shell, const juce::File& dir)
+    {
+        using namespace ambika_plugin;
+        shell.switchTheme (themes::hardware, false);
+        auto* h = dynamic_cast<HardwarePanelView*> (shell.view());
+        h->showPage (0, 0);
+        struct Shot { const char* name; float viewScale, deviceScale; int quarters; };
+        const Shot shots[] = { { "scale100", 1.0f, 1.0f, 4 }, { "scale125", 1.25f, 1.25f, 4 }, { "scale150", 1.5f, 1.5f, 4 },
+                               { "scale175", 1.75f, 1.75f, 4 }, { "legacy150", 1.0f, 1.5f, 4 }, { "legacy125", 1.0f, 1.25f, 4 },
+                               { "scale125-size2x", 1.25f, 1.25f, 8 } };
+        for (const auto& s : shots)
+        {
+            h->setHostPixelScale (s.viewScale);
+            h->setSizeQuarters (s.quarters, false);
+            writePng (shell.createComponentSnapshot (shell.getLocalBounds(), true, s.deviceScale),
+                      dir.getChildFile (juce::String ("panel-") + s.name + ".png"));
+        }
+        // A pop-up list over the panel's labels: those labels stay hidden.
+        h->setHostPixelScale (1.25f);
+        h->setSizeQuarters (4, false);
+        h->openListFor ("osc1_shape");
+        writePng (shell.createComponentSnapshot (shell.getLocalBounds(), true, 1.25f), dir.getChildFile ("panel-scale125-list.png"));
+        h->openListFor ({});
+        h->setHostPixelScale (1.0f);
+        h->setSizeQuarters (4, false);
+    }
+
     void dpiMapping (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell)
     {
         using namespace ambika_plugin;
@@ -1307,7 +1338,7 @@ int main (int argc, char** argv)
     }
     const juce::String requestedMode = argc > 2 ? juce::String (argv[2]) : juce::String();
     if (requestedMode == "--library-contrast" || requestedMode == "--library-before"
-        || requestedMode.startsWith ("--storage-") || requestedMode == "--mod-screenshots" || requestedMode == "--dpi-mapping" || requestedMode == "--dpi-coordinates" || requestedMode == "--storage-import-search-sort")
+        || requestedMode.startsWith ("--storage-") || requestedMode == "--mod-screenshots" || requestedMode == "--dpi-mapping" || requestedMode == "--panel-dpi-shots" || requestedMode == "--dpi-coordinates" || requestedMode == "--storage-import-search-sort")
     {
         using namespace ambika_plugin;
         if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
@@ -1315,6 +1346,7 @@ int main (int argc, char** argv)
         if (requestedMode == "--library-contrast" || requestedMode == "--library-before")
             libraryContrast (processor, *shell, dir, input, requestedMode == "--library-before");
         else if (requestedMode == "--dpi-mapping") dpiMapping (processor, *shell);
+        else if (requestedMode == "--panel-dpi-shots") panelDpiShots (*shell, dir);
         else if (requestedMode == "--dpi-coordinates") dpiCoordinatesAndLifecycle (processor, *shell);
         else if (requestedMode == "--storage-import-search-sort") storageImportSearchSort (processor, *shell, presetDir, settingsFile, input);
         else if (requestedMode == "--mod-screenshots")

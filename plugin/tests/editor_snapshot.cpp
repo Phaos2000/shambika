@@ -1427,6 +1427,111 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (argc > 2 && juce::String (argv[2]) == "--help-shots")
+    {
+        // HELP: the plain 1x pages the help pictures are annotated from
+        // (tools/help_shots.py), then every help topic and ABOUT as the
+        // overlay draws them, in both themes.
+        using namespace ambika_plugin;
+        // A neutral folder name for the OPTIONS path line.
+        const auto shotPresets = presetDir.getChildFile ("Shambika").getChildFile ("Presets");
+        shotPresets.createDirectory();
+        processor.setPresetFolder (shotPresets);
+        const auto raw = dir.getChildFile ("raw");
+        const auto views = dir.getChildFile ("overlay");
+        raw.createDirectory();
+        views.createDirectory();
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            const bool isPixel = theme == themes::pixel;
+            const auto prefix = juce::String (isPixel ? "pixel-" : "panel-");
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            if (pixel) pixel->setZoom (2, false); else panel->setSizeQuarters (4, false);
+            const auto paint = [&] { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            const auto show = [&] (int page, int sub) { if (pixel) pixel->showPage (page); else panel->showPage (page, sub); };
+            static const char* const names[] = { "synth", "mod", "multi", "presets", "seq" };
+            for (int page = 0; page <= 4; ++page)
+                for (int sub = 0; sub < (panel && page == 4 ? 2 : 1); ++sub)
+                {
+                    show (page, sub);
+                    writePng (paint(), raw.getChildFile (prefix + names[page] + (sub ? "-2" : "") + ".png"));
+                }
+            show (0, 0);
+            if (pixel) pixel->showPage (page_model::kExtras); else panel->showPage (page_model::kExtras, 0);
+            writePng (paint(), raw.getChildFile (prefix + "extras.png"));
+            show (0, 0);
+            view->showOptions();
+            writePng (paint(), raw.getChildFile (prefix + "options.png"));
+            if (pixel) pixel->hideOptions();
+            show (0, 0);
+
+            auto check = [&] (bool ok, const juce::String& what) {
+                std::printf ("%s: %s%s\n", ok ? "PASS" : "FAIL", prefix.toRawUTF8(), what.toRawUTF8());
+                if (! ok) ++failures;
+            };
+            auto overlayOf = [&] { return pixel ? pixel->infoOverlay() : panel->infoOverlay(); };
+            // The logo opens ABOUT.
+            {
+                const juce::Point<int> logo = pixel ? juce::Point<int> (60, 30) : juce::Point<int> (880, 45);
+                paintView (*view);
+                view->mouseDown (mouseAt (*view, logo, logo, false));
+                view->mouseUp (mouseAt (*view, logo, logo, false));
+                check (view->infoShown() && overlayOf()->mode() == InfoOverlay::Mode::About, "logo click opens ABOUT");
+                view->hideInfo();
+                check (! view->infoShown(), "ABOUT closes");
+            }
+            // F1 opens and closes HELP.
+            view->keyPressed (juce::KeyPress (juce::KeyPress::F1Key));
+            check (view->infoShown() && overlayOf()->mode() == InfoOverlay::Mode::Help, "F1 opens HELP");
+            view->keyPressed (juce::KeyPress (juce::KeyPress::F1Key));
+            check (! view->infoShown(), "F1 again closes HELP");
+            // OPTIONS > HELP and ABOUT.
+            for (const bool about : { false, true })
+            {
+                view->showOptions();
+                clickLabel (*view, pixel ? juce::String (about ? "ABOUT" : "HELP")
+                                         : juce::String (about ? "options shambika about" : "options shambika help"));
+                check (view->infoShown() && overlayOf()->mode() == (about ? InfoOverlay::Mode::About : InfoOverlay::Mode::Help),
+                       about ? "OPTIONS > ABOUT" : "OPTIONS > HELP");
+                view->hideInfo();
+                if (pixel) pixel->hideOptions();
+                show (0, 0);
+            }
+            // Every topic and every picture it names, for this theme.
+            {
+                const auto topics = InfoOverlay::parseHelp (InfoOverlay::helpText(), pixel != nullptr);
+                check (topics.size() >= 12, "help has its topics (" + juce::String ((int) topics.size()) + ")");
+                for (const auto& t : topics)
+                    for (const auto& b : t.blocks)
+                        if (b.kind == InfoOverlay::Block::Picture)
+                            check (InfoOverlay::picture (b.text, pixel != nullptr).isValid(), "picture " + b.text);
+            }
+
+            view->showInfo (false);
+            auto* overlay = overlayOf();
+            if (overlay == nullptr) { check (false, "no help overlay"); continue; }
+            for (int t = 0; t < overlay->topicCount(); ++t)
+            {
+                overlay->showTopic (t);
+                writePng (overlay->renderBase(), views.getChildFile (prefix + "help-" + juce::String (t + 1).paddedLeft ('0', 2) + ".png"));
+            }
+            overlay->setMode (InfoOverlay::Mode::About);
+            writePng (overlay->renderBase(), views.getChildFile (prefix + "about.png"));
+            view->hideInfo();
+        }
+        shell->switchTheme (themes::pixel);
+        processor.editorBeingDeleted (shell.get());
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("help shots: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--audit-pages")
     {
         // GUI audit 2026-12-05: every page and sub-page of both themes, with

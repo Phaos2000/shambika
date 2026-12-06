@@ -56,7 +56,8 @@ Shambika has a different plug-in ID from eureka! and does not automatically repl
 - Select **LIBRARY**, then double-click a factory program or select it and press **LOAD**.
 - Edit the selected part on **SYNTH**, **MOD** or **SEQ**. Use **MULTI** for voice assignments, MIDI channels and keyboard ranges.
 - Drag knobs to change values. Panel offers optional knob-value readouts; Pixel shows the last-touched parameter in its display.
-- Switch between Panel and Pixel from the theme controls. Clicking the Panel logo switches directly to Pixel; Shift-click toggles the scope. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
+- Switch between Panel and Pixel from the theme controls. Click the logo (either theme) for **ABOUT**; in Panel, Shift-click toggles the scope and Ctrl-click switches directly to Pixel. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
+- Press **F1**, or use **OPTIONS > HELP**, for the built-in help: the Ambika manual adapted to the plug-in, with annotated pictures of the theme you use.
 - Click **SAVE** to update the current writable PROGRAM. Shift-click **SAVE**, or choose **SAVE AS** in the library, to open the storage dialog and choose PATCH, SEQUENCE, PROGRAM or MULTI. If the current PROGRAM has no writable file, SAVE opens the dialog instead.
 
 ## Presets and Ambika files
@@ -154,7 +155,7 @@ For macOS build instructions, implementation details and tests, see the [develop
 
 Shambika is by **Phaos** (Phaos2000), based on **eureka!** by **Tootable Instruments**. Both are based on **Ambika** by **Mutable Instruments**, designed by Emilie Gillet. See the [original Ambika README](AMBIKA-README.md). The plug-in uses JUCE.
 
-Software: [GNU General Public License, version 3](LICENSE). Original Ambika hardware designs and documentation: CC BY-SA 3.0.
+Software: [GNU General Public License, version 3](LICENSE). Original Ambika hardware designs and documentation: CC BY-SA 3.0. The built-in help (`plugin/resources/help/help.txt`) is adapted from the [Ambika manual](https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/manual/) by Emilie Gillet and shared under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Credits shown in the plug-in's ABOUT panel are kept in `plugin/source/Credits.h`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Phaos2000/yo/main/phaos.png?v=2" alt="PHAOS">

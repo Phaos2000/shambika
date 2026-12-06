@@ -490,6 +490,14 @@ set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 		SOURCES ${SHAMBIKA_HARDWARE_SPRITES})
 	target_link_libraries(AmbikaPlugin PRIVATE ShambikaHardware)
 
+	# HELP: the adapted Ambika manual (CC BY-SA 3.0) and its annotated screenshots.
+	file(GLOB SHAMBIKA_HELP_FILES CONFIGURE_DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/resources/help/*.txt"
+		"${CMAKE_CURRENT_SOURCE_DIR}/resources/help/*.png")
+	juce_add_binary_data(ShambikaHelp HEADER_NAME ShambikaHelp.h NAMESPACE ShambikaHelp
+		SOURCES ${SHAMBIKA_HELP_FILES})
+	target_link_libraries(AmbikaPlugin PRIVATE ShambikaHelp)
+
 	target_sources(AmbikaPlugin PRIVATE
 		source/AmbikaImport.cpp
 		source/AmbikaImport.h
@@ -510,7 +518,10 @@ set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 		source/PixelFaceplateView.cpp
 		source/PixelFaceplateView.h
 		source/HardwarePanelView.cpp
+		source/InfoOverlay.cpp
 		source/HardwarePanelView.h
+		source/InfoOverlay.h
+		source/Credits.h
 		source/CharLcd.cpp
 		source/CharLcd.h
 		source/ThemeView.h
@@ -610,6 +621,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
 			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
@@ -628,6 +640,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_preset_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
+			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -652,6 +665,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
 			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
@@ -667,6 +681,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_render_baseline PRIVATE
 			EurekaFactory
 			ShambikaHardware
+			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -685,6 +700,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
 			source/CharLcd.cpp
 			source/PluginProcessor.cpp)
 		target_include_directories(ambika_editor_snapshot PRIVATE source)
@@ -696,6 +712,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_editor_snapshot PRIVATE
 			EurekaFactory
 			ShambikaHardware
+			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -715,6 +732,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
 			source/CharLcd.cpp
 			source/PluginProcessor.cpp)
 		target_include_directories(ambika_ui_test PRIVATE source)
@@ -726,6 +744,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_ui_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
+			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -738,6 +757,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/yam" --yam-check)
 		add_test(NAME ambika_ui_extras COMMAND ambika_editor_snapshot
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/extras" --extras-check)
+		add_test(NAME ambika_ui_help COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/help" --help-shots)
 		add_test(NAME ambika_ui_layout_selftest COMMAND ambika_ui_test --release-layout-selftest)
 		add_test(NAME ambika_ui_release_interactions COMMAND ambika_ui_test --release-interactions)
 		add_test(NAME ambika_ui_midi_slots COMMAND ambika_editor_snapshot

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "CharLcd.h"
+#include "InfoOverlay.h"
 #include "KnobFeel.h"
 #include "PageModel.h"
 #include "PluginProcessor.h"
@@ -80,6 +81,11 @@ namespace ambika_plugin
         void setHostPixelScale (float) override;
         void fitToScreen() override;
         void showOptions() override { showPage (kOptionsPage, 0); }
+        void showInfo (bool about) override;
+        void hideInfo() override;
+        bool infoShown() const override { return info != nullptr; }
+        InfoOverlay* infoOverlay() const { return info.get(); }
+        void resized() override;
         void setView (bool on);           // the VIEW key's latch
         void openListFor (const juce::String& engineId);  // the source or destination pop-up list
         void openPartCardList (int setting);  // the part's CARD, POLE MIX or FLAVOUR (its FILTER head cell)
@@ -479,6 +485,9 @@ namespace ambika_plugin
         int savePart = 0;  // the part the open save page writes
         int focusPart = 0;  // the part `focused` belongs to
         juce::StringArray saveTags;
+
+        // HELP / ABOUT, while open.
+        std::unique_ptr<InfoOverlay> info;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HardwarePanelView)
     };

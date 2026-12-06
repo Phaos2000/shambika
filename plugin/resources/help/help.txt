@@ -1,0 +1,303 @@
+Shambika help. Adapted from the Ambika manual by Emilie Gillet
+(https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/manual/),
+licensed CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/).
+Changes by Phaos, 2026: rewritten for the plug-in's controls, the hardware-only
+parts removed or marked, and Shambika's own features added. This file is shared
+under the same licence.
+
+Format, read by HelpContent.h: "@ TITLE" starts a topic, "# " a heading,
+"- " a bullet, "! name" an annotated screenshot (help/<theme>-<name>.png),
+"panel| " and "pixel| " a line for one theme only, a blank line ends a
+paragraph. Everything above the first topic is not shown.
+
+@ WELCOME
+# Shambika
+Shambika is a six-voice hybrid synthesizer plug-in based on the Mutable Instruments Ambika. Play it as a 6-voice polysynth, as six monosynths, or anything in between.
+
+Each voice has two digital oscillators (waveforms, wavetables, FM and phase distortion), a sub-oscillator or click generator, noise, fuzz and bit crushing, then a model of an Ambika voicecard's analog filter and VCA. Three envelopes, three part LFOs, one voice LFO, a 14-slot modulation matrix with four modifiers, an arpeggiator, a note pattern and two step sequences per part complete it.
+
+This help is the Ambika manual rewritten for the plug-in: where the hardware has knobs S1 to S8 and an encoder, you click, drag and use the mouse wheel. Hardware-only topics (SD card, firmware updates, power and voicecard building) are left out; see NOT ON THE PLUG-IN.
+
+# Finding your way
+- Pick a topic on the left. Scroll with the mouse wheel, the scroll bar, or Up, Down, Page Up and Page Down.
+- Left and Right (or Tab) change topic. Escape, the CLOSE key or F1 closes help.
+- F1 opens help from anywhere; the logo opens ABOUT.
+- Numbers in circles on the pictures match the numbers in the text.
+
+# Words used here
+A voice is one monophonic sound generator: oscillators, filter and VCA. It plays one note at a time. Shambika has six, as the Ambika has six voicecards.
+
+A part is one or more voices playing the same sound. There are six parts. Each part has its own sound, arpeggiator and sequencer settings, listens to one MIDI channel and to a range of keys.
+
+A patch is the sound settings of a part. A program is a patch plus the part's sequencer and arpeggiator settings. A multi is all six programs plus the voice, channel and key range setup: the whole instrument.
+
+@ THE PANEL
+# The controls
+! overview
+- (1) PART: the part you are editing. Every page shows this part's settings.
+- (2) The display: the part, its program, and the control you touched last with its value.
+- (3) The logo: opens ABOUT. Shift-click shows a scope instead.
+- (4) OPTIONS and EXTRAS: plug-in settings and the features the hardware does not have.
+- (5) The page: the sound or setup of the edited part.
+- (6) PART SETUP: voicing, legato, volume, pan, glide, octave, tune and spread.
+- (7) The page keys: SYNTH, MOD, SEQ and MULTI.
+- (8) PROGRAM: previous and next program, the LIBRARY and SAVE.
+pixel| On this theme PART SETUP is the PART box at the bottom of the SYNTH page, the page keys sit at the top (with PRESET for the library), and the second display shows the program name and tags.
+
+# Editing values
+- Drag a knob up or down. Hold Shift for fine steps.
+- The mouse wheel steps any value under the pointer.
+- Double-click a knob, bar or number to put back its default.
+- A box with an arrow is a list: click it to pick, or use the wheel.
+- A row of lit keys is a choice: click the one you want.
+panel| - Click a table cell and drag, use the wheel, or the arrow keys and DATA to move between cells.
+The hardware's encoder and its shortcut keys are not needed: every value has its own control.
+
+@ PARTS AND VOICES
+# The MULTI page
+! multi
+On the hardware this is the voice allocation page (S6). Here the MULTI page shows all six voices and all six parts at once.
+- (1) VOICES: which part each voice belongs to. A voice belongs to one part only; give a part more voices for more polyphony.
+- (2) OUTPUT: MIX sends the voice to the main output; OWN to its own output (EXTRAS > OWN OUTS, and a host that offers the outputs).
+- (3) FILTER: the filter card fitted to each voice. See FILTER.
+- (4) PARTS: the MIDI channel and the key range of each part. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
+- (5) KEY RANGES: drag the end of a bar to set a part's lowest and highest key.
+- (6) The clock and groove. See CLOCK AND TEMPO.
+- (7) VOICE ALLOCATION: with EXTRAS > VOICING on, notes can share the voices of several parts (cyclic or poly) and stack them in unison. Off, each part plays its own voices with the VOICING set in PART SETUP, as on the hardware.
+
+As on the hardware, voices 1, 3 and 5 start on part 1 (channel 1) and voices 2, 4 and 6 on part 2 (channel 2). For all six voices on part 1, turn on EXTRAS > VOICE LAYOUT and choose OPTIONS > ALL ON 1.
+
+The PART keys choose which part every page edits.
+
+@ OSCILLATORS
+# OSC 1 and OSC 2
+! oscillators
+- (1) SHAPE: the waveform family. Ambika waveforms change shape with PARAM, so each one is a family of sounds.
+- (2) PARAM: morphs the waveform (see the list below).
+- (3) RANGE: pitch, -36 to +36 semitones from the note played.
+- (4) TUNE: fine tuning, half a semitone either way.
+
+# The waveforms
+- none: silence. Useful when the filter's self-oscillation is the only sound.
+- saw: band-limited sawtooth. PARAM shifts part of the wave up (waveshaping).
+- square: band-limited square. PARAM is the pulse width.
+- triang: triangle. PARAM folds it for a brighter sound.
+- sine: sine. PARAM adds harmonics by phase modulation.
+- zsaw: phase-distortion saw with a filter sweep. PARAM goes from sine to saw to a saw through a ruined amp.
+- lpzsaw, pkzsaw, bpzsaw, hpzsaw: a saw through a resonant low-pass, peaking, band-pass or high-pass filter. PARAM is the cutoff.
+- lpzpulse, pkzpulse, bpzpulse, hpzpulse: the same on a trapezoid pulse.
+- ztriangle: something like two hard-synced oscillators; PARAM is their ratio.
+- pad: four detuned saws. PARAM is the detune. Not band-limited: best below C5.
+- fm: two-operator FM. PARAM is the modulation depth; RANGE sets the modulator ratio instead of the pitch.
+- 8bits: bitwise operations on a saw.
+- pwm: a naive pulse with lots of aliasing, aggressive in the bass. PARAM is the width.
+- noise: noise through a simple filter. 0 to 63 adds highs, 63 to 127 removes lows.
+- vowel: formant synthesis; PARAM sweeps 14 vowels and 2 consonants.
+- Wavetables (male, female, choir, tampura, bowed, cello, vibes, slap, epiano, organ, waves, digital, drone 1, drone 2, metallic, bell, wavquence): PARAM scans through up to 16 single-cycle waves. wavquence holds every wave in memory; sweep it with the step sequencer or a random source rather than an LFO.
+With EXTRAS > YAM on, the shapes of the YAM firmware are offered too.
+
+@ MIXER
+# MIXER
+! mixer
+- (1) BALANCE: oscillator 1 against oscillator 2.
+- (2) XMOD and AMOUNT: how the two oscillators combine.
+- (3) SUB and SUB LVL: sub-oscillator or click waveform, and its level.
+- (4) NOISE: white noise level.
+- (5) FUZZ: overdrive.
+- (6) CRUSH: sample-rate reduction.
+
+# XMOD
+- off (sum): the two are mixed. AMOUNT does nothing.
+- sync: mixed, oscillator 2 synced to oscillator 1. AMOUNT does nothing.
+- ring: ring modulation. AMOUNT blends dry and ring.
+- xor: digital XOR of the two. AMOUNT blends dry and XOR.
+- fold: foldback distortion. AMOUNT is how much.
+- bits: bit depth reduction. AMOUNT is how much.
+
+# SUB
+- sq1, tr1, pl1: square, triangle or 25% pulse, one octave below oscillator 1.
+- sq2, tr2, pl2: the same two octaves below.
+- click, glitch, blow, metal, pop: a short transient at the start of each note instead of a sub-oscillator. It is a sub or a click, not both.
+
+@ FILTER
+# FILTER
+! filter
+- (1) CUTOFF: filter frequency. It follows the keyboard 1:1; to reduce that, send a negative NOTE modulation to CUTOFF in the MOD page.
+- (2) RESO: resonance.
+- (3) MODE: low-pass, band-pass or high-pass. Only the SVF card has these modes; the SMR4 card is always low-pass, as on the hardware.
+- (4) ENV 2 and LFO 2: how much envelope 2 and LFO 2 move the cutoff. For a negative amount, patch them in the MOD page instead.
+4p| - (5) The 4P card's POLE MIX and FLAVOUR (see below).
+
+# Filter cards
+Each Ambika voice is a voicecard with its own analog filter. Shambika models the cards from their schematics:
+- SVF: 2-pole state-variable filter, with LP, BP and HP.
+- SMR4: 4-pole low-pass (the standard card). Its JUMPER selects 24 dB (4-pole) or 12 dB (2-pole), as the jumper on the real card.
+4p| - 4P: a model of the 4-pole card with the Shruthi 4-Pole Mission's modes. POLE MIX picks the response (lp4 to lp1, hp, bp, notch, phaser and mixes) when EXTRAS > 4P MODES is on; otherwise it is a 4-pole low-pass. FLAVOUR picks the character: liquid, ms, wobbly or whacky. This card is still being matched to recordings.
+Choose the card per voice on the MULTI page, or for all six at once in OPTIONS > CARDS.
+
+These are models, matched by ear and against recordings of real cards; small differences from a given hardware unit remain. Two EXTRAS change the filters: RESO TUNE tunes self-oscillation to the cutoff pitch, and LEVEL MATCH evens out the level of SVF low-pass and SMR4. OPTIONS > OVERSAMP runs the filters at 2x or 4x (4x is smoother at high resonance and costs more CPU).
+
+@ ENVELOPES AND LFOS
+# Three envelopes, four LFOs
+! envelopes
+- (1) ENV 1 to 3: ATTACK, DECAY, SUSTAIN and RELEASE. Times run from 1 ms to 66 s. Envelope 2 is wired to the filter (FILTER > ENV 2) and envelope 3 to the VCA (a modulation slot in the starting patch).
+- (2) LFO 1 to 3, the part LFOs: SHAPE, RATE and TRIG.
+- (3) SYNC: the LFO rate follows the tempo (1/1 to 1/96). Off: free rates from 0.06 Hz to 100 Hz.
+- (4) VOICE LFO: one LFO per voice, SHAPE and RATE.
+pixel| On this theme each envelope shares a box with the LFO of the same number.
+
+# TRIG
+- FREE: the LFO runs on its own.
+- ENV>LFO: each new note restarts the LFO.
+- LFO>ENV: the envelope of the same number restarts at the end of each LFO cycle.
+
+# Part LFO or voice LFO?
+A part LFO is shared by all voices of the part: use it for tremolo or gating, where every note must move together. It can follow the tempo. The voice LFO runs separately in each voice with a little drift between them: use it for vibrato and richness. Only the voice LFO (lfo4) has its rate in the modulation matrix.
+
+LFO shapes: tri, sqr, s&h (random), ramp, and wavetable shapes from sine onwards.
+
+Tempo-synced LFOs step once per MIDI clock tick (24 per beat), as on the hardware. EXTRAS > SMOOTH LFOS makes them sweep smoothly instead.
+
+@ MODULATION
+# The MOD page
+! mod
+- (1) SLOT 1 to 14: SOURCE, DESTINATION and AMOUNT of each patch cord. Click a name for its list; drag the bar for the amount.
+- (2) MODIFIERS 1 to 4: combine two sources (IN 1, IN 2) with an operator (OP). The result is source mod 1 to 4.
+Grey slots have an amount of 0 and do nothing.
+
+# Sources
+env1-3 envelopes; lfo1-3 part LFOs; lfo4 the voice LFO; mod1-4 the modifiers; seq1, seq2 the step sequences; arp the arpeggiator gate; velo; aftr (aftertouch); bend; mwhl (mod wheel); whl2 (wheel 2, breath, CC2); pdal (expression pedal); note; gate; nois (noise at 1 kHz); random (new at each note); and fixed values 256 down to 4.
+
+# Destinations
+prm1, prm2 (oscillator PARAM); osc1, osc2 (pitch); ~1+2 (both, coarse); vibr (both, fine); mix; xmod; nois; sub; fuzz; crsh; freq (cutoff); reso; attk, deca, rele (all envelopes); lfo4 (voice LFO rate); vca.
+
+# Bipolar and unipolar
+LFOs, bend and note are bipolar: they swing both ways around the knob setting. An LFO with amount 30 on a cutoff of 80 moves it from 50 to 110. Envelopes and other sources only add: amount 20 moves 80 up to 120 and back. For PWM, set PARAM to the same value as the amount so the width does not stick at 0.
+
+Slot 14 is always scaled by the mod wheel. In the starting patch it sends lfo4 to vibr: vibrato on the mod wheel.
+
+# Modifier operators
+- add, prd (product), attn (in 1 made bipolar, times in 2), max, min, xor.
+- >= and <=: high when in 1 is above (or below) in 2.
+- qtz: in 1 quantized to a number of levels set by in 2. A fixed in 2 of 4 gives 4 steps.
+- lag: in 1 smoothed by a low-pass set by in 2. Good for smoothing square or s&h LFOs.
+
+To let the mod wheel or a pedal set an LFO's depth, use a modifier: mod1 = lfo2 attn whl2, then patch mod1 where you want it.
+
+@ PART SETUP
+# PART SETUP
+! partsetup
+- (1) VOICING: mono (all the part's voices play the last note together), poly (notes share out over the part's voices) or 2x unison (poly, two voices a note). With EXTRAS > VOICING on, more modes share voices across parts.
+- (2) LEGATO: mono only. Off: every note retriggers the envelopes and glides. On: only overlapping notes glide, and they do not retrigger.
+- (3) VOLUME: part volume (it scales the VCA control).
+- (4) PAN: stereo position (EXTRAS > PAN).
+- (5) GLIDE: portamento time, mono only.
+- (6) OCTAVE and TUNE: transposes the part; TUNE is +/- 1 semitone.
+- (7) SPREAD: detunes the part's voices against each other. Thick in mono, wide in poly.
+The scale (RAGA) is on the SEQ page.
+
+# Scales (RAGA)
+equal (equal temperament), just, pythagorean, 1/4 eb, 1/4 e, 1/4 ea (those notes a quarter tone low), then ragas of the Maihar gharana. In a raga, keys outside it replay the previous note: find which keys sound and improvise on them.
+
+@ SEQUENCER
+# SEQ page
+! seq
+- (1) MODE: STEP SEQ (only the step sequences run; you hear the keys you play), ARPEGGIO (held keys are arpeggiated) or PATTERN (a held key plays the note pattern, transposed from C4).
+- (2) DIRECTION, OCTAVE and PATTERN of the arpeggiator. Directions: up, down, up and down, random, played order, chord. PATTERN is the rhythm.
+- (3) DIVIDER (STEP): the length of a step. 1/16 by default; use 1/12 and 12 steps for triplets.
+- (4) LENGTH: steps in SEQ 1, SEQ 2 and the note pattern, up to 32.
+- (5) SEQUENCE 1 and 2: one knob per step. Patch seq1 and seq2 anywhere in the MOD page.
+pixel| - (6) PATTERN: the note pattern. Drag a knob for the note, click its name for rest, note or tie, and drag the bar under it for velocity.
+panel| Press SEQ again (PATT) for the note pattern:
+panel| ! seq2
+panel| - (1) NOTES: the note of each step.
+panel| - (2) VELOCITY: its velocity.
+panel| - (3) GATE: click a step to cycle rest, note and tie.
+
+# Lengths over 16
+The Ambika has memory for 16 steps per sequence, yet lengths go to 32: longer sequences borrow steps from the others. Over 16 steps, sequence 1 and sequence 2 share steps; a note pattern over 16 steps overwrites the start of sequence 1 with note data. Avoid it, or use the scrambling on purpose. Shambika keeps this behaviour.
+
+The longest pattern that never repeats: 23, 29 and 31 steps, which is 20677 steps.
+
+@ CLOCK AND TEMPO
+# Where the clock comes from
+! clock
+The hardware syncs to MIDI clock when its BPM is set to ext. The plug-in decides for itself:
+- When the host plays, the arpeggiator, sequences and synced LFOs follow the host's tempo and song position.
+- Without host transport, MIDI clock reaching the plug-in drives it, if the host passes it on. Start and Continue behave as on the hardware.
+- Otherwise the BPM knob runs the internal clock while you play.
+- (1) BPM: the internal tempo.
+panel| BPM is in the LENGTH box of the SEQ page, GROOVE and LATCH under INTERNAL CLOCK on the MULTI page.
+pixel| The CLOCK box is on the MULTI page; BPM is also on the SEQ page.
+- (2) GROOVE and AMOUNT: swing, shuffle, push, lag, human or monkey (human plus shuffle). Nothing happens while AMOUNT is 0.
+- (3) LATCH: how many beats the internal clock keeps running after you release all keys, so the arpeggio does not restart at each chord change. 0 restarts it every time, as many vintage synths do.
+
+@ LIBRARY
+# The LIBRARY
+! library
+The hardware keeps everything on its SD card. Shambika keeps presets in a folder (Documents/Shambika/Presets unless OPTIONS sets another), and the host saves the current state with your project.
+- (1) TYPE: PATCH (sound only), SEQUENCE (arpeggio and sequences only), PROGRAM (a whole part) or MULTI (all parts and the voice setup).
+- (2) The list. Click to select; double-click, Enter or LOAD to load into the edited part. Click a heading to sort.
+- (3) ACTIONS: LOAD, TO PART (load an Ambika file directly), FOLDER (show the folder), INIT (the starting patch), RESCAN, EDIT (name, tags, author), DELETE (press twice), IMPORT (Ambika files into the library) and SAVE AS.
+- (4) VERSIONS: the hardware's version manager. COPY, SWAP and PASTE use one clipboard per type; << and >> step back and forward through earlier versions (undo and redo); KEEP stores the current state as a version. The type follows the TYPE filter (ALL means PROGRAM).
+- (5) TAGS, ORIGIN (user, ROM, Ambika files) and SEARCH (name, tags, author) filter the list.
+pixel| On this theme the library is the PRESET page. Its keys are LOAD, EDIT, DELETE, FOLDER, RESCAN and SAVE AS, with TO PART and TO LIBRARY for Ambika files; INIT is beside SAVE at the top.
+
+# Saving
+SAVE stores the edited part's program in its own file. Shift-click SAVE, or SAVE AS, to choose the type and the name. Factory programs are read only, and imported hardware files are protected: use SAVE AS to keep an edited version.
+
+Right-click a saved program or multi for LOAD, EDIT, DELETE and MIDI SLOT.
+
+# Ambika files
+Original .PAT, .SEQ, .PRO and .MUL files from an Ambika SD card, and SysEx dumps (.syx), load directly or import into the library. Set OPTIONS > IMPORT AS to YAM for files made with the YAM firmware.
+
+@ MIDI
+# Channels and notes
+Each part listens to its MIDI channel (MULTI page). Velocity, aftertouch, pitch bend, mod wheel, breath (CC2) and expression pedal are modulation sources: they do nothing until patched in the MOD page (except velocity on the VCA and bend on pitch in the starting patch).
+
+# Programs and banks
+As on the hardware, CC0 (bank select) 0 to 25 chooses program banks A to Z, and 26 to 51 multi banks A to Z. A program change then loads that slot: a program into every part on that channel, a multi into all parts. Bank A falls back to the 128 factory programs.
+
+To fill a slot, right-click a saved program or multi in the library and choose MIDI SLOT. OPTIONS > PROGRAM RX turns program reception off for this project. Loading takes a moment: it is not sample-accurate.
+
+# Automation
+Every control is a host parameter: automate it from your DAW instead of the hardware's CC and NRPN messages.
+
+@ EXTRAS
+# EXTRAS
+! extras
+- (1) HARDWARE turns every extra off; ALL ON turns them all on; BYPASS ALL plays like the Ambika but keeps each switch for later; SAVE AS DEFAULT makes the current switches the start for new instances.
+- (2) One switch per extra:
+%EXTRAS%
+
+EXTRAS are the features the Ambika does not have. Each has its own switch, and a master switch turns them all off at once; with everything off the plug-in behaves like the hardware. Turning one off keeps its settings. The switches are saved with the project and with multis. 
+
+@ OPTIONS
+# OPTIONS
+! options
+- THEME: PANEL or PIXEL.
+- SIZE: the window size. A size too big for the screen is struck through.
+- OVERSAMP: the filters at 2x or 4x.
+- VOICES: what INIT ALL gives: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT).
+- CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper.
+- COLOURS (pixel) or KNOB VALUES (panel): the look.
+- PRESETS: CHOOSE the preset folder, or go back to the DEFAULT one.
+- PROGRAM RX: MIDI program change reception.
+- IMPORT AS: STOCK or YAM firmware for Ambika files.
+- HELP and ABOUT: this help, and the credits.
+These are the plug-in's own settings. The hardware's system preferences (MIDI filters and thru, LED and help settings) do not apply.
+
+@ NOT ON THE PLUG-IN
+# Hardware only
+These parts of the Ambika manual have no place in a plug-in:
+- The SD card, its errors and its file layout: presets are files on your computer (see LIBRARY).
+- Firmware updates, the emergency update and factory reset.
+- Power, connectors, building and installing voicecards.
+- MIDI out, MIDI thru and SysEx sending.
+- NRPN and CC patch editing: use host automation.
+- The encoder shortcuts (S1 or S8 held while turning).
+- System preferences: see OPTIONS.
+
+# Not yet
+- The performance page (S7): use host automation or your DAW's macro controls.
+- The 4P filter card is still in progress and hidden.

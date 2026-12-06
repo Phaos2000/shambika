@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "Extras.h"
+#include "InfoOverlay.h"
 #include "KnobFeel.h"
 #include "PageModel.h"
 #include "PixelGfx.h"
@@ -63,6 +64,11 @@ namespace ambika_plugin
         void showSaveDialog();
         void showSaveMultiDialog();  // all six parts and the voice setup
         void showOptions() override { dialog = Dialog::Options; refresh(); }
+        void showInfo (bool about) override;
+        void hideInfo() override;
+        bool infoShown() const override { return info != nullptr; }
+        InfoOverlay* infoOverlay() const { return info.get(); }
+        void resized() override;
         void showList (const juce::String& engineId) { openList (engineId); refresh(); }  // a part parameter's list
         // A cascading list's category opened (its entries beside it), as a click on its row.
         void showListCategory (int category) { render(); openListCategory (category); refresh(); }
@@ -463,6 +469,10 @@ namespace ambika_plugin
         juce::uint32 appliedDisplay = 0, appliedLed = 0;
         bool tintApplied = false;
         int shownPaletteVersion = -1;
+
+        // HELP / ABOUT, while open.
+        std::unique_ptr<InfoOverlay> info;
+        int logoLook() const;
 
         JUCE_DECLARE_WEAK_REFERENCEABLE (PixelFaceplateView)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PixelFaceplateView)

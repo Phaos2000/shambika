@@ -393,7 +393,7 @@ namespace ambika_plugin
             // The mark over the name, the name in the panel print at twice its
             // size (94 of the box's 100 pixels, so the mark cannot sit beside
             // it): stacked and centred in the box, on the canvas grid.
-            const int look = logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0;
+            const int look = logoLook();
             const juce::String name ("SHAMBIKA");
             const int markH = Canvas::logoHeight(), gap = 3, wordH = 7 * 2, wordW = Canvas::logoWordWidth (name, 2);
             const int top = 10 + (38 - (markH + gap + wordH)) / 2;
@@ -1101,9 +1101,60 @@ namespace ambika_plugin
     //==========================================================================
     // Header: logo, display, program window, part/page/program/zoom buttons, output
 
+    int PixelFaceplateView::logoLook() const
+    {
+        const bool red = headerStyle == 5 || headerStyle == 9;
+        const bool silver = headerStyle == 6 || headerStyle == 7;
+        return logoVariant == 3 ? 0 : logoVariant == 2 ? 2 : red ? (logoVariant == 0 ? 2 : 3) : silver && logoVariant == 0 ? 1 : 0;
+    }
+
+    void PixelFaceplateView::showInfo (bool about)
+    {
+        const auto mode = about ? InfoOverlay::Mode::About : InfoOverlay::Mode::Help;
+        if (info != nullptr)
+        {
+            info->setMode (mode);
+            info->grabKeyboardFocus();
+            return;
+        }
+        wheelBurst.end();
+        InfoOverlay::Style s;
+        s.pixel = true;
+        s.baseWidth = canvasWidth;
+        s.baseHeight = canvasHeight;
+        s.palette = &palette;
+        s.headerStyle = headerStyle;
+        s.logoLook = logoLook();
+        info = std::make_unique<InfoOverlay> (s, mode);
+        juce::Component::SafePointer<PixelFaceplateView> safe (this);
+        info->onClose = [safe] { if (safe != nullptr) safe->hideInfo(); };
+        addAndMakeVisible (*info);
+        info->setBounds (getLocalBounds());
+        info->grabKeyboardFocus();
+    }
+
+    void PixelFaceplateView::hideInfo()
+    {
+        if (info == nullptr)
+            return;
+        removeChildComponent (info.get());
+        info.reset();
+        if (isShowing())
+            grabKeyboardFocus();
+        refresh();
+    }
+
+    void PixelFaceplateView::resized()
+    {
+        if (info != nullptr)
+            info->setBounds (getLocalBounds());
+    }
+
     void PixelFaceplateView::drawHeader()
     {
         const int part = audioProcessor.editedPart();
+        // The logo opens ABOUT (HELP and ABOUT are also in OPTIONS, and F1).
+        addHit ({ kLeft, 8, 104, 42 }, [this] { dialog = Dialog::None; showInfo (true); });
 
         // Program window.
         juce::String line0 = "p" + juce::String (part + 1) + " " + lower (presets.presetName (part))
@@ -3205,13 +3256,13 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets", "program rx", "import as" };
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "colours", "presets", "program rx", "import as", "info" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "SPLIT 1/2", "ALL ON 1" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
                                                        { "4-POLE", "2-POLE" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
-                                                       { "OFF", "ON" }, { "STOCK", "YAM" } };
-        constexpr int rows = 10, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
+                                                       { "OFF", "ON" }, { "STOCK", "YAM" }, { "HELP", "ABOUT" } };
+        constexpr int rows = 11, pathRow = rows, y = kPopY, h = 12 + kPopBandH + (rows + 1) * kPopRowH;
         int captionW = 0, bw = 0;
         for (int r = 0; r < rows; ++r)
         {
@@ -3372,6 +3423,8 @@ namespace ambika_plugin
              [this] (int i) { audioProcessor.setReceivesPrograms (i == 1); notify (i ? "MIDI program receive on" : "MIDI program receive off"); });
         row (9, "import as", { "STOCK", "YAM" }, audioProcessor.importsYam() ? 1 : 0,
              [this] (int i) { audioProcessor.setImportsYam (i == 1); notify (i ? "Import hardware files as YAM" : "Import hardware files as stock Ambika"); });
+        // HELP (the adapted Ambika manual) and ABOUT (the credits): two keys, not a choice.
+        row (10, "info", { "HELP", "ABOUT" }, -1, [this] (int i) { dialog = Dialog::None; showInfo (i == 1); });
         {
             // The path, as much of its end as fits the key column.
             // The 5x7 font has no backslash: Windows paths show with /.
@@ -4182,6 +4235,11 @@ namespace ambika_plugin
 
     bool PixelFaceplateView::keyPressed (const juce::KeyPress& key)
     {
+        if (key.getKeyCode() == juce::KeyPress::F1Key)
+        {
+            if (info != nullptr) hideInfo(); else showInfo (false);
+            return true;
+        }
         if (! presetContextArea.isEmpty())
         {
             if (! presetContextValid() || key == juce::KeyPress::escapeKey)

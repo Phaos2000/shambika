@@ -293,6 +293,8 @@ namespace ambika_plugin
             proxies.push_back (std::make_unique<HardwareControlProxy>());
             addAndMakeVisible (*proxies.back());
         }
+        if (info != nullptr)
+            info->toFront (false);  // HELP / ABOUT stays over the screen-reader children
         for (size_t i = 0; i < controls.size(); ++i)
         {
             const auto& c = controls[i];
@@ -1787,15 +1789,21 @@ namespace ambika_plugin
             c.area = { g.q (813), g.q (34),
                        sprites.logo.getWidth(),
                        sprites.logo.getHeight() };
-            c.label = "theme";
-            c.note = "click: switch theme; shift-click: scope";
+            c.label = "about";
+            c.note = "click: about; shift-click: scope; ctrl-click: pixel theme";
             c.nav = true;
             c.onClick = [this]
             {
-                if (juce::ModifierKeys::getCurrentModifiers().isShiftDown())
+                const auto mods = juce::ModifierKeys::getCurrentModifiers();
+                if (mods.isShiftDown())
                     setView (! viewOn);
-                else if (onDirectThemeRequest)
-                    onDirectThemeRequest (themes::pixel);
+                else if (mods.isCommandDown())
+                {
+                    if (onDirectThemeRequest)
+                        onDirectThemeRequest (themes::pixel);
+                }
+                else
+                    showInfo (true);
             };
             controls.push_back (std::move (c));
         }
@@ -2881,6 +2889,22 @@ namespace ambika_plugin
             l.choices = { { "STOCK", ! yam }, { "YAM", yam } };
             l.actions = { [this] { audioProcessor.setImportsYam (false); dirty = true; repaint(); },
                           [this] { audioProcessor.setImportsYam (true); dirty = true; repaint(); } };
+            lines.push_back (l);
+        }
+        lines.push_back ({});
+        {
+            ListLine l;
+            l.group = "INFO";
+            lines.push_back (l);
+        }
+        {
+            // Two keys, not a choice: the adapted Ambika manual and the credits.
+            ListLine l;
+            l.name = "SHAMBIKA";
+            l.note = "HELP: THE MANUAL; ABOUT: CREDITS";
+            l.choices = { { "HELP", false }, { "ABOUT", false } };
+            l.actions = { [this] { showInfo (false); }, [this] { showInfo (true); } };
+            l.choiceNotes = { "the Ambika manual, adapted to the plug-in (F1)", "credits and licences" };
             lines.push_back (l);
         }
         listPage (gr, "OPTIONS", lines, "options", 12);
@@ -4609,8 +4633,70 @@ namespace ambika_plugin
         repaint();
     }
 
+    void HardwarePanelView::showInfo (bool about)
+    {
+        const auto mode = about ? InfoOverlay::Mode::About : InfoOverlay::Mode::Help;
+        if (info != nullptr)
+        {
+            info->setMode (mode);
+            info->grabKeyboardFocus();
+            return;
+        }
+        stopHold();
+        InfoOverlay::Style s;
+        s.pixel = false;
+        s.baseWidth = kWidth;
+        s.baseHeight = kHeight;
+        s.ground = ink[kPlate];
+        s.face = ink[kHeld];
+        s.rule = ink[kLit];
+        s.text = ink[kLegend];
+        s.dim = ink[kGrey];
+        s.heading = ink[kLcdOn];
+        s.accent = ink[kAccent];
+        s.strip = ink[kTintConfig];
+        s.key = ink[kBody];
+        s.keyLit = ink[kLegend];
+        s.keyLitText = ink[kPlate];
+        if (sprites.logo.isValid())
+            s.logo = g.big ? sprites.logo.rescaled (juce::roundToInt (sprites.logo.getWidth() / 1.5),
+                                                    juce::roundToInt (sprites.logo.getHeight() / 1.5),
+                                                    juce::Graphics::highResamplingQuality)
+                           : sprites.logo;
+        info = std::make_unique<InfoOverlay> (s, mode);
+        juce::Component::SafePointer<HardwarePanelView> safe (this);
+        info->onClose = [safe] { if (safe != nullptr) safe->hideInfo(); };
+        addAndMakeVisible (*info);
+        info->setBounds (getLocalBounds());
+        info->toFront (false);
+        info->grabKeyboardFocus();
+    }
+
+    void HardwarePanelView::hideInfo()
+    {
+        if (info == nullptr)
+            return;
+        removeChildComponent (info.get());
+        info.reset();
+        if (isShowing())
+            grabKeyboardFocus();
+        dirty = true;
+        repaint();
+    }
+
+    void HardwarePanelView::resized()
+    {
+        if (info != nullptr)
+            info->setBounds (getLocalBounds());
+    }
+
     bool HardwarePanelView::keyPressed (const juce::KeyPress& k)
     {
+        if (k.getKeyCode() == juce::KeyPress::F1Key)
+        {
+            if (info != nullptr) hideInfo(); else showInfo (false);
+            return true;
+        }
         if (! presetContextArea.isEmpty())
         {
             if (! presetContextValid() || k == juce::KeyPress::escapeKey)

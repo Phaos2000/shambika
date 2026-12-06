@@ -139,6 +139,11 @@ namespace ambika_plugin
         // after a theme change so the options stay open in the new view.
         virtual void showOptions() {}
 
+        // HELP (about = false) or ABOUT, over the whole view (InfoOverlay).
+        virtual void showInfo (bool /*about*/) {}
+        virtual void hideInfo() {}
+        virtual bool infoShown() const { return false; }
+
         // Tests only (M90 / M81). collectLayout lists what the view draws now,
         // including any open popup. debugState is a short text of the view's
         // transient state (open list / panel and its level, selection, focus)

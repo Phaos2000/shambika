@@ -584,7 +584,7 @@ bool VoiceFilter::ProcessMissionSixImpl(VoiceFilter* const* f, const float* inpu
         __m256 d1[4], d2[4], mid[4];
         const __m256 x1 = sub(in, mul(kSfb, tanh(div(sub(v[3], ffScaled), b(Sfb)))));
         if constexpr (fast_first)
-          mid[0] = add(_mm256_xor_ps(x1, b(-0.0f)), mul(add(v[0], x1), decayHalf));
+          mid[0] = add(_mm256_xor_ps(mul(b(FourPmFastGain()), x1), b(-0.0f)), mul(add(v[0], mul(b(FourPmFastGain()), x1)), decayHalf));
         else
           d1[0] = mul(negW, add(x1, v[0]));
         for (int i = 1; i < 4; ++i) d1[i] = mul(negW, add(v[i-1], v[i]));
@@ -612,7 +612,7 @@ bool VoiceFilter::ProcessMissionSixImpl(VoiceFilter* const* f, const float* inpu
         }
         const __m256 x2 = sub(in, mul(kSfb, tanh(div(sub(mid[3], ffScaled), b(Sfb)))));
         if constexpr (fast_first)
-          v[0] = add(_mm256_xor_ps(x2, b(-0.0f)), mul(add(v[0], x2), decayFull));
+          v[0] = add(_mm256_xor_ps(mul(b(FourPmFastGain()), x2), b(-0.0f)), mul(add(v[0], mul(b(FourPmFastGain()), x2)), decayFull));
         else
           d2[0] = mul(negW, add(x2, mid[0]));
         for (int i = 1; i < 4; ++i) d2[i] = mul(negW, add(mid[i-1], mid[i]));
@@ -883,7 +883,7 @@ bool VoiceFilter::ProcessMissionMixedImpl(VoiceFilter* const* f, const float* in
         for (int i = 1; i < 4; ++i) mid[i] = add(v[i], mul(half, d1[i]));
         {
           __m256 midFast = _mm256_setzero_ps(), midSlow = _mm256_setzero_ps();
-          if (anyFast) midFast = add(_mm256_xor_ps(x1, b(-0.0f)), mul(add(v[0], x1), decayHalf));
+          if (anyFast) midFast = add(_mm256_xor_ps(mul(b(FourPmFastGain()), x1), b(-0.0f)), mul(add(v[0], mul(b(FourPmFastGain()), x1)), decayHalf));
           if (anySlow) { d1[0] = mul(negW, add(x1, v[0])); midSlow = add(v[0], mul(half, d1[0])); }
           mid[0] = select(fastMask, midFast, midSlow);
         }
@@ -901,7 +901,7 @@ bool VoiceFilter::ProcessMissionMixedImpl(VoiceFilter* const* f, const float* in
         for (int i = 1; i < 4; ++i) d2[i] = mul(negW, add(mid[i-1], mid[i]));
         {
           __m256 vFast = _mm256_setzero_ps(), vSlow = _mm256_setzero_ps();
-          if (anyFast) vFast = add(_mm256_xor_ps(x2, b(-0.0f)), mul(add(v[0], x2), decayFull));
+          if (anyFast) vFast = add(_mm256_xor_ps(mul(b(FourPmFastGain()), x2), b(-0.0f)), mul(add(v[0], mul(b(FourPmFastGain()), x2)), decayFull));
           if (anySlow) { d2[0] = mul(negW, add(x2, mid[0])); vSlow = add(v[0], mul(step, d2[0])); }
           v[0] = select(fastMask, vFast, vSlow);
         }

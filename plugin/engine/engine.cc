@@ -305,6 +305,23 @@ void Engine::ApplyVoiceCard(uint8_t voice) {
                            voice_flavour_[voice]);
   analog.SetTunedWhistle(extra(kExtraTunedWhistle));
   analog.SetLevelMatch(extra(kExtraLevelMatch));
+  ApplyMissionRateCut();
+}
+
+// Liquid/Wobbly 4PM cards run their core at 1.5x only while no 4PM card
+// needs 2x, so every Mission voice keeps one rate and one AVX2 batch (two
+// half-full batches would cost more than the cut saves). The rule depends
+// on the card settings only, never on which voices are sounding.
+void Engine::ApplyMissionRateCut() {
+  bool allow = true;
+  if (extra(kExtraFourPoleModes)) {
+    for (uint8_t v = 0; v < kNumVoices; ++v) {
+      if (voice_card_[v] == ambika_filters::CARD_4P &&
+          !ambika_filters::VoiceFilter::MissionCutEligible(voice_flavour_[v], voice_pole_mix_[v]))
+        allow = false;
+    }
+  }
+  for (uint8_t v = 0; v < kNumVoices; ++v) analog_[v].SetMissionRateCut(allow);
 }
 
 void Engine::SetDirectOutputs(uint8_t mask) {

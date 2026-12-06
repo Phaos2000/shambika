@@ -288,8 +288,10 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
         const auto* first = mission_group[mode][0];
 #if defined(AMBIKA_MIXED_MISSION_BATCH)
         // One batch for all Mission settings at this oversampling: the kernel
-        // takes pole mix and flavour per lane (ProcessMissionMixedImpl).
-        if (voice.oversampling_ == first->oversampling_) break;
+        // takes pole mix and flavour per lane (ProcessMissionMixedImpl), but
+        // one core rate, so 1.5x and 2x voices go to separate batches.
+        if (voice.oversampling_ == first->oversampling_ &&
+            voice.filter_.MissionCoreRate() == first->filter_.MissionCoreRate()) break;
 #else
         if (voice.oversampling_ == first->oversampling_ &&
             voice.filter_.MissionPoleMixMode() == first->filter_.MissionPoleMixMode() &&

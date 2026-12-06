@@ -62,6 +62,8 @@ class AnalogVoice {
 
   // Shruthi 4-Pole Mission modes and flavours on the 4P card (an addition).
   void SetFourPoleExtras(bool on, int pole_mix, int flavour);
+  // Lets Liquid/Wobbly run the 4PM core at 1.5x (see VoiceFilter).
+  void SetMissionRateCut(bool on) { filter_.SetMissionRateCut(on); }
 
   // Self-oscillation of the 4P and SMR4 in tune with the cutoff (an addition).
   void SetTunedWhistle(bool on) { filter_.SetTunedWhistle(on); }

@@ -263,6 +263,7 @@ class Engine : private PartNoteSink {
   uint8_t voice_pole_mix_[kNumVoices] = {};
   uint8_t voice_flavour_[kNumVoices] = {};
   void ApplyVoiceCard(uint8_t voice);
+  void ApplyMissionRateCut();
 
   uint8_t voice_mode_ = VOICE_MODE_PER_PART;
   uint8_t unison_ = 1;

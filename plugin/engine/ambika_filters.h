@@ -481,6 +481,7 @@ class VoiceFilter {
     level_match_ = false;
     pole_mix_ = PM_LP4;
     flavour_ = FLAVOUR_LIQUID;
+    PrewarmMissionRates();
     ConfigureInternalRate();
     UpdateSmoothing();
     Reset();
@@ -534,7 +535,8 @@ class VoiceFilter {
     pole_mix_ = mix;
     flavour_ = flavour;
     if (firmware_4pm_) vca_target_ = VcaTarget(vca_level_);  // overdrive VCA
-    if (Mission4PM() != mission_was_enabled) ConfigureInternalRate();
+    if (Mission4PM() != mission_was_enabled || CurrentRateFactor() != rate_factor_)
+      ConfigureInternalRate();
     UpdateSmoothing();
     UpdateVcaGain();
     UpdateCoefficients();   // the in-tune whistle depends on the loop
@@ -898,6 +900,8 @@ class VoiceFilter {
     return Mission4PM() && !exact_cap_;
   }
   int MissionFlavour() const { return flavour_; }
+  // Batched voices must share one core rate (Liquid/Wobbly may run at 1.5x).
+  double MissionCoreRate() const { return core_rate_; }
   int MissionPoleMixMode() const { return pole_mix_; }
   template<int Count = 6>
   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold,
@@ -1004,10 +1008,12 @@ class VoiceFilter {
   // at 78.4 kHz). Four direct-form II transposed biquads.
   static constexpr int kDecimatorSections = 4;
   void ConfigureInternalRate() {
-    // The 4PM limiter and its low-threshold diode flavour need twice the
-    // Ambika core rate to keep the nonlinear spectrum within the measured
-    // 16x reference. This affects only the scalar, optional 4PM path.
-    const double target_rate = kCoreRate * (Mission4PM() ? 2.0 : 1.0);
+    // The 4PM limiter and its low-threshold diode flavour need 1.5x to 2x
+    // the Ambika core rate (MissionRateFactor) to keep the nonlinear
+    // spectrum within the measured 16x reference. This affects only the
+    // optional 4PM path.
+    rate_factor_ = CurrentRateFactor();
+    const double target_rate = kCoreRate * rate_factor_;
     inner_ = static_cast<int>(std::ceil(target_rate / sample_rate_ - 1e-9));
     if (inner_ < 1) inner_ = 1;
     core_rate_ = sample_rate_ * inner_;
@@ -1018,6 +1024,67 @@ class VoiceFilter {
     step_ = 1.0f / (static_cast<float>(core_rate_) * substeps_);
     DesignDecimator();
     BuildPairLaw();
+  }
+
+  // Builds the cached 4PM solver tables for both Mission core rates here
+  // (Init runs off the audio thread), so switching flavour or pole mix later
+  // finds them ready instead of building them in the audio callback.
+  void PrewarmMissionRates() {
+    const Card card = card_;
+    const bool extras = extras_;
+    const bool cut = rate_cut_allowed_;
+    card_ = CARD_4P;
+    extras_ = true;
+    rate_cut_allowed_ = true;
+    flavour_ = FLAVOUR_MS;      // 2x
+    ConfigureInternalRate();
+    flavour_ = FLAVOUR_LIQUID;  // 1.5x (or 2x when the cut is off)
+    ConfigureInternalRate();
+    card_ = card;
+    extras_ = extras;
+    rate_cut_allowed_ = cut;
+  }
+
+  double CurrentRateFactor() const { return Mission4PM() ? MissionRateFactor() : 1.0; }
+ public:
+  // Core rate of the 4PM path, in units of kCoreRate. Liquid and Wobbly may
+  // run at 1.5x (cpu-phase6, 2026-12-06, docs/filters/CPU_PHASE6_MISSION_RATE_20261206.md):
+  // against the 2x default the parity sweep (self-oscillation at cutoff
+  // 20-127, saws at notes 36/60, cutoff 30-120, resonance 0/40/63) moves
+  // pitch by at most 1.4 cents and level by at most 0.27 dB, for a quarter
+  // less Mission work per sample. MS and Whacky (overdriven loop: up to 316
+  // cents and new tones at 1.5x), the phaser mixes, and the pure HP2/HP3
+  // mixes (up to 4 dB more fundamental leak at cutoff 120) stay at 2x.
+  // SetMissionRateCut(false) keeps 2x everywhere: the engine does that while
+  // any 4PM card needs 2x, so all Mission voices share one rate and one AVX2
+  // batch. Build with AMBIKA_MISSION_RATE_CUT=0 to never cut.
+  static bool MissionCutEligible(int flavour, int pole_mix) {
+#if defined(AMBIKA_MISSION_RATE_CUT) && AMBIKA_MISSION_RATE_CUT == 0
+    (void)flavour; (void)pole_mix;
+    return false;
+#else
+    if (flavour != FLAVOUR_LIQUID && flavour != FLAVOUR_WOBBLY) return false;
+    return pole_mix != PM_PHASER && pole_mix != PM_PHASER_LP1 &&
+           pole_mix != PM_HP2 && pole_mix != PM_HP3;
+#endif
+  }
+  void SetMissionRateCut(bool on) {
+    if (on == rate_cut_allowed_) return;
+    rate_cut_allowed_ = on;
+    if (CurrentRateFactor() != rate_factor_) ConfigureInternalRate();
+  }
+
+ private:
+  double MissionRateFactor() const {
+#if defined(AMBIKA_MISSION_RATE_STUDY)
+    // Study builds only (docs/filters/tools/mission_rate_sweep.py): env
+    // MISSION_RATE sets the factor of every Liquid/MS/Wobbly non-phaser mix.
+    static const char* env = std::getenv("MISSION_RATE");
+    if (flavour_ == FLAVOUR_WHACKY || pole_mix_ == PM_PHASER || pole_mix_ == PM_PHASER_LP1) return 2.0;
+    return env ? std::atof(env) : 2.0;
+#else
+    return rate_cut_allowed_ && MissionCutEligible(flavour_, pole_mix_) ? 1.5 : 2.0;
+#endif
   }
 
   // Backward-Euler step of the pair current on a 220 pF capacitor:
@@ -1697,6 +1764,8 @@ class VoiceFilter {
   int inner_;                        // core samples per Process() call
   int substeps_;
   int requested_substeps_;
+  double rate_factor_ = 1.0;   // core rate / kCoreRate, set by ConfigureInternalRate
+  bool rate_cut_allowed_ = true;   // SetMissionRateCut
   float step_;
   bool pair_law_ = false;
   bool pair_law_4p_ = false;

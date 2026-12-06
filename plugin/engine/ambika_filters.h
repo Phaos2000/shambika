@@ -278,6 +278,21 @@ inline double FourPmEnvDouble(const char* name, double fallback) {
   const double d = std::strtod(v, &end);
   return end != v ? d : fallback;
 }
+// SLP pole ratio: C22 (220 pF) over C21 (10 pF) plus stray capacitance.
+// 22 is the bare ratio. With 22 the 3-cell-loop modes (LP3, LP1, HP1-3,
+// notch, phaser) never whistled, while MZD's 4PM card whistles in all of
+// them at resonance 63 (1668 Hz at cutoff 80, silent at 59). Fitted with
+// FourPmFastGain to those takes (2026-12-06): pitch within about 20 cents.
+inline float FourPmFastRatio() {
+  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_FAST_RATIO", 5.0));
+  return v;
+}
+// DC gain of the switched first cell in the SLP modes (1 = ideal unity
+// cell). Fitted, with FourPmFastRatio; 1.03 brings the loop just over onset.
+inline float FourPmFastGain() {
+  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_FAST_GAIN", 1.03));
+  return v;
+}
 inline bool FourPmExactEnabled() {
   static const bool enabled = FourPmEnvDouble("AMBIKA_4PM_EXACT", 1.0) == 1.0;
   return enabled;
@@ -1622,8 +1637,9 @@ class VoiceFilter {
 
   static float FastFirstCellStep(float state, float x, float w, float dt) {
     // SLP does not disconnect the first integrator. It switches C22=220pF
-    // to C21=10pF (22x its normal pole), a fast inverting low-pass.
-    const float decay = ambika_exp::DecayExp(-22.0f * w * dt);
+    // to C21=10pF, a fast inverting low-pass (pole ratio FourPmFastRatio).
+    const float decay = ambika_exp::DecayExp(-FourPmFastRatio() * w * dt);
+    x *= FourPmFastGain();
     return -x + (state + x) * decay;
   }
 

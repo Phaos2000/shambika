@@ -464,7 +464,7 @@ bool VoiceFilter::ProcessMissionSixImpl(VoiceFilter* const* f, const float* inpu
     // original scalar exp results across the core substeps and output samples.
     float halfLane[8] = {}, fullLane[8] = {};
     for (int j = 0; j < Count; ++j) {
-      const float rate = -22.0f * f[j]->w_;
+      const float rate = -FourPmFastRatio() * f[j]->w_;
       halfLane[j] = ambika_exp::DecayExp(rate * (0.5f * f[0]->step_));
       fullLane[j] = ambika_exp::DecayExp(rate * f[0]->step_);
     }
@@ -572,7 +572,7 @@ bool VoiceFilter::ProcessMissionSixImpl(VoiceFilter* const* f, const float* inpu
             _mm256_store_ps(lanes,rate);
             // Keep each original scalar exponential and operation order.
             for (int j=0;j<Count;++j) {
-              const float r = -22.0f * lanes[j];
+              const float r = -FourPmFastRatio() * lanes[j];
               halfLane[j] = ambika_exp::DecayExp(r * (0.5f * stepScalar));
               fullLane[j] = ambika_exp::DecayExp(r * stepScalar);
             }
@@ -793,7 +793,7 @@ bool VoiceFilter::ProcessMissionMixedImpl(VoiceFilter* const* f, const float* in
   alignas(32) float halfLane[8] = {}, fullLane[8] = {};
   for (int j = 0; j < Count; ++j) {
     if (!laneFast[j] || laneWob[j]) continue;
-    const float rate = -22.0f * f[j]->w_;
+    const float rate = -FourPmFastRatio() * f[j]->w_;
     halfLane[j] = ambika_exp::DecayExp(rate * (0.5f * f[0]->step_));
     fullLane[j] = ambika_exp::DecayExp(rate * f[0]->step_);
   }
@@ -869,7 +869,7 @@ bool VoiceFilter::ProcessMissionMixedImpl(VoiceFilter* const* f, const float* in
             _mm256_store_ps(lanes, rate);
             for (int j = 0; j < Count; ++j) {
               if (!(laneWob[j] && laneFast[j])) continue;
-              const float r = -22.0f * lanes[j];
+              const float r = -FourPmFastRatio() * lanes[j];
               halfLane[j] = ambika_exp::DecayExp(r * (0.5f * stepScalar));
               fullLane[j] = ambika_exp::DecayExp(r * stepScalar);
             }

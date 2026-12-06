@@ -24,7 +24,7 @@ namespace ambika_plugin::credits
 
     inline constexpr Credit kCredits[] {
         { "\xc3\x89milie Gillet / Mutable Instruments", "original design and firmware" },
-        { "Milkman8008 (Tootable Instruments)", "eureka!, the basis of Shambika" },
+        { "Milkman8008 (Tootable Instruments)", "eureka!, the plug-in Shambika is built on" },
         { "Phaos", "Shambika" },
     };
 

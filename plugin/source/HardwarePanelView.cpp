@@ -2805,6 +2805,33 @@ namespace ambika_plugin
             lines.push_back (l);
         }
         {
+            // Two keys, not a choice (as the pixel theme's INIT popup): the
+            // edited part, or every part with the voice routing, back to the
+            // starting state. Each stores a version first, as the hardware INIT
+            // (library.cc:376), so VERSIONS << brings it back.
+            ListLine l;
+            l.name = "INIT";
+            l.note = "BACK TO THE STARTING PROGRAM";
+            const int part = audioProcessor.editedPart();
+            l.choices = { { "PART " + juce::String (part + 1), false }, { "ALL PARTS", false } };
+            l.actions = { [this]
+                          {
+                              const int p = audioProcessor.editedPart();
+                              audioProcessor.clipboard().snapshot (StorageClipboard::Object::Program, p);
+                              audioProcessor.presets().initialise (p);
+                              rescan(); dirty = true; repaint();
+                          },
+                          [this]
+                          {
+                              audioProcessor.clipboard().snapshot (StorageClipboard::Object::Multi, 0);
+                              audioProcessor.presets().initialiseAll();
+                              rescan(); dirty = true; repaint();
+                          } };
+            l.choiceNotes = { "the edited part: the starting program",
+                              "every part, the voice routing and key ranges, the clock, the outputs and the extras default" };
+            lines.push_back (l);
+        }
+        {
             ListLine l;
             l.name = "ALL CARDS";
             l.note = "SET THE FILTER CARD OF EVERY VOICE";

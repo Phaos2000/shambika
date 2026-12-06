@@ -157,7 +157,7 @@ With EXTRAS > YAM on, the MOD page adds YAM VCF: VELO (velocity to cutoff) and K
 Each Ambika voice is a voicecard with its own analog filter. Shambika models the cards from their schematics:
 - SVF: 2-pole state-variable filter, with LP, BP and HP.
 - SMR4: 4-pole low-pass. Its JUMPER selects 24 dB (4-pole) or 12 dB (2-pole), as the jumper on the real card.
-4p| - 4P: a model of the 4-pole card with the Shruthi 4-Pole Mission's modes. POLE MIX picks the response (lp4, lp3, lp2, lp1, hp1, hp2, hp3, bp2, bp4, notch, phaser, h2lp, h3lp, n+lp, p+lp) when EXTRAS > 4P MODES is on; otherwise it is a 4-pole low-pass. FLAVOUR picks the character: liquid, ms, wobbly or whacky. This card is still being matched to recordings.
+4p| - 4P: a model of the 4-pole card with the Shruthi 4-Pole Mission's modes. POLE MIX picks the response (lp4, lp3, lp2, lp1, hp1, hp2, hp3, bp2, bp4, notch, phaser, h2lp, h3lp, n+lp, p+lp) when EXTRAS > 4P MODES is on; otherwise it is a 4-pole low-pass. FLAVOUR picks the character: liquid, ms, wobbly or whacky. Its lp4 liquid response is matched to recordings of a real card; the other modes and flavours are still being checked.
 panel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > ALL CARDS (and OPTIONS > SMR4 JUMPER).
 pixel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > CARDS (and OPTIONS > JUMPER).
 
@@ -290,7 +290,8 @@ panel| SAVE (in PROGRAM) writes the edited part's program back to its file. If t
 
 Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELETE (your own presets only) and MIDI SLOT (programs and multis).
 
-pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing and key ranges, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay).
+panel| OPTIONS > INIT offers PART (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing and key ranges, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). Either stores a version first, so VERSIONS << brings it back.
+pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing and key ranges, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; the filter cards stay). Either stores a version first, so VERSIONS << brings it back.
 
 # Ambika files
 Original .PAT, .SEQ, .PRO and .MUL files from an Ambika SD card, and SysEx dumps (.syx), load directly or import into the library. Set OPTIONS > IMPORT AS to YAM for files made with the YAM firmware.
@@ -310,7 +311,7 @@ Every control is a host parameter: automate it from your DAW. The hardware's NRP
 @ EXTRAS
 # EXTRAS
 ! extras
-- (1) HARDWARE turns every extra off; ALL ON turns them all on; BYPASS ALL plays like the Ambika but keeps each switch for later; SAVE AS DEFAULT makes the current switches (and the voice layout) the start for new instances and INIT ALL PARTS.
+- (1) HARDWARE turns every extra off; ALL ON turns them all on; BYPASS ALL plays like the Ambika but keeps each switch for later; SAVE AS DEFAULT makes the current switches (and the voice layout) the start for new instances and for initialising all parts.
 - (2) One switch per extra:
 %EXTRAS%
 
@@ -325,7 +326,8 @@ panel| - SIZE: the window size, 1X to 2X. A size too big for the screen is struc
 panel| - KNOB VALUES: the numbers under the knobs, on or off.
 panel| - OVERSAMPLING: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
 pixel| - OVERSAMP: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
-panel| - VOICE LAYOUT: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT). Choosing one sets the voices now; it is also what INIT ALL PARTS gives.
+panel| - VOICE LAYOUT: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT). Choosing one sets the voices now; it is also what INIT > ALL PARTS gives.
+panel| - INIT: PART puts the edited part back to the starting program; ALL PARTS starts everything again (see LIBRARY > Saving).
 pixel| - VOICES: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT). Choosing one sets the voices now; it is also what INIT > INIT ALL PARTS gives.
 panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE).
 pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE).
@@ -350,4 +352,3 @@ These parts of the Ambika manual have no place in a plug-in:
 
 # Not yet
 - The performance page (S7): use host automation or your DAW's macro controls.
-panel| - INIT ALL PARTS has no key on this theme yet: switch to the pixel theme for it, or load a multi.

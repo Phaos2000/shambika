@@ -1500,6 +1500,16 @@ int main (int argc, char** argv)
                 if (pixel) pixel->hideOptions();
                 show (0, 0);
             }
+            // Panel: OPTIONS > INIT > ALL PARTS (the pixel theme's INIT popup).
+            if (panel != nullptr)
+            {
+                auto* tempo = processor.parameters().getParameter (ambika_plugin::kTempoId);
+                tempo->setValueNotifyingHost (tempo->convertTo0to1 (200.0f));
+                view->showOptions();
+                clickLabel (*view, "options init all parts");
+                check (juce::roundToInt (tempo->convertFrom0to1 (tempo->getValue())) == 120, "OPTIONS > INIT > ALL PARTS");
+                show (0, 0);
+            }
             // Every topic and every picture it names, for this theme.
             {
                 const auto topics = InfoOverlay::parseHelp (InfoOverlay::helpText(), pixel != nullptr);

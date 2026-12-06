@@ -648,15 +648,13 @@ namespace ambika_plugin
                 longestRole = juce::jmax (longestRole, e.role.length());
             }
 
-        // Width: a name and a role of up to 30 (panel 26) characters side by side, and
-        // room for the scroll bar, within half to 85% of the plug-in.
-        const int want = (longestName + 2 + juce::jmin (56, longestRole)) * cw + mt.bar + mt.gap + 2 * pad;
+        // Width: the longest name, a fixed gap, then the longest role, with
+        // the same inset on both sides as the rules and licences; within
+        // half to 85% of the plug-in, the roles wrapping past that.
+        const int colGap = 3 * cw;
+        const int want = (longestName + longestRole) * cw + colGap + 2 * pad;
         const int dw = juce::jlimit (W / 2, W * 17 / 20, want);
         const int iw = dw - 2 * pad;
-        const int listW = iw - mt.bar - mt.gap;
-        const int nameCols = juce::jmin (longestName, juce::jmax (8, listW * 3 / 5 / cw - 2));
-        const int nameW = (nameCols + 2) * cw;
-        const int roleCols = juce::jmax (8, (listW - nameW) / cw);
 
         // Heights.
         const auto logo = p.logoK (0, 0, 1, true);
@@ -670,28 +668,47 @@ namespace ambika_plugin
         headH += bline;
 #endif
         headH += line / 2;
-        struct Row2 { juce::StringArray name, role; int height; };
-        std::vector<std::vector<Row2>> rowsOf;
-        int listH = 0;
-        for (size_t s = 0; s < lists.size(); ++s)
-        {
-            if (s > 0) listH += line / 2;
-            listH += line + bline / 2;                   // heading and rule
-            auto& rs = rowsOf.emplace_back();
-            for (const auto& e : lists[s].second)
-            {
-                Row2 r { wrapText (e.name, nameCols), wrapText (e.role, roleCols), 0 };
-                r.height = bline * juce::jmax (r.name.size(), r.role.size()) + rowGap;
-                listH += r.height;
-                rs.push_back (std::move (r));
-            }
-        }
         const int footH = bline / 2 + bline / 2 + licenceLines.size() * bline + mt.gap / 2 + mt.key + pad / 2;
         const int cap = H * 4 / 5;
+
+        // The lists at a width: the full inset, or less the scroll bar.
+        struct Row2 { juce::StringArray name, role; int height; };
+        std::vector<std::vector<Row2>> rowsOf;
+        int listW = 0, nameW = 0, blockW = 0, listH = 0;
+        auto layoutLists = [&] (int width)
+        {
+            listW = width;
+            const int nameCols = juce::jmin (longestName, juce::jmax (8, width * 3 / 5 / cw));
+            nameW = nameCols * cw + colGap;
+            const int roleCols = juce::jmax (8, (width - nameW) / cw);
+            rowsOf.clear();
+            listH = 0;
+            int widestRole = 0;
+            for (size_t s = 0; s < lists.size(); ++s)
+            {
+                if (s > 0) listH += line / 2;
+                listH += line + bline / 2;               // heading and rule
+                auto& rs = rowsOf.emplace_back();
+                for (const auto& e : lists[s].second)
+                {
+                    Row2 r { wrapText (e.name, nameCols), wrapText (e.role, roleCols), 0 };
+                    for (const auto& l : r.role)
+                        widestRole = juce::jmax (widestRole, l.length());
+                    r.height = bline * juce::jmax (r.name.size(), r.role.size()) + rowGap;
+                    listH += r.height;
+                    rs.push_back (std::move (r));
+                }
+            }
+            blockW = juce::jmin (width, nameW + widestRole * cw);
+        };
+        layoutLists (iw);
+        if (listH > cap - headH - footH)
+            layoutLists (iw - mt.bar - mt.gap);
         const int viewH = juce::jmin (listH, cap - headH - footH);
         const int dh = headH + viewH + footH;
         dialog = { (W - dw) / 2, (H - dh) / 2, dw, dh };
         const int dx = dialog.getX(), dy = dialog.getY(), x0 = dx + pad;
+        const int bx = x0 + (listW - blockW) / 2;       // the two columns, centred
         auto centred = [&] (const juce::String& s, int y, int role)
         {
             p.textK (s, dx + (dw - (s.length() * cw - 1)) / 2, y, role, 1);
@@ -730,19 +747,19 @@ namespace ambika_plugin
         {
             if (s > 0) ry += line / 2;
             if (visible (ry, 7 * k))
-                p.textK (lists[s].first, x0, ry, Heading, k);
+                p.textK (lists[s].first, bx, ry, Heading, k);
             const int ruleY = ry + line - (line - 7 * k) / 2 - 1;
             if (ruleY >= textArea.getY() && ruleY < textArea.getBottom())
-                p.fill (Rule, x0, ruleY, listW, 1);
+                p.fill (Rule, bx, ruleY, blockW, 1);
             ry += line + bline / 2;
             for (const auto& r : rowsOf[s])
             {
                 for (int i = 0; i < r.name.size(); ++i)
                     if (visible (ry + i * bline))
-                        p.textK (r.name[i], x0, ry + i * bline, Text, 1);
+                        p.textK (r.name[i], bx, ry + i * bline, Text, 1);
                 for (int i = 0; i < r.role.size(); ++i)
                     if (visible (ry + i * bline))
-                        p.textK (r.role[i], x0 + nameW, ry + i * bline, Dim, 1);
+                        p.textK (r.role[i], bx + nameW, ry + i * bline, Dim, 1);
                 ry += r.height;
             }
         }
@@ -764,7 +781,7 @@ namespace ambika_plugin
         }
 
         // Foot: a rule, the licences, then a hint and the keys.
-        p.fill (Rule, x0, textArea.getBottom() + bline / 2, listW, 1);
+        p.fill (Rule, bx, textArea.getBottom() + bline / 2, blockW, 1);
         y = textArea.getBottom() + bline / 2 + bline / 2;
         for (const auto& l : licenceLines)
         {

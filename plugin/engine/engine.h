@@ -57,11 +57,15 @@ enum ExtraBit : uint8_t {
   kExtraFourPoleModes,   // 4P card: Shruthi 4-Pole Mission modes and flavours
   kExtraTunedWhistle,    // 4P / SMR4 self-oscillation in tune with the cutoff
   kExtraLevelMatch,      // self-oscillation at one level on every card
+  kExtraSmoothSyncLfos,  // every clock-synced LFO sweeps (hardware: 2nd+ step per tick)
   kNumExtras
 };
 static constexpr uint32_t kAllExtras = (1u << kNumExtras) - 1;
-// What a new engine has: everything but the tuned whistle.
-static constexpr uint32_t kDefaultExtras = kAllExtras & ~(1u << kExtraTunedWhistle);
+// New engines start with the hardware features only.
+static constexpr uint32_t kDefaultExtras = 0u;
+// Historical behaviour, not the default for new instances. Kept for old
+// projects and tests explicitly exercising the original enabled extras.
+static constexpr uint32_t kLegacyExtras = kAllExtras & ~(1u << kExtraTunedWhistle);
 
 // PartMapping in controller/multi.h (voice allocation is kept separately).
 struct PartMapping {
@@ -138,7 +142,14 @@ class Engine : private PartNoteSink {
   // position in quarter notes at the start of the block. While it plays the
   // sequencers follow the song position (they restart in place after a jump
   // or loop); while it is stopped the clock runs free at the tempo.
-  void SetTransport(bool playing, double ppq_position);
+  void SetTransport(bool playing, double ppq_position, bool discontinuity = false);
+  // External MIDI clock is event-driven: never interpolate missing pulses.
+  void SetExternalClock(bool enabled);
+  void ExternalClockStart(uint32_t next_tick = 0);
+  void ExternalClockStop();
+  void ExternalClockTick();
+  bool external_clock() const { return external_clock_; }
+  bool external_running() const { return external_running_; }
 
   // Voices whose bit is set (bit 0 = voice 1) leave the main mix and go to
   // their own stereo output instead (plug-in extension).
@@ -194,6 +205,7 @@ class Engine : private PartNoteSink {
   const VoiceCard& voice(int index) const { return voices_[index]; }
 
  private:
+  bool RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs);
   void RenderControlBlock();
 
   // Engine-level allocation (cyclic / poly). slot is the MIDI channel
@@ -224,6 +236,7 @@ class Engine : private PartNoteSink {
 
   VoiceCard voices_[kNumVoices];
   AnalogVoice analog_[kNumVoices];
+  uint16_t controller_rng_ = 0x21;  // Shared by the six controller parts only.
   Part parts_[kNumParts];
   PartMapping mappings_[kNumParts];
   uint8_t voice_parts_[kNumVoices];
@@ -234,7 +247,7 @@ class Engine : private PartNoteSink {
   float voice_right_[kNumVoices][kAudioBlockSize * kMaxOversampling];
   uint8_t direct_mask_ = 0;
 
-  float voice_block_[kAudioBlockSize * kMaxOversampling];
+  float voice_block_[kNumVoices][kAudioBlockSize * kMaxOversampling];
   float block_left_[kAudioBlockSize * kMaxOversampling];
   float block_right_[kAudioBlockSize * kMaxOversampling];
   float pan_[kNumVoices];  // Smoothed pan per voice, 0..1.
@@ -265,6 +278,8 @@ class Engine : private PartNoteSink {
   double song_ticks_ = 0.0;   // Clock position in ticks (24 per quarter note).
   int64_t next_tick_ = 0;     // Next tick to send to the parts.
   bool transport_playing_ = false;
+  bool external_clock_ = false;
+  bool external_running_ = false;
   // Host stopped: the clock runs from the first key until no key has been
   // held for more than clock_release_ beats (firmware clock_release, 4 by default).
   uint8_t clock_release_ = 4;

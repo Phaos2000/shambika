@@ -6,6 +6,7 @@
 //   ambika_filter_render <out.f32> [key=value ...]
 //
 //   card=0|1|2      SVF, 4P, SMR4 (default 0)
+//   4pm=0|1         enable the distinct Shruthi 4PM circuit (default 0)
 //   twopole=0|1     the SMR4's 2-pole jumper
 //   mode=0..3       filter mode: low-pass, band-pass, high-pass, notch
 //   polemix=0..14 flavour=0..3   4P additions (Shruthi 4-Pole Mission)
@@ -45,7 +46,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::map<std::string, double> arg = {
-    { "card", 0 }, { "twopole", 0 }, { "mode", 0 }, { "polemix", 0 }, { "flavour", 0 },
+    { "card", 0 }, { "twopole", 0 }, { "mode", 0 }, { "polemix", 0 }, { "flavour", 0 }, { "4pm", 0 },
     { "note", 36 }, { "velocity", 100 }, { "seconds", 4 }, { "hold", -1 },
     { "cutoff", 60 }, { "cutoff_to", -1 }, { "resonance", 0 },
     { "shape", 1 }, { "shape2", 0 }, { "balance", 0 }, { "sub", 0 }, { "noise", 0 },
@@ -73,6 +74,9 @@ int main(int argc, char** argv) {
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
     engine.SetVoiceCard(v, byte("card"), arg["twopole"] != 0.0);
     engine.SetVoiceFourPoleExtras(v, byte("polemix"), byte("flavour"));
+  }
+  if (arg["4pm"] != 0.0) {
+    engine.SetAdditions(1u << ambika::plugin::kExtraFourPoleModes);
   }
   ambika::Patch patch = engine.part(0).patch();
   patch.osc[0].shape = byte("shape");

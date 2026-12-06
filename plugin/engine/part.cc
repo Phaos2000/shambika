@@ -368,8 +368,16 @@ void Part::VoiceAftertouch(uint8_t voice, uint8_t value) {
 
 void Part::ResetAllControllers() {
   ignore_note_off_messages_ = 0;
-  memset(controller_values_, 0, sizeof(controller_values_));
+  // CC 121 on the hardware (controller/part.cc, voicecard/voice.cc
+  // Voice::ResetAllControllers) resets only bend, aftertouch, wheel, wheel 2
+  // and expression in each voice. The sequencer and arpeggiator step sources
+  // keep their values, so the cache that seeds newly allocated voices keeps
+  // them too.
   controller_values_[MOD_SRC_PITCH_BEND] = 128;
+  controller_values_[MOD_SRC_AFTERTOUCH] = 0;
+  controller_values_[MOD_SRC_WHEEL] = 0;
+  controller_values_[MOD_SRC_WHEEL_2] = 0;
+  controller_values_[MOD_SRC_EXPRESSION] = 0;
   for (uint8_t i = 0; i < num_allocated_voices_; ++i) {
     voice(i).ResetAllControllers();
   }

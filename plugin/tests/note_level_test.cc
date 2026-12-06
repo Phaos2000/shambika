@@ -539,6 +539,11 @@ int main(int argc, char** argv) {
   // firmware's cutoff byte clips at 255; both are the hardware's behaviour.
   // Every setting must stay finite and below kPeakLimit on every note.
   const double kSpreadLimit = 4.5;   // dB
+  // Exact 4PM (AMBIKA_4PM_EXACT=1): the self-oscillating Liquid whistle level
+  // follows the cutoff as on the hardware (VOL take 1: -4.9 dB from cutoff 80
+  // to 40), so the Liquid resonance-63 spread gets its own limit.
+  const double kExactWhistleSpreadLimit = 6.5;   // dB
+  const bool mission_exact = ambika_filters::FourPmExactEnabled();
   const double kPeakLimit = 0.5;     // DAC full scale = 1
   const int kSpreadTop = 84;
   auto spread_checked = [](const Setting& s) {
@@ -591,7 +596,10 @@ int main(int argc, char** argv) {
       std::snprintf(cell, sizeof(cell), " %d:%.1f/%.2f", note, db, m.peak);
       row += cell;
     }
-    const bool spread_bad = spread_checked(s) && hi - lo > kSpreadLimit;
+    const double spread_limit =
+        (mission_exact && s.card == 1 && s.flavour == 0 && s.resonance == 63)
+            ? kExactWhistleSpreadLimit : kSpreadLimit;
+    const bool spread_bad = spread_checked(s) && hi - lo > spread_limit;
     const bool bad = !finite || max_peak > kPeakLimit || spread_bad;
     std::printf("%-30s spread %5.1f dB (low %5.1f @%d, high %5.1f @%d) peak %.2f%s%s\n",
                 s.name.c_str(), hi - lo, lo, lo_note, hi, hi_note, max_peak,

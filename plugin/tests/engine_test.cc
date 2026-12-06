@@ -716,16 +716,31 @@ struct MissionRingdownStats {
   double crossing_hz = 0.0;
 };
 
-MissionRingdownStats MeasureMissionRingdown(uint8_t resonance) {
+// Exact 4PM (AMBIKA_4PM_EXACT=1, filter-4pm-exact3 section 14): the cells sit
+// at the V2164 cutoff law frequency and the input carries the Shruthi
+// oscillator scale (2.5/2.048 x 0.5 x 0.931 = 0.568); the firmware scales the
+// resonance byte by 92/256, so the onset moves to bytes 184/188 (codes 66/67)
+// and the slower build-up near that onset needs a longer probe. The LP4
+// loop oscillates at the cell frequency.
+bool MissionExact() { return af::FourPmExactEnabled(); }
+double MissionCellHz(double cutoff) {
+  return MissionExact() && af::FourPmExactVca()
+      ? static_cast<double>(af::FourPmExactCellHz(static_cast<float>(cutoff)))
+      : af::FourPoleMissionCutoffToHz(cutoff);
+}
+double MissionInputScale() {
+  return MissionExact() ? static_cast<double>(af::FourPmExactInputGain()) : 1.0;
+}
+MissionRingdownStats MeasureMissionRingdown(uint8_t resonance, double reference_hz = 384.0,
+                                            int total = 72000) {
   af::VoiceFilter filter;
   filter.Init(48000.0, 39200.0, 2);
   filter.SetCard(af::CARD_4P);
   filter.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
   filter.SetControls(120, resonance, 0, 1.0f);
   for (int i = 0; i < 4000; ++i) filter.Tick();
-  constexpr int total = 72000;
-  constexpr int first = 48000;
-  constexpr int count = total - first;
+  const int first = total - 24000;
+  const int count = total - first;
   double sum_sq = 0.0, si = 0.0, co = 0.0;
   int crossings = 0;
   float previous = 0.0f;
@@ -733,7 +748,7 @@ MissionRingdownStats MeasureMissionRingdown(uint8_t resonance) {
     const float y = filter.Process(n == 0 ? 0.005f : 0.0f);
     if (n < first) continue;
     sum_sq += static_cast<double>(y) * y;
-    const double phase = 2.0 * af::kPi * 384.0 * n / 48000.0;
+    const double phase = 2.0 * af::kPi * reference_hz * n / 48000.0;
     si += y * std::sin(phase);
     co += y * std::cos(phase);
     if ((y < 0.0f && previous >= 0.0f) || (y >= 0.0f && previous < 0.0f)) ++crossings;
@@ -747,6 +762,8 @@ void TestMissionPoleMixResponses() {
   constexpr double input_amplitude = 0.001;
   constexpr uint8_t cutoff = 120;
   constexpr double cutoff_hz = 12.0 * 32.0;
+  const double cell_hz = MissionCellHz(cutoff);
+  const double input_scale = MissionInputScale();
   const double frequencies[] = {234.375, 527.34375, 1171.875};
   bool accurate = af::FourPoleMissionLoopGain(1.0f) == 16.0f &&
       Near(af::FourPoleMissionCutoffToHz(120.0), cutoff_hz, 1e-9);
@@ -785,8 +802,8 @@ void TestMissionPoleMixResponses() {
           }
         }
         const double measured_amplitude = 2.0 * std::hypot(si, co) / warm;
-        const double expected_amplitude = input_amplitude *
-            std::abs(MissionPoleMixResponse(frequency, cutoff_hz, mode));
+        const double expected_amplitude = input_amplitude * input_scale *
+            std::abs(MissionPoleMixResponse(frequency, cell_hz, mode));
         const double error = std::fabs(measured_amplitude / expected_amplitude - 1.0);
         worst = std::max(worst, error);
         accurate &= std::isfinite(error) && error < 0.10;
@@ -794,8 +811,9 @@ void TestMissionPoleMixResponses() {
       }
     }
   }
-  std::printf("Shruthi 4PM transfer response: %d mode/flavour/frequency cases, worst %.2f%%\n",
-              measured, worst * 100.0);
+  std::printf("Shruthi 4PM transfer response: %d mode/flavour/frequency cases, worst %.2f%% "
+              "(exact %d, cell %.2f Hz, input scale %.4f)\n",
+              measured, worst * 100.0, MissionExact() ? 1 : 0, cell_hz, input_scale);
   Check(accurate, "filter: 4PM all 15 modes x 4 flavours match published linear responses and 10p switched cell");
 
   // Directly compare with the historic Eureka Ripples small-signal response.
@@ -831,12 +849,20 @@ void TestMissionPoleMixResponses() {
   // The four-cell LP4 loop crosses unity near loop gain 4. Verify that the
   // nonlinear path decays just below onset and sustains a cutoff-pitched ring
   // just above it. This is a model stability regression, not a hardware fit.
-  const MissionRingdownStats below_onset = MeasureMissionRingdown(63);
-  const MissionRingdownStats above_onset = MeasureMissionRingdown(65);
-  std::printf("4PM ringdown onset probe: byte 63 tail %.6g V; byte 65 tail %.4f V at %.1f Hz (cutoff %.1f Hz)\n",
-              below_onset.rms, above_onset.rms, above_onset.crossing_hz, 384.0);
+  const uint8_t below_byte = MissionExact() ? 184 : 63;
+  const uint8_t above_byte = MissionExact() ? 188 : 65;
+  const double whistle_hz = MissionExact() ? MissionCellHz(120.0) : 384.0;
+  const double whistle_tolerance_hz = MissionExact() ? 0.01 * whistle_hz : 2.0;
+  const int probe_samples = MissionExact() ? 480000 : 72000;
+  const MissionRingdownStats below_onset =
+      MeasureMissionRingdown(below_byte, whistle_hz, probe_samples);
+  const MissionRingdownStats above_onset =
+      MeasureMissionRingdown(above_byte, whistle_hz, probe_samples);
+  std::printf("4PM ringdown onset probe: byte %d tail %.6g V; byte %d tail %.4f V at %.1f Hz (expected %.1f Hz, fundamental %.4f V)\n",
+              below_byte, below_onset.rms, above_byte, above_onset.rms,
+              above_onset.crossing_hz, whistle_hz, above_onset.cutoff_fundamental);
   Check(below_onset.rms < 0.001 && above_onset.rms > 0.1 &&
-        std::fabs(above_onset.crossing_hz - 384.0) < 2.0 &&
+        std::fabs(above_onset.crossing_hz - whistle_hz) < whistle_tolerance_hz &&
         above_onset.cutoff_fundamental > above_onset.rms,
         "filter: 4PM self-oscillation onset brackets bytes 63-65 near cutoff");
 
@@ -1990,6 +2016,58 @@ void TestArpeggiatorAndSequencer() {
     Check(engine.voice(0).modulation_source(ambika::MOD_SRC_SEQ_1) == 0,
           "seq 1: jumps with the song position (loop)");
   }
+
+  // --- decide-engine: CC 121 (reset all controllers) -----------------------
+  // Hardware (voicecard/voice.cc Voice::ResetAllControllers) resets only bend,
+  // aftertouch, wheel, wheel 2 and expression. Seq 1, Seq 2 and Arp Step keep
+  // their values, also in voices the part sets up again afterwards.
+  {
+    Engine engine;
+    engine.Init(rate);
+    engine.SetVoiceAssignment(all_part_1);
+    engine.SetTempo(120.0);
+    PartSettings settings = engine.part(0).settings();
+    for (int i = 0; i < kNumSteps; ++i) {
+      settings.step_value[0][i] = static_cast<uint8_t>(i * 16);
+      settings.step_value[1][i] = static_cast<uint8_t>(255 - i * 16);
+    }
+    engine.part(0).SetSettings(settings);
+    engine.SetTransport(true, 1.0);
+    std::vector<float> l(96), r(96);
+    engine.Render(l.data(), r.data(), 96);
+    engine.SetTransport(false, 1.0);
+    engine.Render(l.data(), r.data(), 96);
+    const uint8_t seq1 = engine.voice(0).modulation_source(ambika::MOD_SRC_SEQ_1);
+    const uint8_t seq2 = engine.voice(0).modulation_source(ambika::MOD_SRC_SEQ_2);
+    const uint8_t arp = engine.voice(0).modulation_source(ambika::MOD_SRC_ARP_STEP);
+    engine.ControlChange(0, 1, 100);  // Mod wheel.
+    engine.Render(l.data(), r.data(), 96);
+    Check(seq1 == 4 * 16 && seq2 == 255 - 4 * 16 &&
+              engine.voice(0).modulation_source(ambika::MOD_SRC_WHEEL) != 0,
+          "cc 121 setup: seq values and wheel are set");
+    engine.ControlChange(0, 121, 0);
+    engine.Render(l.data(), r.data(), 96);
+    bool kept = true;
+    for (int v = 0; v < kNumVoices; ++v) {
+      kept &= engine.voice(v).modulation_source(ambika::MOD_SRC_SEQ_1) == seq1 &&
+              engine.voice(v).modulation_source(ambika::MOD_SRC_SEQ_2) == seq2 &&
+              engine.voice(v).modulation_source(ambika::MOD_SRC_ARP_STEP) == arp &&
+              engine.voice(v).modulation_source(ambika::MOD_SRC_WHEEL) == 0 &&
+              engine.voice(v).modulation_source(ambika::MOD_SRC_PITCH_BEND) == 128;
+    }
+    Check(kept, "cc 121: resets wheel and bend, keeps Seq 1, Seq 2 and Arp Step");
+    // Move voice 6 away and back: part 1 sets up its voices again from its
+    // cached controller values.
+    uint8_t moved[kNumVoices] = { 0, 0, 0, 0, 0, 1 };
+    engine.SetVoiceAssignment(moved);
+    engine.SetVoiceAssignment(all_part_1);
+    engine.Render(l.data(), r.data(), 96);
+    Check(engine.voice(0).modulation_source(ambika::MOD_SRC_SEQ_1) == seq1 &&
+              engine.voice(0).modulation_source(ambika::MOD_SRC_SEQ_2) == seq2 &&
+              engine.voice(0).modulation_source(ambika::MOD_SRC_WHEEL) == 0,
+          "cc 121: voices set up again afterwards keep the sequencer values");
+  }
+  // --- end decide-engine ----------------------------------------------------
 
   // A clock-synced LFO takes its place at the song position on a start or
   // jump (firmware Part::Start resets lfo_step_), whatever ran before.

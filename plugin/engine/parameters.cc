@@ -79,7 +79,7 @@ static_assert(sizeof(kOscillatorWaveforms) / sizeof(kOscillatorWaveforms[0]) ==
               kNumWaveforms, "oscillator waveform names");
 
 const char* const kMixOperators[] = {
-  "sum", "sync", "ringmod", "xor", "fold", "bits",
+  "off", "sync", "ringmod", "xor", "fold", "bits",  // "off": the hardware's name for the plain sum
 };
 static_assert(sizeof(kMixOperators) / sizeof(kMixOperators[0]) == OP_LAST,
               "mix operator names");
@@ -106,10 +106,14 @@ static_assert(sizeof(kLfoShapes) / sizeof(kLfoShapes[0]) == LFO_WAVEFORM_LAST,
 
 const char* const kLfoSyncModes[] = { "free", "env~lfo", "lfo~env" };
 
+// Modulation sources and destinations: the hardware's long names as written
+// in controller/resources/strings.py. The firmware prints them from a table
+// that its string de-duplication shifts (and that lacks "= 128" and "= 64");
+// that fault is not copied.
 const char* const kModulationSources[] = {
   "env 1", "env 2", "env 3", "lfo 1", "lfo 2", "lfo 3", "lfo 4",
   "mod. 1", "mod. 2", "mod. 3", "mod. 4", "seq. 1", "seq. 2", "arp",
-  "velocity", "afttch", "bender", "mwheel", "wheel2", "pedal",
+  "velo", "afttch", "bender", "mwheel", "wheel2", "pedal",
   "note", "gate", "noise", "random",
   "= 256", "= 128", "= 64", "= 32", "= 16", "= 8", "= 4",
 };
@@ -118,8 +122,8 @@ static_assert(sizeof(kModulationSources) / sizeof(kModulationSources[0]) ==
 
 const char* const kModulationDestinations[] = {
   "param 1", "param 2", "osc 1", "osc 2", "osc 1+2", "vibrato",
-  "mix", "crossmod", "noise", "subosc", "fuzz", "crush",
-  "frequency", "resonance", "attack", "decay", "release", "lfo 4", "vca",
+  "mix", "xmod", "noise", "subosc", "fuzz", "crush",
+  "frequency", "reso", "attack", "decay", "release", "lfo 4", "vca",
   "pan",  // Plug-in extension (kModDstPan).
 };
 static_assert(sizeof(kModulationDestinations) /
@@ -127,7 +131,7 @@ static_assert(sizeof(kModulationDestinations) /
               "modulation destination names");
 
 const char* const kModifiers[] = {
-  "none", "add", "prod", "attn", "max", "min", "xor", ">=", "<=", "qtz", "lag",
+  "off", "add", "prod", "attn", "max", "min", "xor", ">=", "<=", "qtz", "lag",
 };
 static_assert(sizeof(kModifiers) / sizeof(kModifiers[0]) == MODIFIER_LAST,
               "modifier names");
@@ -148,12 +152,12 @@ const char* const kRagas[] = {
 };
 static_assert(sizeof(kRagas) / sizeof(kRagas[0]) == kNumRagas, "raga names");
 
-const char* const kArpModes[] = { "keys", "arpeggio", "pattern" };
+const char* const kArpModes[] = { "step seq", "arpeggio", "pattern" };
 static_assert(sizeof(kArpModes) / sizeof(kArpModes[0]) == ARP_SEQUENCER_MODE_LAST,
               "arpeggiator mode names");
 
 const char* const kArpDirections[] = {
-  "up", "down", "up&down", "as played", "random", "chord",
+  "up", "down", "up&down", "played", "random", "chord",
 };
 static_assert(sizeof(kArpDirections) / sizeof(kArpDirections[0]) ==
               ARPEGGIO_DIRECTION_LAST, "arpeggiator direction names");
@@ -323,7 +327,7 @@ class ParameterTable {
     AddPart("arp_direction", "Arp Direction", PART_ARP_DIRECTION, 0,
             ARPEGGIO_DIRECTION_LAST - 1, kArpDirections, arp);
     AddPart("arp_octave", "Arp Octaves", PART_ARP_OCTAVE, 1, 4, nullptr, arp);
-    AddPart("arp_pattern", "Arp Rhythm", PART_ARP_PATTERN, 0,
+    AddPart("arp_pattern", "Arp Pattern", PART_ARP_PATTERN, 0,
             kNumArpeggiatorPatterns - 1, ArpPatternNames(), arp);
     AddPart("arp_divider", "Arp/Seq Step", PART_ARP_DIVIDER, 0,
             kNumSyncedLfoRates - 1, kClockDivisions, arp);
@@ -361,10 +365,11 @@ class ParameterTable {
     AddPatch("yam_filter_tracking", "YAM Key > Cutoff", "YAM Filter", kPatchYamTracking, -63, 63);
   }
 
+  // The pattern number, from 1, as the hardware shows it (UNIT_INDEX).
   const char* const* ArpPatternNames() {
     if (arp_pattern_names_.empty()) {
       for (int i = 0; i < kNumArpeggiatorPatterns; ++i) {
-        arp_pattern_names_.push_back(ArpeggiatorPatternName(i));
+        arp_pattern_names_.push_back(Store(std::to_string(i + 1)));
       }
     }
     return arp_pattern_names_.data();

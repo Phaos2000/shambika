@@ -37,6 +37,19 @@ class AnalogVoice {
                uint8_t cutoff, uint8_t resonance, uint8_t mode,
                uint8_t vca, uint8_t crush, float* out);
 
+  // Batch independent voice cards at the same rate. Outputs retain original
+  // voice order; SIMD groups sounding SMR4 and SVF cards separately.
+  struct Block {
+    const uint8_t* samples;
+    uint8_t cutoff, resonance, mode, vca, crush;
+    float* out;
+  };
+  static void ProcessBatch(AnalogVoice* voices, const Block* blocks,
+                           int count, int num_samples, bool* sounding);
+
+  // True only when the AVX2 implementation is built and supported by the CPU/OS.
+  static bool Avx2BatchEnabled();
+
   void Reset();
 
   // Which voicecard this voice is: 0 = SVF, 1 = 4P, 2 = SMR4.
@@ -63,6 +76,18 @@ class AnalogVoice {
   static double CutoffToHz(double cutoff_cv);
 
  private:
+  bool PrepareBlock(const Block& block, int num_samples);
+  void UpdateDac(uint8_t sample, uint8_t crush);
+  void AdvanceDac(uint8_t sample, uint8_t crush);
+  void RenderPrepared(const Block& block, int num_samples);
+  template<bool four_pole = false, bool mission = false, int Count = 6>
+  static void RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);
+  template<int Count = 6>
+  static void RenderSvfSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);
+  template<int count, bool svf = false>
+  static void RenderFour(AnalogVoice* const* voices, const Block* const* blocks,
+                         int num_samples);
+
   double sample_rate_ = 78400.0;
   int oversampling_ = 2;
 

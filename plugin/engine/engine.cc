@@ -1,6 +1,7 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "engine.h"
+#include "dsp_cpu.h"
 
 #include <cmath>
 #include <cstring>
@@ -24,13 +25,22 @@ const uint8_t kAllNotesOff = 123;
 }  // namespace
 
 void Engine::Init(double host_sample_rate) {
+  // One-time runtime probe for the guarded Mission decay path; Init is never
+  // called from the render callback.
+  DspPrepareRuntime();
   host_sample_rate_ = host_sample_rate;
+  controller_rng_ = 0x21;
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     voices_[i].Init();
+    // VoiceCard::Init starts with its own defaults; reapply the engine mask
+    // even when the host already agrees with additions_.
+    voices_[i].set_pan(extra(kExtraPan));
+    voices_[i].set_pan_mod(extra(kExtraPanMod));
+    voices_[i].set_yam(extra(kExtraYam));
   }
   InitAnalogPath();
   for (uint8_t i = 0; i < kNumParts; ++i) {
-    parts_[i].Init(voices_, i);
+    parts_[i].Init(voices_, i, &controller_rng_);
     mappings_[i] = PartMapping();
   }
   uint8_t all_to_part_1[kNumVoices];
@@ -50,6 +60,10 @@ void Engine::Init(double host_sample_rate) {
   song_ticks_ = 0.0;
   next_tick_ = 0;
   transport_playing_ = false;
+  external_clock_ = false;
+  external_running_ = false;
+  free_running_ = false;
+  idle_ticks_ = 0;
 }
 
 void Engine::InitAnalogPath() {
@@ -60,10 +74,10 @@ void Engine::InitAnalogPath() {
   }
   // Every converter starts again together, so the voice outputs stay in
   // step with the main mix.
-  resampler_left_.Init(internal_rate, host_sample_rate_);
-  resampler_right_.Init(internal_rate, host_sample_rate_);
+  resampler_left_.Init(internal_rate, host_sample_rate_, kAudioBlockSize * oversampling_);
+  resampler_right_.InitLike(resampler_left_);
   for (auto& pair : voice_resamplers_) {
-    for (auto& r : pair) r.Init(internal_rate, host_sample_rate_);
+    for (auto& r : pair) r.InitLike(resampler_left_);
   }
   latency_samples_ = static_cast<int>(std::lround(
       resampler_left_.latency_in_input_samples() * host_sample_rate_ / internal_rate));
@@ -127,7 +141,7 @@ double Engine::GrooveRate(int64_t tick) const {
   return duration ? static_cast<double>(base) / duration : 1.0;
 }
 
-void Engine::SetTransport(bool playing, double ppq_position) {
+void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity) {
   const double ticks = ppq_position * 24.0;
   if (playing && !transport_playing_) {
     // Start: the sequencers take their place at the song position.
@@ -141,7 +155,7 @@ void Engine::SetTransport(bool playing, double ppq_position) {
     // A jump or loop: start again from the new position. The engine runs
     // ahead of the output by its latency, a fraction of a tick, which this
     // tolerance absorbs.
-    if (std::fabs(ticks - song_ticks_) > 1.0) {
+    if (discontinuity || std::fabs(ticks - song_ticks_) > 1.0) {
       song_ticks_ = ticks;
       next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
       for (uint8_t i = 0; i < kNumParts; ++i) {
@@ -159,6 +173,38 @@ void Engine::SetTransport(bool playing, double ppq_position) {
     free_running_ = false;
   }
   transport_playing_ = playing;
+}
+
+void Engine::SetExternalClock(bool enabled) {
+  if (external_clock_ == enabled) return;
+  external_clock_ = enabled;
+  external_running_ = false;
+  if (enabled && free_running_) {
+    // Auto-detection after a key: take over at the first real pulse.
+    ExternalClockStart();
+  }
+  free_running_ = false;
+}
+
+void Engine::ExternalClockStart(uint32_t next_tick) {
+  if (!external_clock_) return;
+  free_running_ = false;
+  external_running_ = true;
+  idle_ticks_ = 0;
+  for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Start(next_tick);
+}
+
+void Engine::ExternalClockStop() {
+  if (!external_clock_) return;
+  external_running_ = false;
+  ReleaseAllocatedVoices((1 << kNumVoices) - 1);
+  for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Stop();
+  ResetAllocation();
+}
+
+void Engine::ExternalClockTick() {
+  if (!external_clock_ || !external_running_) return;
+  for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
 }
 
 void Engine::SetPartMapping(uint8_t part, const PartMapping& mapping) {
@@ -456,7 +502,8 @@ void Engine::NoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
     NoteOff(channel, note);
     return;
   }
-  if (!transport_playing_ && !free_running_) {
+  if (external_clock_ && !external_running_) ExternalClockStart();
+  if (!external_clock_ && !transport_playing_ && !free_running_) {
     // Host stopped and the free-running clock idle: as the hardware's
     // internal clock (Multi::NoteOn), the first key starts every part at
     // step 1.
@@ -607,7 +654,7 @@ void Engine::RenderControlBlock() {
   // Ticks due by the start of this block, then advance the clock.
   // With the host stopped the clock runs only while free-running
   // (firmware Multi::Clock with running_ set).
-  const bool clocked = transport_playing_ || free_running_;
+  const bool clocked = !external_clock_ && (transport_playing_ || free_running_);
   while (clocked && static_cast<double>(next_tick_) <= song_ticks_) {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
@@ -630,7 +677,9 @@ void Engine::RenderControlBlock() {
     }
   }
   double advance = tempo_bpm_ * 24.0 / 60.0 / control_rate;
-  if (free_running_ && groove_amount_ != 0) {
+  if (external_clock_) {
+    // External pulses alone advance the sequencers and synced LFO phase.
+  } else if (free_running_ && groove_amount_ != 0) {
     // The internal clock swings: each tick lasts as long as its groove step
     // (firmware tick_duration_table_), crossing tick boundaries exactly.
     while (advance > 0.0) {
@@ -657,6 +706,18 @@ void Engine::RenderControlBlock() {
   const int n = kAudioBlockSize * oversampling_;
   memset(block_left_, 0, sizeof(block_left_));
   memset(block_right_, 0, sizeof(block_right_));
+  // Generate digital cards in the original order, then batch independent
+  // analog paths. Mix/resample in the original order as before.
+  AnalogVoice::Block analog_blocks[kNumVoices];
+  bool sounding[kNumVoices];
+  memset(voice_block_, 0, sizeof(voice_block_));
+  for (uint8_t i = 0; i < kNumVoices; ++i) {
+    VoiceCard& voice = voices_[i];
+    voice.ProcessBlock();
+    analog_blocks[i] = {voice.output(), voice.cutoff(), voice.resonance(),
+                        voice.filter_mode(), voice.vca(), voice.crush(), voice_block_[i]};
+  }
+  AnalogVoice::ProcessBatch(analog_, analog_blocks, kNumVoices, kAudioBlockSize, sounding);
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     VoiceCard& voice = voices_[i];
     const bool direct = direct_mask_ & (1 << i);
@@ -668,56 +729,96 @@ void Engine::RenderControlBlock() {
       memset(mix_left, 0, sizeof(voice_left_[i]));
       memset(mix_right, 0, sizeof(voice_right_[i]));
     }
-    voice.ProcessBlock();
-    memset(voice_block_, 0, sizeof(voice_block_));
-    const bool sounding = analog_[i].Process(
-        voice.output(), kAudioBlockSize, voice.cutoff(), voice.resonance(),
-        voice.filter_mode(), voice.vca(), voice.crush(), voice_block_);
+
     // Constant-power pan, smoothed (the pan CV updates once per block).
     // 128 is exactly centre; 0 and 255 are hard left and right. With both
     // pan EXTRAS off the voice card holds it at 128: the hardware's centre.
     const uint8_t pan_cv = voice.pan();
     const float target = pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
     float pan = pan_[i];
-    for (int s = 0; s < n; s += 8) {
-      pan += (pan_coefficient_ * 8.0f) * (target - pan);
-      if (pan < 0.0f) pan = 0.0f;
-      if (pan > 1.0f) pan = 1.0f;
-      // A silent voice adds nothing; only its pan smoothing moves on.
-      if (!sounding) continue;
-      const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
-      const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
-      for (int k = s; k < s + 8 && k < n; ++k) {
-        mix_left[k] += voice_block_[k] * gain_left;
-        mix_right[k] += voice_block_[k] * gain_right;
+    if (pan == target) {
+      // All original per-eight-sample RC updates would add exactly zero.
+      // Evaluate the unchanged pan law once, not for every group.
+      if (sounding[i]) {
+        const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
+        const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
+        for (int k = 0; k < n; ++k) {
+          mix_left[k] += voice_block_[i][k] * gain_left;
+          mix_right[k] += voice_block_[i][k] * gain_right;
+        }
+      }
+    } else {
+      for (int s = 0; s < n; s += 8) {
+        pan += (pan_coefficient_ * 8.0f) * (target - pan);
+        if (pan < 0.0f) pan = 0.0f;
+        if (pan > 1.0f) pan = 1.0f;
+        // A silent voice adds nothing; only its pan smoothing moves on.
+        if (!sounding[i]) continue;
+        const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
+        const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
+        for (int k = s; k < s + 8 && k < n; ++k) {
+          mix_left[k] += voice_block_[i][k] * gain_left;
+          mix_right[k] += voice_block_[i][k] * gain_right;
+        }
       }
     }
     pan_[i] = pan;
     if (direct) {
-      voice_resamplers_[i][0].Push(mix_left, n);
-      voice_resamplers_[i][1].Push(mix_right, n);
+      voice_resamplers_[i][0].PushStereo(voice_resamplers_[i][1], mix_left, mix_right, n);
     }
   }
-  resampler_left_.Push(block_left_, n);
-  resampler_right_.Push(block_right_, n);
+  resampler_left_.PushStereo(resampler_right_, block_left_, block_right_, n);
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs) {
+  for(int v=0;v<kNumVoices;++v)
+    if(!voice_level(v)||!voice_outputs[2*v]||!voice_outputs[2*v+1]) return false;
+  Resampler* ls[kNumVoices+1]={&resampler_left_},*rs[kNumVoices+1]={&resampler_right_};
+  float* outs[kNumVoices+1]={left},*rights[kNumVoices+1]={right};
+  for(int v=0;v<kNumVoices;++v){
+    ls[v+1]=&voice_resamplers_[v][0]; rs[v+1]=&voice_resamplers_[v][1];
+    outs[v+1]=voice_outputs[2*v]; rights[v+1]=voice_outputs[2*v+1];
+  }
+  for(int i=0;i<n;++i){
+    while(!resampler_left_.CanPop()) RenderControlBlock();
+    Resampler::PopStereoGroup(ls,rs,outs,rights,kNumVoices+1,i);
+  }
+  return true;
 }
 
 void Engine::Render(float* left, float* right, int num_samples,
                     float* const* voice_outputs) {
+#if defined(AMBIKA_SRC_TEST_HOOK)
+  const bool densePermitted=DspDenseDirectTestEnabled();
+#else
+  constexpr bool densePermitted=true;
+#endif
+  if (densePermitted && direct_mask_ == ((1u << kNumVoices) - 1u) && voice_outputs &&
+      RenderDenseDirect(left,right,num_samples,voice_outputs)) return;
   for (int i = 0; i < num_samples; ++i) {
     while (!resampler_left_.CanPop()) {
       RenderControlBlock();
     }
+    if (!direct_mask_) {
+      // Main mix only: pop the outputs already available together. Control
+      // blocks still run exactly when the next output needs one.
+      i += resampler_left_.PopStereoRun(resampler_right_, &left[i], &right[i], num_samples - i) - 1;
+      continue;
+    }
     resampler_left_.PopStereo(resampler_right_, &left[i], &right[i]);
-    if (!direct_mask_) continue;
     for (uint8_t v = 0; v < kNumVoices; ++v) {
       if (!(direct_mask_ & (1 << v))) continue;
       // Popped even without a destination, to stay in step with the mix.
-      float l, r;
-      voice_resamplers_[v][0].PopStereo(voice_resamplers_[v][1], &l, &r);
       if (voice_outputs != nullptr && voice_outputs[2 * v] != nullptr) {
-        voice_outputs[2 * v][i] = l;
-        voice_outputs[2 * v + 1][i] = r;
+        voice_resamplers_[v][0].PopStereo(voice_resamplers_[v][1],
+            &voice_outputs[2 * v][i], &voice_outputs[2 * v + 1][i]);
+      } else {
+        voice_resamplers_[v][0].DiscardStereo(voice_resamplers_[v][1]);
       }
     }
   }

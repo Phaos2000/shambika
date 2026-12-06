@@ -15,6 +15,75 @@ namespace ambika_plugin
     namespace
     {
         constexpr int kStateVersion = 4;  // 2: multi-part, 3: preset names, 4: EXTRAS switches.
+
+        // juce::XmlDocument (and XmlElement's destructor, and
+        // ValueTree::fromXml) recurse once per nested element: a session blob
+        // of a few hundred thousand nested tags overflows the stack and takes
+        // the host down. Real states nest three levels, so refuse anything
+        // deeper than kMaxStateDepth, and anything over kMaxStateBytes, before
+        // JUCE parses it. Conservative: an unusual construct counts as deeper,
+        // never shallower.
+        constexpr int kMaxStateDepth = 64;
+        constexpr int kMaxStateBytes = 64 * 1024 * 1024;
+
+        bool stateBlobIsSafe (const void* data, int sizeInBytes)
+        {
+            if (data == nullptr || sizeInBytes <= 8 || sizeInBytes > kMaxStateBytes)
+                return false;
+            const auto* text = static_cast<const char*> (data) + 8;
+            const auto declared = (int) juce::ByteOrder::littleEndianInt (static_cast<const char*> (data) + 4);
+            const int n = juce::jmin (sizeInBytes - 8, declared);
+            if (n <= 0)
+                return false;
+            auto find = [&] (int from, const char* token)
+            {
+                const auto length = (int) std::strlen (token);
+                for (int i = from; i + length <= n; ++i)
+                    if (std::memcmp (text + i, token, (size_t) length) == 0)
+                        return i + length;
+                return n;  // Unterminated: JUCE fails to parse it anyway.
+            };
+            int depth = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                if (text[i] != '<')
+                    continue;
+                const char next = i + 1 < n ? text[i + 1] : 0;
+                if (next == '?')
+                    i = find (i + 2, "?>") - 1;
+                else if (next == '!' && i + 3 < n && text[i + 2] == '-' && text[i + 3] == '-')
+                    i = find (i + 4, "-->") - 1;
+                else if (next == '!' && i + 8 < n && std::memcmp (text + i + 2, "[CDATA[", 7) == 0)
+                    i = find (i + 9, "]]>") - 1;
+                else if (next == '!')
+                    i = find (i + 2, ">") - 1;  // DOCTYPE: never in our states.
+                else if (next == '/')
+                {
+                    --depth;
+                    i = find (i + 2, ">") - 1;
+                }
+                else
+                {
+                    if (++depth > kMaxStateDepth)
+                        return false;
+                    // Scan the tag, skipping quoted attribute values, and
+                    // close it again if it ends with "/>".
+                    char quote = 0;
+                    int j = i + 1;
+                    for (; j < n; ++j)
+                    {
+                        const char c = text[j];
+                        if (quote != 0) { if (c == quote) quote = 0; }
+                        else if (c == '"' || c == '\'') quote = c;
+                        else if (c == '>') break;
+                    }
+                    if (j < n && text[j - 1] == '/' && quote == 0)
+                        --depth;
+                    i = j;
+                }
+            }
+            return true;
+        }
     }
 
     namespace
@@ -1952,6 +2021,8 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
+        if (! stateBlobIsSafe (data, sizeInBytes))
+            return;  // Too deep or too large to parse safely: keep the current state.
         if (auto xml = getXmlFromBinary (data, sizeInBytes))
         {
             if (xml->hasTagName (state.state.getType()))

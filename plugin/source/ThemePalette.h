@@ -80,7 +80,7 @@ namespace ambika_plugin::palette
             return Section::slate;
 
         // Musical event generation.
-        if (title == "ARPEGGIATOR" || title == "RHYTHM"
+        if (title == "ARPEGGIATOR" || title == "ARP PATTERN"
             || title == "PATTERN" || title == "VELOCITY"
             || title == "GATE")
             return Section::sequence;

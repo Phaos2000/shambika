@@ -75,9 +75,12 @@ namespace ambika_plugin
     }
     juce::StringArray flavourNames() { return { "liquid", "ms", "wobbly", "whacky" }; }
 
+    // As the hardware prints a note (controller/parameter.cc PrintNote):
+    // middle C is C4, and the lowest octave shows '-' for its number (C-).
     juce::String noteName (int note)
     {
-        return juce::MidiMessage::getMidiNoteName (note, true, true, 4);
+        const auto name = juce::MidiMessage::getMidiNoteName (note, true, true, 4);
+        return name.endsWith ("-1") ? name.dropLastCharacters (1) : name;
     }
 
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
@@ -163,7 +166,8 @@ namespace ambika_plugin
                                         .withValueFromStringFunction ([] (const juce::String& text)
                                         {
                                             for (int n = 0; n < 128; ++n)
-                                                if (noteName (n).equalsIgnoreCase (text.trim()))
+                                                if (noteName (n).equalsIgnoreCase (text.trim())
+                                                    || (n < 12 && (noteName (n) + "1").equalsIgnoreCase (text.trim())))  // the old "C-1"
                                                     return n;
                                             return text.getIntValue();
                                         });
@@ -174,7 +178,7 @@ namespace ambika_plugin
                 juce::ParameterID { partKeyLowId (part), 1 }, name + "Key Low", 0, 127, 0, noteAttributes));
             multi->addChild (std::make_unique<juce::AudioParameterInt> (
                 juce::ParameterID { partKeyHighId (part), 1 }, name + "Key High", 0, 127, 127, noteAttributes));
-            juce::StringArray channels { "all" };
+            juce::StringArray channels { "omni" };  // the hardware's name for channel 0
             for (int c = 1; c <= 16; ++c)
                 channels.add (juce::String (c));
             multi->addChild (std::make_unique<juce::AudioParameterChoice> (

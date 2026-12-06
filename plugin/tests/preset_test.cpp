@@ -625,6 +625,214 @@ int main()
     check (presets.multiName().startsWith ("split test") && presets.multiFile() == juce::File(),
            "a .MUL multi names the multi and is not saved over: " + presets.multiName());
 
+    // --- decide-engine: multi groove import ---------------------------------
+    // controller/multi.h MultiData: byte 25 clock_groove_template (0-5,
+    // swing..monkey), byte 26 clock_groove_amount (0-127), byte 27
+    // clock_release / latch (0-8), ranges from controller/parameter.cc 63-65.
+    {
+        // A separate instance and folder, so the rest of this test keeps its state.
+        AmbikaAudioProcessor gp;
+        auto& gpresets = gp.presets();
+        const auto gdir = dir.getChildFile ("groove-test");
+        gdir.createDirectory();
+        gpresets.setDirectory (gdir);
+        auto grooveMul = [&] (uint8_t groove, uint8_t amount, uint8_t latch, const juce::String& fileName)
+        {
+            juce::MemoryOutputStream b;
+            b.write ("MBKS", 4);
+            b.write ("name", 4);
+            b.writeInt (16);
+            b.write ("groove test     ", 16);
+            auto data = multi;
+            data[25] = groove;
+            data[26] = amount;
+            data[27] = latch;
+            riffObject (b, kMulti, 0, data);
+            for (int p = 1; p <= kNumParts; ++p)
+            {
+                riffObject (b, kPatch, p, rawPatch->data);
+                riffObject (b, kPart, p, rawPart->data);
+            }
+            juce::MemoryOutputStream riff;
+            riff.write ("RIFF", 4);
+            riff.writeInt ((int) b.getDataSize());
+            riff.write (b.getData(), b.getDataSize());
+            const auto f = gdir.getChildFile (fileName);
+            f.replaceWithData (riff.getData(), riff.getDataSize());
+            return f;
+        };
+        const auto grooveFile = grooveMul (3, 90, 6, "GROOVE.MUL");
+        set (gp, kGrooveTemplateId, 0.0f);
+        set (gp, kGrooveAmountId, 0.0f);
+        set (gp, kClockReleaseId, 4.0f);
+        auto r_ = gpresets.load (0, grooveFile);
+        check (r_.wasOk() && get (gp, kGrooveTemplateId) == 3.0f
+                   && get (gp, kGrooveAmountId) == 90.0f && get (gp, kClockReleaseId) == 6.0f,
+               "a .MUL multi sets groove template (lag), groove amount 90 and clock latch 6");
+        const auto clampFile = grooveMul (9, 200, 12, "GROOVE-CLAMP.MUL");
+        r_ = gpresets.load (0, clampFile);
+        check (r_.wasOk() && get (gp, kGrooveTemplateId) == 5.0f
+                   && get (gp, kGrooveAmountId) == 127.0f && get (gp, kClockReleaseId) == 8.0f,
+               "a .MUL multi with groove bytes past the firmware ranges is held to monkey, 127 and 8");
+        // The same through the library: the imported multi keeps the groove.
+        set (gp, kGrooveTemplateId, 0.0f);
+        set (gp, kGrooveAmountId, 0.0f);
+        juce::StringArray grooveErrors;
+        check (gpresets.importToLibrary ({ grooveFile }, grooveErrors) == 1 && grooveErrors.isEmpty(),
+               "a .MUL multi with groove imports to the library");
+        const auto imported = gdir.getChildFile ("Imported").findChildFiles (juce::File::findFiles, false, "groove test*");
+        check (! imported.isEmpty() && gpresets.load (0, imported[0]).wasOk()
+                   && get (gp, kGrooveTemplateId) == 3.0f && get (gp, kGrooveAmountId) == 90.0f,
+               "an imported library multi sets groove template and amount");
+        gdir.deleteRecursively();
+    }
+
+    // --- decide-engine: 1 MB preset file cap ----------------------------------
+    {
+        AmbikaAudioProcessor cp;
+        auto& cpresets = cp.presets();
+        const auto cdir = dir.getChildFile ("cap-test");
+        cdir.createDirectory();
+        cpresets.setDirectory (cdir);
+        set (cp, "filter_cutoff", 61.0f);
+        check (cpresets.save (0, "Cap", {}, {}, {}, false).wasOk(), "cap: save a valid preset");
+        const auto validText = cdir.getChildFile ("Cap.eurekapreset").loadFileAsString();
+        const auto padded = [&] (juce::int64 totalBytes)
+        {
+            const auto spaces = (int) (totalBytes - (juce::int64) validText.getNumBytesAsUTF8());
+            return validText.replaceFirstOccurrenceOf ("{", "{" + juce::String::repeatedString (" ", spaces));
+        };
+        const auto under = cdir.getChildFile ("Under.eurekapreset");
+        const auto over = cdir.getChildFile ("Over.eurekapreset");
+        const auto writeText = [] (const juce::File& f, const juce::String& t) { f.replaceWithData (t.toRawUTF8(), t.getNumBytesAsUTF8()); };
+        writeText (under, padded (ambika_format::kMaxFileBytes));
+        writeText (over, padded (ambika_format::kMaxFileBytes + 1));
+        check (under.getSize() == ambika_format::kMaxFileBytes && over.getSize() == ambika_format::kMaxFileBytes + 1,
+               "cap: fixtures are exactly 1 MB and 1 MB + 1 byte");
+        set (cp, "p2_filter_cutoff", 12.0f);
+        check (cpresets.load (1, under).wasOk() && get (cp, "p2_filter_cutoff") == 61.0f,
+               "cap: a preset of exactly 1 MB still loads");
+        set (cp, "p2_filter_cutoff", 12.0f);
+        const auto refused = cpresets.load (1, over);
+        bool listed = false;
+        for (const auto& info : cpresets.scan())
+            listed |= info.file == over;
+        check (refused.failed() && get (cp, "p2_filter_cutoff") == 12.0f && ! listed,
+               "cap: a preset 1 byte over 1 MB is refused, changes nothing and is not listed");
+        check (cpresets.assignMidiSlot (over, 2, 18).failed() && ! cpresets.midiBankFile (2, 18).exists(),
+               "cap: an oversized preset cannot be copied into a MIDI slot");
+        const auto overScoped = cdir.getChildFile ("Over.eurekapatch");
+        over.copyFileTo (overScoped);
+        check (cpresets.load (1, overScoped).failed(),
+               "cap: an oversized patch file is refused");
+        const auto overSyx = cdir.getChildFile ("Over.syx");
+        {
+            juce::MemoryBlock big ((size_t) ambika_format::kMaxFileBytes + 1, true);
+            overSyx.replaceWithData (big.getData(), big.getSize());
+        }
+        juce::StringArray capErrors;
+        check (cpresets.importToLibrary ({ overSyx }, capErrors) == 0 && capErrors.size() == 1,
+               "cap: an oversized hardware file is refused by the library import");
+        Bundle capBundle;
+        check (parseFile (overSyx, capBundle).failed() && capBundle.objects.empty(),
+               "cap: an oversized hardware file is refused by the direct import");
+        cdir.deleteRecursively();
+    }
+
+    // --- decide-engine: hostile host session state ---------------------------
+    // juce::XmlDocument recurses once per nested element; a deeply nested
+    // blob must be ignored before JUCE parses it, and the plug-in keeps going.
+    {
+        AmbikaAudioProcessor sp;
+        sp.presets().setDirectory (dir.getChildFile ("state-test"));
+        set (sp, "filter_cutoff", 71.0f);
+        juce::MemoryBlock good;
+        sp.getStateInformation (good);
+        std::printf ("Host state size: %d bytes\n", (int) good.getSize());
+        const auto blob = [] (const juce::String& xml)
+        {
+            juce::MemoryOutputStream out;
+            out.writeInt (0x21324356);  // JUCE's magicXmlNumber
+            out.writeInt ((int) xml.getNumBytesAsUTF8());
+            out.write (xml.toRawUTF8(), xml.getNumBytesAsUTF8());
+            out.writeByte (0);
+            return out.getMemoryBlock();
+        };
+        const int depth = 200000;
+        const auto deepXml = juce::String::repeatedString ("<AmbikaState>", depth)
+                             + juce::String::repeatedString ("</AmbikaState>", depth);
+        const auto deepAttrXml = juce::String::repeatedString ("<A x=\"/>\">", depth);
+        const auto deep = blob (deepXml);
+        const auto deepAttr = blob (deepAttrXml);
+        juce::MemoryBlock huge ((size_t) 65 * 1024 * 1024 + 16, true);
+        {
+            const auto head = blob ("<x/>");
+            huge.copyFrom (head.getData(), 0, head.getSize());
+        }
+        set (sp, "filter_cutoff", 33.0f);
+        sp.setStateInformation (deep.getData(), (int) deep.getSize());
+        sp.setStateInformation (deepAttr.getData(), (int) deepAttr.getSize());
+        sp.setStateInformation (huge.getData(), (int) huge.getSize());
+        check (get (sp, "filter_cutoff") == 33.0f,
+               "state: 200k-deep and over-64 MB session blobs are ignored without a crash or state change");
+        sp.setStateInformation (good.getData(), (int) good.getSize());
+        juce::MemoryBlock again;
+        sp.getStateInformation (again);
+        check (get (sp, "filter_cutoff") == 71.0f && again.getSize() > 8,
+               "state: the plug-in still restores and saves a real session afterwards");
+        // A legal but moderately nested blob (well under the limit) parses as
+        // before: the wrong root tag is simply ignored.
+        const auto shallow = blob (juce::String::repeatedString ("<B>", 40) + juce::String::repeatedString ("</B>", 40));
+        sp.setStateInformation (shallow.getData(), (int) shallow.getSize());
+        check (get (sp, "filter_cutoff") == 71.0f, "state: a shallow foreign blob is ignored");
+        dir.getChildFile ("state-test").deleteRecursively();
+    }
+
+    // --- decide-engine: saveMultiTo folder failure and part info locking ------
+    {
+        const auto mdir = dir.getChildFile ("multi-save-test");
+        mdir.deleteRecursively();
+        check (mdir.createDirectory().wasOk(), "multi save: test folder");
+        // A plain file where the folder should be: the folder cannot be made.
+        const auto blocker = mdir.getChildFile ("blocker");
+        check (blocker.replaceWithText ("x"), "multi save: blocker file");
+        AmbikaAudioProcessor mp;
+        mp.presets().setDirectory (blocker.getChildFile ("cannot exist"));
+        const auto r = mp.presets().saveMulti ("Nowhere", {}, {}, {}, false);
+        check (r.failed() && r.getErrorMessage().containsIgnoreCase ("preset folder"),
+               "multi save: a folder that cannot be made fails cleanly (" + r.getErrorMessage() + ")");
+        const auto target = blocker.getChildFile ("cannot exist");
+        const auto r2 = mp.presets().saveMulti ("Direct", {}, {}, {}, true);
+        check (r2.failed() && ! target.exists() && blocker.existsAsFile() && blocker.loadFileAsString() == "x",
+               "multi save: an overwrite save into an impossible folder fails and writes nothing (" + r2.getErrorMessage() + ")");
+
+        // Saving a multi on one thread while parts load on another: every save
+        // succeeds and names one of the two programs for part 1.
+        AmbikaAudioProcessor lp;
+        auto& lib = lp.presets();
+        lib.setDirectory (mdir.getChildFile ("ok"));
+        set (lp, "filter_cutoff", 20.0f);
+        check (lib.save (0, "Left", {}, {}, {}, true).wasOk(), "multi save: first program");
+        const auto left = lib.presetFile (0);
+        set (lp, "filter_cutoff", 90.0f);
+        check (lib.save (0, "Right", {}, {}, {}, true).wasOk(), "multi save: second program");
+        const auto right = lib.presetFile (0);
+        std::atomic<bool> stop { false };
+        std::thread loader ([&] {
+            for (int i = 0; ! stop.load (std::memory_order_acquire) && i < 100000; ++i)
+                lib.load (0, (i & 1) ? left : right);
+        });
+        bool allOk = true;
+        for (int i = 0; i < 40; ++i)
+            allOk &= lib.saveMulti ("Racing", {}, {}, {}, true).wasOk();
+        stop.store (true, std::memory_order_release);
+        loader.join();
+        const auto saved = mdir.getChildFile ("ok").findChildFiles (juce::File::findFiles, true, "Racing*");
+        check (allOk && saved.size() == 1, "multi save: 40 saves during concurrent loads all succeed");
+        mdir.deleteRecursively();
+    }
+    // --- end decide-engine ----------------------------------------------------
+
     // Malformed RIFF data must never be salvaged as a smaller valid object.
     {
         const auto damaged = dir.getChildFile ("damaged.MUL");
@@ -1361,8 +1569,8 @@ int main()
         check (tail (true, AdditionId::VoiceRouting) > 0.01f, "turning voice routing off keeps the notes (it only sets the INIT ALL layout)");
     }
 
-    // The 4P card is hidden (page_model::k4PHidden): no card choice offers it,
-    // but a project that uses it still loads and plays through it.
+    // The 4P card is offered again (page_model::k4PHidden false): every card
+    // choice offers it, and a project that uses it loads and plays through it.
     {
         namespace pm = ambika_plugin::page_model;
         check (pm::fitValue (pm::smr4PoleName (pm::storedCard (pm::kSmr4Card, false)), 5) == "SMR4P"
@@ -1381,10 +1589,10 @@ int main()
                    && cardsFor (2, 3).value[pm::kPartCard] == -1
                    && cardsFor (0, 3).value[pm::kPartCard] == -1,
                "part-card aggregation retains the jumper and reports mixed pole settings");
-        check (! pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 2 && pm::offeredCard (1) == pm::kSmr4Card
-                   && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::kSmr4Card && pm::stepStoredCard (2, -1, kNumVoiceCards) == 0
-                   && ! pm::extraOffered (AdditionId::FourPoleModes),
-               "no card choice offers the hidden 4P card, nor its 4P MODES extra");
+        check (! pm::k4PHidden && pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 3 && pm::offeredCard (1) == pm::k4PCard
+                   && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::k4PCard && pm::stepStoredCard (2, -1, kNumVoiceCards) == pm::k4PCard
+                   && pm::extraOffered (AdditionId::FourPoleModes),
+               "the card choices offer the 4P card, and EXTRAS offers 4P MODES");
         AmbikaAudioProcessor a;
         for (int v = 0; v < kNumVoices; ++v)
             set (a, voiceCardId (v), (float) pm::k4PCard);
@@ -1407,7 +1615,7 @@ int main()
             midi.clear();
             peak = juce::jmax (peak, buffer.getMagnitude (0, 256));
         }
-        check (all4P && peak > 0.01f, "a project with every voice on the hidden 4P card still loads and plays");
+        check (all4P && peak > 0.01f, "a project with every voice on the 4P card loads and plays");
     }
 
     // The internal rate of the filter cards: 2x, or 4x as the quality
@@ -3356,6 +3564,13 @@ int main()
             const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
             std::printf ("AUDIT EDGE: 8 MB preset load %.1f ms: %s\n", ms, result.wasOk() ? "accepted" : result.getErrorMessage().toRawUTF8());
             check (ms < 5000.0, "AUDIT EDGE: an 8 MB preset file does not stall the loader");
+            // decide-engine: files over 1 MB are refused before they are read.
+            bool listed = false;
+            for (const auto& info : pm.scan())
+                listed |= info.file == f;
+            check (result.failed() && get (ep, "p4_filter_cutoff") == 44.0f && pm.presetName (3) == nameBefore && ! listed,
+                   "AUDIT EDGE: an 8 MB preset file is refused cleanly, without state change, and not listed ("
+                       + result.getErrorMessage() + ")");
             f.deleteFile();
         }
 

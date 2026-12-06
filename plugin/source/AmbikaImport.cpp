@@ -165,11 +165,45 @@ namespace ambika_plugin::ambika_format
         return result;
     }
 
+    juce::Result readFileCapped (const juce::File& file, juce::MemoryBlock& out)
+    {
+        out.reset();
+        juce::FileInputStream in (file);
+        if (in.failedToOpen())
+            return juce::Result::fail ("could not read " + file.getFileName());
+        const auto tooBig = juce::Result::fail (file.getFileName() + " is larger than 1 MB");
+        if (in.getTotalLength() > kMaxFileBytes)
+            return tooBig;
+        juce::int64 read = 0;
+        {
+            juce::MemoryOutputStream sink (out, false);
+            // One byte more than the cap catches a file that grew after the
+            // size check.
+            read = sink.writeFromInputStream (in, kMaxFileBytes + 1);
+        }
+        if (read > kMaxFileBytes)
+        {
+            out.reset();
+            return tooBig;
+        }
+        return juce::Result::ok();
+    }
+
+    juce::Result readTextFileCapped (const juce::File& file, juce::String& out)
+    {
+        out.clear();
+        juce::MemoryBlock bytes;
+        const auto result = readFileCapped (file, bytes);
+        if (result.wasOk())
+            out = juce::String::createStringFromData (bytes.getData(), (int) bytes.getSize());
+        return result;
+    }
+
     juce::Result parseFile (const juce::File& file, Bundle& out)
     {
         juce::MemoryBlock data;
-        if (! file.loadFileAsData (data))
-            return juce::Result::fail ("could not read " + file.getFileName());
+        if (const auto read = readFileCapped (file, data); read.failed())
+            return read;
         return parse (data, file.getFileNameWithoutExtension(), out);
     }
 

@@ -150,21 +150,6 @@ namespace ambika_plugin::page_model
         return juce::String (on) + " OF " + juce::String (kNumAdditions);
     }
 
-    juce::StringArray pageParameterIds (int page)
-    {
-        juce::StringArray ids;
-        if (page == kMulti)
-        {
-            for (int v = 0; v < kNumVoices; ++v)
-                ids.addArray ({ voicePartId (v), voiceOutputId (v), voiceCardId (v), voicePoleMixId (v), voiceFlavourId (v) });
-            ids.addArray ({ kVoiceModeId, kUnisonId });
-        }
-        else if (page == kExtras)
-            for (const auto& row : extrasRows())
-                ids.add (row.hostId);
-        return ids;
-    }
-
     juce::String fitValue (const juce::String& text, int room)
     {
         room = juce::jmax (1, room);

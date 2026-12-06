@@ -639,6 +639,13 @@ namespace ambika_plugin
     {
         if (librarySelected < 0 || librarySelected >= (int) library.size())
             return;
+        {
+            // As the hardware: a load with unsaved changes stores a version first (<< returns to it).
+            const auto type = library[(size_t) librarySelected].objectType;
+            const int part = audioProcessor.editedPart();
+            auto& p = audioProcessor.presets();
+            audioProcessor.clipboard().snapshotBeforeLoad (type, part, type == StorageObjectType::Multi ? p.isMultiModified() : p.isModified (part));
+        }
         const auto result = audioProcessor.presets().load (
             audioProcessor.editedPart(), library[(size_t) librarySelected].file);
         const auto& info = library[(size_t) librarySelected];
@@ -2613,7 +2620,7 @@ namespace ambika_plugin
             if (pc12 == 0 || pc12 == 5)
                 fill (gr, kBody, x, ky, 1, 36);
             if (pc12 == 0)
-                text (gr, "C" + juce::String (note / 12 - 1), x + 2, ky + 26, kHeld);
+                text (gr, noteName (note), x + 2, ky + 26, kHeld);
         }
         int shown = 0;
         const int edited = audioProcessor.editedPart();
@@ -3006,8 +3013,12 @@ namespace ambika_plugin
         // TAGS: ALL and the standard tags, two columns.
         const auto t = box (gr, { { "TAGS", 0 } }, 0, 4, 1, 3);
         const std::vector<Col> tc { { e1 (0) + 2, 118, false }, { e1 (2), 118, false } };
-        field (gr, t, tc, t.top, 8, -1, false);
         const auto& tags = PresetManager::standardTags();
+        // Each column as deep as its tags: no empty cell beside the last one (8 + 7 for ALL and 14 tags).
+        const int tagCells = 1 + juce::jmin (14, tags.size());
+        field (gr, t, { tc[0] }, t.top, juce::jmin (8, tagCells), -1, false);
+        field (gr, t, { tc[1] }, t.top, juce::jmax (1, tagCells - 8), -1, false);
+        fill (gr, kLit, tc[1].x, t.top, 1, juce::jmin (8, tagCells) * kLine);  // the rule between the columns
         for (int i = 0; i < 1 + juce::jmin (14, tags.size()); ++i)
         {
             const juce::String tag = i == 0 ? juce::String() : tags[i - 1];
@@ -3195,23 +3206,30 @@ namespace ambika_plugin
             libraryScrollThumb = sc (trackX, thumbY, trackW, thumbH);
         }
 
-        box (gr, { { "ACTIONS", 13 } }, 13, 3, 1, 3);
-        key (gr, g.CX (13), g.CY (1), "LOAD", false, Led::None, [this]
+        box (gr, { { "ACTIONS", 13 } }, 13, 3, 1, 2);
+        // Three rows on the half-row pitch (60), centred on the box's two rows.
+        const auto ay = [this] (int r) { return g.q (76 + 120 * 1 + 60 + 60 * (r - 1)); };
+        key (gr, g.CX (13), ay (0), "LOAD", false, Led::None, [this]
         {
             loadLibrarySelection();
         }, "library");
-        key (gr, g.CX (14), g.CY (1), "TO PART", false, Led::None,
+        key (gr, g.CX (14), ay (0), "TO PART", false, Led::None,
              [this] { loadAmbikaFile(); }, "library", "load an Ambika object directly (MULTI loads all parts)");
-        key (gr, g.CX (15), g.CY (1), "FOLDER", false, Led::None,
+        key (gr, g.CX (15), ay (0), "FOLDER", false, Led::None,
              [this] { auto& p = audioProcessor.presets(); p.prepareDirectory(); p.getDirectory().revealToUser(); }, "library");
-        key (gr, g.CX (13), g.CY (2), "INIT", false, Led::None,
-             [this] { audioProcessor.presets().initialise (audioProcessor.editedPart()); }, "library",
+        key (gr, g.CX (13), ay (1), "INIT", false, Led::None,
+             [this]
+             {
+                 // As the hardware INIT (library.cc:376): the program is stored as a version first.
+                 audioProcessor.clipboard().snapshot (StorageClipboard::Object::Program, audioProcessor.editedPart());
+                 audioProcessor.presets().initialise (audioProcessor.editedPart());
+             }, "library",
              "init: the default patch in the edited part");
-        key (gr, g.CX (14), g.CY (2), "RESCAN", false, Led::None, [this] { rescan(); libraryMessage = {}; dirty = true; repaint(); },
+        key (gr, g.CX (14), ay (1), "RESCAN", false, Led::None, [this] { rescan(); libraryMessage = {}; dirty = true; repaint(); },
              "library", "rescan: re-reads the preset folder");
         const bool selected = librarySelected >= 0 && librarySelected < (int) library.size();
         const bool writable = selected && ! library[(size_t) librarySelected].factory;
-        key (gr, g.CX (15), g.CY (2), "EDIT", false, Led::None, [this, writable]
+        key (gr, g.CX (15), ay (1), "EDIT", false, Led::None, [this, writable]
         {
             if (writable)
             {
@@ -3222,13 +3240,32 @@ namespace ambika_plugin
             dirty = true;
             repaint();
         }, "library", "edit: name, sound tags and author", writable);
-        key (gr, g.CX (13), g.CY (3), "DELETE", deleteArmed >= 0 && deleteArmed == librarySelected, Led::None,
+        key (gr, g.CX (13), ay (2), "DELETE", deleteArmed >= 0 && deleteArmed == librarySelected, Led::None,
              [this] { deleteSelected(); dirty = true; repaint(); }, "library",
              "delete: press twice; the file goes to the trash", writable);
-        key (gr, g.CX (14), g.CY (3), "IMPORT", false, Led::None, [this] { importFiles(); }, "library",
+        key (gr, g.CX (14), ay (2), "IMPORT", false, Led::None, [this] { importFiles(); }, "library",
              "import: adds Ambika files to the library");
-        key (gr, g.CX (15), g.CY (3), "SAVE AS", false, Led::None, [this] { openSaveAs (SaveMode::Part); }, "library",
+        key (gr, g.CX (15), ay (2), "SAVE AS", false, Led::None, [this] { openSaveAs (SaveMode::Part); }, "library",
              "save: choose PATCH, SEQUENCE, PROGRAM or MULTI");
+
+        // VERSIONS: the hardware's copy | swap | paste / << | >> | keep
+        // (version_manager.cc:56-108), two rows on the half-row pitch, on the
+        // object of the TYPE filter (ALL = PROGRAM, the hardware's default)
+        // of the edited part.
+        box (gr, { { "VERSIONS", 13 } }, 13, 3, 3, 1);
+        for (int a = 0; a < StorageClipboard::kNumActions; ++a)
+        {
+            const auto action = (StorageClipboard::Action) a;
+            key (gr, g.CX (13 + a % 3), g.CY (3) + g.q (60 * (a / 3) - 30), StorageClipboard::keyLabel (action), false, Led::None,
+                 [this, action]
+                 {
+                     const auto object = StorageClipboard::objectForFilter (libraryType);
+                     libraryMessage = audioProcessor.clipboard().perform (action, object, audioProcessor.editedPart());
+                     dirty = true;
+                     repaint();
+                 },
+                 "library", StorageClipboard::keyNote (action));
+        }
 
         // Header hits take priority over adjacent panel controls.
         controls.insert (controls.end(), libraryHeaderControls.begin(),
@@ -5033,8 +5070,10 @@ namespace ambika_plugin
             juce::String name;
             if (pattern)
             {
-                // The rhythm as a picture: X a note, . a rest.
+                // The pattern number, as the hardware shows it, then the
+                // rhythm as a picture: X a note, . a rest.
                 const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, index)];
+                name << juce::String (index + 1).paddedLeft (' ', 2) << "  ";
                 for (int s = 0; s < 16; ++s)
                     name << (((bits >> s) & 1u) != 0 ? "X" : ".");
             }
@@ -5491,8 +5530,11 @@ namespace ambika_plugin
         }
         auto& presets = audioProcessor.presets();
         const auto info = preset_sort::currentInfo (presets, part, saveObjectType());
-        juce::String startName = info.name;
-        if (startName.isEmpty() || startName == "Init") startName = preset_sort::fullTypeLabel (saveObjectType());
+        // Start from the current preset's name; with none loaded, the part's program name (both themes alike).
+        juce::String startName = info.name.trim();
+        if ((startName.isEmpty() || startName == "Init") && saveObjectType() != StorageObjectType::Multi && presets.presetName (part).trim().isNotEmpty())
+            startName = presets.presetName (part).trim();
+        if (startName.isEmpty()) startName = "Init";
         saveTags.clear();
         juce::StringArray extra;
         for (const auto& tag : preset_sort::soundTags (info))

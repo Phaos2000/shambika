@@ -13,6 +13,7 @@
 #include "MidiClock.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
+#include "StorageClipboard.h"
 #include "PluginParameterEventSink.h"
 #include "engine.h"
 
@@ -68,6 +69,10 @@ namespace ambika_plugin
 
         juce::AudioProcessorValueTreeState& parameters() { return state; }
         PresetManager& presets() { return presetManager; }
+        // Clipboard and version history (copy / swap / paste / undo), as the
+        // hardware's Storage: see StorageClipboard.h. Lives as long as the
+        // instance; not saved.
+        StorageClipboard& clipboard() { return storageClipboard; }
 
         // For the editor: activity (VCA level 0..255) and owner part of each voice.
         uint8_t voiceLevel (int voice) const { return voiceLevels[(size_t) voice].load (std::memory_order_relaxed); }
@@ -304,6 +309,7 @@ namespace ambika_plugin
 
         juce::AudioProcessorValueTreeState state;
         PresetManager presetManager { state };
+        StorageClipboard storageClipboard { state };
         // Engine holds ~20 KB of voice state; keep it off the object.
         std::unique_ptr<ambika::plugin::Engine> engine;
 

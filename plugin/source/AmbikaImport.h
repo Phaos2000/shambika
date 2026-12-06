@@ -57,6 +57,14 @@ namespace ambika_plugin
         juce::Result parse (const juce::MemoryBlock& data, const juce::String& fallbackName, Bundle& out);
         juce::Result parseFile (const juce::File& file, Bundle& out);
 
+        // Preset and library files are a few kilobytes; anything over 1 MB is
+        // refused before it is read into memory. Reads the whole file into
+        // out, or fails (missing, unreadable, or over the cap).
+        constexpr juce::int64 kMaxFileBytes = 1024 * 1024;
+        juce::Result readFileCapped (const juce::File& file, juce::MemoryBlock& out);
+        // The same for text files (decoded like juce::File::loadFileAsString).
+        juce::Result readTextFileCapped (const juce::File& file, juce::String& out);
+
         // File patterns for choosers.
         inline constexpr const char* kFilePatterns = "*.pat;*.pro;*.mul;*.seq;*.syx;*.PAT;*.PRO;*.MUL;*.SEQ;*.SYX";
 

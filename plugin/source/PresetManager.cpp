@@ -6,6 +6,7 @@
 
 #include <climits>
 #include <cmath>
+#include <optional>
 
 namespace ambika_plugin
 {
@@ -122,7 +123,9 @@ namespace ambika_plugin
         juce::var parseFile (const juce::File& file)
         {
             juce::var json;
-            if (parseJsonGuarded (file.loadFileAsString(), json).failed())
+            juce::String text;
+            if (ambika_format::readTextFileCapped (file, text).failed()
+                || parseJsonGuarded (text, json).failed())
                 return {};
             const auto format = json.getProperty ("format", {}).toString();
             if (format != kFormat && format != kMultiFormat && format != kImportFormat
@@ -603,7 +606,7 @@ namespace ambika_plugin
         else
         {
             // Validate exactly the bytes to be copied, not a separate read.
-            if (! source.loadFileAsData (bytes)) return juce::Result::fail ("Cannot read source.");
+            if (ambika_format::readFileCapped (source, bytes).failed()) return juce::Result::fail ("Cannot read source.");
             juce::var json;
             if (parseJsonGuarded (bytes.toString(), json).failed())
                 return juce::Result::fail ("Invalid source preset.");
@@ -1474,7 +1477,9 @@ namespace ambika_plugin
         if (part < 0 || part >= kNumParts)
             return juce::Result::fail ("Invalid part.");
         juce::var json;
-        if (parseJsonGuarded (file.loadFileAsString(), json).failed()
+        juce::String text;
+        if (ambika_format::readTextFileCapped (file, text).failed()
+            || parseJsonGuarded (text, json).failed()
             || json.getProperty ("format", {}).toString() != scopedFormat (type)
             || (int) json.getProperty ("version", 0) != 1)
             return juce::Result::fail ("Invalid scoped preset format.");
@@ -1704,13 +1709,19 @@ namespace ambika_plugin
             return juce::Result::fail ("Imported hardware data is protected. Use another name.");
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A multi called \"" + name.trim() + "\" already exists.");
-        prepareDirectory();
+        if (const auto prepared = prepareDirectory(); prepared.failed())
+            return juce::Result::fail ("Could not create the preset folder " + directory.getFullPathName()
+                                       + ": " + prepared.getErrorMessage());
         if (const auto created = file.getParentDirectory().createDirectory(); created.failed())
             return juce::Result::fail ("Could not create the multi folder " + file.getParentDirectory().getFullPathName()
                                        + ": " + created.getErrorMessage());
 
         juce::Array<juce::var> parts;
         std::vector<int> savedSnapshot;
+        // current[] is shared with the load and save paths: read it under the
+        // same lock they take, and release it before the file write below.
+        std::optional<juce::ScopedLock> partsGuard;
+        partsGuard.emplace (infoLock);
         for (int part = 0; part < kNumParts; ++part)
         {
             const auto& c = current[(size_t) part];
@@ -1731,6 +1742,7 @@ namespace ambika_plugin
             entry->setProperty ("parameters", juce::var (parameters));
             parts.add (juce::var (entry));
         }
+        partsGuard.reset();
         auto* multi = new juce::DynamicObject();
         for (const auto& id : multiParameterIds())
             if (auto* parameter = state.getParameter (id))
@@ -1960,7 +1972,7 @@ namespace ambika_plugin
                 Bundle bundle;
                 juce::MemoryBlock bytes;
                 Kind kind = Kind::Program; // classifyImport must succeed before use
-                if (! file.loadFileAsData (bytes)
+                if (ambika_format::readFileCapped (file, bytes).failed()
                     || ambika_format::parse (bytes, file.getFileNameWithoutExtension(), bundle).failed()
                     || ! classifyImport (bundle, kind))
                 {

@@ -119,11 +119,11 @@ namespace ambika_plugin::page_model
     // Full selected SMR4 name. Compact selectors use fitValue(..., 5).
     inline const char* smr4PoleName (int stored) { return jumperOf (stored) ? "SMR4 2-POLE" : "SMR4 4-POLE"; }
     inline int storedCard (int card, bool jumper) { return card == kSmr4Card && jumper ? kSmr4Card + 1 : card; }
-    // The 4P card is hidden for now (its whistle is still rough): no card
-    // choice offers it, and the 4P MODES extra and the POLE MIX and FLAVOUR
-    // controls are not shown. The engine and the parameters keep it, so
-    // presets and songs that use it still load and play. false shows it again.
-    inline constexpr bool k4PHidden = true;
+    // true hides the 4P card: no card choice offers it, and the 4P MODES
+    // extra and the POLE MIX and FLAVOUR controls are not shown. The engine
+    // and the parameters keep it either way, so presets and songs that use
+    // it still load and play. Shown (false) since the 4P work was finished.
+    inline constexpr bool k4PHidden = false;
     inline constexpr int kOfferedCards = k4PHidden ? 2 : 3;
     inline bool cardOffered (int card) { return ! (k4PHidden && card == k4PCard); }
     inline bool storedCardOffered (int stored) { return cardOffered (cardOf (stored)); }
@@ -163,11 +163,6 @@ namespace ambika_plugin::page_model
     };
     PartCards partCards (int part, const std::function<int (const juce::String&)>& raw);
     juce::String partCardId (int setting, int voice);  // the voice's parameter for a setting
-
-    // The host parameters a page edits, where they follow from the layout
-    // (the multi page and the EXTRAS page; the synth, mod and seq pages show
-    // the edited part's engine parameters).
-    juce::StringArray pageParameterIds (int page);
 
     // A value shown in `room` characters, upper case, the same in both themes
     // (UA-014): whole when it fits, else a declared abbreviation, else vowels

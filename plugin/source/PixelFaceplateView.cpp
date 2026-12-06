@@ -1171,7 +1171,13 @@ namespace ambika_plugin
             const auto xs = buttonRow (486, 100, { page_model::kOptionsKey, page_model::kExtrasKey });
             const bool open = dialog == Dialog::Options || dialog == Dialog::Colours;
             button (xs[0].getStart(), by, xs[0].getLength(), page_model::kOptionsKey, open,
-                    [this, open] { dialog = open ? Dialog::None : Dialog::Options; }, true);
+                    [this, open]
+                    {
+                        // OPTIONS opened from EXTRAS closes EXTRAS first, as the panel theme does.
+                        if (! open && page == page_model::kExtras)
+                            showPage (pageBeforeExtras == page_model::kExtras ? 0 : pageBeforeExtras);
+                        dialog = open ? Dialog::None : Dialog::Options;
+                    }, true);
             optionsKeyArea = hits.back().area;
             button (xs[1].getStart(), by, xs[1].getLength(), page_model::kExtrasKey, page == page_model::kExtras,
                     [this] { dialog = Dialog::None; toggleExtras(); }, true);
@@ -1781,11 +1787,11 @@ namespace ambika_plugin
             const int y = tableY + p * 12;
             const int low = rawInt (partKeyLowId (p)), high = rawInt (partKeyHighId (p));
             const int ink = p == edited ? VON : VHALO;
-            // The MIDI channel is a drop-down (all, 1 .. 16): a click opens
+            // The MIDI channel is a drop-down (omni, 1 .. 16): a click opens
             // its list, the wheel steps it; a grey arrow follows the value.
             const int channel = rawInt (partChannelId (p));
             canvas.text5 ("p" + juce::String (p + 1), tableX + 6, y, ink);
-            canvas.text5 (channel == 0 ? juce::String ("all") : "ch" + juce::String (channel), tableX + 24, y, ink);
+            canvas.text5 (channel == 0 ? juce::String ("omni") : "ch" + juce::String (channel), tableX + 24, y, ink);
             for (int row = 0; row < 3; ++row)  // 5 x 3
                 canvas.fill (tableX + 50 + row, y + 2 + row, 5 - 2 * row, 1, MID);
             canvas.text5 (lower (noteName (low)).paddedRight (' ', 3) + " " + lower (noteName (high)), tableX + 60, y, ink);
@@ -1869,13 +1875,13 @@ namespace ambika_plugin
                   { { "seq1_length", "SEQ 1", "seq1" }, { "seq2_length", "SEQ 2", "seq2" }, { "pattern_length", "PATT", "patt" } });
         smallRow (kPageBoxX, "ARPEGGIATOR", "arpeggiator",
                   { { "arp_mode", "MODE", "mode" }, { "arp_direction", "DIR", "dir" }, { "arp_octave", "OCT", "oct" },
-                    { "arp_pattern", "RHYTHM", "rhy" }, { "arp_divider", "STEP", "step" } });
+                    { "arp_pattern", "PATTERN", "patt" }, { "arp_divider", "STEP", "step" } });
         {
             const int x = 326, y = kRowY[0], w = kRight - 2 * (kPitch + kGap) - x;
             const int pattern = engineValue ("arp_pattern");
             const int playing = audioProcessor.currentStep (part, 3);
             const juce::String bits (ambika::plugin::ArpeggiatorPatternName (pattern));
-            sectionBand (x, y, w, "RHYTHM", juce::String (pattern + 1).paddedLeft ('0', 2));
+            sectionBand (x, y, w, "ARP PATTERN", juce::String (pattern + 1));
             canvas.well (x, y + 12, w, kRowH - 13);
             canvas.fill (x + 2, y + 14, w - 4, kRowH - 17, BLK);
             const int cellsX = x + 8, cellsW = w - 16;
@@ -1892,7 +1898,7 @@ namespace ambika_plugin
                               step == playing ? VON : VOFF);
                 ++step;
             }
-            sectionFrame (x, y, w, kRowH, "RHYTHM");
+            sectionFrame (x, y, w, kRowH, "ARP PATTERN");
         }
         const auto oneKnob = [this] (int x, const juce::String& title, juce::RangedAudioParameter* p,
                                      const juce::String& label, const juce::String& shortName, const juce::String& section)
@@ -2350,8 +2356,9 @@ namespace ambika_plugin
 
         sectionFrame (rightX, top, rightW, tagsH);
 
-        // Details of the selected preset.
-        const int detailsY = top + tagsH + 7, detailsH = actionY - 8 - detailsY;
+        // Details of the selected preset, above VERSIONS.
+        const int actionH = bottom - actionY, versionsY = actionY - 8 - actionH;
+        const int detailsY = top + tagsH + 7, detailsH = versionsY - 8 - detailsY;
         sectionBand (rightX, detailsY, rightW, "DETAILS");
         canvas.well (rightX, detailsY + 12, rightW, detailsH - 13);
         canvas.fill (rightX + 2, detailsY + 14, rightW - 4, detailsH - 17, BLK);
@@ -2387,14 +2394,43 @@ namespace ambika_plugin
             lines.add ({});
             lines.addArray (wrap ("ESC deselects. Type to search. Filter object type and origin.", cols));
         }
-        lines.removeRange (11, lines.size());
-        while (lines.size() < 11)
+        const int detailLines = (detailsH - 20) / 9;  // 9 px VFD line pitch inside the well
+        lines.removeRange (detailLines, lines.size());
+        while (lines.size() < detailLines)
             lines.add ({});
         canvas.vfd (rightX + 6, detailsY + 18, lines, cols);
         sectionFrame (rightX, detailsY, rightW, detailsH);
 
+        // VERSIONS: the hardware's copy | swap | paste | << | >> | keep
+        // (version_manager.cc), on the object of the TYPE filter (ALL =
+        // PROGRAM, the hardware's default) of the edited part.
+        {
+            auto& clip = audioProcessor.clipboard();
+            using Clip = StorageClipboard;
+            const auto object = Clip::objectForFilter (libraryType);
+            const int part = audioProcessor.editedPart();
+            sectionBand (rightX, versionsY, rightW, "VERSIONS",
+                         juce::String (Clip::label (object)) + (object == Clip::Object::Multi ? juce::String() : " PT" + juce::String (part + 1))
+                             + " V" + juce::String (clip.version (object, part)));
+            juce::StringArray labels;
+            for (int a = 0; a < Clip::kNumActions; ++a)
+                labels.add (Clip::keyLabel ((Clip::Action) a));
+            const auto xs = buttonRow (rightX, rightW, labels);
+            for (int a = 0; a < Clip::kNumActions; ++a)
+            {
+                const auto action = (Clip::Action) a;
+                button (xs[(size_t) a].getStart(), versionsY + 16, xs[(size_t) a].getLength(), labels[a], false, [this, action]
+                {
+                    auto& c = audioProcessor.clipboard();
+                    const auto o = StorageClipboard::objectForFilter (libraryType);
+                    notify (c.perform (action, o, audioProcessor.editedPart()));
+                }, false);
+            }
+            sectionFrame (rightX, versionsY, rightW, actionH);
+        }
+
         // Actions.
-        const int actionButtonY = actionY + 16, actionH = bottom - actionY;
+        const int actionButtonY = actionY + 16;
         const auto* selected = selectedPreset();
         sectionBand (kLeft, actionY, leftW, "PRESET", selected != nullptr && selected->factory ? "READ ONLY" : "");
         const auto ax = buttonRow (kLeft, leftW, { "LOAD", "EDIT", "DELETE", "FOLDER", "RESCAN", "SAVE AS" });
@@ -3147,12 +3183,14 @@ namespace ambika_plugin
         button (x + 8, popRowY (0), w - 16, "INIT PART " + juce::String (part + 1), false, [this, part]
         {
             dialog = Dialog::None;
+            audioProcessor.clipboard().snapshot (StorageClipboard::Object::Program, part);  // as the hardware INIT (library.cc:376)
             presets.initialise (part);
             notify ("Part " + juce::String (part + 1) + " initialised");
         }, false);
         button (x + 8, popRowY (1), w - 16, "INIT ALL PARTS", false, [this]
         {
             dialog = Dialog::None;
+            audioProcessor.clipboard().snapshot (StorageClipboard::Object::Multi, 0);  // as the hardware INIT (library.cc:376)
             presets.initialiseAll();
             notify ("Everything initialised: all parts and the voice routing");
         }, false);
@@ -4371,6 +4409,9 @@ namespace ambika_plugin
         const int part = audioProcessor.editedPart();
         const auto name = info->name;
         const auto type = info->objectType;
+        // As the hardware: a load with unsaved changes stores a version first (<< returns to it).
+        audioProcessor.clipboard().snapshotBeforeLoad (type, part, type == StorageObjectType::Multi ? presets.isMultiModified()
+                                                                                                    : presets.isModified (part));
         const auto result = presets.load (part, info->file);
         if (result.wasOk())
             notify (juce::String ("Loaded ") + preset_sort::fullTypeLabel (type) + " \"" + name + "\""
@@ -4416,7 +4457,11 @@ namespace ambika_plugin
         saveReplaceFile = juce::File();
         saveCanOverwrite = preset_sort::writableCurrent (presets, part, type);
         const auto info = preset_sort::currentInfo (presets, part, type);
-        fieldText[0] = info.name == "Init" ? juce::String() : info.name;
+        // Start from the current preset's name; with none loaded, the part's program name (both themes alike).
+        fieldText[0] = info.name.trim();
+        if ((fieldText[0].isEmpty() || fieldText[0] == "Init") && type != StorageObjectType::Multi && presets.presetName (part).trim().isNotEmpty())
+            fieldText[0] = presets.presetName (part).trim();
+        if (fieldText[0].isEmpty()) fieldText[0] = "Init";
         dialogTags.clear();
         juce::StringArray extra;
         for (const auto& tag : preset_sort::soundTags (info))

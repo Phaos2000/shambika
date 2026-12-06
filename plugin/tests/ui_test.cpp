@@ -1940,14 +1940,298 @@ namespace
         d.render = [] (ThemeView& v) { static_cast<Editor&> (v).renderCanvas(); };
         return d;
     }
+
+    //==========================================================================
+    // BEGIN CLIPBOARD TESTS (decide-clipboard, 2026-12-06): ambika_ui_test --clipboard
+    // The hardware's copy / swap / paste and version history (StorageClipboard.h,
+    // work/decide/clipboard-firmware.md): copy then paste across parts and
+    // objects, swap, undo restoring the previous state exactly, paste with an
+    // empty clipboard doing nothing, one gesture per operation, and the keys
+    // of both themes' library pages.
+
+    struct ClipboardTests
+    {
+        AmbikaAudioProcessor& processor;
+        Watch& watch;
+        int checks = 0, failures = 0;
+        juce::int64 clock = 1000000;
+        using Clip = StorageClipboard;
+        using Obj = Clip::Object;
+
+        void expect (bool ok, const juce::String& what)
+        {
+            ++checks;
+            if (! ok)
+            {
+                ++failures;
+                std::printf ("FAIL clipboard: %s\n", what.toRawUTF8());
+            }
+        }
+        Clip& clip() { return processor.clipboard(); }
+        Clip::Image image (Obj o, int part) { return clip().capture (o, part); }
+        std::vector<float> all()
+        {
+            std::vector<float> v;
+            for (auto* p : watch.params)
+                v.push_back (p->getValue());
+            return v;
+        }
+        // Every parameter of an object set to a pseudo-random legal value.
+        void scramble (Obj o, int part, juce::Random& r)
+        {
+            for (const auto& id : Clip::parameterIds (o, part))
+                if (auto* p = processor.parameters().getParameter (id))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (r.nextFloat());
+                    p->endChangeGesture();
+                }
+        }
+        // One operation, watched: every change inside a gesture, gestures closed.
+        template <typename Fn>
+        void gesture (const juce::String& what, Fn&& fn)
+        {
+            watch.reset();
+            watch.on = true;
+            fn();
+            watch.on = false;
+            expect (watch.changesOutside == 0 && watch.begins == watch.ends,
+                    what + ": changes outside a gesture (" + juce::String (watch.changesOutside) + ") or open gestures");
+        }
+
+        void model()
+        {
+            juce::Random r (20261206);
+            for (int p = 0; p < kNumParts; ++p)
+                scramble (Obj::Program, p, r);
+            scramble (Obj::Multi, 0, r);
+
+            // Empty clipboard: paste and << change nothing.
+            {
+                const auto before = all();
+                bool pasted = true;
+                gesture ("empty paste", [&] { pasted = clip().paste (Obj::Patch, 0); });
+                expect (! pasted && all() == before, "paste with an empty clipboard changed something");
+                expect (clip().perform (Clip::Action::Paste, Obj::Sequence, 1).startsWith ("CLIPBOARD EMPTY") && all() == before,
+                        "PASTE key with an empty clipboard");
+            }
+
+            // Patch: part 1 to part 3; part 3's sequence and part settings stay.
+            {
+                const auto source = image (Obj::Patch, 0), seq3 = image (Obj::Sequence, 2), prog1 = image (Obj::Program, 0);
+                clip().copy (Obj::Patch, 0);
+                gesture ("patch paste", [&] { clip().paste (Obj::Patch, 2); });
+                expect (image (Obj::Patch, 2) == source, "patch copied from part 1 did not paste into part 3");
+                expect (image (Obj::Sequence, 2) == seq3, "patch paste changed part 3's sequence");
+                expect (image (Obj::Program, 0) == prog1, "patch paste changed the source part");
+            }
+            // Sequence: part 2 to part 6; part 6's patch stays.
+            {
+                const auto source = image (Obj::Sequence, 1), patch6 = image (Obj::Patch, 5);
+                clip().copy (Obj::Sequence, 1);
+                gesture ("sequence paste", [&] { clip().paste (Obj::Sequence, 5); });
+                expect (image (Obj::Sequence, 5) == source, "sequence copied from part 2 did not paste into part 6");
+                expect (image (Obj::Patch, 5) == patch6, "sequence paste changed part 6's patch");
+            }
+            // Program: part 4 to part 5, then undo and redo.
+            {
+                const auto source = image (Obj::Program, 3), before = image (Obj::Program, 4), everything = all();
+                clip().copy (Obj::Program, 3);
+                gesture ("program paste", [&] { clip().paste (Obj::Program, 4); });
+                expect (image (Obj::Program, 4) == source, "program copied from part 4 did not paste into part 5");
+                bool undone = false;
+                gesture ("undo", [&] { undone = clip().undo (Obj::Program, 4); });
+                expect (undone && image (Obj::Program, 4) == before, "<< after paste did not restore part 5 exactly");
+                expect (all() == everything, "<< after paste left other parameters changed");
+                bool redone = false;
+                gesture ("redo", [&] { redone = clip().redo (Obj::Program, 4); });
+                expect (redone && image (Obj::Program, 4) == source, ">> did not return to the pasted program");
+                expect (clip().undo (Obj::Program, 4) && image (Obj::Program, 4) == before, "second << after >>");
+                const auto now = all();
+                expect (! clip().undo (Obj::Program, 4) && all() == now, "<< past the oldest version changed something");
+            }
+            // Undo returns to an edited state: edit, paste over it, <<.
+            {
+                scramble (Obj::Patch, 4, r);
+                const auto edited = image (Obj::Program, 4);
+                clip().paste (Obj::Program, 4);
+                expect (clip().undo (Obj::Program, 4) && image (Obj::Program, 4) == edited, "<< did not restore the edits a paste replaced");
+            }
+            // Edits made after a paste are kept as a version by <<, and >>
+            // returns to them (version_manager.cc:51-54). Part 6's program
+            // history is still empty here.
+            {
+                const auto original = image (Obj::Program, 5);
+                clip().paste (Obj::Program, 5);
+                scramble (Obj::Patch, 5, r);
+                const auto edited = image (Obj::Program, 5);
+                expect (clip().undo (Obj::Program, 5) && image (Obj::Program, 5) == original, "<< from edits after a paste");
+                expect (clip().redo (Obj::Program, 5) && image (Obj::Program, 5) == edited, ">> did not return to the edits << left");
+            }
+            // Swap: the object and the clipboard trade places.
+            {
+                clip().copy (Obj::Program, 0);
+                const auto onClip = image (Obj::Program, 0), mine = image (Obj::Program, 1);
+                gesture ("swap", [&] { clip().swap (Obj::Program, 1); });
+                expect (image (Obj::Program, 1) == onClip, "swap did not load the clipboard");
+                clip().paste (Obj::Program, 2);
+                expect (image (Obj::Program, 2) == mine, "swap did not put the object on the clipboard");
+                expect (clip().undo (Obj::Program, 1) && image (Obj::Program, 1) == mine, "<< after swap did not restore part 2");
+            }
+            // Multi: everything, then undo.
+            {
+                const auto source = all();
+                clip().copy (Obj::Multi, 0);
+                for (int p = 0; p < kNumParts; ++p)
+                    scramble (Obj::Program, p, r);
+                scramble (Obj::Multi, 0, r);
+                const auto scrambled = image (Obj::Multi, 0);
+                gesture ("multi paste", [&] { clip().paste (Obj::Multi, 3); });
+                expect (image (Obj::Multi, 0) == clip().capture (Obj::Multi, 5), "multi image depends on the part");
+                bool sameMulti = true;
+                const auto ids = Clip::parameterIds (Obj::Multi, 0);
+                for (const auto& id : ids)
+                    for (size_t i = 0; i < watch.params.size(); ++i)
+                        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (watch.params[i]); rp != nullptr && rp->paramID == id)
+                            sameMulti = sameMulti && juce::exactlyEqual (rp->getValue(), source[i]);
+                expect (sameMulti, "multi paste did not restore every multi and part parameter");
+                expect (clip().undo (Obj::Multi, 0) && image (Obj::Multi, 0) == scrambled, "<< after multi paste");
+            }
+            // KEEP stores a version; << returns to it after a change.
+            {
+                const auto kept = image (Obj::Patch, 0);
+                clip().perform (Clip::Action::Keep, Obj::Patch, 0);
+                scramble (Obj::Patch, 0, r);
+                expect (clip().undo (Obj::Patch, 0) && image (Obj::Patch, 0) == kept, "<< after KEEP and an edit");
+            }
+            // The clipboard is not part of the saved state.
+            {
+                juce::MemoryBlock a, b;
+                processor.getStateInformation (a);
+                clip().copy (Obj::Multi, 0);
+                processor.getStateInformation (b);
+                expect (a == b, "copy changed the saved state");
+            }
+        }
+
+        // The keys on a theme's library page: PASTE (empty for PROGRAM in a
+        // fresh clipboard is not possible here, so after COPY), << and INIT.
+        template <typename View, typename Prepare, typename Render>
+        void keys (const char* theme, Prepare&& prepare, Render&& render)
+        {
+            auto view = std::make_unique<View> (processor);
+            prepare (*view);
+            const auto press = [&] (const juce::String& label) -> bool
+            {
+                render (*view);
+                std::vector<LayoutItem> items;
+                view->collectLayout (items);
+                for (const auto& it : items)
+                    if (it.kind == LayoutItem::button && it.id == label)
+                    {
+                        const auto at = it.box.getCentre().toFloat();
+                        const auto ev = [&] (juce::int64 t)
+                        {
+                            return juce::MouseEvent { juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                                      juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                                      juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
+                                                      juce::MouseInputSource::defaultTiltY, view.get(), view.get(), juce::Time (t), at,
+                                                      juce::Time (clock), 1, false };
+                        };
+                        clock += 5000;
+                        watch.reset();
+                        watch.on = true;
+                        view->mouseDown (ev (clock));
+                        view->mouseUp (ev (clock + 40));
+                        watch.on = false;
+                        expect (watch.changesOutside == 0 && watch.begins == watch.ends,
+                                juce::String (theme) + " " + label + ": changes outside one gesture");
+                        render (*view);
+                        return true;
+                    }
+                expect (false, juce::String (theme) + ": no " + label + " key on the library page");
+                return false;
+            };
+            for (int a = 0; a < Clip::kNumActions; ++a)
+            {
+                bool found = false;
+                render (*view);
+                std::vector<LayoutItem> items;
+                view->collectLayout (items);
+                for (const auto& it : items)
+                    found = found || (it.kind == LayoutItem::button && it.id == Clip::keyLabel ((Clip::Action) a));
+                expect (found, juce::String (theme) + ": no " + Clip::keyLabel ((Clip::Action) a) + " key");
+            }
+
+            juce::Random r (theme[0]);
+            const int part = processor.editedPart();
+            scramble (Obj::Program, (part + 1) % kNumParts, r);
+            const auto other = image (Obj::Program, (part + 1) % kNumParts);
+            scramble (Obj::Program, part, r);
+            const auto mine = image (Obj::Program, part);
+            // COPY on another part, PASTE here (the TYPE filter is ALL: PROGRAM).
+            processor.setEditedPart ((part + 1) % kNumParts);
+            press ("COPY");
+            processor.setEditedPart (part);
+            press ("PASTE");
+            expect (image (Obj::Program, part) == other, juce::String (theme) + ": COPY on one part, PASTE on another");
+            press ("<<");
+            expect (image (Obj::Program, part) == mine, juce::String (theme) + ": << after PASTE");
+            press (">>");
+            expect (image (Obj::Program, part) == other, juce::String (theme) + ": >> after <<");
+            press ("SWAP");
+            expect (image (Obj::Program, part) == other, juce::String (theme) + ": SWAP with the same program on the clipboard");
+            // KEEP, an edit, <<.
+            press ("KEEP");
+            scramble (Obj::Patch, part, r);
+            press ("<<");
+            expect (image (Obj::Program, part) == other, juce::String (theme) + ": << after KEEP and an edit");
+        }
+
+        int run()
+        {
+            model();
+            keys<HardwarePanelView> (themes::hardware,
+                [] (HardwarePanelView& v) { v.setSizeQuarters (4, false); v.showPage (3, 0); },
+                [] (HardwarePanelView& v) { v.renderImage(); });
+            keys<PixelFaceplateView> (themes::pixel,
+                [] (PixelFaceplateView& v) { v.setZoom (2, false); v.showPage (3); },
+                [] (PixelFaceplateView& v) { v.renderCanvas(); });
+            // The clipboard belongs to the instance: copied in one theme, pasted in the other.
+            {
+                juce::Random r (7);
+                scramble (Obj::Program, 0, r);
+                const auto source = image (Obj::Program, 0);
+                processor.setEditedPart (0);
+                {
+                    HardwarePanelView v (processor);
+                    v.setSizeQuarters (4, false);
+                    v.showPage (3, 0);
+                    v.renderImage();
+                }
+                clip().copy (Obj::Program, 0);
+                scramble (Obj::Program, 0, r);
+                {
+                    PixelFaceplateView v (processor);
+                }
+                clip().paste (Obj::Program, 0);
+                expect (image (Obj::Program, 0) == source, "clipboard lost when the editor was rebuilt");
+            }
+            std::printf ("Clipboard: %d checks, %d failure(s)\n", checks, failures);
+            return failures;
+        }
+    };
+    // END CLIPBOARD TESTS
 }
 
 int main (int argc, char* argv[])
 {
-    bool report = false, layoutOnly = false;
+    bool report = false, layoutOnly = false, clipboardOnly = false;
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--report")
             report = true;
+        else if (juce::String (argv[i]) == "--clipboard")  // CLIPBOARD TESTS
+            clipboardOnly = true;
         else if (juce::String (argv[i]) == "--layout-only")
             layoutOnly = true;
         else if (juce::String (argv[i]) == "--release-layout")
@@ -1982,6 +2266,17 @@ int main (int argc, char* argv[])
         processor.setPlayConfigDetails (0, 2, 48000.0, 512);
         processor.prepareToPlay (48000.0, 512);
 
+        // CLIPBOARD TESTS: --clipboard runs only them (see ClipboardTests).
+        if (clipboardOnly)
+        {
+            Watch watch (processor);
+            ClipboardTests tests { processor, watch };
+            result = tests.run() == 0 ? 0 : 1;
+            processor.releaseResources();
+            presetDir.deleteRecursively();
+            settingsFile.deleteFile();
+            return result;
+        }
         {
             Watch watch (processor);
             auto hardware = hardwareDriver (processor);

@@ -1881,22 +1881,22 @@ namespace ambika_plugin
         }
 
         // PROGRAM: navigation, library and storage.
-        key (gr, g.CX (12), g.CY (4), "PREV", false, Led::None,
-             [this] { if (! saving) stepPreset (-1); },
-             "program", "loads the previous preset");
-
-        key (gr, g.CX (13), g.CY (4), "NEXT", false, Led::None,
-             [this] { if (! saving) stepPreset (1); },
-             "program", "loads the next preset");
-
         const bool libraryOn = page == page_model::kPresets && ! saving;
-        key (gr, g.CX (14), g.CY (4), "LIBRARY", libraryOn,
+        key (gr, g.CX (12), g.CY (4), "LIBRARY", libraryOn,
              libraryOn ? (subPage == 1 ? Led::Activity : Led::On) : Led::Off,
              [this] { selectPage (page_model::kPresets); });
 
-        key (gr, g.CX (15), g.CY (4), "SAVE", saving, saving ? Led::On : Led::Off,
+        key (gr, g.CX (13), g.CY (4), "SAVE", saving, saving ? Led::On : Led::Off,
              [this] { if (saving) return; auto& p = audioProcessor.presets(); const int part = audioProcessor.editedPart(); if (juce::ModifierKeys::getCurrentModifiers().isShiftDown() || ! preset_sort::writableCurrent (p, part, StorageObjectType::Program)) { openSave(); return; } const auto result = preset_sort::overwriteCurrent (p, part, StorageObjectType::Program); if (result.failed()) { openSave(); saveError = result.getErrorMessage(); } else { librarySelectionFile = p.presetFile (part); rescan(); focusNote = "Saved " + p.presetName (part); touchTime = juce::Time::getMillisecondCounter(); } dirty = true; repaint(); }, {},
              "save program; shift-click: save as");
+
+        key (gr, g.CX (14), g.CY (4), "PREV", false, Led::None,
+             [this] { if (! saving) stepPreset (-1); },
+             "program", "loads the previous preset");
+
+        key (gr, g.CX (15), g.CY (4), "NEXT", false, Led::None,
+             [this] { if (! saving) stepPreset (1); },
+             "program", "loads the next preset");
 
 
         // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
@@ -5534,7 +5534,7 @@ namespace ambika_plugin
         libraryScrollTrack = {};
         libraryScrollThumb = {};
         fill (gr, kPlate, 136, 156, 736, 336);
-        key (gr, g.CX (15), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
+        key (gr, g.CX (13), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
         frame (gr, kGrey, 136, 156, 736, 336);
         fill (gr, stripInk ("OPTIONS"), 137, 157, 734, 15);
         const juce::String title = saveMode == SaveMode::Multi    ? juce::String ("SAVE MULTI (ALL SIX PARTS)")

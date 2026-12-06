@@ -4,7 +4,7 @@ Status: queued for the next Shambika build; not yet compiled or verified in the 
 
 ## Change
 
-In `plugin/source/PixelGfx.cpp`, reduce the faceplate's radial grain contribution from `0.08` to `0.03`. This targets the extra spun-metal texture while retaining the existing ordered pixel shading, palette, and controls.
+In `plugin/source/PixelGfx.cpp`, reduce the faceplate's radial grain contribution from `0.08` to `0.03`. This targets the extra spun-metal texture while retaining the existing ordered pixel shading, palette, and controls. (2026-12-06: done in code, see D:\000 software projects\eureka-vst\plugin\source\PixelGfx.cpp line 579; visual check not recorded)
 
 ## Next-build check
 

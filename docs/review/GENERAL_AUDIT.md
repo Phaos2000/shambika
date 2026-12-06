@@ -36,7 +36,7 @@ A test now fails if the folded lines come back.
 
 | # | Finding | Kind | Plan |
 |---|---|---|---|
-| E1 | The standalone app has no tempo of its own: it is fixed at 120 BPM, and it ignores MIDI clock, start and stop. The hardware has an internal tempo of 40-240 BPM, a groove setting and a clock release setting. | Parity gap | **Not implemented; question for the user** (an internal BPM setting, following MIDI clock, or both). |
+| E1 | The standalone app has no tempo of its own: it is fixed at 120 BPM, and it ignores MIDI clock, start and stop. The hardware has an internal tempo of 40-240 BPM, a groove setting and a clock release setting. | Parity gap | **Not implemented; question for the user** (an internal BPM setting, following MIDI clock, or both). | (2026-12-06: groove and clock release now done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
 | E2 | With a synced rate, the LFO keeps its old speed until a clock tick. The firmware does the same. With the host transport stopped, part LFOs freeze between notes. | Nit | List it. |
 | E3 | Synced timing of two LFOs: the firmware resets the tick counter inside the loop, so a second synced LFO divides by 0. The port resets it once and treats 0 as 1. This change is not recorded in the decisions document. | Undeclared difference | **Recorded as a deliberate fix** (copying a division by zero is not useful). |
 | E4 | Ragas (scale tables) and receiving NRPN are missing (decision Q19). | Parity gap | **Listed; question for the user** (now or later). |
@@ -132,7 +132,7 @@ Microseconds per second of audio per voice at 2x / 4x: SVF 5212 / 5807, 4P 19769
 ## The user's answers, carried out
 
 - S4: the oversampling setting is saved in each project (state property `oversampling`; older projects keep the per-user default).
-- E1: an internal BPM (host parameter `multi_bpm`, 40-240, default 120; knob BPM on the SEQ page in both themes). The host's tempo and transport win when the host gives them; with no host transport (the standalone app) incoming MIDI clock, start, continue, stop and song position win while clock ticks arrive. A .MUL multi's clock byte (40 and above) sets the BPM; below 40 means external clock on the hardware and leaves the BPM alone. Not done: the multi's groove template and amount, and the clock release setting (bytes 25-27).
+- E1: an internal BPM (host parameter `multi_bpm`, 40-240, default 120; knob BPM on the SEQ page in both themes). The host's tempo and transport win when the host gives them; with no host transport (the standalone app) incoming MIDI clock, start, continue, stop and song position win while clock ticks arrive. A .MUL multi's clock byte (40 and above) sets the BPM; below 40 means external clock on the hardware and leaves the BPM alone. Not done: the multi's groove template and amount, and the clock release setting (bytes 25-27). (2026-12-06: groove now done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
 - E4: the 32 ragas of the hardware (part byte 4, host parameter `part_raga`, knob RAGA on the SEQ page in both themes). Notes a raga leaves out are not played; the others are retuned in 1/128 semitone steps as in the firmware. NRPN was declined and is not built.
 - X5: INIT ALL resets each voice's 4P mode and flavour to LP4 / liquid and keeps the fitted card.
 
@@ -142,7 +142,7 @@ X4, S2, S4, S6, S8, S10, S11, S12, E2, E4, E5, E6.
 
 ## Still open
 
-- Groove template and amount, and the clock release setting, from the multi (E1).
+- Groove template and amount, and the clock release setting, from the multi (E1). (2026-12-06: done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
 
 ## Hardware test protocol
 

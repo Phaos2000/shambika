@@ -2,7 +2,7 @@
 
 - Q19 (missing original features): add ragas/microtuning, NRPN, groove and latch after the cleanup; leave out the CC map (all parameters are already exposed to the host).
 - Q21 (colour wheel and random palettes): take, adapted to the pixel faceplate.
-- Q11 (phase 2 plan approval): dismissed by the user without an answer; phase 2 not approved.
+- Q11 (phase 2 plan approval): dismissed by the user without an answer; phase 2 not approved. (2026-12-06: done, phase 2 shipped; see D:\000 software projects\eureka-vst\work\audit-20261205\LOOSE_ENDS.md and D:\000 software projects\eureka-vst\docs\AUDIT_REFINE_20261205.md)
 - Q18 (Ambika SVF filter): commission a schematic-based model later, as its own phase after the cleanup.
 - Q17 (VCA response): researched. On the SVF card the firmware pin is tied to ground, so it applies the correction table; that table cancels the SSM2164's exponential curve, so the card's overall loudness response is meant to be linear. The 4-pole and SMR-4 cards use linear VCAs and no table. Our linear response therefore matches both; no change. Possible later refinement: model the SSM2164 curve plus the table exactly, to reproduce any small mismatch between them. Sources: https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/technotes/ , voicecard\voicecard.cc lines 45-69.
 - Q16 (arpeggio start after restart): hardware behaviour (starts on the second held note).

@@ -2,7 +2,7 @@
 
 Date: 2026-11-28. Evidence is in `D:\000 software projects\eureka-vst\docs\PARITY_AUDIT.md`; the user's decisions are in `D:\000 software projects\eureka-vst\docs\PARITY_DECISIONS.md` (question numbers Q11-Q22 below refer to it). Firmware paths are relative to `D:\000 software projects\eureka-vst`.
 
-Status: phase 2 is **not approved** yet (Q11). Top to bottom is the proposed working order.
+Status: phase 2 is **not approved** yet (Q11). Top to bottom is the proposed working order. (2026-12-06: done, phase 2 shipped; see D:\000 software projects\eureka-vst\work\audit-20261205\LOOSE_ENDS.md)
 
 Marker for additions that are not on the hardware: one small symbol in the interface, and one options-menu setting that turns all of them on or off together (off = hardware-only behaviour) (Q22). Items below carrying it are labelled "addition".
 
@@ -24,7 +24,7 @@ Confirmed by the user (Q23): keep YAM, marked as not on the hardware (one small 
 | # | Item | Source | Note |
 |---|---|---|---|
 | B1 | Seven YAM oscillators: PolyBLEP square, PolyBLEP saw, folded triangle, quad PWM, FM with feedback, CS-80 style saw, vowel without phase noise | `milkman/master` commit `8020452` (ported from YAM's `voicecard/oscillator.cc`) | added after the 38 stock shapes, so stock patches keep their sound; addition |
-| B2 | Velocity to filter cutoff and keyboard tracking amount (-64..+64), CC 104 and 105 | YAM source (barnabywalters/ambika-yam, from the "phase57" mod); not in Milkman's port | addition |
+| B2 | Velocity to filter cutoff and keyboard tracking amount (-64..+64), CC 104 and 105 | YAM source (barnabywalters/ambika-yam, from the "phase57" mod); not in Milkman's port | addition | (2026-12-06: done, see D:\000 software projects\eureka-vst\plugin\engine\parameters.cc lines 360-361)
 | B3 | Importing patches made on a YAM unit | YAM source | YAM's "saw" and "square" slots hold the PolyBLEP versions; Milkman numbers them differently, so import needs a translation table |
 | B4 | Check Milkman's YAM port against the YAM source | YAM source | not yet verified |
 
@@ -32,9 +32,9 @@ Confirmed by the user (Q23): keep YAM, marked as not on the hardware (one small 
 
 | # | Item | Firmware reference | Decision / note |
 |---|---|---|---|
-| C1 | Ragas / microtuning: equal plus 31 scales | `controller\resources.h` lines 48-77; `controller\part.cc` lines 634-647 | add after the cleanup (Q19) |
-| C2 | Groove templates (swing, shuffle, push, lag, human, monkey) and groove amount | `controller\resources.h` lines 79-84; `controller\multi.h` | add (Q19); needs A1, A2 |
-| C3 | Arpeggiator latch | `controller\multi.h` | add (Q19); needs A1 |
+| C1 | Ragas / microtuning: equal plus 31 scales | `controller\resources.h` lines 48-77; `controller\part.cc` lines 634-647 | add after the cleanup (Q19) | (2026-12-06: done, see D:\000 software projects\eureka-vst\plugin\engine\parameters.cc kRagas line 141)
+| C2 | Groove templates (swing, shuffle, push, lag, human, monkey) and groove amount | `controller\resources.h` lines 79-84; `controller\multi.h` | add (Q19); needs A1, A2 | (2026-12-06: done, see D:\000 software projects\eureka-vst\plugin\source\PluginParameters.cpp lines 191-196)
+| C3 | Arpeggiator latch | `controller\multi.h` | add (Q19); needs A1 | (2026-12-06: done, see D:\000 software projects\eureka-vst\work\audit-20261205\LOOSE_ENDS.md)
 | C4 | Sequence lengths 17-32 (sequence 1 runs on into sequence 2) | `controller\part.cc` `(step + (sequence << 4)) & 0x1f` | open; needs A2 |
 | C5 | NRPN receive | `controller\parameter.cc` lines 302-348 | add (Q19) |
 | C6 | Program change and bank select | `controller\midi_dispatcher.h` | open |

@@ -2,12 +2,15 @@
 
 #pragma once
 
-// The ABOUT panel's credits, in one place. To credit someone, add a line to
-// kCredits: { "name or handle", "a few general words" }. Text is UTF-8; of the
+// The ABOUT dialog's names, in one place, in two lists: kCredits for the
+// people whose work Shambika is made of, kThanks for the people who helped.
+// To add someone, add a line to either list: { "name or handle", "a few
+// general words" }. The dialog grows to fit and scrolls past 80% of the
+// plug-in's height. Text is UTF-8; of the
 // accented letters only É and é are drawn (written "\xc3\x89" and
 // "\xc3\xa9" here, so every compiler reads them the same), so keep to plain
 // ASCII otherwise. Public handles only: no e-mail addresses or other
-// personal details. The panel shows the lines in this order and wraps long
+// personal details. The dialog shows the lines in this order and wraps long
 // ones.
 
 namespace ambika_plugin::credits
@@ -23,7 +26,10 @@ namespace ambika_plugin::credits
         { "\xc3\x89milie Gillet / Mutable Instruments", "original design and firmware" },
         { "Milkman8008 (Tootable Instruments)", "eureka! plug-in" },
         { "Phaos", "development" },
-        { "MZD", "hardware recordings for filter accuracy, thanks!" },
+    };
+
+    inline constexpr Credit kThanks[] {
+        { "MZD", "hardware recordings for filter accuracy" },
         { "Piszpunta", "testing and feedback" },
         { "Pink Cheese", "hardware advice" },
     };

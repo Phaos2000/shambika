@@ -393,7 +393,7 @@ namespace ambika_plugin
     {
         topics = parseHelp (helpText(), style.pixel);
         setWantsKeyboardFocus (true);
-        setOpaque (true);
+        setOpaque (m == Mode::Help);
     }
 
     InfoOverlay::~InfoOverlay() = default;
@@ -407,6 +407,7 @@ namespace ambika_plugin
     void InfoOverlay::setMode (Mode m)
     {
         shownMode = m;
+        setOpaque (m == Mode::Help);
         scroll = 0;
         repaint();
     }
@@ -417,6 +418,7 @@ namespace ambika_plugin
             return;
         topicIndex = juce::jlimit (0, (int) topics.size() - 1, index);
         shownMode = Mode::Help;
+        setOpaque (true);
         scroll = 0;
         rowsTopic = -1;
         repaint();
@@ -493,6 +495,12 @@ namespace ambika_plugin
         const auto& mt = p.m;
         hits.clear();
         placed.clear();
+        dialog = {};
+        if (shownMode == Mode::About)
+        {
+            drawAbout (p);
+            return;
+        }
         const int W = style.baseWidth, H = style.baseHeight, M = mt.margin;
         p.fill (Ground, 0, 0, W, H);
         // The frame and its title strip.
@@ -516,10 +524,7 @@ namespace ambika_plugin
         }
         const int top = keyY + mt.key + mt.gap / 2;
         const juce::Rectangle<int> body (M + mt.gap / 2, top, W - 2 * M - mt.gap, H - M - mt.gap / 2 - top);
-        if (shownMode == Mode::Help)
-            drawHelp (p, body);
-        else
-            drawAbout (p, body);
+        drawHelp (p, body);
         // Hint line, left of the keys.
         const juce::String hint = maxScroll > 0 ? "WHEEL / ARROWS SCROLL  ESC CLOSES" : "ESC CLOSES";
         p.text (hint, M + mt.gap / 2, keyY + (mt.key - 7) / 2, Dim);
@@ -600,23 +605,20 @@ namespace ambika_plugin
             thumbArea = {};
     }
 
-    void InfoOverlay::drawAbout (Painter& p, juce::Rectangle<int> body)
+    void InfoOverlay::drawAbout (Painter& p)
     {
-        // The logo and tagline at the top, the licences at the foot, and
-        // between them the credits as a plain two-column list (name, role),
-        // one entry after another, scrolling when it outgrows the space.
+        // A dialog centred over the plug-in, as big as its contents: the
+        // logo and tagline, then CREDITS and THANKS as plain name | role
+        // lists, then the licences and the keys. It grows with the lists up
+        // to 80% of the plug-in's height; past that the lists scroll.
         const auto& mt = p.m;
-        p.fill (Ground, body.getX(), body.getY(), body.getWidth(), body.getHeight());
+        const int W = style.baseWidth, H = style.baseHeight;
         const bool px = style.pixel;
         const int k = px ? 1 : 2;                      // the theme's text size
+        const int cw = 6 * k;                          // one character's advance
         const int line = 7 * k + (px ? 3 : 5);
-        const auto in = body.reduced (px ? 10 : 24, px ? 8 : 14);
-        const int cx = in.getCentreX();
-        auto centred = [&] (const juce::String& s, int y, int role)
-        {
-            p.textK (s, cx - (s.length() * 6 * k - k) / 2, y, role, k);
-        };
-        // Lines of about equal length, not a long line and an orphan.
+        const int pad = px ? 12 : 22;
+        const int rowGap = line / 3;
         auto balanced = [] (const juce::String& text, int columns)
         {
             const int lines = wrapText (text, columns).size();
@@ -624,15 +626,89 @@ namespace ambika_plugin
                               : wrapText (text, juce::jmin (columns, text.length() / lines + 8));
         };
 
-        // Top.
-        int y = in.getY();
+        // The two lists.
+        struct Entry { juce::String name, role; };
+        std::vector<std::pair<juce::String, std::vector<Entry>>> lists (2);
+        lists[0].first = "CREDITS";
+        lists[1].first = "THANKS";
+        if (! testCredits.empty())
+            for (const auto& [n, r] : testCredits)
+                lists[0].second.push_back ({ n, r });
+        else
+            for (const auto& c : credits::kCredits)
+                lists[0].second.push_back ({ juce::String::fromUTF8 (c.name), juce::String::fromUTF8 (c.role) });
+        for (const auto& c : credits::kThanks)
+            lists[1].second.push_back ({ juce::String::fromUTF8 (c.name), juce::String::fromUTF8 (c.role) });
+        int longestName = 0, longestRole = 0;
+        for (const auto& l : lists)
+            for (const auto& e : l.second)
+            {
+                longestName = juce::jmax (longestName, e.name.length());
+                longestRole = juce::jmax (longestRole, e.role.length());
+            }
+
+        // Width: a name and a role of up to 30 (panel 26) characters side by side, and
+        // room for the scroll bar, within half to 85% of the plug-in.
+        const int want = (longestName + 2 + juce::jmin (px ? 30 : 26, longestRole)) * cw + mt.bar + mt.gap + 2 * pad;
+        const int dw = juce::jlimit (W / 2, W * 17 / 20, want);
+        const int iw = dw - 2 * pad;
+        const int listW = iw - mt.bar - mt.gap;
+        const int nameCols = juce::jmin (longestName, juce::jmax (8, listW * 3 / 5 / cw - 2));
+        const int nameW = (nameCols + 2) * cw;
+        const int roleCols = juce::jmax (8, (listW - nameW) / cw);
+
+        // Heights.
         const auto logo = p.logoK (0, 0, 1, true);
+        juce::String licence;
+        for (const auto* l : credits::kLicences)
+            licence << (licence.isEmpty() ? "" : " ") << juce::String::fromUTF8 (l);
+        const auto taglineLines = balanced (juce::String::fromUTF8 (credits::kTagline), iw / cw - 2);
+        const auto licenceLines = balanced (licence, iw / cw);
+        int headH = mt.band + pad * 2 / 3 + (logo.x > 0 ? logo.y + line / 2 : 0) + taglineLines.size() * line;
+#ifdef JucePlugin_VersionString
+        headH += line;
+#endif
+        headH += line / 2;
+        struct Row2 { juce::StringArray name, role; int height; };
+        std::vector<std::vector<Row2>> rowsOf;
+        int listH = 0;
+        for (size_t s = 0; s < lists.size(); ++s)
+        {
+            if (s > 0) listH += line / 2;
+            listH += line + rowGap;                    // heading and rule
+            auto& rs = rowsOf.emplace_back();
+            for (const auto& e : lists[s].second)
+            {
+                Row2 r { wrapText (e.name, nameCols), wrapText (e.role, roleCols), 0 };
+                r.height = line * juce::jmax (r.name.size(), r.role.size()) + rowGap;
+                listH += r.height;
+                rs.push_back (std::move (r));
+            }
+        }
+        const int footH = line / 2 + licenceLines.size() * line + mt.gap / 2 + mt.key + pad / 2;
+        const int cap = H * 4 / 5;
+        const int viewH = juce::jmin (listH, cap - headH - footH);
+        const int dh = headH + viewH + footH;
+        dialog = { (W - dw) / 2, (H - dh) / 2, dw, dh };
+        const int dx = dialog.getX(), dy = dialog.getY(), x0 = dx + pad;
+        auto centred = [&] (const juce::String& s, int y, int role)
+        {
+            p.textK (s, dx + (dw - (s.length() * cw - k)) / 2, y, role, k);
+        };
+
+        p.fill (Ground, 0, 0, W, H);
+        p.fill (Face, dx, dy, dw, dh);
+        p.frame (Rule, dx - 1, dy - 1, dw + 2, dh + 2);
+        p.band (dx, dy, dw, "ABOUT");
+
+        // Top.
+        int y = dy + mt.band + pad * 2 / 3;
         if (logo.x > 0)
         {
-            p.logoK (cx - logo.x / 2, y, 1, false);
+            p.logoK (dx + (dw - logo.x) / 2, y, 1, false);
             y += logo.y + line / 2;
         }
-        for (const auto& l : balanced (juce::String::fromUTF8 (credits::kTagline), in.getWidth() / (6 * k) - 4))
+        for (const auto& l : taglineLines)
         {
             centred (l, y, Text);
             y += line;
@@ -643,60 +719,39 @@ namespace ambika_plugin
 #endif
         y += line / 2;
 
-        // Foot.
-        const int footN = (int) std::size (credits::kLicences);
-        const int footTop = in.getBottom() - footN * line + (line - 7 * k);
-        for (int i = 0; i < footN; ++i)
-            centred (juce::String::fromUTF8 (credits::kLicences[i]), footTop + i * line, Dim);
-
-        // The list: CREDITS, a rule, then name | role rows.
-        std::vector<std::pair<juce::String, juce::String>> list = testCredits;
-        if (list.empty())
-            for (const auto& c : credits::kCredits)
-                list.push_back ({ juce::String::fromUTF8 (c.name), juce::String::fromUTF8 (c.role) });
-        p.textK ("CREDITS", in.getX(), y, Heading, k);
-        y += line;
-        p.fill (Rule, in.getX(), y - (line - 7 * k) / 2 - 1, in.getWidth(), 1);
-        y += line / 3;
-        textArea = { in.getX(), y, in.getWidth() - mt.bar - mt.gap, footTop - line / 2 - y };
-        const int nameCols = juce::jmax (8, textArea.getWidth() * 3 / 5 / (6 * k) - 2);
-        int longest = 0;
-        for (const auto& e : list)
-            longest = juce::jmax (longest, e.first.length());
-        const int nameW = (juce::jmin (nameCols, longest) + 2) * 6 * k;
-        const int roleCols = juce::jmax (8, (textArea.getWidth() - nameW) / (6 * k));
-        struct Row2 { juce::StringArray name, role; };
-        std::vector<Row2> rowsList;
-        int total = 0;
-        const int gap = line / 3;
-        for (const auto& e : list)
-        {
-            Row2 r { wrapText (e.first, juce::jmin (nameCols, longest)), wrapText (e.second, roleCols) };
-            total += line * juce::jmax (r.name.size(), r.role.size()) + gap;
-            rowsList.push_back (std::move (r));
-        }
-        maxScroll = juce::jmax (0, total - textArea.getHeight());
+        // The lists, scrolled within their view.
+        textArea = { x0, y, listW, viewH };
+        maxScroll = juce::jmax (0, listH - viewH);
         scroll = juce::jlimit (0, maxScroll, scroll);
-        int ry = textArea.getY() - scroll;
         auto visible = [&] (int yy) { return yy >= textArea.getY() && yy + 7 * k <= textArea.getBottom(); };
-        for (const auto& r : rowsList)
+        int ry = y - scroll;
+        for (size_t s = 0; s < lists.size(); ++s)
         {
-            for (int i = 0; i < r.name.size(); ++i)
-                if (visible (ry + i * line))
-                    p.textK (r.name[i], textArea.getX(), ry + i * line, Heading, k);
-            for (int i = 0; i < r.role.size(); ++i)
-                if (visible (ry + i * line))
-                    p.textK (r.role[i], textArea.getX() + nameW, ry + i * line, Text, k);
-            ry += line * juce::jmax (r.name.size(), r.role.size()) + gap;
+            if (s > 0) ry += line / 2;
+            if (visible (ry))
+                p.textK (lists[s].first, x0, ry, Heading, k);
+            const int ruleY = ry + line - (line - 7 * k) / 2 - 1;
+            if (ruleY >= textArea.getY() && ruleY < textArea.getBottom())
+                p.fill (Rule, x0, ruleY, listW, 1);
+            ry += line + rowGap;
+            for (const auto& r : rowsOf[s])
+            {
+                for (int i = 0; i < r.name.size(); ++i)
+                    if (visible (ry + i * line))
+                        p.textK (r.name[i], x0, ry + i * line, Text, k);
+                for (int i = 0; i < r.role.size(); ++i)
+                    if (visible (ry + i * line))
+                        p.textK (r.role[i], x0 + nameW, ry + i * line, Dim, k);
+                ry += r.height;
+            }
         }
-        // The scroll bar, only when the list is longer than the space.
         if (maxScroll > 0)
         {
-            barArea = { in.getRight() - mt.bar, textArea.getY(), mt.bar, textArea.getHeight() };
+            barArea = { dx + dw - pad - mt.bar, textArea.getY(), mt.bar, textArea.getHeight() };
             p.fill (Ground, barArea.getX(), barArea.getY(), barArea.getWidth(), barArea.getHeight());
             p.frame (Rule, barArea.getX(), barArea.getY(), barArea.getWidth(), barArea.getHeight());
             const int track = barArea.getHeight() - 2;
-            const int thumbH = juce::jmax (12, track * textArea.getHeight() / juce::jmax (1, total));
+            const int thumbH = juce::jmax (12, track * viewH / juce::jmax (1, listH));
             const int thumbY = barArea.getY() + 1 + (track - thumbH) * scroll / maxScroll;
             thumbArea = { barArea.getX() + 1, thumbY, barArea.getWidth() - 2, thumbH };
             p.fill (Thumb, thumbArea.getX(), thumbArea.getY(), thumbArea.getWidth(), thumbArea.getHeight());
@@ -706,9 +761,36 @@ namespace ambika_plugin
             barArea = {};
             thumbArea = {};
         }
+
+        // Foot: the licences, then a hint and the keys.
+        y = textArea.getBottom() + line / 2;
+        for (const auto& l : licenceLines)
+        {
+            centred (l, y, Dim);
+            y += line;
+        }
+        const int keyW = px ? 54 : 64, keyY = dy + dh - pad / 2 - mt.key;
+        int kx = dx + dw - pad - 2 * keyW - 4;
+        juce::String hint (maxScroll > 0 ? "WHEEL / ARROWS SCROLL  ESC CLOSES" : "ESC CLOSES");
+        if (x0 + hint.length() * 6 + mt.gap > kx)
+            hint = maxScroll > 0 ? "WHEEL SCROLLS" : "";
+        p.text (hint, x0, keyY + (mt.key - 7) / 2, Dim);
+        for (const auto& [label, id] : { std::pair<const char*, int> { "HELP", 0 }, { "CLOSE", 2 } })
+        {
+            p.key (kx, keyY, keyW, label, false);
+            hits.push_back ({ { kx - 1, keyY - 1, keyW + 2, mt.key + 2 }, [this, id]
+            {
+                if (id == 2) close();
+                else setMode (Mode::Help);
+            } });
+            kx += keyW + 4;
+        }
+        // A click inside the dialog does nothing; a click outside closes it.
+        hits.push_back ({ dialog, [] {} });
+        hits.push_back ({ { 0, 0, W, H }, [this] { close(); } });
     }
 
-    juce::Image InfoOverlay::renderBase()
+    juce::Image InfoOverlay::renderBase (const juce::Image& under)
     {
         std::unique_ptr<Painter> p;
         if (style.pixel)
@@ -717,6 +799,21 @@ namespace ambika_plugin
             p = std::make_unique<PanelPainter> (style);
         draw (*p);
         auto image = p->finish();
+        if (! dialog.isEmpty())
+        {
+            // The dialog over the page under it (or a plain ground), dimmed.
+            juce::Image out (juce::Image::RGB, style.baseWidth, style.baseHeight, true);
+            juce::Graphics g (out);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            if (under.isValid())
+                g.drawImage (under, out.getBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+            else
+                g.drawImageAt (image, 0, 0);
+            g.fillAll (juce::Colours::black.withAlpha (kDim));
+            g.drawImage (image, dialog.getX(), dialog.getY(), dialog.getWidth(), dialog.getHeight(),
+                         dialog.getX(), dialog.getY(), dialog.getWidth(), dialog.getHeight());
+            return out;
+        }
         // Screenshots at 1x too, for tools and tests.
         juce::Graphics g (image);
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
@@ -740,6 +837,15 @@ namespace ambika_plugin
         draw (*p);
         base = p->finish();
         g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        if (! dialog.isEmpty())
+        {
+            // ABOUT: the plug-in stays visible, dimmed, around the dialog.
+            g.fillAll (juce::Colours::black.withAlpha (kDim));
+            const auto d = scaled (dialog);
+            g.drawImage (base, d.getX(), d.getY(), d.getWidth(), d.getHeight(),
+                         dialog.getX(), dialog.getY(), dialog.getWidth(), dialog.getHeight());
+            return;
+        }
         g.drawImage (base, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
         // The screenshots at the window's resolution.
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);

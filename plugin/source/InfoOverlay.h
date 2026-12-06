@@ -56,7 +56,10 @@ namespace ambika_plugin
         std::function<void()> onClose;
 
         // The overlay drawn at 1x, screenshots included (tests and tools).
-        juce::Image renderBase();
+        // Drawn at base size. ABOUT is a dialog: pass the page under it to
+        // see it in place, dimmed.
+        juce::Image renderBase (const juce::Image& under = {});
+        juce::Rectangle<int> dialogArea() const { return dialog; }  // ABOUT, base pixels, as last drawn
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -103,7 +106,7 @@ namespace ambika_plugin
 
         void draw (Painter&);
         void drawHelp (Painter&, juce::Rectangle<int> body);
-        void drawAbout (Painter&, juce::Rectangle<int> body);
+        void drawAbout (Painter&);
         void layoutRows (int width);
         void scrollBy (int delta);
         void close();
@@ -120,6 +123,8 @@ namespace ambika_plugin
         int rowsWidth = -1, rowsTopic = -1;
         std::vector<Hit> hits;
         juce::Rectangle<int> textArea, barArea, thumbArea;  // base pixels, this frame
+        juce::Rectangle<int> dialog;                        // ABOUT only
+        static constexpr float kDim = 0.6f;                 // the shade over the plug-in behind ABOUT
         bool draggingThumb = false;
         int grabOffset = 0;
         struct Placed { juce::Image image; juce::Rectangle<int> area; juce::Rectangle<int> clip; };

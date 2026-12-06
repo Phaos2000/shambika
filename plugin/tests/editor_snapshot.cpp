@@ -1520,6 +1520,7 @@ int main (int argc, char** argv)
                             check (InfoOverlay::picture (b.text, pixel != nullptr).isValid(), "picture " + b.text);
             }
 
+            const auto under = paint();  // the page ABOUT opens over
             view->showInfo (false);
             auto* overlay = overlayOf();
             if (overlay == nullptr) { check (false, "no help overlay"); continue; }
@@ -1529,16 +1530,26 @@ int main (int argc, char** argv)
                 writePng (overlay->renderBase(), views.getChildFile (prefix + "help-" + juce::String (t + 1).paddedLeft ('0', 2) + ".png"));
             }
             overlay->setMode (InfoOverlay::Mode::About);
-            writePng (overlay->renderBase(), views.getChildFile (prefix + "about.png"));
+            writePng (overlay->renderBase (under), views.getChildFile (prefix + "about.png"));
+            {
+                // ABOUT is a dialog over the plug-in, not a full window.
+                const auto d = overlay->dialogArea();
+                const auto full = overlay->renderBase().getBounds();
+                check (! d.isEmpty() && d.getWidth() < full.getWidth() && d.getHeight() <= full.getHeight() * 4 / 5
+                           && d.getCentreX() == full.getCentreX(),
+                       "ABOUT is a compact centred dialog");
+            }
             // A long list scrolls instead of breaking the layout.
             for (int i = 0; i < 20; ++i)
                 InfoOverlay::testCredits.push_back ({ "Contributor " + juce::String (i + 1),
                                                       i % 3 == 0 ? "a longer role that runs over more than one line of the list to test wrapping in the role column"
                                                                  : "testing and ideas" });
-            writePng (overlay->renderBase(), views.getChildFile (prefix + "about-20.png"));
+            writePng (overlay->renderBase (under), views.getChildFile (prefix + "about-20.png"));
             check (overlay->scrollable(), "a 20-name credit list scrolls");
+            check (overlay->dialogArea().getHeight() <= overlay->renderBase().getHeight() * 4 / 5,
+                   "a long list grows the dialog only to 80% of the plug-in");
             overlay->keyPressed (juce::KeyPress (juce::KeyPress::endKey));
-            writePng (overlay->renderBase(), views.getChildFile (prefix + "about-20-end.png"));
+            writePng (overlay->renderBase (under), views.getChildFile (prefix + "about-20-end.png"));
             InfoOverlay::testCredits.clear();
             overlay->setMode (InfoOverlay::Mode::About);
             overlay->renderBase();

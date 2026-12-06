@@ -522,6 +522,157 @@ int main (int argc, char** argv)
     }
 
 
+    if (argc >= 3 && juce::String (argv[2]) == "--release-stress")
+    {
+        // Release stress: every host rate from 44.1 to 192 kHz and every
+        // power-of-two buffer from 16 to 2048 (plus odd host splits), all six
+        // voices on all six parts at full polyphony across every filter card,
+        // extreme automation of every parameter, state save/restore into a
+        // fresh instance, and load/unload cycles. Output must stay finite and
+        // bounded, and fall silent after all notes off.
+        // Optional argv[3]: seconds-ish scale (1 = quick; CI uses 3).
+        const int scale = argc >= 4 ? juce::jmax (1, juce::String (argv[3]).getIntValue()) : 1;
+        juce::Random random (20261206);
+        plugin->releaseResources();
+        plugin.reset();
+        const double rates[] = { 44100., 48000., 88200., 96000., 176400., 192000. };
+        const int sizes[] = { 16, 32, 64, 128, 256, 512, 1024, 2048 };
+        auto setByName = [] (juce::AudioPluginInstance& p, const juce::String& name, float v)
+        {
+            if (auto* q = findParameter (p, name)) q->setValueNotifyingHost (v);
+        };
+        int cases = 0;
+        for (double fs : rates)
+            for (int bs : sizes)
+            {
+                auto p = formats.createPluginInstance (description, fs, bs, error);
+                if (p == nullptr) { check (false, "instantiate at " + juce::String (fs) + "/" + juce::String (bs) + " (" + error + ")"); continue; }
+                p->setPlayConfigDetails (0, 2, fs, bs);
+                p->prepareToPlay (fs, bs);
+                // Voices spread over the six parts, cards cycling SVF, 4P, SMR4, SMR4 2-pole.
+                for (int v = 1; v <= 6; ++v)
+                {
+                    setByName (*p, "Voice " + juce::String (v) + " Part", (float) v / 6.f);
+                    setByName (*p, "Voice " + juce::String (v) + " Filter Card", (float) ((v + cases) % 4) / 3.f);
+                }
+                for (int part = 1; part <= 6; ++part)
+                {
+                    setByName (*p, "P" + juce::String (part) + " Cutoff", 1.f);
+                    setByName (*p, "P" + juce::String (part) + " Resonance", 1.f);
+                }
+                auto& params = p->getParameters();
+                juce::AudioBuffer<float> buffer (juce::jmax (2, p->getTotalNumOutputChannels()), bs);
+                const int blocks = juce::jmax (8, (int) (fs * 0.5 * scale / bs));
+                bool finite = true;
+                double peak = 0;
+                for (int b = 0; b < blocks; ++b)
+                {
+                    juce::MidiBuffer midi;
+                    if (b % 16 == 0)
+                        for (int ch = 1; ch <= 6; ++ch)
+                            for (int n = 0; n < 8; ++n)
+                                midi.addEvent (juce::MidiMessage::noteOn (ch, 24 + random.nextInt (90), (juce::uint8) (1 + random.nextInt (127))),
+                                               random.nextInt (bs));
+                    if (b % 16 == 12)
+                        for (int ch = 1; ch <= 6; ++ch)
+                            midi.addEvent (juce::MidiMessage::pitchWheel (ch, random.nextBool() ? 0 : 16383), random.nextInt (bs));
+                    // Extreme automation: a few parameters jump to 0 or 1 every
+                    // block (cards, voice routing and the extras master kept
+                    // out, so the voices keep sounding and the routing stays).
+                    for (int k = 0; k < 6 && params.size() > 0; ++k)
+                    {
+                        auto* q = params[random.nextInt (params.size())];
+                        const auto name = q->getName (64);
+                        if (name.contains ("Card") || name.contains ("Part") || name == "Extras" || name.contains ("Volume")
+                            || name.contains ("Output") || name.contains ("Bypass") || name.contains ("Channel"))
+                            continue;
+                        q->setValueNotifyingHost (random.nextBool() ? 0.f : 1.f);
+                    }
+                    // Hosts split blocks: sometimes a short odd block.
+                    const int n = (b % 5 == 4 && bs > 16) ? 1 + random.nextInt (bs - 1) : bs;
+                    juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), n);
+                    view.clear();
+                    p->processBlock (view, midi);
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const float x = view.getSample (c, i);
+                            finite &= std::isfinite (x);
+                            peak = juce::jmax (peak, (double) std::abs (x));
+                        }
+                }
+                // State round trip into a fresh instance, then all notes off and release.
+                juce::MemoryBlock state;
+                p->getStateInformation (state);
+                auto q = formats.createPluginInstance (description, fs, bs, error);
+                bool restored = q != nullptr;
+                if (q != nullptr)
+                {
+                    q->setPlayConfigDetails (0, 2, fs, bs);
+                    q->prepareToPlay (fs, bs);
+                    q->setStateInformation (state.getData(), (int) state.getSize());
+                    juce::MemoryBlock again;
+                    q->getStateInformation (again);
+                    juce::MemoryBlock third;
+                    p->getStateInformation (third);
+                    restored = again.getSize() > 0 && third == state;
+                    q->releaseResources();
+                }
+                // Back to the default sound (as loading a project would:
+                // the random automation may have left drones, a running
+                // sequencer or a minute-long release), then all notes off.
+                for (auto* r : params)
+                    r->setValueNotifyingHost (r->getDefaultValue());
+                double tail = 0;
+                for (int b = 0; b < (int) (fs * 6 / bs) + 2; ++b)
+                {
+                    juce::MidiBuffer midi;
+                    if (b == 0)
+                        for (int ch = 1; ch <= 16; ++ch)
+                        {
+                            midi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+                            midi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+                        }
+                    buffer.clear();
+                    p->processBlock (buffer, midi);
+                    if (b >= (int) (fs * 5 / bs))
+                        for (int c = 0; c < 2; ++c)
+                            tail = juce::jmax (tail, (double) buffer.getMagnitude (c, 0, bs));
+                }
+                p->releaseResources();
+                const bool ok = finite && peak < 64.0 && restored && tail < 1e-3;
+                if (! ok || bs == 512)
+                    std::printf ("      %6.0f Hz / %4d: peak %.3f, tail %.6f, finite %d, state %d\n", fs, bs, peak, tail, (int) finite, (int) restored);
+                check (ok, "release stress " + juce::String (fs, 0) + " Hz, " + juce::String (bs) + " samples");
+                ++cases;
+            }
+        // Load/unload cycles: create, prepare, play, destroy.
+        bool cycles = true;
+        for (int i = 0; i < 40 * scale; ++i)
+        {
+            const double fs = rates[(size_t) i % 6];
+            const int bs = sizes[(size_t) i % 8];
+            auto p = formats.createPluginInstance (description, fs, bs, error);
+            if (p == nullptr) { cycles = false; break; }
+            p->setPlayConfigDetails (0, 2, fs, bs);
+            p->prepareToPlay (fs, bs);
+            juce::AudioBuffer<float> buffer (2, bs);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            p->processBlock (buffer, midi);
+            p->releaseResources();
+            p->prepareToPlay (rates[(size_t) (i + 3) % 6], bs);  // re-prepare at another rate, as hosts do
+            buffer.clear();
+            midi.clear();
+            p->processBlock (buffer, midi);
+            cycles &= std::isfinite (buffer.getMagnitude (0, 0, bs));
+            p->releaseResources();
+        }
+        check (cycles, "load, prepare, re-prepare and unload cycles");
+        std::printf ("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
+        return failures ? 1 : 0;
+    }
+
     if (argc >= 3 && juce::String (argv[2]) == "--instance-stress")
     {
         // Actual VST3 instances, independent audio workers, and deterministic

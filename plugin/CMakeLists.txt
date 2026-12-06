@@ -438,6 +438,12 @@ set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 		set(_wave_auto_manifest FALSE)
 	endif()
 
+	# LV2 on Linux only (Linux hosts such as Ardour and Carla prefer it).
+	if(UNIX AND NOT APPLE)
+		set(AMBIKA_FORMATS VST3 LV2 Standalone)
+	else()
+		set(AMBIKA_FORMATS VST3 AU Standalone)
+	endif()
 	juce_add_plugin(AmbikaPlugin
 		VST3_AUTO_MANIFEST ${_wave_auto_manifest}
 		PRODUCT_NAME "${AMBIKA_PLUGIN_NAME}"
@@ -448,7 +454,8 @@ set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 		# Projects saved with the old ID do not find this plugin.
 		PLUGIN_MANUFACTURER_CODE Akvs
 		PLUGIN_CODE Shb1
-		FORMATS VST3 AU Standalone
+		FORMATS ${AMBIKA_FORMATS}
+		LV2URI "https://github.com/phaos2000/shambika"
 		IS_SYNTH TRUE
 		NEEDS_MIDI_INPUT TRUE
 		NEEDS_MIDI_OUTPUT FALSE
@@ -587,6 +594,9 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		add_test(NAME ambika_vst3_instance_stress_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --instance-stress)
 		set_tests_properties(ambika_vst3_instance_stress_test PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_release_stress_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --release-stress 1)
+		set_tests_properties(ambika_vst3_release_stress_test PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 		add_test(NAME ambika_vst3_offline_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --offline-check)
 		set_tests_properties(ambika_vst3_offline_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)

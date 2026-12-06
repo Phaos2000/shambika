@@ -1,0 +1,76 @@
+name: Shambika builds and stress tests
+# Builds and packages Windows, macOS (universal) and Linux, then runs the
+# whole test suite, a release stress test and pluginval/auval on each.
+# Packages are workflow artifacts only: no release, no tag.
+on:
+  push:
+    branches: [ambika-parity]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-builds-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-test:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: windows-x64
+            runner: windows-2022
+          - target: mac-universal
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Linux dependencies
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils python3-pil
+      - name: macOS dependencies
+        if: matrix.target == 'mac-universal'
+        run: brew install ninja
+      - name: Build and package
+        run: bash .github/scripts/release-builds.sh ${{ matrix.target }} build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-${{ matrix.target }}
+          path: |
+            Shambika-*.zip
+            Shambika-*.tar.gz
+          if-no-files-found: error
+      - name: Test suite and stress tests
+        id: tests
+        continue-on-error: true
+        run: bash .github/scripts/release-builds.sh ${{ matrix.target }} test
+      - name: pluginval, auval, LV2 and standalone
+        id: validate
+        continue-on-error: true
+        run: bash .github/scripts/release-builds.sh ${{ matrix.target }} validate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-${{ matrix.target }}-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+      - name: Result
+        if: always()
+        run: |
+          cat summary.log 2>/dev/null || true
+          test "${{ steps.tests.outcome }}" = success && test "${{ steps.validate.outcome }}" = success

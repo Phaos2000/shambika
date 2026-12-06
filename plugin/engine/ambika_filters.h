@@ -261,16 +261,13 @@ constexpr float kFit4pmKScale = 0.955f;  // loop gain tolerance (-4.5 %), set by
 // Overrides: _I1 (A), _M, _ASYM, _DV (V), _INFIT, _VCA, _VCA_DT, _VCA_DB.
 //
 // REFIT 2026-12-06 to VOL's second LP4 Liquid session (takes 1-5, one
-// session, docs/filters/SHAMBIKA_4PM_VOL_FIT_20261205.md section 15): the
-// card plays about 155 cents higher and its whistle falls faster towards
-// onset and at low cutoff than in the first session. Five values move, all
-// inside the ranges argued above: _VCA_DT 2.29 -> 3.21 K and _VCA_DB
-// -1.336 -> -0.623 dB (take 4: pitch within 0.6 cents over cutoff 40-100),
-// soft leakage _I1 5.4 -> 2.31 uA with _M 4.465 -> 3.47 (now 4.6 uA in total
-// at 1 V, further inside the 100 uA datasheet limit) and loop gain _KSCALE
-// 0.960 -> 0.9533 (level versus resonance 63-51 within 0.2 dB, versus
-// cutoff 40-100 within 0.5 dB). Older figures in the comments above refer
-// to the first session.
+// session, docs/filters/SHAMBIKA_4PM_VOL_FIT_20261205.md sections 15-16).
+// Section 16 values (joint fit of level, pitch and H2/H3 against cutoff and
+// resonance, and the resonance 50/49/48 fade): _VCA_DT 3.36 K, _VCA_DB
+// -0.638 dB, _I1 6.16 uA, _M 4.52, _TB 10.58 V, _ASYM 1.50, _VOS +0.033 mV,
+// _KSCALE 0.9451, _INFIT 0.792, plus a linear leak across C22, _GLEAK
+// 25.4 nS (about 39 Mohm; see FourPmExactGLeak). Older figures in the
+// comments above refer to the first session.
 inline double FourPmEnvDouble(const char* name, double fallback) {
 #if defined(_MSC_VER)
 #pragma warning(suppress: 4996)
@@ -290,7 +287,7 @@ inline bool FourPmExactOsc() {
   return on;
 }
 inline double FourPmExactTb() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_TB", 11.5);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_TB", 10.58);
   return v;
 }
 inline double FourPmExactCj() {
@@ -298,15 +295,15 @@ inline double FourPmExactCj() {
   return v;
 }
 inline float FourPmExactKScale() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_KSCALE", 0.9533));
+  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_KSCALE", 0.9451));
   return v;
 }
 inline double FourPmExactI1() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_I1", 2.31e-6);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_I1", 6.16e-6);
   return v;
 }
 inline double FourPmExactM() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_M", 3.47);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_M", 4.52);
   return v;
 }
 // Soft-branch exponent of the negative half (default: same as positive).
@@ -315,7 +312,13 @@ inline double FourPmExactMNeg() {
   return v;
 }
 inline double FourPmExactAsym() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_ASYM", 1.30);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_ASYM", 1.50);
+  return v;
+}
+// Linear leak across C22 (S), e.g. 4053 off-channel and integrator leakage:
+// a loss that grows as the cell frequency falls, with no added distortion.
+inline double FourPmExactGLeak() {
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_GLEAK", 25.4) * 1e-9;
   return v;
 }
 inline double FourPmExactDv() {
@@ -323,7 +326,7 @@ inline double FourPmExactDv() {
   return v;
 }
 inline float FourPmExactInFit() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_INFIT", 0.931));
+  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_INFIT", 0.792));
   return v;
 }
 inline bool FourPmExactVca() {
@@ -335,9 +338,9 @@ inline float FourPmExactCellHz(float cutoff) {
   constexpr double kT0 = 298.15;                                  // 25 C calibration
   constexpr double kUnityHz = 1.0 / (2.0 * 3.14159265358979 * 33e3 * 220e-12);
   static const double unity_byte = 24.0 * std::log2(kUnityHz / 12.0);
-  static const double slope = kT0 / (kT0 + FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DT", 3.21));
+  static const double slope = kT0 / (kT0 + FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DT", 3.36));
   static const double offset_oct =
-      FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DB", -0.623) / (20.0 * std::log10(2.0));
+      FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DB", -0.638) / (20.0 * std::log10(2.0));
   return static_cast<float>(kUnityHz *
       std::exp2(slope * (cutoff - unity_byte) / 24.0 + offset_oct));
 }
@@ -350,7 +353,7 @@ inline float FourPmExactCellHz(float cutoff) {
 // resonance 63..47 H2 within 2 dB of take 2 (exact3 report section 14).
 inline float FourPmExactVcaOfs() {
   static const float v =
-      static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_VOS", -0.35) * 1e-3 / 0.052);
+      static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_VOS", 0.033) * 1e-3 / 0.052);
   return v;
 }
 constexpr float kShruthiOscScale = 2.5f / 2.048f;
@@ -1122,7 +1125,7 @@ class VoiceFilter {
   // Implicit step of the fitted pair current on C22: y + kappa I(y) = x,
   // x = m / 256 V. Built by sweeping the reverse junction voltage.
   static void BuildFitInverse(float* t, double kappa, double vz_shift, double tb = kFit4pmTb,
-                              double i1 = 0.0, double m_soft = 4.0) {
+                              double i1 = 0.0, double m_soft = 4.0, double g_leak = 0.0) {
     const double vt = 0.02585, nf = 1.10, isf = 85.8e-12;
     const double kFit4pmTb = tb;  // shadows the fit constant (exact candidate)
     const double a = 0.02 / (kFit4pmTvj * std::exp(-kFit4pmTb / kFit4pmTvj));
@@ -1137,33 +1140,34 @@ class VoiceFilter {
       // current; below it the pair carries no current (y = x).
       const double y = vr + (j > 0 ? vz_shift : 0.0) +
                        rs * i + nf * vt * std::log1p(i / isf);
-      ys[j] = y; xs[j] = y + kappa * i;
+      // g_leak: linear conductance in parallel with C22 (exact mode, _GLEAK).
+      ys[j] = y; xs[j] = y + kappa * (i + g_leak * y);
     }
     int k = 0;
     for (int m = 0; m < kPairInvSize; ++m) {
       const double x = m / 256.0;
       while (k + 1 < n && xs[k + 1] < x) ++k;
       double y;
-      if (x <= xs[0]) y = x;
+      if (x <= xs[0]) y = x / (1.0 + kappa * g_leak);
       else if (x >= xs[k + 1]) y = ys[k + 1];
       else y = ys[k] + (x - xs[k]) / (xs[k + 1] - xs[k]) * (ys[k + 1] - ys[k]);
       t[m] = static_cast<float>(y);
     }
   }
   static const float* FitInverse(double kappa, double vz_shift, double tb = kFit4pmTb,
-                                 double i1 = 0.0, double m_soft = 4.0) {
-    struct Slot { double kappa, shift, tb, i1, m; float t[kPairInvSize]; };
+                                 double i1 = 0.0, double m_soft = 4.0, double g_leak = 0.0) {
+    struct Slot { double kappa, shift, tb, i1, m, g; float t[kPairInvSize]; };
     static Slot slots[160];
     static int used = 0;
     static std::mutex lock;
     std::lock_guard<std::mutex> guard(lock);
     for (int i = 0; i < used; ++i)
       if (slots[i].kappa == kappa && slots[i].shift == vz_shift && slots[i].tb == tb &&
-          slots[i].i1 == i1 && slots[i].m == m_soft) return slots[i].t;
+          slots[i].i1 == i1 && slots[i].m == m_soft && slots[i].g == g_leak) return slots[i].t;
     if (used == 160) return nullptr;
     Slot& s = slots[used];
-    s.kappa = kappa; s.shift = vz_shift; s.tb = tb; s.i1 = i1; s.m = m_soft;
-    BuildFitInverse(s.t, kappa, vz_shift, tb, i1, m_soft);
+    s.kappa = kappa; s.shift = vz_shift; s.tb = tb; s.i1 = i1; s.m = m_soft; s.g = g_leak;
+    BuildFitInverse(s.t, kappa, vz_shift, tb, i1, m_soft, g_leak);
     ++used;
     return s.t;
   }
@@ -1262,9 +1266,11 @@ class VoiceFilter {
     if (FourPmExactEnabled() && !(FourPmExactCj() > 0.0)) {
       // Section 13 default: no pair capacitance, one table per polarity.
       const double kappa = static_cast<double>(step_) / 220e-12;
-      exact_inv_pos_[0] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM());
+      exact_inv_pos_[0] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
+                                     FourPmExactGLeak());
       exact_inv_neg_[0] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                     FourPmExactI1() * FourPmExactAsym(), FourPmExactMNeg());
+                                     FourPmExactI1() * FourPmExactAsym(), FourPmExactMNeg(),
+                                     FourPmExactGLeak());
       exact_4pm_ = exact_inv_pos_[0] && exact_inv_neg_[0];
     } else if (FourPmExactEnabled()) {
       exact_cap_ = true;
@@ -1278,9 +1284,11 @@ class VoiceFilter {
       for (int b = 0; b < kExactBins; ++b) {
         const double c = lo + (hi - lo) * b / (kExactBins - 1);
         const double kappa = static_cast<double>(step_) / c;
-        exact_inv_pos_[b] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM());
+        exact_inv_pos_[b] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
+                                       FourPmExactGLeak());
         exact_inv_neg_[b] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                       FourPmExactI1() * FourPmExactAsym(), FourPmExactM());
+                                       FourPmExactI1() * FourPmExactAsym(), FourPmExactM(),
+                                       FourPmExactGLeak());
         ok = ok && exact_inv_pos_[b] && exact_inv_neg_[b];
       }
       exact_4pm_ = ok;

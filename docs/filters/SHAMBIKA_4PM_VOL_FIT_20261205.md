@@ -569,3 +569,49 @@ Resonance 47 now holds a weak whistle about 18 dB below resonance 63 (first sess
 ### 15f. Recordings that would help next
 - A held resonance 47 and 46 at cutoff 80 (corrected take 2): pins the onset and the loop gain, now the least certain value.
 - The same take 1 / take 4 after 30 minutes of warm-up: shows whether the 155-cent drift is temperature (the slope moves with it) or a trimmer/knob offset.
+
+## 16. Second pass: harmonics, near-onset fade, linear leak across C22 (2026-12-06, cloud)
+Goal: match VOL's second session as closely as the model allows, including H2/H3 and the whistle's fade near onset.
+
+### 16a. New targets
+- Take 4 harmonics per cutoff code (61 plateaus): hardware H2 -52.5 to -58.2 dBc and H3 -54.8 to -57.6 dBc, nearly flat with cutoff. Section 15 had both falling too fast at high cutoff and rising too fast at low cutoff (H3 +5.2 dB at cutoff 40, H2 -2.6 dB at 95).
+- Take 2 steps 50/49/48: each held about 0.15 s, but flat within 0.03 dB, so close to steady: -5.37 / -6.93 / -10.0 dB under resonance 63. Then 47 appears for about 40 ms and decays: below the edge.
+- Take 3 open saw, H1-H12: model within 0.25 dB at every harmonic before and after (no change needed).
+
+### 16b. Mechanism added
+`AMBIKA_4PM_EXACT_GLEAK` (nS, default 25.4): a linear conductance in parallel with C22, folded into the same implicit-step table as the Zener pair (no CPU cost; AVX2 and scalar share the table). Its loss grows as 1/f, so at low cutoff the loop has less excess gain: lower level and less distortion, which is what the hardware shows. Without it the best 6-parameter refit (`opt4.py`) is 3x worse (cost 12.2 against 4.1). Physically about 39 Mohm: board/flux leakage or 4053 off-channel paths; the value is fitted, not measured.
+**Prediction, not yet checked:** at note 64, resonance 63, the whistle stops below cutoff about 25-30 (cutoff 30 still whistles at -37 dBFS, cutoff 20 is silent). The first model whistled to the bottom. A resonance-63 take at cutoff 40 down to 10 settles it; `AMBIKA_4PM_EXACT_GLEAK=0` restores the old behaviour.
+
+### 16c. Values (all exact-mode defaults)
+| | Section 15 | Now |
+|---|---:|---:|
+| `_M` / `_I1` | 3.47 / 2.31 uA | 4.52 / 6.16 uA (12.3 uA total at 1 V, inside the 100 uA limit) |
+| `_TB` | 11.5 V | 10.58 V |
+| `_ASYM` / `_VOS` | 1.30 / -0.35 mV | 1.50 / +0.033 mV |
+| `_KSCALE` | 0.9533 | 0.9451 |
+| `_GLEAK` | none | 25.4 nS |
+| `_INFIT` | 0.931 | 0.792 (input residual; sets whistle-to-saw) |
+| `_VCA_DT` / `_VCA_DB` | 3.21 K / -0.623 dB | 3.36 K / -0.638 dB |
+
+### 16d. Before / after (model minus hardware; level accuracy = 10^(-|dB|/20))
+| Measure | First-session defaults | Section 15 | Now |
+|---|---|---|---|
+| Pitch vs cutoff, 61 codes, worst | 169 cents | 0.6 cents | 2.5 cents |
+| Level vs cutoff, 61 codes, worst (rms) | 1.62 dB = 83.0 % (0.53) | 0.48 dB = 94.6 % (0.21) | 0.17 dB = 98.0 % (0.09) |
+| Level vs resonance 59-48, worst | 5.05 dB = 55.9 % | 3.30 dB = 68.4 % | 0.49 dB = 94.5 % |
+| Level vs resonance 59-51 only, worst | 1.09 dB = 88.2 % | 0.21 dB = 97.6 % | 0.34 dB = 96.2 % |
+| Pitch vs resonance, worst | 2.3 cents | 2.5 cents | 1.5 cents |
+| Whistle-to-saw | -1.08 dB | -0.54 dB | 0.00 dB |
+| H2, worst over cutoff and resonance | 5.6 dB | 5.1 dB | 0.7 dB |
+| H3, worst | 6.2 dB | 5.2 dB | 3.3 dB |
+| Edge (48 whistles, 47 does not) | 46/47 | 46/47 | 47/48, as take 2 |
+Take 5 rising sweep (alignment assumed, ±0.2 s): hardware -30 / -10 / -3 dB at 11.72 / 11.78 / 12.36 s; now 11.98 / 12.02 / 12.28 s (section 15: 11.78 / 11.82 / 12.30). The edge moved up one step to match take 2, so the whistle now appears about 1.5 steps later in the rising sweep than the hardware; the hardware's build-up from noise is faster than the model's.
+
+### 16e. What limits further gains
+- H3 at resonance 55/51 (-3.2 dB) and cutoff 90 (-3.3 dB): no parameter in the model moves H3 there without breaking level or H2. It probably needs a second nonlinearity (cell OTA or output VCA shape), which no current take isolates.
+- Pitch curvature of about 2.5 cents at the ends of the cutoff range comes from the leak's phase shift; below hearing threshold, but it is the price of the level fit.
+- Take 2 steps 50-48 last only 0.15 s, and take 5's start time is estimated. Held steps (16f) would tighten the edge and the build-up rate.
+- One card, one session. The first session differed by 155 cents and about 1 dB near onset, so anything finer than that is the card's own drift.
+
+### 16f. Tests
+Engine suite 8/8 pass (exact on); old model (`AMBIKA_4PM_EXACT=0`) passes. Onset check in exact mode now probes cutoff byte 160 (cutoff 80, as take 2) with the bracket bytes 188/192 (47 silent, 48 whistles), and reads the fundamental at the measured whistle pitch (the leak pulls it about 5 Hz from the cell frequency, which cancelled the fixed-frequency correlation).

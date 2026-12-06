@@ -732,12 +732,13 @@ double MissionInputScale() {
   return MissionExact() ? static_cast<double>(af::FourPmExactInputGain()) : 1.0;
 }
 MissionRingdownStats MeasureMissionRingdown(uint8_t resonance, double reference_hz = 384.0,
+                                            uint8_t cutoff = 120,
                                             int total = 72000) {
   af::VoiceFilter filter;
   filter.Init(48000.0, 39200.0, 2);
   filter.SetCard(af::CARD_4P);
   filter.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
-  filter.SetControls(120, resonance, 0, 1.0f);
+  filter.SetControls(cutoff, resonance, 0, 1.0f);
   for (int i = 0; i < 4000; ++i) filter.Tick();
   const int first = total - 24000;
   const int count = total - first;
@@ -849,25 +850,37 @@ void TestMissionPoleMixResponses() {
   // The four-cell LP4 loop crosses unity near loop gain 4. Verify that the
   // nonlinear path decays just below onset and sustains a cutoff-pitched ring
   // just above it. This is a model stability regression, not a hardware fit.
-  const uint8_t below_byte = MissionExact() ? 184 : 63;
-  const uint8_t above_byte = MissionExact() ? 188 : 65;
-  const double whistle_hz = MissionExact() ? MissionCellHz(120.0) : 384.0;
+  const uint8_t below_byte = MissionExact() ? 188 : 63;
+  const uint8_t above_byte = MissionExact() ? 192 : 65;
+  // Exact mode probes at cutoff byte 160 (cutoff 80 on note 64), where VOL's
+  // second session shows the edge: resonance 48 (byte 192) holds a whistle,
+  // 47 (byte 188) does not (section 16). The low-frequency leak raises the
+  // onset at lower cutoffs, so the edge is cutoff-dependent.
+  const uint8_t probe_cutoff = MissionExact() ? 160 : 120;
+  const double whistle_hz = MissionExact() ? MissionCellHz(160.0) : 384.0;
   const double whistle_tolerance_hz = MissionExact() ? 0.01 * whistle_hz : 2.0;
   const int probe_samples = MissionExact() ? 480000 : 72000;
   const MissionRingdownStats below_onset =
-      MeasureMissionRingdown(below_byte, whistle_hz, probe_samples);
+      MeasureMissionRingdown(below_byte, whistle_hz, probe_cutoff, probe_samples);
   const MissionRingdownStats above_onset =
-      MeasureMissionRingdown(above_byte, whistle_hz, probe_samples);
+      MeasureMissionRingdown(above_byte, whistle_hz, probe_cutoff, probe_samples);
+  // The fundamental is read at the measured whistle pitch: near the onset the
+  // leak pulls it a few hertz from the cell frequency, which is enough to
+  // cancel a fixed-frequency correlation over the 0.5 s window.
+  const double fundamental = MissionExact()
+      ? MeasureMissionRingdown(above_byte, above_onset.crossing_hz, probe_cutoff, probe_samples)
+            .cutoff_fundamental
+      : above_onset.cutoff_fundamental;
   std::printf("4PM ringdown onset probe: byte %d tail %.6g V; byte %d tail %.4f V at %.1f Hz (expected %.1f Hz, fundamental %.4f V)\n",
               below_byte, below_onset.rms, above_byte, above_onset.rms,
-              above_onset.crossing_hz, whistle_hz, above_onset.cutoff_fundamental);
+              above_onset.crossing_hz, whistle_hz, fundamental);
   // Exact mode (refit to VOL's second session, section 15): just above
   // onset the whistle is weaker (about 0.08 V here), as on the hardware,
   // where resonance 48 already sits 10 dB under resonance 63.
   const double above_min_rms = MissionExact() ? 0.03 : 0.1;
   Check(below_onset.rms < 0.001 && above_onset.rms > above_min_rms &&
         std::fabs(above_onset.crossing_hz - whistle_hz) < whistle_tolerance_hz &&
-        above_onset.cutoff_fundamental > above_onset.rms,
+        fundamental > above_onset.rms,
         "filter: 4PM self-oscillation onset brackets bytes 63-65 near cutoff");
 
   // The Ambika tuner table is calibrated for the Ambika circuit. Selecting

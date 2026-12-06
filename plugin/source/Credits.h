@@ -3,10 +3,12 @@
 #pragma once
 
 // The ABOUT panel's credits, in one place. To credit someone, add a line to
-// kCredits: { "name or handle", "what they did" }. Keep to plain ASCII (the
-// panel draws it in the display font, which has no accents) and to public
-// handles: no e-mail addresses or other personal details. The panel shows
-// the lines in this order and wraps long ones.
+// kCredits: { "name or handle", "what they did" }. Text is UTF-8; of the
+// accented letters only É and é are drawn (written "\xc3\x89" and
+// "\xc3\xa9" here, so every compiler reads them the same), so keep to plain
+// ASCII otherwise. Public handles only: no e-mail addresses or other
+// personal details. The panel shows the lines in this order and wraps long
+// ones.
 
 namespace ambika_plugin::credits
 {
@@ -18,7 +20,7 @@ namespace ambika_plugin::credits
     };
 
     inline constexpr Credit kCredits[] {
-        { "Emilie Gillet / Mutable Instruments", "original Ambika design, firmware and manual" },
+        { "\xc3\x89milie Gillet / Mutable Instruments", "original Ambika design, firmware and manual" },
         { "Milkman8008 (Tootable Instruments)", "eureka!, the plug-in Shambika grew from" },
         { "MZD", "hardware filter recordings that the filter models are matched against", true },
     };
@@ -29,8 +31,8 @@ namespace ambika_plugin::credits
     // The licence lines under the credits.
     inline constexpr const char* kLicences[] {
         "Shambika is free software under the GNU General Public License v3.",
-        "Ambika firmware (c) Emilie Gillet, GPL v3. Made with JUCE.",
-        "The help text is adapted from the Ambika manual by Emilie Gillet,",
+        "Ambika firmware (c) \xc3\x89milie Gillet, GPL v3. Made with JUCE.",
+        "The help text is adapted from the Ambika manual by \xc3\x89milie Gillet,",
         "licensed CC BY-SA 3.0. The adapted text is shared under the same licence.",
     };
 }

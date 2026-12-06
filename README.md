@@ -153,9 +153,9 @@ For macOS build instructions, implementation details and tests, see the [develop
 
 ## Credits and licence
 
-Shambika is by **Phaos** (Phaos2000), based on **eureka!** by **Tootable Instruments**. Both are based on **Ambika** by **Mutable Instruments**, designed by Emilie Gillet. See the [original Ambika README](AMBIKA-README.md). The plug-in uses JUCE.
+Shambika is by **Phaos** (Phaos2000), based on **eureka!** by **Tootable Instruments**. Both are based on **Ambika** by **Mutable Instruments**, designed by Émilie Gillet. See the [original Ambika README](AMBIKA-README.md). The plug-in uses JUCE.
 
-Software: [GNU General Public License, version 3](LICENSE). Original Ambika hardware designs and documentation: CC BY-SA 3.0. The built-in help (`plugin/resources/help/help.txt`) is adapted from the [Ambika manual](https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/manual/) by Emilie Gillet and shared under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Credits shown in the plug-in's ABOUT panel are kept in `plugin/source/Credits.h`.
+Software: [GNU General Public License, version 3](LICENSE). Original Ambika hardware designs and documentation: CC BY-SA 3.0. The built-in help (`plugin/resources/help/help.txt`) is adapted from the [Ambika manual](https://pichenettes.github.io/mutable-instruments-diy-archive/ambika/manual/) by Émilie Gillet and shared under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Credits shown in the plug-in's ABOUT panel are kept in `plugin/source/Credits.h`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Phaos2000/yo/main/phaos.png?v=2" alt="PHAOS">

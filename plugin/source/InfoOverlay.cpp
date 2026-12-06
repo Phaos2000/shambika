@@ -52,6 +52,18 @@ namespace ambika_plugin
             return out;
         }
 
+        // The two fonts have no accented letters: an acute accent is two dots
+        // over the plain letter, above the cell for a capital (the rows above
+        // a text line are free). Returns the plain letter and where the dots go.
+        juce::juce_wchar plainLetter (juce::juce_wchar c, int& accentTop)
+        {
+            accentTop = 0;
+            if (c == 0xC9) { accentTop = -3; return 'E'; }
+            if (c == 0xE9) { accentTop = 0; return 'e'; }
+            accentTop = -100;
+            return c;
+        }
+
         const void* helpResource (const juce::String& filename, int& size)
         {
             for (int i = 0; i < ShambikaHelp::namedResourceListSize; ++i)
@@ -90,7 +102,20 @@ namespace ambika_plugin
         }
         void fill (int role, int x, int y, int w, int h) override { canvas.fill (x, y, w, h, ink (role)); }
         void frame (int role, int x, int y, int w, int h) override { canvas.frame (x, y, w, h, ink (role)); }
-        void text (const juce::String& s, int x, int y, int role) override { canvas.text5 (s, x, y, ink (role)); }
+        void text (const juce::String& s, int x, int y, int role) override
+        {
+            for (int k = 0; k < s.length(); ++k, x += 6)
+            {
+                int accent = 0;
+                const auto c = plainLetter (s[k], accent);
+                canvas.text5 (juce::String::charToString (c), x, y, ink (role));
+                if (accent > -100)
+                {
+                    canvas.put (x + 3, y + accent, ink (role));
+                    canvas.put (x + 2, y + accent + 1, ink (role));
+                }
+            }
+        }
         void band (int x, int y, int w, const juce::String& title) override
         {
             using namespace pixel;
@@ -157,7 +182,13 @@ namespace ambika_plugin
             g.setColour (colour (role));
             for (int k = 0; k < s.length(); ++k)
             {
-                const auto c = s[k];
+                int accent = 0;
+                const auto c = plainLetter (s[k], accent);
+                if (accent > -100)
+                {
+                    g.fillRect (x + k * 6 + 3, y + accent, 1, 1);
+                    g.fillRect (x + k * 6 + 2, y + accent + 1, 1, 1);
+                }
                 const auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
                 for (int r = 0; r < 7; ++r)
                     for (int n = 0; n < 5; ++n)
@@ -530,13 +561,13 @@ namespace ambika_plugin
             y += mt.line / 2;
             for (const auto& c : credits::kCredits)
             {
-                centred (juce::String (c.name) + (c.special ? "  - special thanks" : ""), c.special ? Accent : Heading);
-                centred (c.role, Text);
+                centred (juce::String::fromUTF8 (c.name) + (c.special ? "  - special thanks" : ""), c.special ? Accent : Heading);
+                centred (juce::String::fromUTF8 (c.role), Text);
                 y += mt.line / 2;
             }
             y += mt.line / 2;
             for (const auto* l : credits::kLicences)
-                centred (l, Dim);
+                centred (juce::String::fromUTF8 (l), Dim);
             return y;
         };
         const int height = pass (0, false);

@@ -1427,6 +1427,104 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (argc > 2 && juce::String (argv[2]) == "--audit-pages")
+    {
+        // GUI audit 2026-12-05: every page and sub-page of both themes, with
+        // EXTRAS at its hardware default and with every addition on, plus
+        // the options, colours, save and list overlays. Also a host-to-GUI
+        // check: an automated value must show in the next drawing.
+        using namespace ambika_plugin;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+        };
+        auto setAll = [&] (bool on) {
+            setParameter (processor, kExtrasMasterId, 1.0f);
+            for (int i = 0; i < kNumAdditions; ++i)
+                setParameter (processor, additionHostId (additionInfo (additionAt (i)).id), on ? 1.0f : 0.0f);
+        };
+        static const char* const pageNames[] = { "synth", "mod", "multi", "presets", "seq", "extras", "options" };
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            const auto prefix = juce::String (theme == themes::pixel ? "pixel-" : "panel-");
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            check (pixel != nullptr || panel != nullptr, prefix + "theme view");
+            if (pixel == nullptr && panel == nullptr) continue;
+            if (pixel) pixel->setZoom (2, false); else panel->setSizeQuarters (4, false);
+            const auto paint = [&] { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            for (const bool extrasOn : { false, true })
+            {
+                setAll (extrasOn);
+                const auto state = juce::String (extrasOn ? "extras-on-" : "default-");
+                for (int page = 0; page <= 5; ++page)
+                    for (int sub = 0; sub < (panel ? 2 : 1); ++sub)
+                    {
+                        if (pixel) pixel->showPage (page); else panel->showPage (page, sub);
+                        writePng (paint(), dir.getChildFile (prefix + state + pageNames[page]
+                                                             + (panel ? "-" + juce::String (sub + 1) : juce::String()) + ".png"));
+                    }
+                view->showOptions();
+                writePng (paint(), dir.getChildFile (prefix + state + "options.png"));
+                if (pixel) pixel->hideOptions(); else panel->showPage (0, 0);
+            }
+            setAll (false);
+            if (pixel)
+            {
+                pixel->showPage (0);
+                pixel->showColours (1);
+                writePng (paint(), dir.getChildFile (prefix + "colours.png"));
+                pixel->showPage (0);
+                pixel->showSaveDialog();
+                writePng (paint(), dir.getChildFile (prefix + "save.png"));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                pixel->showSaveMultiDialog();
+                writePng (paint(), dir.getChildFile (prefix + "save-multi.png"));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                pixel->showList ("osc1_shape");
+                writePng (paint(), dir.getChildFile (prefix + "list-osc1.png"));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            }
+            else
+            {
+                panel->showPage (0, 0);
+                panel->openListFor ("osc1_shape");
+                writePng (paint(), dir.getChildFile (prefix + "list-osc1.png"));
+                panel->closeList();
+                panel->openSave();
+                writePng (paint(), dir.getChildFile (prefix + "save.png"));
+                view->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            }
+            // Automation reaches the drawing: change the cutoff from the "host"
+            // and the next paint must differ; put it back and it matches again.
+            if (pixel) pixel->showPage (0); else panel->showPage (0, 0);
+            auto* cutoff = processor.parameters().getParameter ("filter_cutoff");
+            const float was = cutoff->getValue();
+            view->tick();
+            const auto before = paint();
+            cutoff->setValueNotifyingHost (was < 0.5f ? 0.9f : 0.1f);
+            view->tick();
+            const auto after = paint();
+            bool differs = false;
+            for (int y = 0; y < before.getHeight() && ! differs; ++y)
+                for (int x = 0; x < before.getWidth() && ! differs; ++x)
+                    differs = before.getPixelAt (x, y) != after.getPixelAt (x, y);
+            check (differs, prefix + "host automation of the cutoff redraws the panel");
+            cutoff->setValueNotifyingHost (was);
+            view->tick();
+        }
+        shell->switchTheme (themes::pixel);
+        processor.editorBeingDeleted (shell.get());
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("audit pages: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--all-selector-fit")
     {
         using namespace ambika_plugin;

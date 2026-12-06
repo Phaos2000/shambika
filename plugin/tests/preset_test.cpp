@@ -12,8 +12,32 @@
 #include <functional>
 #include <thread>
 #include <atomic>
+#include <random>
+#include <limits>
+#include <chrono>
 
 #include "PluginProcessor.h"
+
+#if JUCE_WINDOWS
+// Process commit charge for the memory-growth check, without <windows.h>.
+struct AuditProcessMemoryCounters
+{
+    unsigned long cb, pageFaultCount;
+    size_t peakWorkingSet, workingSet, quotaPeakPaged, quotaPaged, quotaPeakNonPaged, quotaNonPaged,
+           pagefileUsage, peakPagefileUsage;
+};
+extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
+extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo (void*, AuditProcessMemoryCounters*, unsigned long);
+static double auditCommittedMegabytes()
+{
+    AuditProcessMemoryCounters counters {};
+    counters.cb = sizeof (counters);
+    return K32GetProcessMemoryInfo (GetCurrentProcess(), &counters, sizeof (counters))
+        ? (double) counters.pagefileUsage / (1024.0 * 1024.0) : 0.0;
+}
+#else
+static double auditCommittedMegabytes() { return 0.0; }
+#endif
 #include "PresetSort.h"
 #include "PageModel.h"
 
@@ -3181,6 +3205,610 @@ int main()
         std::printf("CLOCK partition: energy %.9g, max error %.9g\n",energy,maxError);
         check (energy>1e-8 && maxError==0, "CLOCK: identical audio with 64/1024-sample partitions");
     }
+
+    // Regression (audit 2026-12-05), always run: Windows device names and
+    // control characters in preset names; deeply nested JSON must not crash.
+    {
+        AmbikaAudioProcessor rp;
+        auto& pm = rp.presets();
+        const auto rdir = dir.getChildFile ("audit-regression");
+        pm.setDirectory (rdir);
+        pm.setUseTrash (false);
+        check (pm.fileForName ("CON").getFileName() == "CON_.eurekapreset"
+               && pm.fileForName ("aux.txt").getFileName() == "aux_.txt.eurekapreset"
+               && pm.fileForName ("nul ").getFileName() == "nul_.eurekapreset"
+               && pm.fileForName ("Console").getFileName() == "Console.eurekapreset"
+               && pm.fileForName ("line\nbreak").getFileName() == "line break.eurekapreset",
+               "PRESET NAMES: device names get a suffix, control characters become spaces");
+        set (rp, "filter_cutoff", 21.0f);
+        const bool savedDevice = pm.save (0, "COM1", {}, {}, {}, false).wasOk() && pm.presetFile (0).existsAsFile();
+        const bool savedTab = pm.save (0, "tab\tname", {}, {}, {}, false).wasOk() && pm.presetFile (0).existsAsFile();
+        check (savedDevice && savedTab, "PRESET NAMES: a preset called COM1 or containing a tab saves");
+        const auto deep = rdir.getChildFile ("deep.eurekapreset");
+        deep.replaceWithText (juce::String::repeatedString ("[", 200000));
+        set (rp, "p2_filter_cutoff", 22.0f);
+        check (pm.load (1, deep).failed() && get (rp, "p2_filter_cutoff") == 22.0f
+               && pm.assignMidiSlot (deep, 1, 1).failed() && ! pm.scan().empty(),
+               "PRESET FILES: 200000-deep nested JSON is rejected without a stack overflow");
+    }
+
+    std::fflush (stdout); // Earlier output is block-buffered when redirected.
+    if (juce::SystemStats::getEnvironmentVariable ("AMBIKA_AUDIT", {}).isNotEmpty()) // opt-in (AMBIKA_AUDIT=1): edge cases and ~1 min of stress rendering
+    {
+    // ===== Audit 2026-12-05: preset manager edge cases =====
+    // Every write goes to a sub-folder of this test's temporary folder.
+    {
+        const auto label = [] (const juce::String& s)
+        {
+            juce::String out;
+            for (auto c : s)
+                out << (c < 32 ? juce::String ("\\x") + juce::String::toHexString ((int) c) : juce::String::charToString (c));
+            return out.length() > 40 ? out.substring (0, 40) + "..." : out;
+        };
+        AmbikaAudioProcessor ep;
+        auto& pm = ep.presets();
+        const auto edir = dir.getChildFile ("audit-edge").getChildFile ("missing folder");
+        pm.setDirectory (edir);
+        pm.setUseTrash (false);
+        check (! edir.exists() && pm.save (0, "First", {}, {}, {}, false).wasOk() && edir.isDirectory(),
+               "AUDIT EDGE: saving creates a missing preset folder");
+
+        const juce::String names[] = {
+            "CON", "nul", "Com1", "LPT9", "aux.txt", "prn ",
+            "tab\there", "line\nbreak", juce::String ("bell") + juce::String::charToString ((juce::juce_wchar) 7),
+            "ends with dot.", "  padded  ", "a/b\\c:d*e?f\"g<h>i|j", ".", "..", "#@,;^",
+            juce::String::repeatedString ("x", 300),
+            juce::String (juce::CharPointer_UTF8 ("B\xc3\xa4sse \xe9\x9f\xb3 \xf0\x9f\x8e\xb9")) };
+        int index = 0;
+        for (const auto& name : names)
+        {
+            const float cutoff = (float) (10 + index++);
+            set (ep, "filter_cutoff", cutoff);
+            const auto saved = pm.save (0, name, {}, {}, {}, false);
+            const auto file = pm.presetFile (0);
+            bool ok = saved.wasOk() && file.existsAsFile() && file.getParentDirectory() == edir && file.getSize() > 0;
+            if (ok)
+            {
+                set (ep, "p2_filter_cutoff", 0.0f);
+                ok = pm.load (1, file).wasOk() && get (ep, "p2_filter_cutoff") == cutoff && pm.presetName (1) == name.trim();
+            }
+            bool listed = false;
+            for (const auto& info : pm.scan())
+                listed |= info.file == file;
+            check (ok && listed, "AUDIT EDGE: name \"" + label (name) + "\" saves, reloads and is listed ("
+                   + saved.getErrorMessage() + " " + file.getFileName() + ")");
+        }
+
+        check (pm.fileForName ("CON").getFileName() == "CON_.eurekapreset"
+               && pm.fileForName ("aux.txt").getFileName() == "aux_.txt.eurekapreset"
+               && pm.fileForName ("Com7 ").getFileName() == "Com7_.eurekapreset"
+               && pm.fileForName ("Console").getFileName() == "Console.eurekapreset"
+               && pm.fileForName ("COM10").getFileName() == "COM10.eurekapreset"
+               && pm.fileForName ("tab\there").getFileName() == "tab here.eurekapreset",
+               "AUDIT EDGE: Windows device names get a suffix and control characters become spaces in file names");
+
+        // Names that map to the same file never overwrite silently.
+        set (ep, "filter_cutoff", 77.0f);
+        check (pm.save (0, "Same Name", {}, {}, {}, false).wasOk(), "AUDIT EDGE: save Same Name");
+        set (ep, "filter_cutoff", 78.0f);
+        const auto collide1 = pm.save (0, "same name", {}, {}, {}, false);
+        const auto collide2 = pm.save (0, "Same: Name", {}, {}, {}, false); // ':' is removed -> "Same Name"
+        pm.load (1, edir.getChildFile ("Same Name.eurekapreset"));
+        check (collide1.failed() && collide2.failed() && get (ep, "p2_filter_cutoff") == 77.0f,
+               "AUDIT EDGE: case-only and character-stripped duplicates are refused, the original is intact");
+
+        // Corrupt, truncated, empty, wrong-version and oversized files.
+        set (ep, "p3_filter_cutoff", 33.0f);
+        pm.save (2, "Valid", {}, {}, {}, true);
+        const auto validText = edir.getChildFile ("Valid.eurekapreset").loadFileAsString();
+        const auto bad = [&] (const juce::String& fileName, const juce::MemoryBlock& bytes)
+        {
+            const auto f = edir.getChildFile (fileName);
+            f.replaceWithData (bytes.getData(), bytes.getSize());
+            return f;
+        };
+        const auto text = [] (const juce::String& s) { return juce::MemoryBlock (s.toRawUTF8(), s.getNumBytesAsUTF8()); };
+        juce::MemoryBlock binary;
+        for (int i = 0; i < 4096; ++i) { const auto b = (char) (i * 37 + 11); binary.append (&b, 1); }
+        const juce::String deep = juce::String::repeatedString ("[", 200000);
+        const juce::String bigButValid = validText.replace ("\"format\"", juce::String::repeatedString (" ", 8 * 1024 * 1024) + "\"format\"");
+        struct Case { juce::String file; juce::MemoryBlock bytes; };
+        std::vector<Case> cases {
+            { "zero.eurekapreset", {} },
+            { "truncated.eurekapreset", text (validText.substring (0, validText.length() / 2)) },
+            { "version2.eurekapreset", text (validText.replace ("\"version\": 1", "\"version\": 2")) },
+            { "versiontext.eurekapreset", text (validText.replace ("\"version\": 1", "\"version\": \"1\"")) },
+            { "wrongformat.eurekapreset", text (validText.replace ("eureka-preset", "eureka-presetX")) },
+            { "badvalue.eurekapreset", text (validText.replace ("\"filter_cutoff\": 33", "\"filter_cutoff\": \"loud\"")) },
+            { "binary.eurekapreset", binary },
+            { "deepnest.eurekapreset", text (deep) },
+            { "zero.eurekamulti", {} },
+            { "deepnest.eurekamulti", text ("{\"format\": \"eureka-multi\", \"parts\": " + deep) },
+            { "zero.PRO", {} },
+            { "one.syx", juce::MemoryBlock ("\xf0", 1) },
+            { "zero.syx", {} },
+            { "riffonly.PRO", juce::MemoryBlock ("RIFF", 4) } };
+        set (ep, "p4_filter_cutoff", 44.0f);
+        const auto nameBefore = pm.presetName (3);
+        for (const auto& c : cases)
+        {
+            const auto f = bad (c.file, c.bytes);
+            const auto result = pm.load (3, f);
+            bool listed = false;
+            for (const auto& info : pm.scan())
+                listed |= info.file == f;
+            check (result.failed() && get (ep, "p4_filter_cutoff") == 44.0f && pm.presetName (3) == nameBefore && ! listed,
+                   "AUDIT EDGE: " + c.file + " is rejected without state change and not listed (" + result.getErrorMessage() + ")");
+            f.deleteFile();
+        }
+        {
+            const auto f = bad ("big.eurekapreset", text (bigButValid));
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            const auto result = pm.load (3, f);
+            const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
+            std::printf ("AUDIT EDGE: 8 MB preset load %.1f ms: %s\n", ms, result.wasOk() ? "accepted" : result.getErrorMessage().toRawUTF8());
+            check (ms < 5000.0, "AUDIT EDGE: an 8 MB preset file does not stall the loader");
+            f.deleteFile();
+        }
+
+        // Read-only file and a folder that cannot be created.
+        {
+            set (ep, "filter_cutoff", 55.0f);
+            pm.save (0, "Locked", {}, {}, {}, false);
+            const auto locked = pm.presetFile (0);
+            const auto before = locked.loadFileAsString();
+            locked.setReadOnly (true);
+            set (ep, "filter_cutoff", 56.0f);
+            const auto over = pm.save (0, "Locked", {}, {}, {}, true);
+            check (over.failed() && locked.loadFileAsString() == before,
+                   "AUDIT EDGE: overwriting a read-only preset fails cleanly and leaves it intact (" + over.getErrorMessage() + ")");
+            locked.setReadOnly (false);
+            AmbikaAudioProcessor bp;
+            bp.presets().setDirectory (locked.getChildFile ("cannot exist"));
+            const auto r = bp.presets().save (0, "X", {}, {}, {}, false);
+            check (r.failed(), "AUDIT EDGE: a preset folder that cannot be created gives an error (" + r.getErrorMessage() + ")");
+        }
+
+        // Files changed on disk while open.
+        {
+            set (ep, "filter_cutoff", 60.0f);
+            pm.save (0, "Changing", {}, {}, {}, false);
+            const auto f = pm.presetFile (0);
+            f.deleteFile();
+            set (ep, "filter_cutoff", 61.0f);
+            const auto overwriteGone = pm.overwriteProgram (0);
+            const auto renameGone = pm.rename (f, "Changed");
+            const auto removeGone = pm.remove (f);
+            check (overwriteGone.failed() && renameGone.failed() && ! f.exists() && ! edir.getChildFile ("Changed.eurekapreset").exists(),
+                   "AUDIT EDGE: overwrite and rename of a preset deleted on disk fail cleanly (remove: "
+                   + juce::String (removeGone.wasOk() ? "ok" : removeGone.getErrorMessage()) + ")");
+            pm.neighbour (0, 1); // Must not crash with a vanished current file.
+            pm.save (0, "Changing", {}, {}, {}, false);
+            f.replaceWithText ("{ not json");
+            const auto corruptOverwrite = pm.overwriteProgram (0);
+            check (corruptOverwrite.failed() && f.loadFileAsString() == "{ not json",
+                   "AUDIT EDGE: overwrite refuses a preset replaced on disk by a foreign file");
+            f.replaceWithText (validText);
+            pm.load (0, f);
+            set (ep, "filter_cutoff", 62.0f);
+            check (pm.overwriteProgram (0).wasOk() && pm.load (1, f).wasOk() && get (ep, "p2_filter_cutoff") == 62.0f,
+                   "AUDIT EDGE: overwrite after an external edit writes the current sound");
+        }
+
+        // MIDI program change mapping: bank and slot bounds.
+        {
+            const auto src = edir.getChildFile ("Valid.eurekapreset");
+            check (pm.midiBankFile (-1, 0) == juce::File() && pm.midiBankFile (52, 0) == juce::File()
+                   && pm.midiBankFile (0, 128) == juce::File() && pm.midiBankFile (0, -1) == juce::File(),
+                   "AUDIT MIDI: out-of-range banks and programs have no slot file");
+            check (pm.midiBankFile (25, 127).getFileName() == "127.eurekapreset"
+                   && pm.midiBankFile (25, 127).getParentDirectory().getFileName() == "Z"
+                   && pm.midiBankFile (26, 0).getFileName() == "000.eurekamulti"
+                   && pm.midiBankFile (51, 127).getParentDirectory().getFileName() == "Z",
+                   "AUDIT MIDI: PROGRAM A-Z are banks 0-25, MULTI A-Z 26-51, slots 000-127");
+            check (pm.assignMidiSlot (src, 52, 0).failed() && pm.assignMidiSlot (src, 0, 128).failed()
+                   && pm.assignMidiSlot (src, 26, 0).failed(),
+                   "AUDIT MIDI: invalid addresses and a PROGRAM in a MULTI bank are refused");
+            set (ep, "filter_cutoff", 90.0f);
+            check (pm.assignMidiSlot (src, 25, 127).wasOk() && pm.loadMidiProgram (25, 127, 1).wasOk()
+                   && get (ep, "filter_cutoff") == 33.0f,
+                   "AUDIT MIDI: bank Z slot 127 assigns and loads");
+            set (ep, "filter_cutoff", 90.0f);
+            check (pm.loadMidiProgram (24, 5, 1).failed() && get (ep, "filter_cutoff") == 90.0f,
+                   "AUDIT MIDI: an empty user slot fails without changing the sound");
+            pm.midiBankFile (24, 6).getParentDirectory().createDirectory();
+            pm.midiBankFile (24, 6).replaceWithText ("");
+            check (pm.loadMidiProgram (24, 6, 1).failed() && get (ep, "filter_cutoff") == 90.0f,
+                   "AUDIT MIDI: a zero-byte slot file fails without changing the sound");
+        }
+    }
+
+    // ===== Audit 2026-12-05: headless stress =====
+    {
+        struct AudioStats
+        {
+            long long samples = 0, nonFinite = 0, denormals = 0;
+            double peak = 0;
+            void add (const juce::AudioBuffer<float>& b)
+            {
+                for (int c = 0; c < b.getNumChannels(); ++c)
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                    {
+                        const float x = b.getSample (c, i);
+                        ++samples;
+                        if (! std::isfinite (x)) { ++nonFinite; continue; }
+                        if (x != 0.0f && std::abs (x) < std::numeric_limits<float>::min()) ++denormals;
+                        peak = std::max (peak, (double) std::abs (x));
+                    }
+            }
+            bool clean (double maxPeak = 8.0) const { return nonFinite == 0 && denormals == 0 && peak < maxPeak; }
+            juce::String describe() const
+            {
+                return "peak " + juce::String (peak, 4) + ", non-finite " + juce::String (nonFinite)
+                       + ", denormal " + juce::String (denormals) + ", samples " + juce::String (samples);
+            }
+        };
+        const auto randomMidi = [] (std::mt19937& rng, juce::MidiBuffer& midi, int numSamples, bool programs)
+        {
+            const int extreme[] = { 0, 1, 126, 127 };
+            const auto any = [&] { return (int) (rng() % 128); };
+            const auto edge = [&] { return rng() % 2 ? extreme[rng() % 4] : any(); };
+            const auto channel = [&] { return 1 + (int) (rng() % 16); };
+            for (int e = 0; e < 4; ++e)
+            {
+                const int at = numSamples > 1 ? (int) (rng() % (unsigned) numSamples) : 0;
+                switch (rng() % 10)
+                {
+                    case 0: case 1: case 2:
+                        midi.addEvent (juce::MidiMessage::noteOn (channel(), edge(), (juce::uint8) edge()), at); break;
+                    case 3: case 4:
+                        midi.addEvent (juce::MidiMessage::noteOff (channel(), edge()), at); break;
+                    case 5:
+                        midi.addEvent (juce::MidiMessage::pitchWheel (channel(), rng() % 2 ? (rng() % 2 ? 0 : 16383) : (int) (rng() % 16384)), at); break;
+                    case 6:
+                        midi.addEvent (juce::MidiMessage::controllerEvent (channel(), any(), any()), at); break;
+                    case 7:
+                        midi.addEvent (juce::MidiMessage::channelPressureChange (channel(), edge()), at); break;
+                    case 8:
+                        midi.addEvent (juce::MidiMessage::aftertouchChange (channel(), edge(), edge()), at); break;
+                    default:
+                        if (programs)
+                        {
+                            const int ch = channel();
+                            midi.addEvent (juce::MidiMessage::controllerEvent (ch, 0, rng() % 4 == 0 ? any() : (int) (rng() % 2) * 26), at);
+                            midi.addEvent (juce::MidiMessage::programChange (ch, any()), at);
+                        }
+                        break;
+                }
+            }
+        };
+        const auto allNotesOff = [] (juce::MidiBuffer& midi)
+        {
+            for (int ch = 1; ch <= 16; ++ch)
+            {
+                for (int n = 0; n < 128; ++n)
+                    midi.addEvent (juce::MidiMessage::noteOff (ch, n), 0);
+                midi.addEvent (juce::MidiMessage::pitchWheel (ch, 8192), 0);
+                midi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+            }
+        };
+        const auto stressDir = dir.getChildFile ("audit-stress");
+
+        std::fflush (stdout);
+        // 1. Every parameter automated every block: in range, out of range, NaN/inf.
+        {
+            const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+            const std::vector<std::vector<float>> passes {
+                { 0.0f, 1.0f, -1.0f }, // -1 here means a uniform random value
+                { -1.0f, 2.0f, -1.0e30f, 1.0e30f, -0.001f, 1.001f },
+                { nan, inf, -inf } };
+            const char* passNames[] = { "in range (0, 1, random)", "out of range (-1, 2, +-1e30)", "NaN and infinity" };
+            for (size_t pass = 0; pass < passes.size(); ++pass)
+            {
+                AmbikaAudioProcessor sp;
+                sp.presets().setDirectory (stressDir);
+                sp.presets().setUseTrash (false);
+                sp.prepareToPlay (48000.0, 512);
+                const auto& params = sp.getParameters();
+                std::mt19937 rng (20261205u + (unsigned) pass);
+                AudioStats stats;
+                juce::AudioBuffer<float> audio (2, 512);
+                long long automated = 0;
+                for (int block = 0; block < 900; ++block) // ~9.6 s
+                {
+                    for (auto* p : params)
+                    {
+                        if (rng() % 3 != 0) continue;
+                        float v = passes[pass][rng() % passes[pass].size()];
+                        if (pass == 0 && v == -1.0f) v = std::uniform_real_distribution<float> (0.0f, 1.0f) (rng);
+                        if (pass > 0 && rng() % 2) v = std::uniform_real_distribution<float> (0.0f, 1.0f) (rng);
+                        p->setValue (v);
+                        ++automated;
+                    }
+                    juce::MidiBuffer midi;
+                    randomMidi (rng, midi, 512, false);
+                    sp.processBlock (audio, midi);
+                    stats.add (audio);
+                }
+                int badRaw = 0;
+                juce::String badIds;
+                for (auto* p : params)
+                    if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    {
+                        const auto* raw = sp.parameters().getRawParameterValue (ranged->getParameterID());
+                        const auto& range = ranged->getNormalisableRange();
+                        if (raw != nullptr && ! (raw->load() >= range.start && raw->load() <= range.end))
+                        {
+                            if (++badRaw <= 5) badIds << ranged->getParameterID() << "=" << juce::String (raw->load()) << " ";
+                        }
+                    }
+                std::printf ("AUDIT STRESS automation %s: %lld writes, %s, stored values outside range %d %s\n",
+                             passNames[pass], automated, stats.describe().toRawUTF8(), badRaw, badIds.toRawUTF8());
+                check (stats.clean(), juce::String ("AUDIT STRESS: every parameter automated every block, ")
+                       + passNames[pass] + ": finite output (" + stats.describe() + ")");
+                check (badRaw == 0, juce::String ("AUDIT STRESS: ") + passNames[pass]
+                       + ": stored parameter values stay in range (" + juce::String (badRaw) + " outside)");
+                sp.releaseResources();
+            }
+        }
+
+        std::fflush (stdout);
+        // 2. Sample-rate and buffer-size changes mid-stream, notes held.
+        {
+            AmbikaAudioProcessor sp;
+            sp.presets().setDirectory (stressDir);
+            const double rates[] = { 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000 };
+            const int sizes[] = { 1, 2, 3, 7, 31, 64, 127, 333, 512, 1000, 1023, 2049, 4096 };
+            std::mt19937 rng (99);
+            bool allClean = true, allSounding = true;
+            juce::String detail;
+            int step = 0;
+            for (int round = 0; round < 3; ++round)
+                for (const auto rate : rates)
+                {
+                    const int size = sizes[(size_t) (step++ * 5) % std::size (sizes)];
+                    if (rng() % 2) sp.releaseResources(); // Some hosts re-prepare without releasing.
+                    sp.prepareToPlay (rate, size);
+                    AudioStats stats;
+                    juce::AudioBuffer<float> audio (2, size * 2);
+                    const int total = (int) (rate * 0.3);
+                    for (int done = 0; done < total;)
+                    {
+                        // Mostly up to the announced size, sometimes larger (hosts do break it).
+                        int n = 1 + (int) (rng() % (unsigned) size);
+                        if (rng() % 50 == 0) n = size * 2;
+                        n = std::min (n, total - done);
+                        juce::AudioBuffer<float> view (audio.getArrayOfWritePointers(), 2, n);
+                        juce::MidiBuffer midi;
+                        if (done == 0)
+                            midi.addEvent (juce::MidiMessage::noteOn (1, 48 + round * 12, (juce::uint8) 100), 0);
+                        sp.processBlock (view, midi);
+                        stats.add (view);
+                        done += n;
+                    }
+                    juce::MidiBuffer off;
+                    allNotesOff (off);
+                    juce::AudioBuffer<float> tail (2, 1);
+                    sp.processBlock (tail, off);
+                    allClean &= stats.clean();
+                    allSounding &= stats.peak > 1.0e-3;
+                    detail << (int) rate << "/" << size << ": " << juce::String (stats.peak, 3)
+                           << (stats.clean() ? "" : " BAD") << "; ";
+                }
+            std::printf ("AUDIT STRESS rate/size: %s\n", detail.toRawUTF8());
+            check (allClean, "AUDIT STRESS: 22.05-192 kHz and 1-4096 sample blocks (odd sizes, oversize blocks) render finite audio");
+            check (allSounding, "AUDIT STRESS: a note sounds after every sample-rate/block-size change");
+        }
+
+        std::fflush (stdout);
+        // 3. State save/restore, preset loads and program changes on the
+        //    message thread while another thread renders.
+        {
+            AmbikaAudioProcessor cp;
+            cp.presets().setDirectory (stressDir);
+            cp.presets().setUseTrash (false);
+            cp.prepareToPlay (48000.0, 256);
+            std::atomic<bool> stop { false };
+            std::atomic<long long> blocks { 0 };
+            AudioStats stats;
+            std::thread audioThread ([&] {
+                std::mt19937 arng (7);
+                juce::AudioBuffer<float> audio (2, 256);
+                while (! stop.load())
+                {
+                    juce::MidiBuffer midi;
+                    randomMidi (arng, midi, 256, true);
+                    {
+                        const juce::ScopedLock callback (cp.getCallbackLock());
+                        cp.processBlock (audio, midi);
+                    }
+                    stats.add (audio);
+                    ++blocks;
+                }
+            });
+            std::mt19937 rng (11);
+            const auto& factory = PresetManager::factoryPresets();
+            const auto& params = cp.getParameters();
+            std::vector<juce::MemoryBlock> states;
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            int roundTrips = 0, loads = 0, loadFailures = 0;
+            while (juce::Time::getMillisecondCounterHiRes() - started < 8000.0)
+            {
+                juce::MemoryBlock state;
+                cp.getStateInformation (state);
+                states.push_back (state);
+                const auto& restore = states[rng() % states.size()];
+                cp.setStateInformation (restore.getData(), (int) restore.getSize());
+                ++roundTrips;
+                for (int i = 0; i < 40; ++i)
+                {
+                    auto* p = params[(int) (rng() % (unsigned) params.size())];
+                    p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (rng));
+                }
+                if (rng() % 3 == 0)
+                {
+                    ++loads;
+                    loadFailures += cp.presets().load ((int) (rng() % 6), factory[rng() % factory.size()].file).failed() ? 1 : 0;
+                }
+                if (rng() % 4 == 0) cp.setCurrentProgram ((int) (rng() % 129));
+                juce::Timer::callPendingTimersSynchronously();
+                if (states.size() > 32) states.erase (states.begin());
+            }
+            stop = true;
+            audioThread.join();
+            for (int i = 0; i < 10; ++i) { juce::Thread::sleep (5); juce::Timer::callPendingTimersSynchronously(); }
+            juce::MemoryBlock a, b;
+            cp.getStateInformation (a);
+            cp.setStateInformation (a.getData(), (int) a.getSize());
+            cp.getStateInformation (b);
+            const auto xa = AmbikaAudioProcessor::getXmlFromBinary (a.getData(), (int) a.getSize());
+            const auto xb = AmbikaAudioProcessor::getXmlFromBinary (b.getData(), (int) b.getSize());
+            const bool same = xa != nullptr && xb != nullptr && xa->isEquivalentTo (xb.get(), false);
+            std::printf ("AUDIT STRESS concurrent: %d state round trips, %d preset loads (%d failed), %lld audio blocks, %s\n",
+                         roundTrips, loads, loadFailures, blocks.load(), stats.describe().toRawUTF8());
+            check (stats.clean() && blocks.load() > 100 && loadFailures == 0,
+                   "AUDIT STRESS: state save/restore, preset loads, program changes and automation while rendering on another thread");
+            check (same, "AUDIT STRESS: after the stress run, state -> restore -> state is unchanged");
+            // Garbage, truncated and empty state blobs must be ignored safely.
+            juce::MemoryBlock junk;
+            for (int i = 0; i < 1000; ++i) { const auto ch = (char) rng(); junk.append (&ch, 1); }
+            cp.setStateInformation (junk.getData(), (int) junk.getSize());
+            cp.setStateInformation (a.getData(), (int) a.getSize() / 2);
+            cp.setStateInformation (nullptr, 0);
+            juce::MemoryBlock c;
+            cp.getStateInformation (c);
+            const auto xc = AmbikaAudioProcessor::getXmlFromBinary (c.getData(), (int) c.getSize());
+            check (xc != nullptr && xb != nullptr && xc->isEquivalentTo (xb.get(), false),
+                   "AUDIT STRESS: garbage, truncated and empty state blobs are ignored");
+            cp.releaseResources();
+        }
+
+        std::fflush (stdout);
+        // 4. Long run: three minutes of audio with chords on every part,
+        //    factory program changes and extreme pitch bends.
+        {
+            AmbikaAudioProcessor lp;
+            lp.presets().setDirectory (stressDir);
+            const double rate = 48000.0;
+            const int block = 480;
+            lp.prepareToPlay (rate, block);
+            std::mt19937 rng (5);
+            juce::AudioBuffer<float> audio (2, block);
+            AudioStats stats;
+            double worstDc = 0, sum[2] = { 0, 0 }, memoryAt20 = 0;
+            int counted = 0;
+            // 40 s by default so ctest stays quick; the audit ran
+            // AMBIKA_AUDIT_LONG_SECONDS=180.
+            const int seconds = juce::jmax (30, juce::SystemStats::getEnvironmentVariable ("AMBIKA_AUDIT_LONG_SECONDS", "40").getIntValue());
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            std::vector<std::pair<int, int>> held;
+            for (int b = 0; b < seconds * (int) rate / block; ++b)
+            {
+                juce::MidiBuffer midi;
+                const int t = b * block;
+                if (t % (int) (rate / 2) == 0)
+                {
+                    for (const auto& [ch, n] : held) midi.addEvent (juce::MidiMessage::noteOff (ch, n), 0);
+                    held.clear();
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const int ch = 1 + (int) (rng() % 6), n = (int) (rng() % 128);
+                        midi.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) (1 + rng() % 127)), 1);
+                        held.emplace_back (ch, n);
+                    }
+                    midi.addEvent (juce::MidiMessage::pitchWheel (1 + (int) (rng() % 6), (int) (rng() % 3) * 8191), 2);
+                }
+                if (t % (int) (rate * 10) == 0)
+                {
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 0), 3);
+                    midi.addEvent (juce::MidiMessage::programChange (1, (int) (rng() % 128)), 3);
+                }
+                lp.processBlock (audio, midi);
+                if (b % 20 == 0) juce::Timer::callPendingTimersSynchronously();
+                stats.add (audio);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        sum[c] += audio.getSample (c, i);
+                counted += block;
+                if (counted >= (int) rate)
+                {
+                    worstDc = std::max ({ worstDc, std::abs (sum[0] / counted), std::abs (sum[1] / counted) });
+                    sum[0] = sum[1] = 0;
+                    counted = 0;
+                }
+                if (t == 20 * (int) rate) memoryAt20 = auditCommittedMegabytes();
+            }
+            const double memoryAtEnd = auditCommittedMegabytes();
+            // Release everything, then the voices must fall silent.
+            juce::MidiBuffer off;
+            allNotesOff (off);
+            lp.processBlock (audio, off);
+            AudioStats tail;
+            for (int b = 0; b < (int) (rate * 10) / block; ++b)
+            {
+                juce::MidiBuffer none;
+                lp.processBlock (audio, none);
+                if (b >= (int) (rate * 8) / block) tail.add (audio);
+            }
+            const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
+            std::printf ("AUDIT STRESS long run: %d s audio in %.1f s, %s, worst 1 s DC %.6f, memory %.1f -> %.1f MB, tail peak %.6f\n",
+                         seconds, ms / 1000.0, stats.describe().toRawUTF8(), worstDc, memoryAt20, memoryAtEnd, tail.peak);
+            check (stats.clean(), "AUDIT STRESS: " + juce::String (seconds) + " s of audio: no NaN, infinity or denormal output, peak below 8");
+            check (worstDc < 0.05, "AUDIT STRESS: no DC runaway (worst one-second mean " + juce::String (worstDc, 6) + ")");
+            check (memoryAtEnd - memoryAt20 < 16.0, "AUDIT STRESS: no memory growth over the long run ("
+                   + juce::String (memoryAtEnd - memoryAt20, 2) + " MB)");
+            check (tail.peak < 1.0e-3, "AUDIT STRESS: after note-offs on every channel the output falls silent (tail peak "
+                   + juce::String (tail.peak, 6) + ")");
+        }
+
+        std::fflush (stdout);
+        // 5. Extreme notes, velocities and pitch bends on an Init patch; no stuck notes.
+        {
+            AmbikaAudioProcessor xp;
+            xp.presets().setDirectory (stressDir);
+            xp.prepareToPlay (44100.0, 64);
+            juce::AudioBuffer<float> audio (2, 64);
+            AudioStats stats;
+            for (int round = 0; round < 3; ++round)
+            {
+                juce::MidiBuffer midi;
+                for (int ch = 1; ch <= 16; ++ch)
+                    for (int n : { 0, 1, 64, 126, 127 })
+                        midi.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) (round == 0 ? 1 : 127)), 0);
+                midi.addEvent (juce::MidiMessage::pitchWheel (1, round == 1 ? 0 : 16383), 1);
+                // Every note of channel 1 at once: voice stealing.
+                for (int n = 0; n < 128; ++n)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 127), 2);
+                // Note-off before note-on in the same block, then a duplicate note-on.
+                midi.addEvent (juce::MidiMessage::noteOff (2, 60), 3);
+                midi.addEvent (juce::MidiMessage::noteOn (2, 60, (juce::uint8) 127), 3);
+                midi.addEvent (juce::MidiMessage::noteOn (2, 60, (juce::uint8) 127), 4);
+                xp.processBlock (audio, midi);
+                stats.add (audio);
+                for (int b = 0; b < 2000; ++b)
+                {
+                    juce::MidiBuffer none;
+                    xp.processBlock (audio, none);
+                    stats.add (audio);
+                }
+                juce::MidiBuffer off;
+                allNotesOff (off);
+                xp.processBlock (audio, off);
+            }
+            AudioStats tail;
+            for (int b = 0; b < 44100 * 4 / 64; ++b)
+            {
+                juce::MidiBuffer none;
+                xp.processBlock (audio, none);
+                if (b >= 44100 * 3 / 64) tail.add (audio);
+            }
+            std::printf ("AUDIT STRESS extreme MIDI: %s, tail peak %.6f\n", stats.describe().toRawUTF8(), tail.peak);
+            check (stats.clean() && stats.peak > 1.0e-3,
+                   "AUDIT STRESS: notes 0/127, velocities 1/127, pitch bend 0/16383, 128-note chords render finite audio");
+            check (tail.peak < 1.0e-4, "AUDIT STRESS: no stuck notes after extreme MIDI (tail peak " + juce::String (tail.peak, 6) + ")");
+        }
+    }
+    } // end opt-in audit block
 
     PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
     docs.deleteRecursively();

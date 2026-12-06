@@ -84,10 +84,45 @@ namespace ambika_plugin
         const juce::Identifier kPartNode { "Part" };
         const juce::Identifier kMultiNode { "Multi" };
 
+        // juce::JSON::parse recurses once per nested [ or {: a file of a few
+        // hundred thousand brackets overflows the stack and takes the host
+        // down (and scan() reads every file in the folder). Real presets nest
+        // a handful of levels, so refuse anything deeper before parsing.
+        juce::Result parseJsonGuarded (const juce::String& text, juce::var& out)
+        {
+            constexpr int kMaxDepth = 64;
+            int depth = 0;
+            bool inString = false, escaped = false;
+            for (auto p = text.getCharPointer(); ! p.isEmpty(); ++p)
+            {
+                const auto c = *p;
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') inString = false;
+                }
+                else if (c == '"') inString = true;
+                else if (c == '[' || c == '{')
+                {
+                    if (++depth > kMaxDepth)
+                        return juce::Result::fail ("JSON nested too deeply");
+                }
+                else if (c == ']' || c == '}') --depth;
+            }
+            return juce::JSON::parse (text, out);
+        }
+
+        juce::var parseJsonGuarded (const juce::String& text)
+        {
+            juce::var json;
+            return parseJsonGuarded (text, json).wasOk() ? json : juce::var();
+        }
+
         juce::var parseFile (const juce::File& file)
         {
             juce::var json;
-            if (juce::JSON::parse (file.loadFileAsString(), json).failed())
+            if (parseJsonGuarded (file.loadFileAsString(), json).failed())
                 return {};
             const auto format = json.getProperty ("format", {}).toString();
             if (format != kFormat && format != kMultiFormat && format != kImportFormat
@@ -248,8 +283,25 @@ namespace ambika_plugin
 
     juce::String PresetManager::sanitiseFileName (const juce::String& name)
     {
-        auto legal = juce::File::createLegalFileName (name.trim());
-        return legal.isEmpty() ? juce::String ("Untitled") : legal;
+        // createLegalFileName keeps control characters and Windows device
+        // names; both make the write fail (or hit the device) on Windows.
+        juce::String printable;
+        for (auto c : name)
+            printable << (c < 32 || c == 127 ? juce::String (" ") : juce::String::charToString (c));
+        auto legal = juce::File::createLegalFileName (printable.trim());
+        if (legal.isEmpty())
+            return "Untitled";
+        // Windows reserves CON, PRN, AUX, NUL, COM0-9, LPT0-9 (also ¹²³), in
+        // any case, before the first dot and ignoring trailing spaces or dots.
+        const auto dot = legal.indexOfChar ('.');
+        auto stem = dot < 0 ? legal : legal.substring (0, dot);
+        stem = stem.trimCharactersAtEnd (" .").toUpperCase();
+        const bool numbered = stem.length() == 4 && (stem.startsWith ("COM") || stem.startsWith ("LPT"))
+                              && (juce::CharacterFunctions::isDigit (stem[3])
+                                  || stem[3] == 0xb9 || stem[3] == 0xb2 || stem[3] == 0xb3);
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || numbered)
+            legal = dot < 0 ? legal + "_" : legal.substring (0, dot) + "_" + legal.substring (dot);
+        return legal;
     }
 
     juce::File PresetManager::fileForName (const juce::String& name) const
@@ -553,7 +605,7 @@ namespace ambika_plugin
             // Validate exactly the bytes to be copied, not a separate read.
             if (! source.loadFileAsData (bytes)) return juce::Result::fail ("Cannot read source.");
             juce::var json;
-            if (juce::JSON::parse (bytes.toString(), json).failed())
+            if (parseJsonGuarded (bytes.toString(), json).failed())
                 return juce::Result::fail ("Invalid source preset.");
             const auto format = json.getProperty ("format", {}).toString();
             if (format == kImportFormat)
@@ -1422,7 +1474,7 @@ namespace ambika_plugin
         if (part < 0 || part >= kNumParts)
             return juce::Result::fail ("Invalid part.");
         juce::var json;
-        if (juce::JSON::parse (file.loadFileAsString(), json).failed()
+        if (parseJsonGuarded (file.loadFileAsString(), json).failed()
             || json.getProperty ("format", {}).toString() != scopedFormat (type)
             || (int) json.getProperty ("version", 0) != 1)
             return juce::Result::fail ("Invalid scoped preset format.");
@@ -2133,7 +2185,7 @@ namespace ambika_plugin
             currentMulti.author = multi.getProperty ("author", {}).toString();
             currentMulti.comment = multi.getProperty ("comment", {}).toString();
             const auto reference = captureMultiSnapshot();
-            const auto saved = juce::JSON::parse (multi.getProperty ("snapshotV1", {}).toString());
+            const auto saved = parseJsonGuarded (multi.getProperty ("snapshotV1", {}).toString());
             const auto* array = saved.getArray();
             if (array != nullptr && ((size_t) array->size() == reference.size()
                 || (size_t) array->size() + 2 * kNumParts == reference.size()))
@@ -2177,7 +2229,7 @@ namespace ambika_plugin
                 const auto entry = node.getChildWithName (type == ScopedPresetType::Patch ? "Patch" : "Sequence");
                 if (! entry.isValid()) continue;
                 auto& item = scoped[(size_t) part][scopedIndex (type)];
-                const auto saved = juce::JSON::parse (entry.getProperty ("snapshotV1", {}).toString());
+                const auto saved = parseJsonGuarded (entry.getProperty ("snapshotV1", {}).toString());
                 const auto* values = saved.getArray();
                 const auto expectedSize = captureScoped (part, type).size();
                 if (values == nullptr) continue;
@@ -2197,7 +2249,7 @@ namespace ambika_plugin
                 }
                 item.info.name = entry.getProperty ("name", {}).toString();
                 item.info.file = storedFile (entry.getProperty ("file", {}).toString());
-                item.info.tags = toStringArray (juce::JSON::parse (entry.getProperty ("tags", {}).toString()));
+                item.info.tags = toStringArray (parseJsonGuarded (entry.getProperty ("tags", {}).toString()));
                 item.info.author = entry.getProperty ("author", {}).toString();
                 item.info.comment = entry.getProperty ("comment", {}).toString();
                 item.info.objectType = type == ScopedPresetType::Patch ? Kind::Patch : Kind::Sequence;

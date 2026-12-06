@@ -313,8 +313,12 @@ int main (int argc, char** argv)
                     TranslateMessage (&msg);
                     DispatchMessage (&msg);
                 }
-               #endif
                 juce::Thread::sleep (10);
+               #else
+                // Elsewhere the plug-in's message thread is driven through the
+                // host's run loop (VST3 IRunLoop): dispatch it like a host does.
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+               #endif
                 juce::Timer::callPendingTimersSynchronously();
             }
         };
@@ -862,8 +866,12 @@ int main (int argc, char** argv)
                     TranslateMessage (&msg);
                     DispatchMessage (&msg);
                 }
-               #endif
                 juce::Thread::sleep (10);
+               #else
+                // Elsewhere the plug-in's message thread is driven through the
+                // host's run loop (VST3 IRunLoop): dispatch it like a host does.
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+               #endif
                 juce::Timer::callPendingTimersSynchronously();
                 render (*plugin, 1, blockSize);
             }

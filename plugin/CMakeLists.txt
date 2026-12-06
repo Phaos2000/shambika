@@ -562,13 +562,17 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_compile_definitions(ambika_plugin_host_test PRIVATE
 			JUCE_PLUGINHOST_VST3=1
 			JUCE_WEB_BROWSER=0
-			JUCE_USE_CURL=0)
+			JUCE_USE_CURL=0
+			JUCE_MODAL_LOOPS_PERMITTED=1)   # message pump on Linux/macOS
 		target_link_libraries(ambika_plugin_host_test PRIVATE
 			juce::juce_audio_processors
 			juce::juce_gui_basics
 			juce::juce_recommended_config_flags)
 		add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
 		get_target_property(AMBIKA_VST3_DIR AmbikaPlugin_VST3 LIBRARY_OUTPUT_DIRECTORY)
+		# On Linux and macOS this is the binary folder inside the bundle; the
+		# hosts below want the folder that holds the .vst3 bundle.
+		string(REGEX REPLACE "/[^/]+\\.vst3/Contents/.*$" "" AMBIKA_VST3_DIR "${AMBIKA_VST3_DIR}")
 		add_test(NAME ambika_plugin_host_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
 		add_test(NAME ambika_vst3_program_test

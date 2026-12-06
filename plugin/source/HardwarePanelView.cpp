@@ -2801,7 +2801,7 @@ namespace ambika_plugin
                           } };
             l.greyed = { false, ! allowed };
             l.choiceNotes = { "odd voices: part 1; even voices: part 2",
-                              allowed ? "all voices: part 1; omni channels" : "enable EXTRAS > ROUTING first" };
+                              allowed ? "all voices: part 1; omni channels" : "enable EXTRAS > VOICE LAYOUT first" };
             lines.push_back (l);
         }
         {

@@ -3331,7 +3331,7 @@ namespace ambika_plugin
         {
             if (! audioProcessor.extraOn (AdditionId::VoiceRouting) && i == 1)
             {
-                notify ("Turn on EXTRAS > ROUTING to put every voice on part 1", true);
+                notify ("Turn on EXTRAS > VOICE LAYOUT to put every voice on part 1", true);
                 return;
             }
             audioProcessor.setAllVoicesOnPart1 (i == 1);

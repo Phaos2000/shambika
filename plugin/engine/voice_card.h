@@ -182,8 +182,8 @@ class VoiceCard {
   }
   uint8_t vca() const { return modulation_destinations_[MOD_DST_VCA]; }
   uint8_t crush() const { return modulation_destinations_[MOD_DST_MIX_CRUSH]; }
-  // Plug-in additions. YAM shapes: off renders them as the hardware would
-  // an unknown shape (silence). Pan: off holds the part pan at centre. Pan
+  // Plug-in additions. YAM shapes: off plays each one as its stock
+  // fallback shape (the patch keeps its choice). Pan: off holds the part pan at centre. Pan
   // modulation: off ignores matrix slots aimed at the pan.
   void set_yam(bool on) { yam_on_ = on; }
   void set_pan(bool on) { pan_on_ = on; }

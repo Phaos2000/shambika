@@ -132,8 +132,8 @@ namespace ambika_plugin
             layout.add (std::move (partGroup));
         }
 
-        // Multi: the part each voice card plays (default: all on part 1, the
-        // single-part behaviour) and how notes are given to the cards.
+        // Multi: the part each voice card plays (default: voices 1, 3, 5 on
+        // part 1 and 2, 4, 6 on part 2, as the hardware) and how notes are given to the cards.
         auto multi = std::make_unique<juce::AudioProcessorParameterGroup> ("multi", "Multi", "|");
         juce::StringArray owners { "off" };
         for (int part = 1; part <= kNumParts; ++part)

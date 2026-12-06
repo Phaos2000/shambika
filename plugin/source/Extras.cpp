@@ -16,7 +16,7 @@ namespace ambika_plugin
                   "Lets modulation sources move sound left and right. Off: pan modulation is ignored", false,
                   "Modulate stereo position" },
                 { AdditionId::VoiceModes, "voice_modes", "VOICING",
-                  "Enables cyclic and poly allocation across voice cards. Off: each part uses its own Synth voicing", false,
+                  "Enables cyclic and poly allocation across voice cards. Off: each part plays its own voices with its own VOICING", false,
                   "Share voice cards across parts" },
                 { AdditionId::Unison, "unison", "GLOBAL UNISON",
                   "Stacks multiple voice cards per note in global cyclic/poly modes. Off: one card per note", false,

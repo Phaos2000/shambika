@@ -1,6 +1,6 @@
 # Theme mockups: notes
 
-Folder: `D:\000 software projects\eureka-vst\mockups\themes\`. Open `index.html` in a browser. Design mockups only: no plug-in code, nothing built, nothing committed.
+Folder: `<repo>\mockups\themes\`. Open `index.html` in a browser. Design mockups only: no plug-in code, nothing built, nothing committed.
 
 The earlier pages are drawn by one script, `lcd.js`, as SVG in millimetres (decision Q49: fit to window, proportions kept). The current direction for the hardware theme is the sprite panel (`sprites.html`, built by `sprites\make_sprites.js` as 16-colour bitmaps). Its hard edges and 5x7 lettering do not survive free scaling, so the user decided (28 November 2026) that this theme has three fixed sizes, 1x, 1.5x and 2x, and the window snaps to them. This replaces Q49 (fit to window) for this theme.
 

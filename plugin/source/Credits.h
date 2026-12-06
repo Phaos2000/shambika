@@ -35,7 +35,7 @@ namespace ambika_plugin::credits
     };
 
     inline constexpr const char* kTitle = "SHAMBIKA";
-    inline constexpr const char* kTagline = "A six-part hybrid polysynth by Phaos, based on the Mutable Instruments Ambika.";
+    inline constexpr const char* kTagline = "A six-part hybrid polysynth by Phaos, built on eureka! by Milkman8008 and based on the Mutable Instruments Ambika.";
 
     // The licence lines under the credits.
     inline constexpr const char* kLicences[] {

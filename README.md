@@ -2,7 +2,7 @@
   <img src="plugin/resources/hardware/logo_1x.png" alt="Shambika logo" width="168">
 </p>
 
-<p align="center"><b>A six-part hybrid polysynth plug-in by Phaos, based on the Mutable Instruments Ambika.</b></p>
+<p align="center"><b>A six-part hybrid polysynth by Phaos, built on eureka! by Milkman8008 and based on the Mutable Instruments Ambika.</b></p>
 
 Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.com/Milkman8008/eureka-vst). It uses the original Ambika voicecard synthesis code and models of its analogue filters.
 

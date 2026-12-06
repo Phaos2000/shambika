@@ -86,6 +86,10 @@ namespace ambika_plugin
         virtual void band (int x, int y, int w, const juce::String& title) = 0;
         virtual void key (int x, int y, int w, const juce::String& label, bool lit) = 0;
         virtual juce::Point<int> logo (int x, int y, bool measureOnly) = 0;  // its size
+        // Text with every font pixel k x k (headings, ABOUT).
+        virtual void textK (const juce::String& s, int x, int y, int role, int k) = 0;
+        // The logo blown up k times; its size.
+        virtual juce::Point<int> logoK (int x, int y, int k, bool measureOnly) = 0;
         virtual juce::Image finish() = 0;
         Metrics m;
     };
@@ -127,6 +131,49 @@ namespace ambika_plugin
         void key (int x, int y, int w, const juce::String& label, bool lit) override
         {
             canvas.button (x, y, w, label, lit, false);
+        }
+        // Draws into a scratch canvas, then copies every pixel k x k.
+        void blit (const pixel::Canvas& scratch, int x, int y, int k, int skipInk)
+        {
+            for (int yy = 0; yy < scratch.height(); ++yy)
+                for (int xx = 0; xx < scratch.width(); ++xx)
+                    if (const int v = scratch.at (xx, yy); v != skipInk)
+                        canvas.fill (x + xx * k, y + yy * k, k, k, v);
+        }
+        void textK (const juce::String& s, int x, int y, int role, int k) override
+        {
+            if (k <= 1) { text (s, x, y, role); return; }
+            pixel::Canvas scratch (juce::jmax (1, s.length() * 6), 10);
+            scratch.fill (0, 0, scratch.width(), 10, pixel::NAVY);
+            PixelPainter inner (style);
+            for (int i = 0; i < s.length(); ++i)
+            {
+                int accent = 0;
+                const auto c = plainLetter (s[i], accent);
+                scratch.text5 (juce::String::charToString (c), i * 6, 3, ink (role));
+                if (accent > -100)
+                {
+                    scratch.put (i * 6 + 3, 3 + accent, ink (role));
+                    scratch.put (i * 6 + 2, 4 + accent, ink (role));
+                }
+            }
+            blit (scratch, x, y - 3 * k, k, pixel::NAVY);
+        }
+        juce::Point<int> logoK (int x, int y, int k, bool measureOnly) override
+        {
+            using pixel::Canvas;
+            const juce::String name ("SHAMBIKA");
+            const int markH = Canvas::logoHeight(), wordW = Canvas::logoWordWidth (name, 2), gap = 3;
+            const int w = juce::jmax (markH, wordW), h = markH + gap + 14;
+            if (! measureOnly)
+            {
+                Canvas scratch (w, h);
+                scratch.fill (0, 0, w, h, pixel::NAVY);
+                scratch.logoMark ((w - markH) / 2, 0, style.logoLook);
+                scratch.logoWord (name, (w - wordW) / 2, markH + gap, 2, style.logoLook);
+                blit (scratch, x, y, k, pixel::NAVY);
+            }
+            return { w * k, h * k };
         }
         juce::Point<int> logo (int x, int y, bool measureOnly) override
         {
@@ -212,6 +259,35 @@ namespace ambika_plugin
                 g.drawRect (x, y, w, m.key, 1);
             }
             text (label, x + (w - (label.length() * 6 - 1)) / 2, y + (m.key - 7) / 2, lit ? SelText : Text);
+        }
+        void textK (const juce::String& s, int x, int y, int role, int k) override
+        {
+            g.setColour (colour (role));
+            for (int i = 0; i < s.length(); ++i)
+            {
+                int accent = 0;
+                const auto c = plainLetter (s[i], accent);
+                const int cx = x + i * 6 * k;
+                if (accent > -100)
+                {
+                    g.fillRect (cx + 3 * k, y + accent * k, k, k);
+                    g.fillRect (cx + 2 * k, y + (accent + 1) * k, k, k);
+                }
+                const auto rows = char_lcd::glyph ((uint8_t) juce::jlimit (0, 255, (int) c));
+                for (int rr = 0; rr < 7; ++rr)
+                    for (int n = 0; n < 5; ++n)
+                        if ((rows[(size_t) rr] >> n) & 1)
+                            g.fillRect (cx + n * k, y + rr * k, k, k);
+            }
+        }
+        juce::Point<int> logoK (int x, int y, int k, bool measureOnly) override
+        {
+            if (! style.logo.isValid())
+                return { 0, 0 };
+            const int w = style.logo.getWidth() * k, h = style.logo.getHeight() * k;
+            if (! measureOnly)
+                g.drawImage (style.logo, x, y, w, h, 0, 0, style.logo.getWidth(), style.logo.getHeight());
+            return { w, h };
         }
         juce::Point<int> logo (int x, int y, bool measureOnly) override
         {
@@ -526,52 +602,117 @@ namespace ambika_plugin
 
     void InfoOverlay::drawAbout (Painter& p, juce::Rectangle<int> body)
     {
+        // The logo and tagline at the top, the credits as a grid of cards
+        // (two columns) filling the middle, the licences at the foot.
         const auto& mt = p.m;
         textArea = {};
         barArea = {};
         thumbArea = {};
         p.fill (Ground, body.getX(), body.getY(), body.getWidth(), body.getHeight());
-        const int columns = (body.getWidth() - 2 * mt.gap) / 6;
-        const int cx = body.getCentreX();
-        // Twice: once to measure, then centred in the panel.
-        auto pass = [&] (int y, bool drawIt)
+        const bool px = style.pixel;
+        const int nameK = 2;                 // names: font pixels 2 x 2
+        const int roleK = px ? 1 : 2;        // roles: the panel has room for 2 x 2
+        const int pad = px ? 6 : 10, colGap = px ? 8 : 16, rowGap = px ? 6 : 10;
+        const int inner = body.reduced (px ? 8 : 20, px ? 6 : 14).getWidth();
+        const auto in = body.reduced (px ? 8 : 20, px ? 6 : 14);
+        const int cx = in.getCentreX();
+        auto lineH = [] (int k) { return 7 * k + (k == 1 ? 3 : 5); };
+        auto centredK = [&] (const juce::String& s, int y, int role, int k)
         {
-            const auto size = p.logo (0, 0, true);
-            if (size.x > 0)
-            {
-                if (drawIt)
-                    p.logo (cx - size.x / 2, y, false);
-                y += size.y + mt.gap;
-            }
-            auto centred = [&] (const juce::String& s, int role)
-            {
-                for (const auto& l : wrapText (s, columns))
-                {
-                    if (drawIt)
-                        p.text (l, cx - (l.length() * 6 - 1) / 2, y, role);
-                    y += mt.line;
-                }
-            };
-#ifdef JucePlugin_VersionString
-            centred (juce::String ("VERSION ") + JucePlugin_VersionString, Dim);
-#endif
-            centred (credits::kTagline, Text);
-            y += mt.line;
-            centred ("CREDITS", Heading);
-            y += mt.line / 2;
-            for (const auto& c : credits::kCredits)
-            {
-                centred (juce::String::fromUTF8 (c.name) + (c.special ? "  - special thanks" : ""), c.special ? Accent : Heading);
-                centred (juce::String::fromUTF8 (c.role), Text);
-                y += mt.line / 2;
-            }
-            y += mt.line / 2;
-            for (const auto* l : credits::kLicences)
-                centred (juce::String::fromUTF8 (l), Dim);
-            return y;
+            p.textK (s, cx - (s.length() * 6 * k - k) / 2, y, role, k);
         };
-        const int height = pass (0, false);
-        pass (body.getY() + juce::jmax (mt.gap, (body.getHeight() - height) / 2), true);
+
+        // Top: the logo, then the tagline.
+        int y = in.getY();
+        const auto logo = p.logoK (0, 0, 2, true);
+        if (logo.x > 0)
+        {
+            p.logoK (cx - logo.x / 2, y, 2, false);
+            y += logo.y + (px ? 6 : 12);
+        }
+        const int tagK = px ? 1 : 2;
+        // Wrapped into lines of about equal length, not a long line and an orphan.
+        auto balanced = [] (const juce::String& text, int columns)
+        {
+            const int lines = wrapText (text, columns).size();
+            return lines <= 1 ? wrapText (text, columns)
+                              : wrapText (text, juce::jmin (columns, text.length() / lines + 8));
+        };
+        for (const auto& l : balanced (juce::String::fromUTF8 (credits::kTagline), inner / (6 * tagK)))
+        {
+            centredK (l, y, Text, tagK);
+            y += lineH (tagK);
+        }
+#ifdef JucePlugin_VersionString
+        centredK (juce::String ("version ") + JucePlugin_VersionString, y, Dim, 1);
+        y += lineH (1);
+#endif
+        const int top = y + (px ? 6 : 12);
+
+        // Foot: the licences, anchored to the bottom.
+        juce::StringArray foot;
+        for (const auto* l : credits::kLicences)
+            foot.add (juce::String::fromUTF8 (l));
+        const int footK = px ? 1 : 2;
+        const int footLine = lineH (footK);
+        const int footTop = in.getBottom() - foot.size() * footLine;
+        for (int i = 0; i < foot.size(); ++i)
+            centredK (foot[i], footTop + i * footLine, Dim, footK);
+
+        // Middle: the cards.
+        const int n = (int) std::size (credits::kCredits);
+        const int cols = 2, rowsN = (n + cols - 1) / cols;
+        const int cardW = (in.getWidth() - colGap * (cols - 1)) / cols;
+        const int textW = cardW - 2 * pad;
+        struct Card { juce::StringArray name, role; bool special; };
+        std::vector<Card> cards;
+        for (const auto& c : credits::kCredits)
+            cards.push_back ({ wrapText (juce::String::fromUTF8 (c.name), textW / (6 * nameK)),
+                               wrapText (juce::String::fromUTF8 (c.role), textW / (6 * roleK)), c.special });
+        auto cardHeight = [&] (const Card& c)
+        {
+            return 2 * pad + c.name.size() * lineH (nameK) + 2 + c.role.size() * lineH (roleK);
+        };
+        std::vector<int> rowH ((size_t) rowsN, 0);
+        for (int i = 0; i < n; ++i)
+            rowH[(size_t) (i / cols)] = juce::jmax (rowH[(size_t) (i / cols)], cardHeight (cards[(size_t) i]));
+        int total = rowGap * (rowsN - 1);
+        for (const int h : rowH) total += h;
+        // Spread the spare height: taller cards, then the gaps around the grid.
+        const int space = footTop - (px ? 8 : 16) - top;
+        const int extra = juce::jmax (0, space - total);
+        const int grow = juce::jmin (extra / juce::jmax (1, rowsN + 1), px ? 10 : 24);
+        for (auto& h : rowH) h += grow;
+        total += grow * rowsN;
+        int cy = top + juce::jmax (0, (space - total) / 2);
+        for (int r = 0; r < rowsN; ++r)
+        {
+            for (int c = 0; c < cols; ++c)
+            {
+                const int i = r * cols + c;
+                if (i >= n) break;
+                // A lone last card sits centred.
+                const int x = (i == n - 1 && n % cols == 1) ? cx - cardW / 2 : in.getX() + c * (cardW + colGap);
+                const auto& card = cards[(size_t) i];
+                p.fill (Face, x, cy, cardW, rowH[(size_t) r]);
+                p.frame (Rule, x, cy, cardW, rowH[(size_t) r]);
+                const int content = cardHeight (card) - 2 * pad;
+                int ty = cy + (rowH[(size_t) r] - content) / 2;
+                for (const auto& l : card.name)
+                {
+                    p.textK (l, x + pad, ty, Heading, nameK);
+                    ty += lineH (nameK);
+                }
+                ty += 2;
+                for (const auto& l : card.role)
+                {
+                    p.textK (l, x + pad, ty, Text, roleK);
+                    ty += lineH (roleK);
+                }
+            }
+            cy += rowH[(size_t) r] + rowGap;
+        }
+        juce::ignoreUnused (mt);
     }
 
     juce::Image InfoOverlay::renderBase()

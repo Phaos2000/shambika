@@ -16,14 +16,14 @@ namespace ambika_plugin::credits
     {
         const char* name;
         const char* role;
-        bool special = false;  // drawn highlighted, with "special thanks"
+        bool special = false;  // unused: every credit is drawn alike
     };
 
     inline constexpr Credit kCredits[] {
         { "\xc3\x89milie Gillet / Mutable Instruments", "original Ambika design, firmware and manual" },
         { "Milkman8008 (Tootable Instruments)", "eureka!, the plug-in Shambika grew from" },
         { "Phaos", "Shambika: the hardware-parity engine, filter models, CPU work, both themes, presets and Help" },
-        { "MZD", "hardware filter recordings that the filter models are matched against", true },
+        { "MZD", "hardware filter recordings that the filter models are matched against" },
         { "Piszpunta", "testing and bug reports (window scaling, Panel preset display, init filter), the knob value readouts and A/B filter comparisons" },
         { "Pink Cheese", "Ambika, SMR4 and 4PM hardware advice, and the per-voice filter and output ideas" },
     };
@@ -33,9 +33,8 @@ namespace ambika_plugin::credits
 
     // The licence lines under the credits.
     inline constexpr const char* kLicences[] {
-        "Shambika is free software under the GNU General Public License v3.",
-        "Ambika firmware (c) \xc3\x89milie Gillet, GPL v3. Made with JUCE.",
-        "The help text is adapted from the Ambika manual by \xc3\x89milie Gillet,",
-        "licensed CC BY-SA 3.0. The adapted text is shared under the same licence.",
+        "Shambika is free software under the GNU GPL v3. Made with JUCE.",
+        "Ambika firmware and manual (c) \xc3\x89milie Gillet: firmware GPL v3,",
+        "manual CC BY-SA 3.0. The help text adapts it under the same licence.",
     };
 }

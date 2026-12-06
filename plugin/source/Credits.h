@@ -29,7 +29,7 @@ namespace ambika_plugin::credits
     };
 
     inline constexpr Credit kThanks[] {
-        { "MZD", "hardware recordings for filter accuracy" },
+        { "MZD", "hardware recordings for filter accuracy, and testing" },
         { "Piszpunta", "testing and feedback" },
         { "Pink Cheese", "hardware advice" },
     };

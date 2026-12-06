@@ -616,8 +616,8 @@ namespace ambika_plugin
         const bool px = style.pixel;
         const int k = px ? 1 : 2;                      // the theme's text size
         const int cw = 6 * k;                          // one character's advance
-        const int line = 7 * k + (px ? 3 : 5);
-        const int pad = px ? 12 : 22;
+        const int line = 7 * k + (px ? 3 : 4);
+        const int pad = px ? 12 : 18;
         const int rowGap = line / 3;
         auto balanced = [] (const juce::String& text, int columns)
         {

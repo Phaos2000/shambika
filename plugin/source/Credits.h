@@ -22,7 +22,10 @@ namespace ambika_plugin::credits
     inline constexpr Credit kCredits[] {
         { "\xc3\x89milie Gillet / Mutable Instruments", "original Ambika design, firmware and manual" },
         { "Milkman8008 (Tootable Instruments)", "eureka!, the plug-in Shambika grew from" },
+        { "Phaos", "Shambika: the hardware-parity engine, filter models, CPU work, both themes, presets and Help" },
         { "MZD", "hardware filter recordings that the filter models are matched against", true },
+        { "Piszpunta", "testing and bug reports (window scaling, Panel preset display, init filter), the knob value readouts and A/B filter comparisons" },
+        { "Pink Cheese", "Ambika, SMR4 and 4PM hardware advice, and the per-voice filter and output ideas" },
     };
 
     inline constexpr const char* kTitle = "SHAMBIKA";

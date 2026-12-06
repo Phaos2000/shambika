@@ -861,7 +861,11 @@ void TestMissionPoleMixResponses() {
   std::printf("4PM ringdown onset probe: byte %d tail %.6g V; byte %d tail %.4f V at %.1f Hz (expected %.1f Hz, fundamental %.4f V)\n",
               below_byte, below_onset.rms, above_byte, above_onset.rms,
               above_onset.crossing_hz, whistle_hz, above_onset.cutoff_fundamental);
-  Check(below_onset.rms < 0.001 && above_onset.rms > 0.1 &&
+  // Exact mode (refit to VOL's second session, section 15): just above
+  // onset the whistle is weaker (about 0.08 V here), as on the hardware,
+  // where resonance 48 already sits 10 dB under resonance 63.
+  const double above_min_rms = MissionExact() ? 0.03 : 0.1;
+  Check(below_onset.rms < 0.001 && above_onset.rms > above_min_rms &&
         std::fabs(above_onset.crossing_hz - whistle_hz) < whistle_tolerance_hz &&
         above_onset.cutoff_fundamental > above_onset.rms,
         "filter: 4PM self-oscillation onset brackets bytes 63-65 near cutoff");

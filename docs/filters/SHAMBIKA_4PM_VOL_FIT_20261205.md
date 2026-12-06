@@ -511,3 +511,61 @@ File: `D:\000 software projects\eureka-vst\work\4pm-vol-hardware-20261206\raw\4p
 - **Level relative to cutoff 80:** hardware +1.9 / -2.5 / -6.3 dB at cutoff 100/60/40; model +2.0 / -2.25 / -4.7 dB; earlier take 1 +1.49 / -2.08 / -4.93 dB. Matches within 0.25 dB at 100 and 60; at 40 the new take falls 1.6 dB further than the model and 1.4 dB further than the earlier take 1.
 - **H2/H3:** hardware H2 -52.5 to -58.2 dBc and H3 -54 to -57.4 dBc, in the same range as the earlier take 1 (14b). Model harmonics were not measured at this take's pitch, so the take 1 H3 question (14b) stays open.
 - **Conclusion:** it does not settle the 129-cent take 1 offset. It adds a third session value (about +155 cents against take 2 if played at note 64), so the absolute cutoff of this card appears to move by roughly 1.5 semitones between sessions; a single anchored offset (`_VCA_DB`) is the most the data supports. Nothing was refitted. Knowing the played note and the room/warm-up time would make this recording usable as a second anchor.
+
+## 15. Refit to VOL's second LP4 Liquid session (2026-12-06, cloud)
+Recordings: VOL's five takes received 2026-12-06 (kept off the repository; the repository is public and the recordings are VOL's). All analysis was done in a cloud container; nothing ran on the user's machine.
+
+### 15a. The five takes are one session, not the first one
+| Take | Content | Result |
+|---|---|---|
+| 1 | resonance 63, cutoff 100/80/60/40 | 3846.7 / 1236.3 / 396.66 / 126.97 Hz, RMS -9.74 / -11.60 / -14.09 / -17.92 dBFS |
+| 2 | cutoff 80, resonance 63 stepped down by 4 | plateaus 63/59/55/51 at 1235.9 / 1218.6 / 1203.6 / 1185.6 Hz, level re 63: 0 / -0.59 / -1.41 / -3.61 dB, pitch re 63: 0 / -24.4 / -46.0 / -72.1 cents |
+| 3 | open saw, note 64 (329.63 Hz), velocity 127 | RMS -14.15 dBFS (first session -14.05) |
+| 4 | resonance 63, cutoff swept 100 to 40 and back, 10 s each | every cutoff code is a separate plateau: 61 codes down, 61 up, same values both ways within 0.05 % and 0.05 dB |
+| 5 | cutoff 80, resonance swept 0 to 63 in 10 s | whistle appears at resonance 50 (its pitch matches take 2's resonance-50 step), full level at 63 |
+
+Takes 1, 2, 4 and 5 agree on 1236 Hz at cutoff 80 / resonance 63, so they share one card state. The first session's take 2 had 1130.8 Hz at the same setting: this session is +154.6 cents higher (the "new take 1" figure of 14i), with the same pitch-versus-resonance shape.
+
+**Take 2 caveat.** After resonance 51 the knob runs down in single steps about 0.17 s apart (50, 49, 48, then 47 for about 40 ms) and the whistle collapses within about 0.15 s, so there is no held resonance-47 plateau. The pitch steps there (-9.5 / -4.0 / -4.0 / -6 cents) follow the firmware code steps 73/71/70/69/67 (2:1:1:2), a direct confirmation of the 92/256 scaling. This is probably the take 2 that VOL said had the end of the steps off; a corrected take with a held 47 (and 46) would pin the onset.
+
+### 15b. What changed
+Defaults in `plugin/engine/ambika_filters.h` (exact mode, Liquid/Wobbly):
+| Value | Was (first session) | Now | Fitted to |
+|---|---:|---:|---|
+| `_VCA_DT` (K) | 2.29 | 3.21 | take 4 pitch slope |
+| `_VCA_DB` (dB) | -1.336 | -0.623 | take 4 absolute pitch |
+| `_I1` (A) | 5.4e-6 | 2.31e-6 | take 2 levels, take 4 levels |
+| `_M` | 4.465 | 3.47 | same |
+| `_KSCALE` | 0.960 | 0.9533 | same |
+ASYM, VOS, INFIT, TB and the rest are unchanged. Leakage per diode at 1 V is now 2.3 uA (was 5.4 uA): further inside the 1N5221B 100 uA limit. A warmer die (dT 3.2 K against 2.3 K) and a shallower soft-leakage exponent are the physical reading: the card ran warmer in this session. The loop-gain change (-0.7 %) is inside the tolerance band of section 14c.
+Joint fit: Nelder-Mead over M, I1, KSCALE on take 2 (63-51), six take 4 codes and the whistle-to-saw ratio, then DT/DB on all 61 take 4 codes.
+
+### 15c. Errors against this session (model minus hardware, note 64)
+| Item | Before (first-session defaults) | After |
+|---|---|---|
+| Absolute pitch, take 4, 61 codes 40-100 | -144 to -169 cents (hardware higher), slope 0.42 cents/code | worst 0.6 cents |
+| Absolute pitch, take 1 at 100/80/60/40 | -144 / -154 / -162 / -169 cents | -0.2 / -0.3 / -0.8 / -1.4 cents |
+| Level vs cutoff 80, at 100/90/70/60/50/40 | -0.14 / -0.06 / -0.04 / -0.23 / -0.70 / -1.62 dB (hw-model) | -0.16 / -0.17 / +0.23 / +0.31 / +0.14 / -0.48 dB (rms 0.21 over 61 codes) |
+| Level vs resonance 63, at 59/55/51 | +0.09 / +0.28 / +1.08 dB | -0.08 / -0.12 / +0.21 dB |
+| Pitch vs resonance 63, at 59/55/51 | +1.2 / +1.7 / +0.7 cents | +1.5 / +2.5 / +2.3 cents |
+| Whistle-to-saw (hardware +2.56 dB) | -0.92 dB | -0.55 dB |
+| Take 5 onset, rising sweep (time of -10 dB / -3 dB re final level; hardware 11.78 / 12.36 s) | 11.78 / 12.12 s | 11.82 / 12.30 s |
+| H2 / H3 at resonance 63, cutoff 80 (hardware -52.6 / -57.1 dBc) | -53.5 / -56.7 | -53.1 / -59.4 |
+| H2 / H3 at resonance 51 (hardware -66.6 / -62.8) | -61.0 / -64.2 | -61.4 / -64.6 |
+| H2 / H3 at cutoff 40 (hardware -58.1 / -57.3) | -54.5 / -51.2 | -54.1 / -52.1 |
+Take 5 timing assumes the sweep ran from 4.1 s to 14.1 s (the hardware reaches the resonance-63 pitch at 14.1 s); the -10 to -3 dB interval (hardware 0.58 s, now 0.48 s, was 0.34 s) does not depend on that alignment.
+Resonance 47 now holds a weak whistle about 18 dB below resonance 63 (first session hardware: 10 dB); 46 stays silent. Steps 50/49/48 of take 2 are too short to be steady and were only checked by eye: the model is 1.5-5 dB louder there, the direction expected for a still-decaying hardware level.
+
+### 15d. Remaining gaps
+- H2 falls faster with resonance on the hardware (14 dB from 63 to 51) than in the model (8 dB). VOS, ASYM and MNEG scans (`ASYM` 0.9-1.7, `VOS` -0.5 to +0.3 mV, `MNEG` 3.9-4.3) trade one point against another without fixing the slope; left at the section 14 values. All of it is 55 dB or more below the fundamental.
+- H3 at cutoff 40 stays about 5 dB strong (same as section 14b).
+- Session-to-session drift is real: +155 cents and about 0.7 dB at resonance 51 between VOL's two sessions on the same card. The model now follows the newer, fuller session; the first session sits inside what one card does between warm-ups.
+
+### 15e. Tests
+- Engine suite (8 tests, Linux, Release): all pass. `AMBIKA_4PM_EXACT=0` (old model) also passes engine and note-level tests.
+- One limit moved: `engine_test.cc`, onset check, exact mode only: the oscillation above onset (byte 188) must exceed 0.03 V instead of 0.1 V. It measures 0.078 V at 374.0 Hz (expected 373.2 Hz); below onset (byte 184) is 3.1e-6 V. The weaker whistle near onset is the hardware behaviour this refit adds.
+- `tests/filter_render.cc` gains `resonance_to` and `sweep_start` for sweeps like take 5.
+
+### 15f. Recordings that would help next
+- A held resonance 47 and 46 at cutoff 80 (corrected take 2): pins the onset and the loop gain, now the least certain value.
+- The same take 1 / take 4 after 30 minutes of warm-up: shows whether the 155-cent drift is temperature (the slope moves with it) or a trimmer/knob offset.

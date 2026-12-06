@@ -22,3 +22,6 @@
 ## Item 27 (unhide the 4P card?)
 - Hidden by `plugin\source\PageModel.h` `k4PHidden = true` ("whistle is still rough"); preset_test.cpp checks that it is hidden.
 - Only LP4 Liquid is matched to recordings. LP3, Wobbly, MS, Whacky are unchecked, and the card's absolute pitch moved about 1.5 semitones between VOL's sessions (take 1 vs take 2). Recommendation: unhide after VOL's 4PM LP3 Liquid set confirms LP3; flipping it is one constant plus the preset_test expectations.
+
+## Cloud refit to takes 1-5 (2026-12-06, done)
+All five takes analysed and fitted in the cloud; details in `docs/filters/SHAMBIKA_4PM_VOL_FIT_20261205.md` section 15. Exact-mode defaults moved (_VCA_DT 3.21, _VCA_DB -0.623, _I1 2.31e-6, _M 3.47, _KSCALE 0.9533); pitch within 0.6 cents over cutoff 40-100, levels within 0.5 dB. Engine onset limit relaxed for exact mode (0.03 V). Take 2 has no held resonance-47 step: probably the take VOL wants to replace.

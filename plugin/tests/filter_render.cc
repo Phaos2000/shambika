@@ -14,6 +14,8 @@
 //   cutoff=0..127   patch cutoff at the start
 //   cutoff_to=...   patch cutoff at the end (straight sweep over the hold)
 //   resonance=0..63
+//   resonance_to=... patch resonance at the end (straight sweep over the hold)
+//   sweep_start=<seconds> the cutoff/resonance sweeps start here (default 0)
 //   shape=1 shape2=0 balance=0   oscillator waveforms and mix (1 = sawtooth)
 //   sub=0 noise=0   sub oscillator and noise level
 //   env=0..63     envelope 2 to cutoff; decay=0..127 sustain=0..127 set envelope 2
@@ -48,7 +50,8 @@ int main(int argc, char** argv) {
   std::map<std::string, double> arg = {
     { "card", 0 }, { "twopole", 0 }, { "mode", 0 }, { "polemix", 0 }, { "flavour", 0 }, { "4pm", 0 },
     { "note", 36 }, { "velocity", 100 }, { "seconds", 4 }, { "hold", -1 },
-    { "cutoff", 60 }, { "cutoff_to", -1 }, { "resonance", 0 },
+    { "cutoff", 60 }, { "cutoff_to", -1 }, { "resonance", 0 }, { "resonance_to", -1 },
+    { "sweep_start", 0 },
     { "shape", 1 }, { "shape2", 0 }, { "balance", 0 }, { "sub", 0 }, { "noise", 0 },
     { "env", 0 }, { "decay", 40 }, { "sustain", 0 }, { "seq", 0 }, { "step", 0.153 },
     { "rate", 48000 },
@@ -67,6 +70,9 @@ int main(int argc, char** argv) {
   const double hold = arg["hold"] < 0.0 ? seconds : arg["hold"];
   const double cutoff_from = arg["cutoff"];
   const double cutoff_to = arg["cutoff_to"] < 0.0 ? cutoff_from : arg["cutoff_to"];
+  const double resonance_from = arg["resonance"];
+  const double resonance_to = arg["resonance_to"] < 0.0 ? resonance_from : arg["resonance_to"];
+  const size_t sweep_start = static_cast<size_t>(rate * arg["sweep_start"]);
 
   avrlib::Random::Seed(0x21);
   Engine engine;
@@ -104,6 +110,9 @@ int main(int argc, char** argv) {
   const uint8_t cutoff_address =
       static_cast<uint8_t>(reinterpret_cast<const uint8_t*>(&patch.filter[0].cutoff) -
                            reinterpret_cast<const uint8_t*>(&patch));
+  const uint8_t resonance_address =
+      static_cast<uint8_t>(reinterpret_cast<const uint8_t*>(&patch.filter[0].resonance) -
+                           reinterpret_cast<const uint8_t*>(&patch));
 
   const size_t total = static_cast<size_t>(rate * seconds);
   const size_t held = static_cast<size_t>(rate * hold);
@@ -118,6 +127,7 @@ int main(int argc, char** argv) {
   int next_step = 0;
   if (steps == 0) engine.NoteOn(0, byte("note"), byte("velocity"));
   int last_cutoff = static_cast<int>(cutoff_from);
+  int last_resonance = static_cast<int>(resonance_from);
   bool released = false;
   for (size_t i = 0; i < total; i += 256) {
     const size_t n = total - i < 256 ? total - i : 256;
@@ -148,11 +158,18 @@ int main(int argc, char** argv) {
       engine.NoteOff(0, byte("note"));
       released = true;
     }
-    const double position = held > 0 && i < held ? static_cast<double>(i) / static_cast<double>(held) : 1.0;
+    const size_t span = held > sweep_start ? held - sweep_start : 0;
+    const double position = i < sweep_start ? 0.0
+        : (span > 0 && i < held ? static_cast<double>(i - sweep_start) / static_cast<double>(span) : 1.0);
     const int cutoff = static_cast<int>(cutoff_from + (cutoff_to - cutoff_from) * position + 0.5);
     if (cutoff != last_cutoff) {
       engine.part(0).SetPatchValue(cutoff_address, static_cast<uint8_t>(cutoff));
       last_cutoff = cutoff;
+    }
+    const int resonance = static_cast<int>(resonance_from + (resonance_to - resonance_from) * position + 0.5);
+    if (resonance != last_resonance) {
+      engine.part(0).SetPatchValue(resonance_address, static_cast<uint8_t>(resonance));
+      last_resonance = resonance;
     }
     engine.Render(left.data(), right.data(), static_cast<int>(n));
     for (size_t k = 0; k < n; ++k) out[i + k] = 0.5f * (left[k] + right[k]);

@@ -259,6 +259,18 @@ constexpr float kFit4pmKScale = 0.955f;  // loop gain tolerance (-4.5 %), set by
 //   sets the remaining offset, anchored to take 2. _VCA=0 restores the
 //   shipping map. Moves the 384 Hz anchor.
 // Overrides: _I1 (A), _M, _ASYM, _DV (V), _INFIT, _VCA, _VCA_DT, _VCA_DB.
+//
+// REFIT 2026-12-06 to VOL's second LP4 Liquid session (takes 1-5, one
+// session, docs/filters/SHAMBIKA_4PM_VOL_FIT_20261205.md section 15): the
+// card plays about 155 cents higher and its whistle falls faster towards
+// onset and at low cutoff than in the first session. Five values move, all
+// inside the ranges argued above: _VCA_DT 2.29 -> 3.21 K and _VCA_DB
+// -1.336 -> -0.623 dB (take 4: pitch within 0.6 cents over cutoff 40-100),
+// soft leakage _I1 5.4 -> 2.31 uA with _M 4.465 -> 3.47 (now 4.6 uA in total
+// at 1 V, further inside the 100 uA datasheet limit) and loop gain _KSCALE
+// 0.960 -> 0.9533 (level versus resonance 63-51 within 0.2 dB, versus
+// cutoff 40-100 within 0.5 dB). Older figures in the comments above refer
+// to the first session.
 inline double FourPmEnvDouble(const char* name, double fallback) {
 #if defined(_MSC_VER)
 #pragma warning(suppress: 4996)
@@ -286,15 +298,15 @@ inline double FourPmExactCj() {
   return v;
 }
 inline float FourPmExactKScale() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_KSCALE", 0.960));
+  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_KSCALE", 0.9533));
   return v;
 }
 inline double FourPmExactI1() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_I1", 5.4e-6);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_I1", 2.31e-6);
   return v;
 }
 inline double FourPmExactM() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_M", 4.465);
+  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_M", 3.47);
   return v;
 }
 // Soft-branch exponent of the negative half (default: same as positive).
@@ -323,9 +335,9 @@ inline float FourPmExactCellHz(float cutoff) {
   constexpr double kT0 = 298.15;                                  // 25 C calibration
   constexpr double kUnityHz = 1.0 / (2.0 * 3.14159265358979 * 33e3 * 220e-12);
   static const double unity_byte = 24.0 * std::log2(kUnityHz / 12.0);
-  static const double slope = kT0 / (kT0 + FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DT", 2.29));
+  static const double slope = kT0 / (kT0 + FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DT", 3.21));
   static const double offset_oct =
-      FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DB", -1.336) / (20.0 * std::log10(2.0));
+      FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DB", -0.623) / (20.0 * std::log10(2.0));
   return static_cast<float>(kUnityHz *
       std::exp2(slope * (cutoff - unity_byte) / 24.0 + offset_oct));
 }

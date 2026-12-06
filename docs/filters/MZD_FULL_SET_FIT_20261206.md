@@ -25,3 +25,4 @@ Changes: (1) the SLP first cell (C21 path) pole ratio 22 -> 5 and a cell gain of
 - Takes 4/5 (sweeps) not yet used for the non-LP4 modes.
 
 Tests: engine_test (4PM linear-response reference now carries the fitted ratio, gain and trims) and note_level_test (LP3 resonance-63 spread limit 8 dB: the whistle stops at low cutoff, as on the card) pass.
+AVX2 batch path carries the same gain; ambika_analog_batch_test passes on an AVX2 Linux build.

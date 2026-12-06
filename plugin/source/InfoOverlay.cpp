@@ -685,7 +685,7 @@ namespace ambika_plugin
                 rs.push_back (std::move (r));
             }
         }
-        const int footH = line / 2 + licenceLines.size() * line + mt.gap / 2 + mt.key + pad / 2;
+        const int footH = line / 3 + line / 2 + licenceLines.size() * line + mt.gap / 2 + mt.key + pad / 2;
         const int cap = H * 4 / 5;
         const int viewH = juce::jmin (listH, cap - headH - footH);
         const int dh = headH + viewH + footH;
@@ -762,8 +762,9 @@ namespace ambika_plugin
             thumbArea = {};
         }
 
-        // Foot: the licences, then a hint and the keys.
-        y = textArea.getBottom() + line / 2;
+        // Foot: a rule, the licences, then a hint and the keys.
+        p.fill (Rule, x0, textArea.getBottom() + line / 3, listW, 1);
+        y = textArea.getBottom() + line / 3 + line / 2;
         for (const auto& l : licenceLines)
         {
             centred (l, y, Dim);

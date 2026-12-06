@@ -31,6 +31,7 @@
 // table it replaces).
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -38,6 +39,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <string>
 
 #include <pmmintrin.h>
 #include <xmmintrin.h>
@@ -45,6 +47,7 @@
 #include "ambika_filters.h"
 #include "analog.h"
 #include "engine.h"
+#include "voicecard/resources.h"
 
 namespace af = ambika_filters;
 using ambika::plugin::AnalogVoice;
@@ -93,10 +96,15 @@ struct Filter {
   af::VoiceFilter filter;
   int oversampling;
   int phase = 0;
-  Filter(int card, int oversampling_, int steps, int cutoff, int resonance) : oversampling(oversampling_) {
+  Filter(int card, int oversampling_, int steps, int cutoff, int resonance,
+         int pole_mix = -1, int flavour = 0) : oversampling(oversampling_) {
     filter.Init(kNative * oversampling, kNative, steps);
     filter.SetCard(static_cast<af::Card>(card));
     filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance), 0, 1.0f);
+    if (pole_mix >= 0) {
+      filter.SetExtras(true, static_cast<af::PoleMixMode>(pole_mix),
+                       static_cast<af::Flavour>(flavour));
+    }
   }
   float Step(float in) {
     if (phase == 0) filter.Tick();
@@ -357,6 +365,611 @@ double VcaSmoothingHz(int card) {
   return CornerFromRemainders(first, later, ticks);
 }
 
+// Complex response to a coherent small-signal sine. Retain phase as well as
+// magnitude: the old RMS-only audits could not detect a reversed output.
+std::complex<double> ComplexResponse(af::Card card, int os, int cv, int res,
+                                     int mode, bool two, double hz) {
+  Filter f(card, os, AnalogVoice::kSolverSteps, cv, res);
+  f.filter.SetTwoPole(two);
+  f.filter.SetControls(cv, res, mode, 1.0f);
+  const double rate = kNative * os;
+  const int n = 16384 * os;
+  const double volts = 0.01;
+  const double cycles = std::round(hz * n / rate);
+  std::complex<double> sum{};
+  for (int i = -n; i < n; ++i) {
+    const double phase = 2 * af::kPi * cycles * i / n;
+    const double s = std::sin(phase), c = std::cos(phase);
+    const double y = f.Step(static_cast<float>(volts * s));
+    if (i >= 0) sum += y * std::complex<double>(s,c);
+  }
+  return sum * (2.0 / (n * volts));
+}
+
+// Original SVF: three inverting op-amp stages, with the final VCA op-amp
+// inverting once more. Thus BP/LP = -s, HP/LP = s^2, where s=j*f/fc.
+// SMR4: four inverting OTA-C stages; the even-stage taps share polarity.
+int SvfSmrParity() {
+  int failures=0, cases=0;
+  double vcaError=0, bpError=0, hpError=0, smrError=0;
+  for (int n=0; n<256; ++n) {
+    const double expected=ambika::lut_res_vca_linearization[n] * (0.001/0.066) * (5000.0/5470.0) / 10.0;
+    // 33 mV/dB -> 0.66 V per decade of amplitude attenuation.
+    const double actual=af::SvfVcaAttenuation(n/255.0f);
+    vcaError=std::max(vcaError,std::abs(actual-expected));
+    if (std::abs(actual-expected)>1e-6) ++failures;
+    ++cases;
+  }
+  std::printf("SVF DAC: max attenuation error %.9f decades\n",vcaError);
+  for (int os : {2,4})
+    for (int cv : {96,144,192,216})
+      for (int res : {0,64,128}) {
+        const double rate=kNative*os, n=16384.0*os;
+        const double fc=af::CutoffToHz(af::CARD_SVF,cv);
+        const double hz=std::round(fc*n/rate)*rate/n;
+        const double core=rate*std::ceil(af::VoiceFilter::kCoreRate/rate-1e-9);
+        const double ratio=std::tan(af::kPi*hz/core)/std::tan(af::kPi*fc/core);
+        auto lp=ComplexResponse(af::CARD_SVF,os,cv,res,0,false,hz);
+        auto bp=ComplexResponse(af::CARD_SVF,os,cv,res,1,false,hz)/lp;
+        auto hp=ComplexResponse(af::CARD_SVF,os,cv,res,2,false,hz)/lp;
+        const double be=std::abs(bp-std::complex<double>(0,-ratio));
+        const double he=std::abs(hp-std::complex<double>(-ratio*ratio,0));
+        bpError=std::max(bpError,be); hpError=std::max(hpError,he);
+        if (be>0.008 || he>0.008) ++failures;
+        ++cases;
+        const double sf=af::CutoffToHz(af::CARD_SMR4,cv);
+        const double shz=std::round(sf*n/rate)*rate/n;
+        const auto l4=ComplexResponse(af::CARD_SMR4,os,cv,res,0,false,shz);
+        const auto l2=ComplexResponse(af::CARD_SMR4,os,cv,res,0,true,shz);
+        const std::complex<double> p(1,shz/sf);
+        const double se=std::abs(l2/l4-p*p)/std::abs(p*p);
+        smrError=std::max(smrError,se);
+        if (se>0.025) ++failures;
+        ++cases;
+        std::printf("%dx CV%d R%d SVF BP/LP %.5f %+.5fi HP/LP %.5f %+.5fi SMR4 tap relative error %.5f\n",
+                    os,cv,res,bp.real(),bp.imag(),hp.real(),hp.imag(),se);
+      }
+  std::printf("SVF phase max BP %.7f HP %.7f; SMR4 tap max relative error %.7f; %d cases, %d failures\n",
+              bpError,hpError,smrError,cases,failures);
+  return failures?1:0;
+}
+
+// Independent small-signal circuit equations, plus a convergence comparison
+// at 8x and 32x native rate. These are nominal circuit/model comparisons,
+// NOT physical measurements; they deliberately exclude the 4P card.
+int SvfSmrReference() {
+  double worst[5]={};
+  int cases=0, failures=0;
+  for (int kind=0; kind<5; ++kind) {
+    const auto card=kind<3?af::CARD_SVF:af::CARD_SMR4;
+    const int mode=kind<3?kind:0;
+    const bool two=kind==3;
+    for(int cv : {96,144,192,216})
+      for(int res : {0,64,128})
+        for(double multiple : {0.25,1.0,2.0}) {
+          const double fc=af::CutoffToHz(card,cv);
+          const double hz=std::round(fc*multiple*16384/kNative)*kNative/16384;
+          if(hz>8000) continue;
+          const std::complex<double> s(0,hz/fc);
+          const std::complex<double> j(0,hz);
+          const auto& constants=af::ConstantsFor(card);
+          const auto input=j/(j+double(constants.input_hp_hz));
+          const auto output=j/(j+double(constants.output_hp_hz))
+                            * double(constants.output_lp_hz)/(j+double(constants.output_lp_hz));
+          std::complex<double> expected;
+          if(card==af::CARD_SVF) {
+            const double damp=2.2*std::pow(10.0,-1.894*res/255.0)-0.1;
+            const auto numerator=mode==1?-s:mode==2?s*s:std::complex<double>(1,0);
+            expected=input*output*numerator/(s*s+damp*s+1.0)
+                      * std::pow(10.0,-double(af::SvfVcaAttenuation(1.0f)));
+          } else {
+            const double k=4.84*res/255.0;
+            const auto p=1.0+s;
+            const auto ff=j/(j+70.8);
+            expected=output*1.185*(input+0.237*k*ff)/(p*p*p*p+k);
+            if(two) expected*=p*p;
+          }
+          const auto measured=ComplexResponse(card,2,cv,res,mode,two,hz);
+          const double error=20.0*std::log10(std::abs(measured)/std::abs(expected));
+          worst[kind]=std::max(worst[kind],std::abs(error));
+          if(!std::isfinite(error) || std::abs(error)>0.5) ++failures;
+          ++cases;
+        }
+  }
+  std::printf("Nominal circuit magnitude: %d cases, %d outside 0.5 dB\n",cases,failures);
+  for(int i=0;i<5;++i) std::printf("%s worst magnitude error %.5f dB\n",
+      i==0?"SVF LP":i==1?"SVF BP":i==2?"SVF HP":i==3?"SMR4 2P":"SMR4 4P",worst[i]);
+  auto oscillation=[](af::Card card,bool two,int cv,int os) {
+    const double rate=kNative*os;
+    af::VoiceFilter f;
+    f.Init(rate,kNative,1); f.SetCard(card); f.SetTwoPole(two);
+    f.SetControls(cv,252,0,1.0f);
+    const int settle=int(rate*0.75), measure=int(rate*0.35);
+    double first=-1,last=-1,ss=0; int count=0; float previous=0;
+    for(int i=-settle;i<measure;++i) {
+      if(i%os==0) f.Tick();
+      const float y=f.Process(0);
+      if(i>=0) {
+        ss+=double(y)*y;
+        if(i>0 && previous<=0 && y>0) {
+          const double at=i-1+double(previous)/(previous-y);
+          if(first<0) first=at;
+          last=at; ++count;
+        }
+      }
+      previous=y;
+    }
+    return std::pair<double,double>(count>1?(count-1)*rate/(last-first):0,
+                                     std::sqrt(ss/measure));
+  };
+  for(int kind : {0,3,4})
+    for(int cv : {120,168,216,240}) {
+      const auto card=kind==0?af::CARD_SVF:af::CARD_SMR4;
+      const auto a=oscillation(card,kind==3,cv,8);
+      const auto b=oscillation(card,kind==3,cv,32);
+      const double cents=a.first>0&&b.first>0?1200*std::log2(a.first/b.first):9999;
+      const double db=a.second>0&&b.second>0?20*std::log10(a.second/b.second):9999;
+      std::printf("Convergence %s CV%d 8x %.3fHz %.5fVrms 32x %.3fHz %.5fVrms delta %+.3fc %+.3fdB\n",
+          kind==0?"SVF LP":kind==3?"SMR4 2P":"SMR4 4P",cv,a.first,a.second,b.first,b.second,cents,db);
+    }
+  return failures?1:0;
+}
+
+// Offline nonlinear component study. The Vishay BZX55C3V6 nominal macro
+// model is a representative 3.6 V part, not an identified Ambika BOM part.
+// Only its DC conduction is modeled here; junction capacitance is treated
+// as a sensitivity range rather than claimed as an exact circuit model.
+class ZenerPairReference {
+ public:
+  ZenerPairReference() {
+    v_.push_back(0); i_.push_back(0);
+    for (int n=0; n<=1200; ++n) {
+      const double i=std::pow(10.0,-13.0+n*11.0/1200.0);
+      v_.push_back(DiodeVoltage(i)-DiodeVoltage(-i));
+      i_.push_back(i);
+    }
+  }
+  // Solve D*x + half_dt/C * I(x) = rhs, exploiting monotonicity and a
+  // piecewise-linear interpolation of the series pair DC I/V curve.
+  double Midpoint(double rhs, double D, double scale) const {
+    const double sign=rhs<0?-1:1;
+    rhs=std::abs(rhs);
+    if(rhs==0) return 0;
+    size_t lo=0,hi=v_.size()-1;
+    while(hi-lo>1) {
+      const size_t m=(lo+hi)/2;
+      if(D*v_[m]+scale*i_[m]<rhs) lo=m; else hi=m;
+    }
+    const double slope=(i_[hi]-i_[lo])/(v_[hi]-v_[lo]);
+    const double x=v_[lo]+(rhs-D*v_[lo]-scale*i_[lo])/(D+scale*slope);
+    return sign*x;
+  }
+  double Voltage(double current) const {
+    return DiodeVoltage(current)-DiodeVoltage(-current);
+  }
+ private:
+  static constexpr double vt=0.02569258; // 25 C
+  static double BreakdownCurrent(double voltage) {
+    // Invert V = n*Vt*log1p(I/Is) + Rs*I. For negative branch
+    // voltage the saturation current is negligible on this scale.
+    if(voltage<=0) return 1e-14*std::expm1(voltage/vt);
+    double lo=0,hi=voltage/10.0;
+    for(int j=0;j<56;++j) {
+      const double mid=(lo+hi)*0.5;
+      if(vt*std::log1p(mid/1e-14)+10*mid<voltage) lo=mid;
+      else hi=mid;
+    }
+    return (lo+hi)*0.5;
+  }
+  static double DiodeCurrent(double v) {
+    const double df=9e-12*std::expm1(v/(1.5*vt));
+    const double dr=1e-13*std::expm1(-v/(10*vt));
+    return df-dr-BreakdownCurrent(-v-3.35);
+  }
+  static double DiodeVoltage(double current) {
+    double lo=-8,hi=2;
+    for(int j=0;j<56;++j) {
+      const double mid=(lo+hi)*0.5;
+      if(DiodeCurrent(mid)<current) lo=mid; else hi=mid;
+    }
+    return (lo+hi)*0.5;
+  }
+  std::vector<double> v_,i_;
+};
+
+// Midpoint SVF circuit with a physical current loss across the first
+// integrator capacitor. This is intentionally separate from production.
+// The exact nominal cutoff and damping law are held fixed so the study
+// isolates nonlinear limiting rather than arbitrarily retuning the card.
+struct NonlinearSvfReference {
+  const ZenerPairReference& diode;
+  double rate, g, damping, scale, s1=0, s2=0, inLow=0, outLow=0, outLP=0;
+  double hpCoef, lpCoef, gain;
+  NonlinearSvfReference(const ZenerPairReference& pair,double sampleRate,
+                        int cv,int res,double capacitance)
+      :diode(pair),rate(sampleRate) {
+    g=std::tan(af::kPi*af::CutoffToHz(af::CARD_SVF,cv)/rate);
+    damping=af::SvfDamping(res/255.0f);
+    scale=0.5/(capacitance*rate);
+    hpCoef=1-std::exp(-2*af::kPi*1.026/rate);
+    lpCoef=1-std::exp(-2*af::kPi*33863/rate);
+    gain=std::pow(10.0,-double(af::SvfVcaAttenuation(1.0f)));
+  }
+  double Step(double in,int mode) {
+    inLow+=hpCoef*(in-inLow); in-=inLow;
+    const double D=1+g*(damping+g);
+    const double bp=diode.Midpoint(s1+g*(in-s2),D,scale);
+    const double lp=s2+g*bp;
+    const double hp=in-damping*bp-lp;
+    s1=std::clamp(2*bp-s1,-6.5,6.5);
+    s2=std::clamp(2*lp-s2,-6.5,6.5);
+    const double tap=mode==1?-bp:mode==2?hp:lp;
+    outLow+=hpCoef*(tap-outLow);
+    outLP+=lpCoef*(gain*(tap-outLow)-outLP);
+    return std::clamp(outLP,-double(af::kSvfOutputRail),double(af::kSvfOutputRail));
+  }
+};
+
+struct NonlinearMeasure { double hz=0,rms=0,peak=0,thd=0; bool finite=true; };
+template<class Step>
+NonlinearMeasure MeasureNonlinear(Step step,double rate,double fc,double drive,
+                                    double settleSeconds=0.7) {
+  const int settle=int(rate*settleSeconds), n=int(rate*0.3);
+  double first=-1,last=-1,ss=0,peak=0,prev=0;
+  int crossings=0; bool finite=true;
+  // For driven, sub-oscillation cases use a coherent measurement window.
+  const double hz=drive>0?std::round(fc*n/rate)*rate/n:fc;
+  std::complex<double> harmonic[8]={};
+  // A short deterministic excitation starts self-oscillation.
+  for(int i=-settle;i<n;++i) {
+    const double angle=2*af::kPi*hz*i/rate;
+    const double in=drive*std::sin(angle)+(i < -settle+32?0.01:0);
+    const double y=step(in);
+    finite &= std::isfinite(y);
+    if(i>=0) {
+      ss+=y*y; peak=std::max(peak,std::abs(y));
+      if(drive>0) {
+        const std::complex<double> z(std::cos(angle),std::sin(angle));
+        auto p=z;
+        for(auto& h:harmonic) { h+=y*p; p*=z; }
+      }
+      if(i>0 && prev<=0 && y>0) {
+        const double t=i-1+prev/(prev-y);
+        if(first<0) first=t;
+        last=t; ++crossings;
+      }
+    }
+    prev=y;
+  }
+  double distortion=0;
+  if(drive>0 && std::norm(harmonic[0])>1e-20) {
+    for(int h=1;h<8;++h) distortion+=std::norm(harmonic[h]);
+    distortion=std::sqrt(distortion/std::norm(harmonic[0]));
+  }
+  return {crossings>1?(crossings-1)*rate/(last-first):0,
+          std::sqrt(ss/n),peak,distortion,finite};
+}
+
+// Illustrative SMR4 loaded-buffer circuit. The buffer input bias is modeled
+// from a range of effective Darlington current gains, not a measured chip.
+// Each stage is inverting physically; alternating coordinates expose the
+// actual DC loading sign. The OTA transfer itself remains odd, per TI.
+struct LoadedSmrReference {
+  double rate,w,k,beta,v[4]={},inLow=0,ffLow=0,outLow=0,outLP=0;
+  double hpCoef,ffCoef,outCoef,lpCoef;
+  bool two;
+  LoadedSmrReference(double fs,int cv,int res,bool twoPole,double currentGain)
+      :rate(fs),w(2*af::kPi*af::CutoffToHz(af::CARD_SMR4,cv)),
+       k(af::Smr4LoopGain(res/255.0f)),beta(currentGain),two(twoPole) {
+    hpCoef=outCoef=1-std::exp(-2*af::kPi*3.386/rate);
+    ffCoef=1-std::exp(-2*af::kPi*70.8/rate);
+    lpCoef=1-std::exp(-2*af::kPi*88419/rate);
+  }
+  void Derivative(const double* x,double in,double ff,double* d) const {
+    constexpr double S=0.052/0.0211, Sfb=0.052/0.0909;
+    double prev=in-k*Sfb*std::tanh((x[3]-0.237*ff)/Sfb);
+    for(int j=0;j<4;++j) {
+      const double sign=(j&1)?1:-1;
+      const double out=sign*x[j];
+      // 4.7k to -8 V; illustrative two 10k signal loads, ignoring small
+      // summing-node voltages. Buffer Vbe modulation uses two junctions.
+      const double load=std::max(1e-5,(out+8)/4700+2*out/10000);
+      const double bias=load/beta;
+      const double slope=1+0.052*(1.0/4700+2.0/10000)/load;
+      d[j]=(w*S*std::tanh((prev-x[j])/S)-sign*bias/1e-9)/slope;
+      prev=x[j];
+    }
+  }
+  double Step(double raw) {
+    inLow+=hpCoef*(raw-inLow); ffLow+=ffCoef*(raw-ffLow);
+    const double in=raw-inLow,ff=raw-ffLow;
+    double a[4],b[4],mid[4];
+    Derivative(v,in,ff,a);
+    for(int j=0;j<4;++j) mid[j]=v[j]+0.5/rate*a[j];
+    Derivative(mid,in,ff,b);
+    for(int j=0;j<4;++j) v[j]=std::clamp(v[j]+b[j]/rate,-6.5,6.5);
+    const double tap=v[two?1:3];
+    outLow+=outCoef*(tap-outLow);
+    const double x=1.185*2.415*std::tanh((tap-outLow)/2.415);
+    outLP+=lpCoef*(x-outLP);
+    return outLP;
+  }
+};
+
+int NonlinearComponentStudy() {
+  ZenerPairReference pair;
+  std::printf("# Representative BZX55C3V6 series pair; DC conduction only\n");
+  for(double i : {1e-9,1e-8,1e-7,1e-6,1e-5,1e-4,1e-3,5e-3})
+    std::printf("diode_pair %.9g A %.6f V\n",i,pair.Voltage(i));
+  int cases=0,failures=0;
+  double maxPitch=0,maxLevel=0,minDelta=1e9,maxDelta=-1e9;
+  for(int cv : {72,96,120,144,168,192,216,240})
+    for(int res : {224,252}) {
+      const double fc=af::CutoffToHz(af::CARD_SVF,cv);
+      const double rate=kNative*8;
+      af::VoiceFilter production;
+      production.Init(rate,kNative,1); production.SetCard(af::CARD_SVF);
+      production.SetControls(cv,res,0,1.0f);
+      int phase=0;
+      const auto old=MeasureNonlinear([&](double x) {
+        if(phase++%8==0) production.Tick();
+        return production.Process(static_cast<float>(x));
+      },rate,fc,0);
+      NonlinearSvfReference reference(pair,rate,cv,res,220e-12);
+      const auto a=MeasureNonlinear([&](double x){return reference.Step(x,0);},rate,fc,0);
+      const double high=kNative*32;
+      NonlinearSvfReference refined(pair,high,cv,res,220e-12);
+      const auto b=MeasureNonlinear([&](double x){return refined.Step(x,0);},high,fc,0);
+      NonlinearSvfReference cap(pair,high,cv,res,346e-12);
+      const auto c=MeasureNonlinear([&](double x){return cap.Step(x,0);},high,fc,0);
+      const bool valid=old.finite&&a.finite&&b.finite&&c.finite&&
+          a.hz>0&&b.hz>0&&c.hz>0&&old.rms>1e-9&&a.rms>1e-9&&b.rms>1e-9&&c.rms>1e-9;
+      const double pitch=valid?1200*std::log2(a.hz/b.hz):9999;
+      const double level=valid?20*std::log10(a.rms/b.rms):9999;
+      const double delta=valid?20*std::log10(b.rms/old.rms):9999;
+      const double sensitivity=valid?20*std::log10(c.rms/b.rms):9999;
+      if(!valid||std::abs(pitch)>10||std::abs(level)>0.35) ++failures;
+      ++cases;
+      maxPitch=std::max(maxPitch,std::abs(pitch)); maxLevel=std::max(maxLevel,std::abs(level));
+      minDelta=std::min(minDelta,delta); maxDelta=std::max(maxDelta,delta);
+      std::printf("SVF CV%d R%d production %.3fHz %.5fVrms reference %.3fHz %.5fVrms delta %+.3fdB; convergence %+.3fc %+.3fdB cap sensitivity %+.3fdB\n",
+          cv,res,old.hz,old.rms,b.hz,b.rms,delta,pitch,level,sensitivity);
+    }
+  std::printf("SVF %d cases %d numerical failures; max convergence %.3fc %.3fdB; candidate level delta %+.3f to %+.3fdB\n",
+              cases,failures,maxPitch,maxLevel,minDelta,maxDelta);
+  // Driven stable SVF modes: compare harmonic distortion and magnitude.
+  // A representative 3.6 V diode model is not a known physical voicecard.
+  int drivenCases=0;
+  double minDriven=1e9,maxDriven=-1e9,smallError=0;
+  for(int cv:{96,144,192,216})
+    for(int mode:{0,1,2})
+      for(double drive:{0.01,0.3,1.8}) {
+        const double rate=kNative*8,fc=af::CutoffToHz(af::CARD_SVF,cv);
+        af::VoiceFilter prod;
+        prod.Init(rate,kNative,1);prod.SetCard(af::CARD_SVF);prod.SetControls(cv,128,mode,1.0f);
+        int phase=0;
+        const auto a=MeasureNonlinear([&](double x){if(phase++%8==0)prod.Tick();return prod.Process(float(x));},rate,fc,drive);
+        NonlinearSvfReference ref(pair,rate,cv,128,220e-12);
+        const auto b=MeasureNonlinear([&](double x){return ref.Step(x,mode);},rate,fc,drive);
+        const double db=20*std::log10(b.rms/a.rms);
+        if(!a.finite||!b.finite||!std::isfinite(db)) ++failures;
+        if(drive==0.01) smallError=std::max(smallError,std::abs(db));
+        minDriven=std::min(minDriven,db);maxDriven=std::max(maxDriven,db);++drivenCases;
+        std::printf("SVF driven CV%d mode%d %.2fV RMS delta %+.3fdB THD old %.5f%% ref %.5f%% peaks %.4f %.4f\n",
+            cv,mode,drive,db,100*a.thd,100*b.thd,a.peak,b.peak);
+      }
+  std::printf("SVF driven %d cases, delta %+.3f to %+.3fdB; small-signal max %.4fdB\n",
+      drivenCases,minDriven,maxDriven,smallError);
+  // SMR4 buffer loading: TI nominal 0.5uA buffer input current at +/-15V
+  // and 5k load. Scaling that typical current by the nominal output load
+  // ratio is illustrative, not a measured Ambika beta/offset calibration.
+  // Show why a constant even-order tanh term cannot establish equivalence.
+  const double nominalBias=0.5e-6*(8.0/4700.0)/(15.0/5000.0);
+  std::printf("# LM13700 nominal buffer input load estimate %.6f uA\n",nominalBias*1e6);
+  for(int cv : {0,24,48,72,96,120,144,168,192,216,240,255}) {
+    const double fc=af::CutoffToHz(af::CARD_SMR4,cv);
+    const double iabc=2*af::kPi*fc*1e-9*0.052/0.0211;
+    const double ratio=nominalBias/iabc;
+    const double offset=ratio<1?0.052/0.0211*std::atanh(ratio):0;
+    std::printf("SMR4 CV%d Iabc %.6f uA buffer/Iabc %.6f ideal differential offset %.6f V%s\n",
+        cv,iabc*1e6,ratio,offset,ratio>=1?" (no equilibrium in simplified model)":"");
+  }
+  int smrCases=0;
+  for(int cv:{24,48,72,96,120,168,216})
+    for(int res:{128,252})
+      for(bool two:{false,true}) {
+        const double rate=kNative*8,fc=af::CutoffToHz(af::CARD_SMR4,cv);
+        const double drive=res==128?0.3:0.0;
+        af::VoiceFilter prod;
+        prod.Init(rate,kNative,1);prod.SetCard(af::CARD_SMR4);prod.SetTwoPole(two);
+        prod.SetControls(cv,res,0,1.0f);
+        int phase=0;
+        const double settle=res==252&&cv<=96?3.0:0.7;
+        const auto a=MeasureNonlinear([&](double x){if(phase++%8==0)prod.Tick();return prod.Process(float(x));},rate,fc,drive,settle);
+        // TI's distributed National Semiconductor macro model (SNOM267)
+        // uses BF=266 and BF=50 for the two buffer transistors. Their
+        // ideal combined emitter-to-base ratio is (266+1)*(50+1).
+        for(double beta:{1500,6000,13617,24000}) {
+          LoadedSmrReference ref(rate,cv,res,two,beta);
+          const auto b=MeasureNonlinear([&](double x){return ref.Step(x);},rate,fc,drive,settle);
+          if(!a.finite||!b.finite) ++failures;
+          ++smrCases;
+          std::printf("SMR4 %dP CV%d R%d beta%.0f old %.3fHz %.7fVrms %.4f%% THD; loaded %.3fHz %.7fVrms %.4f%% THD\n",
+              two?2:4,cv,res,beta,a.hz,a.rms,100*a.thd,b.hz,b.rms,100*b.thd);
+        }
+      }
+  std::printf("SMR4 illustrative load sensitivity %d cases; numerical failures %d\n",smrCases,failures);
+  return failures?1:0;
+}
+
+// Audition-only A/B files, with identical excitation and gain. Native-rate
+// PCM is generated by applying the same windowed-sinc low-pass/decimation
+// to both 8x core outputs. These are simulated filters, not hardware audio.
+bool WriteStudyWav(const std::string& path,const std::vector<int16_t>& samples) {
+  FILE* f=std::fopen(path.c_str(),"wb");
+  if(!f) return false;
+  const auto tag=[&](const char* s){std::fwrite(s,1,4,f);};
+  const auto u16=[&](uint16_t x){std::fputc(x&255,f);std::fputc(x>>8,f);};
+  const auto u32=[&](uint32_t x){u16(uint16_t(x));u16(uint16_t(x>>16));};
+  const uint32_t bytes=uint32_t(samples.size()*2);
+  tag("RIFF");u32(36+bytes);tag("WAVE");tag("fmt ");u32(16);
+  u16(1);u16(1);u32(39200);u32(78400);u16(2);u16(16);
+  tag("data");u32(bytes);
+  for(auto x:samples) u16(uint16_t(x));
+  const bool ok=std::ferror(f)==0;
+  return std::fclose(f)==0&&ok;
+}
+
+int NonlinearAudition(const char* directory) {
+  ZenerPairReference pair;
+  constexpr int os=8, half=64, nout=25480, gap=5880;
+  const double rate=kNative*os;
+  double fir[2*half+1],sum=0;
+  for(int i=-half;i<=half;++i) {
+    const double c=0.42/os, x=2*af::kPi*c*i;
+    const double sinc=i==0?2*c:std::sin(x)/(af::kPi*i);
+    fir[i+half]=sinc*(0.5+0.5*std::cos(af::kPi*i/half));
+    sum+=fir[i+half];
+  }
+  for(auto& f:fir) f/=sum;
+  int errors=0;
+  for(int kind=0;kind<5;++kind) {
+    const auto card=kind<3?af::CARD_SVF:af::CARD_SMR4;
+    const int mode=kind<3?kind:0;
+    const bool two=kind==3;
+    const std::string base=kind==0?"svf-lp":kind==1?"svf-bp":kind==2?"svf-hp":
+                            kind==3?"smr4-12db":"smr4-24db";
+    std::vector<int16_t> pcm[2];
+    for(int res:{128,252})
+      for(int cv:{48,72,96,120,144,168}) {
+        const double fc=af::CutoffToHz(card,cv);
+        const double amplitude=res==128?(card==af::CARD_SVF?1.8:0.3):0;
+        const int settle=int(rate*(res==252&&cv<=96?3.0:0.7));
+        const int count=nout*os+2*half;
+        af::VoiceFilter production;
+        production.Init(rate,kNative,1);production.SetCard(card);production.SetTwoPole(two);
+        production.SetControls(cv,res,mode,1);
+        NonlinearSvfReference svf(pair,rate,cv,res,220e-12);
+        LoadedSmrReference smr(rate,cv,res,two,13617);
+        std::vector<double> high[2];
+        for(auto& h:high) h.reserve(count);
+        // Hold quantized DAC values at 39.2kHz. Driven segments use the
+        // same sine frequency/amplitude as the controlled bench sweep.
+        double held=0;
+        int phase=0;
+        for(int i=-settle;i<count;++i) {
+          if(phase%os==0) {
+            const double signal=amplitude*std::sin(2*af::kPi*fc*i/rate)
+                +(i< -settle+32?0.01:0);
+            held=std::round(signal*128/af::kDacVolts)*af::kDacVolts/128;
+            production.Tick();
+          }
+          ++phase;
+          const double a=production.Process(float(held));
+          const double b=card==af::CARD_SVF?svf.Step(held,mode):smr.Step(held);
+          if(i>=0) { high[0].push_back(a);high[1].push_back(b); }
+        }
+        for(int v=0;v<2;++v) {
+          for(int n=0;n<nout;++n) {
+            double y=0;
+            for(int k=0;k<2*half+1;++k) y+=fir[k]*high[v][n*os+k];
+            const double fade=std::min({1.0,n/392.0,(nout-1-n)/392.0});
+            const double scaled=y*0.16*fade;
+            if(!std::isfinite(scaled)||std::abs(scaled)>1) ++errors;
+            pcm[v].push_back(int16_t(std::lround(std::clamp(scaled,-1.0,1.0)*32767)));
+          }
+          pcm[v].insert(pcm[v].end(),gap,0);
+        }
+      }
+    for(int v=0;v<2;++v) {
+      const std::string path=std::string(directory)+"/"+base+(v==0?"-current.wav":"-component.wav");
+      if(!WriteStudyWav(path,pcm[v])) ++errors;
+      std::printf("%s %zu frames\n",path.c_str(),pcm[v].size());
+    }
+  }
+  std::printf("Audition 5 pairs, %d render/write failures\n",errors);
+  return errors?1:0;
+}
+
+// Offline decimation-only alias attribution. The input to both FIRs is
+// exactly the same core render. The sum over DFT image bands separates
+// baseband from out-of-band energy folded by downsampling.
+int NonlinearAliasStudy() {
+  constexpr int os=8, base=16384, n=base*os;
+  const double rate=kNative*os;
+  auto response=[&](int half) {
+    std::vector<std::complex<double>> h(n);
+    double sum=0;
+    for(int i=-half;i<=half;++i) {
+      const double c=0.42/os;
+      const double sinc=i==0?2*c:std::sin(2*af::kPi*c*i)/(af::kPi*i);
+      const double w=sinc*(0.5+0.5*std::cos(af::kPi*i/half));
+      h[(i+n)%n]=w;sum+=w;
+    }
+    for(auto& v:h) v/=sum;
+    Fft(h);return h;
+  };
+  const auto shortFir=response(64), longFir=response(512);
+  ZenerPairReference pair;
+  double worstShort=-300,worstLong=-300;
+  int cases=0,failures=0;
+  for(int kind=0;kind<5;++kind)
+    for(int cv:{144,168,216,240})
+      for(int res:{128,252}) {
+        const auto card=kind<3?af::CARD_SVF:af::CARD_SMR4;
+        const int mode=kind<3?kind:0;
+        const bool two=kind==3;
+        const double fc=af::CutoffToHz(card,cv);
+        const double drive=res==128?(card==af::CARD_SVF?1.8:0.3):0;
+        af::VoiceFilter prod;
+        prod.Init(rate,kNative,1);prod.SetCard(card);prod.SetTwoPole(two);
+        prod.SetControls(cv,res,mode,1);
+        NonlinearSvfReference svf(pair,rate,cv,res,220e-12);
+        LoadedSmrReference smr(rate,cv,res,two,13617);
+        std::vector<std::complex<double>> x[2]={std::vector<std::complex<double>>(n),std::vector<std::complex<double>>(n)};
+        double held=0;
+        for(int i=-int(rate);i<n;++i) {
+          if(i%os==0) {
+            const double raw=drive*std::sin(2*af::kPi*fc*i/rate)+(i< -int(rate)+32?0.01:0);
+            held=std::round(raw*128/af::kDacVolts)*af::kDacVolts/128;
+            prod.Tick();
+          }
+          const double a=prod.Process(float(held));
+          const double b=kind<3?svf.Step(held,mode):smr.Step(held);
+          if(i>=0) {
+            const double win=0.5-0.5*std::cos(2*af::kPi*i/n);
+            x[0][i]=a*win;x[1][i]=b*win;
+          }
+        }
+        for(int v=0;v<2;++v) {
+          Fft(x[v]);
+          auto measure=[&](const std::vector<std::complex<double>>& h) {
+            double wanted=0,folded=0,maxLine=0;int at=0;
+            for(int k=1;k<base/2;++k) {
+              // All positive output bins; images from negative-frequency
+              // source bins wrap naturally around the full input DFT.
+              const auto direct=x[v][k]*h[k];
+              std::complex<double> alias{};
+              for(int m=1;m<os;++m) alias+=x[v][k+m*base]*h[k+m*base];
+              wanted+=std::norm(direct);folded+=std::norm(alias);
+              if(std::norm(alias)>maxLine) { maxLine=std::norm(alias);at=k; }
+            }
+            const double db=10*std::log10((folded+1e-30)/(wanted+1e-30));
+            return std::pair<double,double>(db,at*kNative/base);
+          };
+          const auto a=measure(shortFir),b=measure(longFir);
+          if(!std::isfinite(a.first)||!std::isfinite(b.first)) ++failures;
+          worstShort=std::max(worstShort,a.first);worstLong=std::max(worstLong,b.first);
+          ++cases;
+          std::printf("%s %s CV%d R%d 129tap fold %.2fdBc at %.1fHz; 1025tap %.2fdBc at %.1fHz\n",
+              kind==0?"SVF LP":kind==1?"SVF BP":kind==2?"SVF HP":kind==3?"SMR4 12dB":"SMR4 24dB",
+              v==0?"current":"component",cv,res,a.first,a.second,b.first,b.second);
+        }
+      }
+  std::printf("Decimation-only %d cases, %d nonfinite, worst 129tap %.2fdBc 1025tap %.2fdBc\n",cases,failures,worstShort,worstLong);
+  return failures?1:0;
+}
+
 int Audit() {
   std::printf("# ambika_filter_bench audit: %dx oversampling, %d solver steps\n", kAuditOversampling,
               AnalogVoice::kSolverSteps);
@@ -554,8 +1167,9 @@ int WhistleHeader() {
 // up to 20 kHz, dB against a full-scale sine. Input: 0 silence, 1 saw, 2
 // square, 110 Hz, through the 8-bit DAC and its hold.
 std::vector<double> FoldSpectrum(int card, bool two_pole, int oversampling, int steps, int input,
-                                 int cutoff, int resonance, int mode) {
-  Filter f(card, oversampling, steps, cutoff, resonance);
+                                 int cutoff, int resonance, int mode,
+                                 int pole_mix = -1, int flavour = 0) {
+  Filter f(card, oversampling, steps, cutoff, resonance, pole_mix, flavour);
   f.filter.SetTwoPole(two_pole);
   f.filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance),
                        static_cast<uint8_t>(mode), 1.0f);
@@ -605,7 +1219,10 @@ double LoudestFold(const std::vector<double>& b, const std::vector<double>& ref,
 // level saw or square, at 2x and 4x against a 16x reference: no folded line
 // below 19 kHz may be louder than -50 dB.
 int FoldCheck() {
-  struct Case { const char* name; int card; bool two_pole; int input; int cutoff, resonance, mode; };
+  struct Case {
+    const char* name; int card; bool two_pole; int input; int cutoff, resonance, mode;
+    int pole_mix = -1; int flavour = 0;
+  };
   const Case cases[] = {
     { "SVF HP res 255", af::CARD_SVF, false, 0, 255, 255, 2 },
     { "SVF HP res 255 saw", af::CARD_SVF, false, 1, 255, 255, 2 },
@@ -618,13 +1235,18 @@ int FoldCheck() {
     { "SMR4 res 255", af::CARD_SMR4, false, 0, 255, 255, 0 },
     { "SMR4 res 200 square", af::CARD_SMR4, false, 2, 255, 200, 0 },
     { "SMR4 2-pole res 255", af::CARD_SMR4, true, 0, 255, 255, 0 },
+    { "4PM liquid LP4 res 255", af::CARD_4P, false, 0, 255, 255, 0, af::PM_LP4, af::FLAVOUR_LIQUID },
+    { "4PM MS BP4 square", af::CARD_4P, false, 2, 255, 200, 0, af::PM_BP4, af::FLAVOUR_MS },
+    { "4PM wobbly phaser saw", af::CARD_4P, false, 1, 255, 200, 0, af::PM_PHASER, af::FLAVOUR_WOBBLY },
+    { "4PM whacky notch+LP1", af::CARD_4P, false, 2, 255, 255, 0, af::PM_NOTCH_LP1, af::FLAVOUR_WHACKY },
   };
   int failures = 0;
   for (const Case& c : cases) {
-    const auto ref = FoldSpectrum(c.card, c.two_pole, 16, 2, c.input, c.cutoff, c.resonance, c.mode);
+    const auto ref = FoldSpectrum(c.card, c.two_pole, 16, 2, c.input, c.cutoff, c.resonance, c.mode,
+                                  c.pole_mix, c.flavour);
     for (int oversampling : { 2, 4 }) {
       const auto b = FoldSpectrum(c.card, c.two_pole, oversampling, AnalogVoice::kSolverSteps, c.input,
-                                  c.cutoff, c.resonance, c.mode);
+                                  c.cutoff, c.resonance, c.mode, c.pole_mix, c.flavour);
       double at = 0.0;
       const double db = LoudestFold(b, ref, &at);
       const bool ok = db < -50.0;
@@ -679,14 +1301,138 @@ int IdleBench() {
   return 0;
 }
 
+// Six-voice filter-only timing for the new scalar 4PM path versus the
+// existing AVX2 Ambika 4P path. Run interleaved through AnalogVoice::ProcessBatch
+// so this checks the same dispatch boundary used by the engine.
+int MissionCpuBench() {
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+  constexpr int kVoices = 6;
+  constexpr int kInputBlock = 128;
+  constexpr int kRepeats = 5;
+  constexpr int kBlocks = 400;
+  struct Case { const char* name; bool mission; int mode; int flavour; };
+  const Case cases[] = {
+      {"4P Ambika", false, af::PM_LP4, af::FLAVOUR_LIQUID},
+      {"4PM liquid LP4", true, af::PM_LP4, af::FLAVOUR_LIQUID},
+      {"4PM whacky phaser", true, af::PM_PHASER, af::FLAVOUR_WHACKY},
+  };
+  double elapsed_ms[sizeof(cases) / sizeof(cases[0])] = {};
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    AnalogVoice voices[kVoices];
+    AnalogVoice::Block blocks[kVoices] = {};
+    std::array<std::array<uint8_t, kInputBlock>, kVoices> samples = {};
+    float outputs[kVoices][kInputBlock * 2] = {};
+    bool sounding[kVoices] = {};
+    for (int v = 0; v < kVoices; ++v) {
+      for (int i = 0; i < kInputBlock; ++i) {
+        samples[v][i] = static_cast<uint8_t>((i * 3 + v * 19) & 255);
+      }
+    }
+    for (int v = 0; v < kVoices; ++v) {
+      voices[v].Init(kNative * 2.0, 2);
+      voices[v].SetCard(af::CARD_4P);
+      voices[v].SetFourPoleExtras(cases[c].mission, cases[c].mode,
+                                  cases[c].flavour);
+      blocks[v] = {nullptr, 120, 180, 0, 255, 1, outputs[v]};
+    }
+    std::array<double, kRepeats> timings{};
+    volatile float sink = 0.0f;
+    for (int repeat = -1; repeat < kRepeats; ++repeat) {
+      const auto start = std::chrono::steady_clock::now();
+      for (int b = 0; b < kBlocks; ++b) {
+        for (int v = 0; v < kVoices; ++v) {
+          blocks[v].samples = samples[v].data();
+          blocks[v].cutoff = static_cast<uint8_t>(64 + ((b * 7 + v * 13) & 127));
+          blocks[v].resonance = static_cast<uint8_t>(128 + ((b * 3 + v * 11) & 127));
+          std::fill(outputs[v], outputs[v] + kInputBlock * 2, 0.0f);
+        }
+        AnalogVoice::ProcessBatch(voices, blocks, kVoices, kInputBlock, sounding);
+        sink = sink + outputs[b % kVoices][b % (kInputBlock * 2)];
+      }
+      const auto end = std::chrono::steady_clock::now();
+      if (repeat >= 0) {
+        timings[repeat] = std::chrono::duration<double, std::milli>(end - start).count();
+      }
+    }
+    std::sort(timings.begin(), timings.end());
+    elapsed_ms[c] = timings[kRepeats / 2];
+    if (!std::isfinite(sink)) return 1;
+  }
+  std::printf("6-voice 2x filter path, median of %d x %d blocks of %d samples:\n",
+              kRepeats, kBlocks, kInputBlock);
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    std::printf("  %-22s %8.2f ms  (%5.2fx Ambika 4P)\n", cases[c].name,
+                elapsed_ms[c], elapsed_ms[c] / elapsed_ms[0]);
+  }
+  return 0;
+}
+
 }  // namespace
 
+int CpuEquivalenceRender(const char* path) {
+  FILE* file = std::fopen(path, "wb");
+  if (!file) return 1;
+  for (int card = 0; card < af::CARD_COUNT; ++card) {
+    for (int os : {2, 4}) {
+      for (int variant = 0; variant < 4; ++variant) {
+        Filter f(card, os, AnalogVoice::kSolverSteps, 120, 0);
+        f.filter.SetTwoPole((variant & 1) != 0);
+        f.filter.SetTunedWhistle((variant & 2) != 0);
+        f.filter.SetLevelMatch((variant & 2) != 0);
+        std::vector<float> samples(39200 * os);
+        for (int i = 0; i < static_cast<int>(samples.size()); ++i) {
+          const int block = i / (40 * os);
+          if (i % (40 * os) == 0) {
+            const int cutoff = block < 350
+                ? (block * 7 + variant * 31) & 255 : 168;
+            const int resonance = block < 80 ? 0 :
+                block < 200 ? 128 : block < 350 ? 224 : 255;
+            const float level = block >= 600 && block < 800
+                ? 0.0f : 1.0f;
+            f.filter.SetControls(static_cast<uint8_t>(cutoff),
+                static_cast<uint8_t>(resonance), 0, level);
+          }
+          const int wave = ((i / os * 3) & 255) - 128;
+          const float input = block >= 350 && block < 500
+              ? 0.0f : wave * (af::kDacVolts / 128.0f);
+          const float y = f.Step(input);
+          if (!std::isfinite(y)) {
+            std::fclose(file);
+            return 2;
+          }
+          samples[i] = y;
+        }
+        if (std::fwrite(samples.data(), sizeof(float),
+                       samples.size(), file) != samples.size()) {
+          std::fclose(file);
+          return 3;
+        }
+      }
+    }
+  }
+  return std::fclose(file) == 0 ? 0 : 4;
+}
+
 int main(int argc, char** argv) {
+  if (argc > 2 && std::strcmp(argv[1], "cpu-render") == 0)
+    return CpuEquivalenceRender(argv[2]);
+  if (argc > 1 && std::strcmp(argv[1], "cpu-analog") == 0) {
+    for (int card = 0; card < af::CARD_COUNT; ++card)
+      std::printf("%s 2x %.3f%%\n", kCardNames[card], TimeAnalogVoice(card, 2) / 1e4);
+    return 0;
+  }
   if (argc > 1 && std::strcmp(argv[1], "fold") == 0) return FoldCheck();
+  if (argc > 1 && std::strcmp(argv[1], "svf-smr-parity") == 0) return SvfSmrParity();
+  if (argc > 1 && std::strcmp(argv[1], "svf-smr-reference") == 0) return SvfSmrReference();
+  if (argc > 1 && std::strcmp(argv[1], "nonlinear-component-study") == 0) return NonlinearComponentStudy();
+  if (argc > 2 && std::strcmp(argv[1], "nonlinear-audition") == 0) return NonlinearAudition(argv[2]);
+  if (argc > 1 && std::strcmp(argv[1], "nonlinear-alias-study") == 0) return NonlinearAliasStudy();
   if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return Audit();
   if (argc > 1 && std::strcmp(argv[1], "whistle") == 0) return WhistleCheck();
   if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0) return WhistleHeader();
   if (argc > 1 && std::strcmp(argv[1], "idle") == 0) return IdleBench();
+  if (argc > 1 && std::strcmp(argv[1], "cpu-4pm") == 0) return MissionCpuBench();
   std::printf("Per voice, whole analog path (AnalogVoice, %d solver steps for 4P and SMR4)\n",
               AnalogVoice::kSolverSteps);
   std::printf("%-5s %-5s %14s %12s\n", "card", "rate", "us per second", "% of a core");

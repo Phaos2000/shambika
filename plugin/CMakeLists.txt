@@ -21,6 +21,8 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 
 option(AMBIKA_BUILD_PLUGIN "Build the JUCE plug-in (needs the JUCE submodule)" ON)
+option(AMBIKA_TEST_ISOLATED_PATHS "Route the staged VST3 to disposable settings/Documents paths" OFF)
+set(AMBIKA_TEST_DATA_ROOT "" CACHE PATH "Disposable root for isolated VST3 acceptance")
 
 get_filename_component(AMBIKA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(AMBIKA_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -116,9 +118,46 @@ ${AMBIKA_ARP_PATTERNS}
 configure_file("${AMBIKA_GENERATED_DIR}/controller_tables.cc.tmp"
 	"${AMBIKA_GENERATED_DIR}/controller_tables.cc" COPYONLY)
 
+# Preserve original firmware source; generate a host-only bounded flash lookup.
+# Tie the extension to the verified stock resource table. Review on source change.
+set(_wave_resources_file "${AMBIKA_ROOT}/voicecard/resources.cc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wave_resources_file}")
+file(READ "${_wave_resources_file}" _wave_resources)
+string(REPLACE "\r\n" "\n" _wave_resources "${_wave_resources}")
+string(REGEX MATCH "const prog_uint8_t wav_res_waves\\[\\] PROGMEM = \\{[^}]*\\};" _wave_table "${_wave_resources}")
+string(SHA256 _wave_table_hash "${_wave_table}")
+if(NOT _wave_table_hash STREQUAL "a1ffb33f6fae9f894cc47cb1feddf4a0a88648ef1b9efd77b0ab511c5984334f")
+  message(FATAL_ERROR "Stock wave resource fingerprint changed; verify official firmware flash mapping")
+endif()
+
+set(_wave_osc_source "${AMBIKA_ROOT}/voicecard/oscillator.cc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wave_osc_source}")
+file(READ "${_wave_osc_source}" _wave_osc)
+set(_wave_old [=[void Oscillator::RenderWavequence(uint8_t* buffer) {
+  const prog_uint8_t* wave = wav_res_waves + U8U8Mul(
+      parameter_,
+      129);]=])
+set(_wave_new [=[void Oscillator::RenderWavequence(uint8_t* buffer) {
+  const prog_uint8_t* wave = plugin::StockWaveSequenceWave(parameter_);]=])
+string(FIND "${_wave_osc}" "${_wave_old}" _wave_pos)
+if(_wave_pos EQUAL -1)
+  message(FATAL_ERROR "Stock wave-sequence source anchor changed; review firmware")
+endif()
+string(LENGTH "${_wave_old}" _wave_len)
+math(EXPR _wave_after "${_wave_pos} + ${_wave_len}")
+string(SUBSTRING "${_wave_osc}" ${_wave_after} -1 _wave_rest)
+string(FIND "${_wave_rest}" "${_wave_old}" _wave_duplicate)
+if(NOT _wave_duplicate EQUAL -1)
+  message(FATAL_ERROR "Ambiguous stock wave-sequence source anchor")
+endif()
+string(REPLACE "${_wave_old}" "${_wave_new}" _wave_osc "${_wave_osc}")
+set(_wave_generated "${AMBIKA_GENERATED_DIR}/oscillator_stock_flash.cc")
+file(WRITE "${_wave_generated}.tmp" "#include \"wave_sequence_flash.h\"\n${_wave_osc}")
+configure_file("${_wave_generated}.tmp" "${_wave_generated}" COPYONLY)
+
 # --- Engine library ---------------------------------------------------------
 set(AMBIKA_UPSTREAM_SOURCES
-	"${AMBIKA_ROOT}/voicecard/oscillator.cc"
+	"${_wave_generated}"
 	"${AMBIKA_ROOT}/voicecard/resources.cc"
 	"${AMBIKA_ROOT}/controller/voice_allocator.cc")
 
@@ -128,6 +167,9 @@ add_library(ambika_engine STATIC
 	engine/analog.cc
 	engine/analog.h
 	engine/ambika_filters.h
+	engine/ambika_filters_avx2.cc
+	engine/dsp_cpu.cc
+	engine/resampler_avx2.cc
 	engine/controller_tables.h
 	engine/engine.cc
 	engine/engine.h
@@ -183,18 +225,53 @@ else()
 		"SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/engine/shim/avr/pgmspace.h\"")
 endif()
 
+# AVX2 is confined to dedicated translation units; the normal engine remains portable.
+# On platforms not using the MSVC x64 target the existing SSE/scalar path stays
+# in use. Windows x64 also checks OSXSAVE, XCR0 and AVX2 before dispatch.
+option(AMBIKA_ENABLE_AVX2_BATCH "Enable runtime-dispatched AVX2 filters and SRC" ON)
+if(AMBIKA_ENABLE_AVX2_BATCH AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set_source_files_properties(engine/ambika_filters_avx2.cc engine/resampler_avx2.cc PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
+    target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
+endif()
+
+# Bit-exact CPU optimisations (cpu-rebase-20261205). Each one gives the same
+# output bits as the plain code; turn the option off to build without them.
+#   AMBIKA_OWN_EXP              bundled copy of ucrt expf for the filter decay path
+#   AMBIKA_BRANCHLESS_CLIP(2)   branch-free Mission soft clip (AVX2 batch)
+#   AMBIKA_WIDE_TILES           wider sample-rate-converter tiles (AVX2)
+#   AMBIKA_MIXED_MISSION_BATCH  Mission voices with different settings share one AVX2 batch
+# PUBLIC so every target that includes ambika_filters.h sees the same inline code.
+option(AMBIKA_CPU_FAST_PATHS "Enable the bit-exact CPU optimisations" ON)
+if(AMBIKA_CPU_FAST_PATHS)
+	target_compile_definitions(ambika_engine PUBLIC
+		AMBIKA_OWN_EXP AMBIKA_BRANCHLESS_CLIP AMBIKA_BRANCHLESS_CLIP2
+		AMBIKA_WIDE_TILES AMBIKA_MIXED_MISSION_BATCH)
+endif()
+
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
 	add_executable(ambika_engine_test tests/engine_test.cc)
 	target_link_libraries(ambika_engine_test PRIVATE ambika_engine)
 	add_test(NAME ambika_engine_test COMMAND ambika_engine_test)
+	add_executable(ambika_wave_sequence_test tests/wave_sequence_test.cc)
+	target_link_libraries(ambika_wave_sequence_test PRIVATE ambika_engine)
+	add_test(NAME ambika_wave_sequence_test COMMAND ambika_wave_sequence_test)
+	add_executable(ambika_src_accuracy_test tests/src_accuracy_test.cc)
+	target_link_libraries(ambika_src_accuracy_test PRIVATE ambika_engine)
+	add_test(NAME ambika_src_accuracy_test COMMAND ambika_src_accuracy_test)
+	add_executable(ambika_analog_batch_test tests/analog_batch_test.cc)
+	target_link_libraries(ambika_analog_batch_test PRIVATE ambika_engine)
+	add_test(NAME ambika_analog_batch_test COMMAND ambika_analog_batch_test)
 	# Not a test: prints cost and accuracy of the filter cards per internal
 	# rate (the numbers behind the oversampling choice).
 	add_executable(ambika_filter_bench tests/filter_bench.cc)
 	target_link_libraries(ambika_filter_bench PRIVATE ambika_engine)
 	# This one is a test: no card may fold its harmonics back below 19 kHz.
 	add_test(NAME ambika_filter_fold COMMAND ambika_filter_bench fold)
+	# Check the original SVF DAC table and signed SVF / SMR4 tap responses.
+	add_test(NAME ambika_svf_smr_schematic COMMAND ambika_filter_bench svf-smr-parity)
+	add_test(NAME ambika_svf_smr_reference COMMAND ambika_filter_bench svf-smr-reference)
 	# Renders a note through one card to a raw file, for comparisons with
 	# recordings.
 	add_executable(ambika_filter_render tests/filter_render.cc)
@@ -213,7 +290,156 @@ if(AMBIKA_BUILD_PLUGIN)
 	endif()
 	add_subdirectory(third_party/JUCE EXCLUDE_FROM_ALL)
 
+	# JUCE's VST3 wrapper writes its owned program parameter without calling
+	# AudioProcessor::setCurrentProgram on the process path. Convert root
+	# program selection to channel-1 MIDI events after mapped controllers,
+	# preserving offsets and same-offset bank-before-program ordering.
+	# Generate a local wrapper; leave the pinned JUCE submodule untouched.
+	set(_vst3_wrapper "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vst3_wrapper}")
+	file(READ "${_vst3_wrapper}" _vst3_source)
+	function(shambika_patch_wrapper old new)
+		string(FIND "${_vst3_source}" "${old}" _anchor)
+		if(_anchor EQUAL -1)
+			message(FATAL_ERROR "JUCE VST3 program forwarding anchor changed; review wrapper")
+		endif()
+		string(LENGTH "${old}" _old_length)
+		math(EXPR _after "${_anchor} + ${_old_length}")
+		string(SUBSTRING "${_vst3_source}" ${_after} -1 _tail)
+		string(FIND "${_tail}" "${old}" _duplicate)
+		if(NOT _duplicate EQUAL -1)
+			message(FATAL_ERROR "JUCE VST3 program forwarding anchor is ambiguous")
+		endif()
+		string(REPLACE "${old}" "${new}" _vst3_source "${_vst3_source}")
+		set(_vst3_source "${_vst3_source}" PARENT_SCOPE)
+	endfunction()
+	shambika_patch_wrapper(
+		[=[        const auto numParamsChanged = paramChanges.getParameterCount();]=]
+		[=[        const auto numParamsChanged = paramChanges.getParameterCount();
+        Vst::IParamValueQueue* rootProgramQueue = nullptr;]=])
+	shambika_patch_wrapper(
+		[=[                const auto numPoints  = paramQueue->getPointCount();]=]
+		[=[                const auto numPoints  = paramQueue->getPointCount();
+                if (vstParamID == comPluginInstance->getProgramParamID()
+                    && pluginInstance->getNumPrograms() > 1)
+                {
+                    rootProgramQueue = paramQueue;
+                    continue;
+                }]=])
+	shambika_patch_wrapper(
+		[=[        }
+    }
+
+    void addParameterChangeToMidiBuffer]=]
+		[=[        }
+        if (rootProgramQueue != nullptr)
+        {
+            for (Steinberg::int32 i = 0; i < rootProgramQueue->getPointCount(); ++i)
+                if (const auto change = getPointFromQueue (rootProgramQueue, i))
+                {
+                    const auto slot = jlimit (0, pluginInstance->getNumPrograms() - 1,
+                                              roundToInt (change->value * (pluginInstance->getNumPrograms() - 1)));
+                    if (slot < 128)
+                        midiBuffer.addEvent (MidiMessage::programChange (1, slot), change->offsetSamples);
+                    else
+                        pluginInstance->setCurrentProgram (slot);
+                }
+            if (const auto change = getPointFromQueue (rootProgramQueue, rootProgramQueue->getPointCount() - 1))
+                if (auto* param = comPluginInstance->getParamForVSTParamID (rootProgramQueue->getParameterId()))
+                    setValueAndNotifyIfChanged (*param, (float) change->value);
+        }
+    }
+
+    void addParameterChangeToMidiBuffer]=])
+		shambika_patch_wrapper(
+		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>]=]
+		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>
+#include "PluginParameterEventSink.h"]=])
+	shambika_patch_wrapper(
+		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges)]=]
+		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges, bool isFlush)]=])
+	shambika_patch_wrapper(
+		[=[        jassert (pluginInstance != nullptr);]=]
+		[=[        jassert (pluginInstance != nullptr);
+        auto* parameterSink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (pluginInstance);
+        if (parameterSink != nullptr)
+            parameterSink->beginVST3ParameterChanges (isFlush);]=])
+	shambika_patch_wrapper(
+		[=[                if (const auto change = getPointFromQueue (paramQueue, numPoints - 1))
+                {
+                    if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
+                        setValueAndNotifyIfChanged (*param, (float) change->value);
+                }]=]
+		[=[                if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
+                {
+                    if (parameterSink != nullptr)
+                        for (Steinberg::int32 point = 0; point < numPoints; ++point)
+                            if (const auto change = getPointFromQueue (paramQueue, point))
+                                parameterSink->addVST3ParameterPoint (param, (float) change->value,
+                                                                      isFlush ? 0 : change->offsetSamples);
+                    if (const auto change = getPointFromQueue (paramQueue, numPoints - 1))
+                        setValueAndNotifyIfChanged (*param, (float) change->value);
+                }]=])
+	shambika_patch_wrapper(
+		[=[            processParameterChanges (*data.inputParameterChanges);]=]
+		[=[            processParameterChanges (*data.inputParameterChanges,
+                                              data.numSamples == 0 && data.numInputs == 0 && data.numOutputs == 0);]=])
+	shambika_patch_wrapper(
+		[=[        getPluginInstance().setNonRealtime (newSetup.processMode == Vst::kOffline);
+
+        preparePlugin (processSetup.sampleRate, processSetup.maxSamplesPerBlock, CallPrepareToPlay::no);]=]
+		[=[        getPluginInstance().setNonRealtime (newSetup.processMode == Vst::kOffline);
+        if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (&getPluginInstance()))
+            sink->prepareOfflineMidiBank();
+
+        preparePlugin (processSetup.sampleRate, processSetup.maxSamplesPerBlock, CallPrepareToPlay::no);]=])
+	shambika_patch_wrapper(
+		[=[            preparePlugin (sampleRate, bufferSize, CallPrepareToPlay::yes);]=]
+		[=[            if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (&getPluginInstance()))
+                sink->prepareOfflineMidiBank();
+            preparePlugin (sampleRate, bufferSize, CallPrepareToPlay::yes);]=])
+	shambika_patch_wrapper(
+		[=[        if (! state)
+            getPluginInstance().reset();
+
+        return kResultTrue;]=]
+		[=[        if (! state)
+        {
+            getPluginInstance().reset();
+            if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (&getPluginInstance()))
+                if (! sink->finishOfflineProcessing())
+                    return kResultFalse;
+        }
+        else if (processSetup.processMode == Vst::kOffline)
+        {
+            if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (&getPluginInstance()))
+                if (! sink->prepareOfflineMidiBank() || ! sink->beginOfflineProcessing())
+                    return kResultFalse;
+        }
+
+        return kResultTrue;]=])
+set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
+	file(WRITE "${_vst3_generated}.tmp" "${_vst3_source}")
+	configure_file("${_vst3_generated}.tmp" "${_vst3_generated}" COPYONLY)
+	get_target_property(_vst3_sources juce_audio_plugin_client_VST3 INTERFACE_SOURCES)
+	list(FIND _vst3_sources "${_vst3_wrapper}" _vst3_index)
+	if(_vst3_index EQUAL -1)
+		message(FATAL_ERROR "JUCE VST3 wrapper source not found in interface target")
+	endif()
+	list(REMOVE_AT _vst3_sources ${_vst3_index})
+	list(INSERT _vst3_sources ${_vst3_index} "${_vst3_generated}")
+	set_property(TARGET juce_audio_plugin_client_VST3 PROPERTY INTERFACE_SOURCES "${_vst3_sources}")
+
+	# Acceptance staging can compile the module without running JUCE's loader.
+	# Keep ordinary release manifest generation unchanged by default.
+	option(AMBIKA_WAVE_ACCEPTANCE_COMPILE_ONLY "Suppress automatic VST3 module loading during waveform acceptance build" OFF)
+	set(_wave_auto_manifest TRUE)
+	if(AMBIKA_WAVE_ACCEPTANCE_COMPILE_ONLY)
+		set(_wave_auto_manifest FALSE)
+	endif()
+
 	juce_add_plugin(AmbikaPlugin
+		VST3_AUTO_MANIFEST ${_wave_auto_manifest}
 		PRODUCT_NAME "${AMBIKA_PLUGIN_NAME}"
 		COMPANY_NAME "Phaos"
 		BUNDLE_ID "com.phaos.shambika"
@@ -289,9 +515,21 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/CharLcd.h
 		source/ThemeView.h
 		source/PluginProcessor.cpp
-		source/PluginProcessor.h)
+		source/PluginProcessor.h
+		source/PluginParameterEventSink.h)
 
-	target_compile_definitions(AmbikaPlugin PUBLIC
+	target_include_directories(AmbikaPlugin PRIVATE source)
+
+	if(AMBIKA_TEST_ISOLATED_PATHS)
+    if(AMBIKA_TEST_DATA_ROOT STREQUAL "")
+        message(FATAL_ERROR "AMBIKA_TEST_DATA_ROOT is required when AMBIKA_TEST_ISOLATED_PATHS is enabled")
+    endif()
+    target_compile_definitions(AmbikaPlugin PRIVATE
+        AMBIKA_TEST_ISOLATED_PATHS=1
+        "AMBIKA_TEST_DATA_ROOT=\"${AMBIKA_TEST_DATA_ROOT}\"")
+endif()
+
+target_compile_definitions(AmbikaPlugin PUBLIC
 		JUCE_WEB_BROWSER=0
 		JUCE_USE_CURL=0
 		JUCE_VST3_CAN_REPLACE_VST2=0
@@ -322,6 +560,46 @@ if(AMBIKA_BUILD_PLUGIN)
 		get_target_property(AMBIKA_VST3_DIR AmbikaPlugin_VST3 LIBRARY_OUTPUT_DIRECTORY)
 		add_test(NAME ambika_plugin_host_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
+		add_test(NAME ambika_vst3_program_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --program-check)
+		set_tests_properties(ambika_vst3_program_test PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_src_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --src-check)
+		set_tests_properties(ambika_vst3_src_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_instance_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --instance-check)
+		set_tests_properties(ambika_vst3_instance_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_instance_stress_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --instance-stress)
+		set_tests_properties(ambika_vst3_instance_stress_test PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_offline_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --offline-check)
+		set_tests_properties(ambika_vst3_offline_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_offline_program_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --offline-program-check)
+		set_tests_properties(ambika_vst3_offline_program_test PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_raga_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --raga-check)
+		set_tests_properties(ambika_vst3_raga_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+
+		# Dedicated waveform VST3 fixture: explicit invocation only, because the
+		# real module requires verified disposable Windows shell-folder isolation.
+		juce_add_console_app(ambika_wave_sequence_host_test PRODUCT_NAME "ambika_wave_sequence_host_test")
+		target_sources(ambika_wave_sequence_host_test PRIVATE
+			tests/wave_sequence_host_test.cpp source/AmbikaImport.cpp
+			source/PluginParameters.cpp source/Extras.cpp)
+		target_include_directories(ambika_wave_sequence_host_test PRIVATE source)
+		target_compile_definitions(ambika_wave_sequence_host_test PRIVATE
+			JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+		target_link_libraries(ambika_wave_sequence_host_test PRIVATE
+			ambika_engine juce::juce_audio_processors juce::juce_gui_basics
+			juce::juce_recommended_config_flags)
+		if(AMBIKA_TEST_ISOLATED_PATHS)
+			target_compile_definitions(ambika_wave_sequence_host_test PRIVATE
+				AMBIKA_TEST_ISOLATED_PATHS=1
+				"AMBIKA_TEST_DATA_ROOT=\"${AMBIKA_TEST_DATA_ROOT}\"")
+		endif()
+		add_dependencies(ambika_wave_sequence_host_test AmbikaPlugin_VST3)
 
 		# Preset management tests (in-process, against a temporary folder).
 		juce_add_console_app(ambika_preset_test PRODUCT_NAME "ambika_preset_test")
@@ -451,6 +729,58 @@ if(AMBIKA_BUILD_PLUGIN)
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
+		# Release UI regression: fast, strict checks of observed geometry and
+		# targeted interactions, with the legacy design audit kept separate.
+		add_test(NAME ambika_ui_release_layout COMMAND ambika_ui_test --release-layout)
+		add_test(NAME ambika_ui_selector_fit COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/selectors" --all-selector-fit)
+		add_test(NAME ambika_ui_yam COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/yam" --yam-check)
+		add_test(NAME ambika_ui_extras COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/extras" --extras-check)
+		add_test(NAME ambika_ui_layout_selftest COMMAND ambika_ui_test --release-layout-selftest)
+		add_test(NAME ambika_ui_release_interactions COMMAND ambika_ui_test --release-interactions)
+		add_test(NAME ambika_ui_midi_slots COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/midi-slots" --midi-slots)
+		# Long bounded editor modes are registered separately so each theme can
+		# fail independently and the former multi-minute interaction sweep cannot
+		# exceed the CTest timeout.
+		set_tests_properties(ambika_ui_release_interactions PROPERTIES DISABLED TRUE)
+		foreach(_theme pixel panel)
+			foreach(_mode selectors-synth selectors-mod mod-bindings gesture-bindings)
+				add_test(NAME ambika_ui_${_mode}_${_theme}
+					COMMAND ambika_ui_test --${_mode}-${_theme})
+				set_tests_properties(ambika_ui_${_mode}_${_theme}
+					PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui;interaction")
+			endforeach()
+		endforeach()
+		foreach(_size 1x 15x 2x 3x)
+			add_test(NAME ambika_ui_release_interactions_pixel_${_size}
+				COMMAND ambika_ui_test --release-interactions-pixel-${_size})
+			set_tests_properties(ambika_ui_release_interactions_pixel_${_size}
+				PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui;interaction")
+		endforeach()
+		foreach(_size 075x 1x 15x 2x)
+			add_test(NAME ambika_ui_release_interactions_panel_${_size}
+				COMMAND ambika_ui_test --release-interactions-panel-${_size})
+			set_tests_properties(ambika_ui_release_interactions_panel_${_size}
+				PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui;interaction")
+		endforeach()
+		set(_ambika_gui_fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches/T1.syx")
+		foreach(_mode library-contrast mod-screenshots dpi-mapping dpi-coordinates
+				storage-patch storage-sequence storage-program storage-multi
+				storage-import-search-sort)
+			add_test(NAME ambika_gui_${_mode}
+				COMMAND ambika_editor_snapshot
+				"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/${_mode}"
+				--${_mode} "${_ambika_gui_fixture}")
+			set_tests_properties(ambika_gui_${_mode}
+				PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui;editor")
+		endforeach()
+		set_tests_properties(ambika_ui_midi_slots PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui")
+		set_tests_properties(ambika_ui_release_layout ambika_ui_selector_fit
+			ambika_ui_yam ambika_ui_extras ambika_ui_layout_selftest ambika_ui_release_interactions
+			PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "ui")
 		add_test(NAME ambika_ui_test COMMAND ambika_ui_test)
 		# Off in the default run: it takes over 6 minutes per theme and size and
 		# still reports known layout faults. Run it with: ambika_ui_test --report

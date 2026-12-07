@@ -8,7 +8,7 @@ Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.
 
 Available for Windows x64 as a VST3 instrument and a standalone application.
 
-**Current release:** [Alpha 0.2.4 (Revised)](https://github.com/Phaos2000/shambika/releases/tag/v0.2.4-alpha-win-r2).
+The [Windows release page](https://github.com/Phaos2000/shambika/releases) lists the ZIP and matching source for each version.
 
 <p align="center">
   <img src="docs/images/screenshot-panel-synth.png" alt="Panel theme" width="960">
@@ -23,7 +23,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 - Six voices assignable to six parts, with individual MIDI channels and keyboard ranges.
 - Ambika oscillators and wavetables, three envelopes, four LFOs, a 14-slot modulation matrix and four modulation modifiers.
-- SVF, Ambika 4P low-pass and SMR4 filter models (including the SMR4 two-pole option). The 4P card is exposed on the development branch.
+- Choose a native filter card for each voice. SVF offers low-pass, band-pass and high-pass. Ambika 4P is a four-pole low-pass. SMR4 offers four-pole and two-pole low-pass via its jumper setting.
 - Arpeggiator, step sequences up to 32 steps, alternate tunings, groove and clock synchronisation.
 - Stereo panning, additional voice allocation modes, unison and separate voice outputs.
 - 128 built-in Ambika factory programs and import of original Ambika files.
@@ -42,23 +42,37 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 ## Installing
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/Phaos2000/shambika/releases/latest) and extract it.
+1. Download the Windows x64 ZIP for the version you want from [Releases](https://github.com/Phaos2000/shambika/releases) and extract it. The ZIP contains the VST3 bundle, standalone application and GPL licence.
 2. For VST3, copy the entire `Shambika.vst3` folder into `C:\Program Files\Common Files\VST3\`, then rescan plug-ins in your DAW. Shambika appears under **Phaos**.
-3. For standalone use, run `Shambika.exe`.
+3. For standalone use, run `Shambika.exe` from the extracted folder. Select your audio output and MIDI input in the standalone audio/MIDI settings.
+4. To check the install, insert **Shambika** on an instrument track or open the standalone. Check the version under **ABOUT** (click the logo), open **LIBRARY**, load a ROM program on part 1, and play a note on MIDI channel 1. In the DAW, save the project, close it and reopen it to check the sound and program recall.
 
-The Windows builds are unsigned, so SmartScreen may warn you.
+The Windows builds are unsigned, so SmartScreen may warn you. Both formats use the Microsoft Visual C++ v14 x64 runtime. If Windows reports a missing `MSVCP140` or `VCRUNTIME140` DLL, install or repair the [x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), restart the standalone or DAW, and rescan the plug-in in the DAW.
 
-Shambika has a different plug-in ID from eureka! and does not automatically replace it in existing DAW projects. Existing eureka! preset files can be used. Earlier Shambika project states are supported by migration code; automation for renamed waveform and sequence-length parameters needs to be reassigned. The development branch retains native 4P card assignments but ignores obsolete Shruthi pole-mix, flavour and 4P MODES settings; those controls and their automation parameters are no longer offered.
+Shambika has its own plug-in ID. To use a preset from eureka! in an existing project, insert Shambika and load the file. Earlier Shambika projects retain their saved waveform and sequence-length values. Reassign host automation lanes that target the old parameter IDs. Shambika restores the project's saved per-voice cards, including native 4P and either SMR4 jumper position. A project that predates card selection opens with six SVFs. Retired Shruthi pole-mix, flavour and 4P MODES values are discarded on migration. Automation lanes for those retired controls have no destination.
 
 ## Getting started
 
-- Play MIDI channel 1. By default, voices 1, 3 and 5 belong to part 1; voices 2, 4 and 6 belong to part 2 on channel 2. Use **OPTIONS > voices > ALL ON 1** with the routing extra enabled for six voices on part 1.
+- Play MIDI channel 1. By default, voices 1, 3 and 5 belong to part 1; voices 2, 4 and 6 belong to part 2 on channel 2. Use **OPTIONS > VOICE LAYOUT > ALL ON 1** in Panel or **OPTIONS > VOICES > ALL ON 1** in Pixel with the routing extra enabled for six voices on part 1.
 - Select **LIBRARY**, then double-click a factory program or select it and press **LOAD**.
 - Edit the selected part on **SYNTH**, **MOD** or **SEQ**. Use **MULTI** for voice assignments, MIDI channels and keyboard ranges.
 - Drag knobs to change values. Panel offers optional knob-value readouts; Pixel shows the last-touched parameter in its display.
 - Switch between Panel and Pixel from the theme controls. Click the logo (either theme) for **ABOUT**; in Panel, Shift-click toggles the scope and Ctrl-click switches directly to Pixel. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
 - Press **F1**, or use **OPTIONS > HELP**, for the built-in help: the Ambika manual adapted to the plug-in, with annotated pictures of the theme you use.
 - Click **SAVE** to update the current writable PROGRAM. Shift-click **SAVE**, or choose **SAVE AS** in the library, to open the storage dialog and choose PATCH, SEQUENCE, PROGRAM or MULTI. If the current PROGRAM has no writable file, SAVE opens the dialog instead.
+
+## Filter cards and INIT
+
+On **MULTI**, choose a card for each voice. The part's **CARD** selector changes the voices assigned to that part. To fit one card to all six voices, use **OPTIONS > ALL CARDS** in Panel or **OPTIONS > CARDS** in Pixel. This also remembers the card for new instances and **INIT ALL PARTS**. The factory default is SVF. In OPTIONS, **SMR4 JUMPER** (Panel) or **JUMPER** (Pixel) changes every fitted SMR4 between two-pole and four-pole low-pass. When SMR4 is the default card, this also remembers the jumper for future instances and all-parts resets.
+
+**OPTIONS > PRESET CARDS** starts on **IGNORE**. Programs and multis then play through the cards already fitted. Choose **LOAD** to use card assignments stored in a preset where present. Reopening a DAW project restores the cards saved in that project under either preference.
+
+| Theme | Where to find INIT | What to choose |
+|---|---|---|
+| Panel | **OPTIONS > INIT** | **PART** with the edited part's number, or **ALL PARTS**. **LIBRARY > INIT** also resets the edited part. |
+| Pixel | **INIT** beside **SAVE** | **INIT PART** with the edited part's number, or **INIT ALL PARTS**. |
+
+A part reset loads the starting program for that part. An all-parts reset also resets the instrument setup and fits the default card to all six voices. Both resets store the previous PROGRAM or MULTI in the current instance's **VERSIONS** history.
 
 ## Presets and Ambika files
 
@@ -103,7 +117,11 @@ Incoming MIDI Program Change selects slots 0–127. CC0 (Bank Select MSB) select
 
 Bank A falls back to the original numbered factory programs. In either theme, right-click a saved PROGRAM or MULTI in the library (or select it and press Shift+F10), then choose **MIDI SLOT**. Pick the bank and numbered slot; replacing an occupied slot or overriding a ROM address requires confirmation. This creates an independent copy of the saved file without loading it, and the library marks slot copies with their address (for example B042). Delete a user slot to restore ROM fallback in PROGRAM A. Manual file copying is also supported: copy a saved PROGRAM to `MIDI Banks/Programs/B/042.eurekapreset` inside your selected preset folder, for example. CC0 = 1 and Program Change = 42 recall it. For MULTI bank A, slot 9, use `MIDI Banks/Multis/A/009.eurekamulti` and CC0 = 26. A numbered PROGRAM A slot can override its factory counterpart. Editing a slot's display name in the library preserves its numbered file address. Empty or unsupported slots leave the sound unchanged.
 
-The VST3 host's root program selector addresses MIDI channel 1; raw MIDI program messages retain their channels when the host delivers them. The extra **Current setup** host entry does not load a sound. Preset loading is asynchronous, so allow the program to finish loading before playing; it is not sample-accurate or guaranteed during faster-than-realtime export. Bank selection resets to A when a project is recalled; the actual loaded settings and preset identities are saved with the project. OPTIONS > PROGRAM RX disables incoming program selection per project, including the VST3 host selector; notes, sustain, expressive controllers and clock continue working.
+The VST3 host's root program selector addresses MIDI channel 1; raw MIDI program messages retain their channels when the host delivers them. The extra **Current setup** host entry does not load a sound. During live playback, program changes load asynchronously. Send the change ahead of the first note that needs the new sound. When a VST3 host requests offline processing, Shambika prepares the MIDI banks in advance and applies changes to valid prepared slots at their event positions during the render. Bank selection resets to A when a project is recalled; the actual loaded settings and preset identities are saved with the project. OPTIONS > PROGRAM RX disables incoming program selection per project, including the VST3 host selector; notes, sustain, expressive controllers and clock continue working.
+
+## MIDI parameter editing (NRPN)
+
+Shambika receives Ambika-style NRPN edits on each part listening to the message's MIDI channel, including parts set to Omni. For example, to open the filter cutoff fully on a receiving part, send **CC99 = 0**, **CC98 = 16**, **CC6 = 0**, then **CC38 = 127**, in that order. CC96 and CC97 step the selected parameter up or down. See **F1 > MIDI** for the address ranges. For ordinary DAW automation, select the parameter for the part in your host.
 
 ## YAM firmware compatibility
 
@@ -130,17 +148,15 @@ Disabling EXTRAS favours the original hardware's behaviour, but does not guarant
 
 ## Known limitations
 
-- CPU usage remains high, particularly with several active voices.
-- The filter and VCA models use nominal schematic values and have passed controlled numerical tests. These do not establish physical voicecard accuracy: calibrated hardware measurements are still needed.
-- NRPN receive is not implemented.
-- This fork has been tested on Windows; macOS builds have not been verified.
+- The filters model the Ambika voicecard circuits. The available numerical comparisons describe model behavior. Quantitative accuracy against physical cards still requires measurements with known settings.
+- The public download described here contains Windows x64 VST3 and standalone. The native build workflow also exercises Linux x64 and universal macOS. Each workflow run records the results for its revision.
 
 ## Building from source
 
-Windows: Visual Studio 2022 or newer (Desktop development with C++) and CMake 3.22 or newer.
+Use the source tag on the matching release page to reproduce a published version. For a development build on Windows, use Visual Studio 2022 or newer (Desktop development with C++) and CMake 3.22 or newer.
 
 ```powershell
-git clone --recursive https://github.com/Phaos2000/shambika.git
+git clone --recursive --branch ambika-parity https://github.com/Phaos2000/shambika.git
 cd shambika
 cmake -S plugin -B plugin/build/win -G "Visual Studio 18 2026" -A x64
 cmake --build plugin/build/win --config Release --target AmbikaPlugin_VST3 AmbikaPlugin_Standalone --parallel 1

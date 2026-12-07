@@ -307,6 +307,8 @@ Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELET
 panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
 pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
 
+Reopening a DAW project restores the voice cards and SMR4 jumper positions saved in it, under either PRESET CARDS setting. Projects saved before card selection was available open with six SVF cards. A saved native 4P assignment still selects the Ambika four-pole low-pass. The retired Shruthi pole-mix, flavour and 4P MODES settings and their automation destinations have been removed.
+
 # Ambika files
 Original .PAT, .SEQ, .PRO and .MUL files from an Ambika SD card, and SysEx dumps (.syx), load directly or import into the library. Imported files go to the Imported folder with the tag Ambika (origin AMBIKA). Set OPTIONS > IMPORT AS to YAM before you load or import files made with the YAM firmware; an imported file keeps the setting it was imported with.
 
@@ -317,12 +319,14 @@ Each part listens to its MIDI channel, or to all channels when set to omni (MULT
 # Programs and banks
 As on the hardware, CC0 (bank select) 0 to 25 chooses program banks A to Z, and 26 to 51 multi banks A to Z. A program change then loads that slot: a program into every part on that channel, a multi into all parts. In bank A an empty slot falls back to the factory program of the same number.
 
-To fill a slot, right-click a program or multi in the library and choose MIDI SLOT. The host's program list (MIDI slot 000 to 127) loads a slot of the bank last chosen, as a program change on channel 1 would; its last entry, Current setup, loads nothing. A slot holds a copy of the preset, kept in the MIDI Banks folder inside the preset folder: saving the preset again does not change the slot. OPTIONS > PROGRAM RX turns program reception off for this project. Loading takes a moment: it is not sample-accurate.
+To fill a slot, right-click a program or multi in the library and choose MIDI SLOT. The host's program list (MIDI slot 000 to 127) loads a slot of the bank last chosen, as a program change on channel 1 would; its last entry, Current setup, loads nothing. A slot holds a copy of the preset, kept in the MIDI Banks folder inside the preset folder: saving the preset again does not change the slot. OPTIONS > PROGRAM RX turns program reception off for this project. During live playback, send the program change ahead of the first note that needs the new sound. The program loads in the background. For VST3 offline rendering, the host can request offline processing. Shambika then uses a prepared snapshot of the banks and applies changes to valid slots at the event positions in the render.
 
 # Automation and NRPN
-Every sound and setup control is a host parameter: automate it from your DAW. Part controls come six times, once per part, named P1 to P6, with the panel's names (for example Glide, XMOD and Reso). The hardware's NRPN messages also edit the part on their channel, as on the hardware. The control changes of its MIDI chart, which edit the sound and part settings (for example CC7 volume and CC5 glide), are not received: use NRPN or automation. Omni and mono/poly mode messages (CC124 to CC127) are ignored too.
+Use your DAW's parameter list to automate sound and setup controls. Part controls come six times, once per part, named P1 to P6, with the panel's names (for example Glide, XMOD and Reso). Ambika NRPN messages edit every part listening to the message's channel, including parts set to omni. The control changes of its MIDI chart, which edit the sound and part settings (for example CC7 volume and CC5 glide), are not received: use NRPN or automation. Omni and mono/poly mode messages (CC124 to CC127) are ignored too.
 
-NRPN numbers 0 to 111 address the patch, 112 to 127 the part settings and 128 to 191 the sequences, in the hardware's byte order. Send the number with CC99 and CC98, then the value with CC6 and CC38: CC6 = 1 adds 128, for values above 127; negative values count down from 256. CC96 and CC97 step the value up or down.
+Mapped patch bytes are in the range 0 to 103. Patch addresses 30, 38 and 46 are reserved. Addresses 104 to 111 are unused. Part settings use 112 to 127 and sequences use 128 to 191. Addresses 192 and above are ignored. Select the address with CC99 and CC98. Set the high bit of the value with CC6 (0 or 1), then send the lower seven bits with CC38 to apply it. For a signed parameter, -1 is encoded as 255. CC96 and CC97 step the selected value up or down.
+
+To set cutoff to maximum, send CC99 = 0, CC98 = 16, CC6 = 0, then CC38 = 127 on the receiving part's channel.
 
 @ EXTRAS
 # EXTRAS
@@ -348,9 +352,9 @@ panel| - VOICE LAYOUT: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > V
 panel| - INIT: PART (with the edited part's number) puts that part back to the starting program; ALL PARTS starts everything again (see LIBRARY > Saving).
 pixel| - VOICES: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now; it is also what INIT > INIT ALL PARTS gives.
 panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > ALL PARTS fit it to every voice.
-panel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
+panel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD recalls card assignments that the program or multi contains.
 pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > INIT ALL PARTS fit it to every voice.
-pixel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
+pixel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD recalls card assignments that the program or multi contains.
 pixel| - COLOURS: CHOOSE the display and light colours, or go back to the DEFAULT ones.
 panel| - PRESET FOLDER: CHOOSE the preset folder, or go back to the DEFAULT one. The FILES line shows where it is.
 pixel| - PRESETS: CHOOSE the preset folder, or go back to the DEFAULT one. Its path is shown at the bottom.
@@ -376,4 +380,4 @@ These parts of the Ambika manual have no place in a plug-in:
 # Not yet
 - The performance page (S7): use host automation or your DAW's macro controls.
 - RANDOMIZE, which the hardware's INIT also offers.
-- Patch editing by control change (see MIDI).
+- The hardware's single-CC sound-editing shortcuts. Use NRPN or host automation to edit parameters (see MIDI).

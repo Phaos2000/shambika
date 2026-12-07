@@ -1,0 +1,86 @@
+name: Shambika experimental SVF midpoint qualification
+# The release build retains the original solver. This compares opt-in and
+# opt-out from the same source revision without changing release settings.
+on:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/svf-midpoint-qualification.yml'
+      - 'plugin/engine/svf_midpoint*.h'
+      - 'plugin/tests/svf_midpoint_integration_test.cc'
+      - 'plugin/tests/svf_midpoint_compare.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: svf-midpoint-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      AMBIKA_PAIR_LAW: '1'
+      AMBIKA_PAIR_LAW_4P: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build matched opt-in and opt-out variants
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            git rev-parse HEAD
+            uname -a
+            c++ --version
+            cmake --version
+            lscpu
+            printf '7 alternating pairs; 1000 ms audio per trial; 48 kHz; 64 frames; 24 conditions; single pinned CPU; normal benchmark priority\n'
+            printf 'same revision and Release flags; two compile jobs at nice 5\n'
+          } > evidence/environment.txt
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          for v in OFF ON; do
+            cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON \
+              -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT="$v" \
+              2>&1 | tee "evidence/configure-$v.log"
+            targets=(cpu_check ambika_analog_batch_test ambika_filter_bench ambika_engine_test)
+            if [[ "$v" == ON ]]; then targets+=(ambika_svf_midpoint_integration_test); fi
+            nice -n 5 cmake --build "build-$v" --target "${targets[@]}" --parallel 2 \
+              2>&1 | tee "evidence/build-$v.log"
+          done
+      - name: Native correctness and model regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in OFF ON; do
+            ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_schematic|svf_smr_reference|svf_midpoint_integration)$' \
+              --no-tests=error --output-on-failure 2>&1 | tee "evidence/ctest-$v.log"
+          done
+      - name: Matched whole-engine CPU measurements
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node plugin/tests/svf_midpoint_compare.cjs --self-test
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "pinned_cpu=$cpu" >> evidence/environment.txt
+          taskset -c "$cpu" node plugin/tests/svf_midpoint_compare.cjs \
+            build-OFF/cpu_check build-ON/cpu_check evidence/paired.csv \
+            2>&1 | tee evidence/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: svf-midpoint-qualification-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn

@@ -3,6 +3,9 @@
 #if defined(_M_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
 #include "pair_limit_avx2.h"
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+#include "svf_midpoint_avx2.h"
+#endif
 #include <limits>
 #endif
 
@@ -358,7 +361,11 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
       if (f[j]->card_ != CARD_SVF || f[j]->inner_ != f[0]->inner_ ||
           f[j]->core_rate_ != f[0]->core_rate_ || f[j]->in_hp_coeff_ != f[0]->in_hp_coeff_ ||
           !f[j]->SharedCoefficientsMatch(*f[0]) ||
-          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()) {
+          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+          || f[j]->midpoint_table_.get() != f[0]->midpoint_table_.get()
+#endif
+          ) {
         return false;
       }
     }
@@ -378,7 +385,15 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
       return _mm256_min_ps(_mm256_max_ps(x, b(-limit)), b(limit));
     };
     const __m256 g = pack([](auto& q) { return q.g_; });
-    const __m256 dg = _mm256_add_ps(pack([](auto& q) { return q.damping_; }), g);
+    const __m256 damping = pack([](auto& q) { return q.damping_; });
+    const __m256 dg = _mm256_add_ps(damping, g);
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+    const __m256i midRows = _mm256_cvttps_epi32(pack([](auto& q) {
+      return static_cast<float>(q.midpoint_lookup_.rowOffset); }));
+    const __m256 midMix = pack([](auto& q) { return q.midpoint_lookup_.mix; });
+    const bool midRowsValid = _mm256_movemask_ps(_mm256_castsi256_ps(
+        _mm256_cmpgt_epi32(midRows, _mm256_set1_epi32(-1)))) == 0xff;
+#endif
     const __m256 inv = pack([](auto& q) { return q.inv_denom_; });
     const __m256 vca = pack([](auto& q) { return q.vca_gain_; });
     const __m256 lpcoeff = pack([](auto& q) { return q.out_lp_coeff_; });
@@ -425,10 +440,32 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
           _mm256_castps128_ps256(_mm256_cvtpd_ps(inHpLo)), _mm256_cvtpd_ps(inHpHi), 1));
       __m256 y = _mm256_setzero_ps();
       for (int c = 0; c < f[0]->inner_; ++c) {
-        const __m256 hp = _mm256_mul_ps(
+        __m256 hp, bp, lp;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+        if (f[0]->midpoint_table_) {
+          const __m256 rhs = _mm256_mul_ps(_mm256_add_ps(s1, _mm256_mul_ps(g, _mm256_sub_ps(in, s2))), inv);
+          const auto magnitude = _mm256_andnot_ps(b(-0.f), rhs);
+          if (midRowsValid && _mm256_movemask_ps(_mm256_cmp_ps(magnitude, b(12.f), _CMP_LE_OQ)) == 0xff) {
+            bp = SvfMidpointAvx2(*f[0]->midpoint_table_, rhs, midRows, midMix);
+          } else {
+            float lane[8];
+            _mm256_storeu_ps(lane, rhs);
+            for (int j = 0; j < Count; ++j)
+              lane[j] = f[j]->midpoint_lookup_.solve(f[j]->midpoint_table_.get(), lane[j]);
+            bp = _mm256_loadu_ps(lane);
+          }
+          const __m256 gbp = _mm256_mul_ps(g, bp);
+          lp = _mm256_add_ps(s2, gbp);
+          hp = _mm256_sub_ps(_mm256_sub_ps(in, _mm256_mul_ps(damping, bp)), lp);
+          s1 = _mm256_sub_ps(_mm256_mul_ps(b(2.f), bp), s1);
+          s2 = clip(_mm256_add_ps(lp, gbp), 6.5f);
+        } else
+#endif
+        {
+        hp = _mm256_mul_ps(
             _mm256_sub_ps(_mm256_sub_ps(in, _mm256_mul_ps(dg, s1)), s2), inv);
         const __m256 ghp = _mm256_mul_ps(g, hp);
-        const __m256 bp = _mm256_add_ps(ghp, s1);
+        bp = _mm256_add_ps(ghp, s1);
         s1 = _mm256_add_ps(ghp, bp);
         if (f[0]->pair_law_) {
           s1 = PairLimitAvx2(f[0]->pair_inv_svf_->data(), s1);
@@ -458,8 +495,9 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
           }
         }
         const __m256 gbp = _mm256_mul_ps(g, bp);
-        const __m256 lp = _mm256_add_ps(gbp, s2);
+        lp = _mm256_add_ps(gbp, s2);
         s2 = clip(_mm256_add_ps(gbp, lp), 6.5f);
+        }
         const __m256 filtered = select(hpMask, hp,
             select(bpMask, _mm256_xor_ps(bp, b(-0.0f)), lp));
         const __m128 filteredLo = _mm256_castps256_ps128(filtered);

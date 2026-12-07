@@ -29,6 +29,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include "pair_inverse.h"
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+#include "svf_midpoint.h"
+#endif
 #include "ambika_whistle_table.h"
 #include "voicecard/resources.h"
 
@@ -515,7 +518,11 @@ class VoiceFilter {
       if (f[j]->card_ != CARD_SVF || f[j]->inner_ != f[0]->inner_ ||
           f[j]->core_rate_ != f[0]->core_rate_ ||
           !f[j]->SharedCoefficientsMatch(*f[0]) ||
-          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()) {
+          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+          || f[j]->midpoint_table_.get() != f[0]->midpoint_table_.get()
+#endif
+          ) {
         for (int k = 0; k < count; ++k) output[k] = f[k]->Process(input[k]);
         return;
       }
@@ -548,7 +555,8 @@ class VoiceFilter {
     }
     const __m128 in = _mm_loadu_ps(coupled);
     const __m128 g = pack([](auto& q) { return q.g_; });
-    const __m128 dg = _mm_add_ps(pack([](auto& q) { return q.damping_; }), g);
+    const __m128 damping = pack([](auto& q) { return q.damping_; });
+    const __m128 dg = _mm_add_ps(damping, g);
     const __m128 inv = pack([](auto& q) { return q.inv_denom_; });
     const __m128 vca = pack([](auto& q) { return q.vca_gain_; });
     const __m128 lpcoeff = pack([](auto& q) { return q.out_lp_coeff_; });
@@ -574,9 +582,26 @@ class VoiceFilter {
     }
     __m128 y = _mm_setzero_ps();
     for (int c = 0; c < f[0]->inner_; ++c) {
-      const __m128 hp = _mm_mul_ps(_mm_sub_ps(_mm_sub_ps(in, _mm_mul_ps(dg, s1)), s2), inv);
+      __m128 hp, bp, lp;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+      if (f[0]->midpoint_table_) {
+        const __m128 rhs = _mm_mul_ps(_mm_add_ps(s1, _mm_mul_ps(g, _mm_sub_ps(in, s2))), inv);
+        float lane[4];
+        _mm_storeu_ps(lane, rhs);
+        for (int j = 0; j < count; ++j)
+          lane[j] = f[j]->midpoint_lookup_.solve(f[j]->midpoint_table_.get(), lane[j]);
+        bp = _mm_loadu_ps(lane);
+        const __m128 gbp = _mm_mul_ps(g, bp);
+        lp = _mm_add_ps(s2, gbp);
+        hp = _mm_sub_ps(_mm_sub_ps(in, _mm_mul_ps(damping, bp)), lp);
+        s1 = _mm_sub_ps(_mm_mul_ps(b(2.f), bp), s1);
+        s2 = clip(_mm_add_ps(lp, gbp), 6.5f);
+      } else
+#endif
+      {
+      hp = _mm_mul_ps(_mm_sub_ps(_mm_sub_ps(in, _mm_mul_ps(dg, s1)), s2), inv);
       const __m128 ghp = _mm_mul_ps(g, hp);
-      const __m128 bp = _mm_add_ps(ghp, s1);
+      bp = _mm_add_ps(ghp, s1);
       s1 = _mm_add_ps(ghp, bp);
       // The scalar Zener path is cheap and infrequent; preserve it exactly.
       if (f[0]->pair_law_) {
@@ -591,8 +616,9 @@ class VoiceFilter {
         s1 = _mm_loadu_ps(z);
       }
       const __m128 gbp = _mm_mul_ps(g, bp);
-      const __m128 lp = _mm_add_ps(gbp, s2);
+      lp = _mm_add_ps(gbp, s2);
       s2 = clip(_mm_add_ps(gbp, lp), 6.5f);
+      }
       // Inverting integrators and final inverting VCA: BP is reversed
       // relative to the mathematical state-variable BP. LP/HP are unchanged.
       const __m128 filtered = select(hpMask, hp, select(bpMask, _mm_xor_ps(bp, b(-0.0f)), lp));
@@ -743,6 +769,9 @@ class VoiceFilter {
     pair_law_4p_ = pair_law_ && PairLaw4PEnabled();
     pair_inv_svf_ = pair_law_ ? PairInverse((1.0 / core_rate_) / 220e-12) : PairInverseOwner{};
     pair_inv_4p_ = pair_law_4p_ ? PairInverse(static_cast<double>(step_) / 220e-12) : PairInverseOwner{};
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+    midpoint_table_ = pair_law_ ? SharedSvfMidpoint(core_rate_) : SvfMidpointOwner{};
+#endif
   }
 
   void DesignDecimator() {
@@ -931,6 +960,9 @@ class VoiceFilter {
         float denom = 1.0f + damping_ * g_ + g_ * g_;
         if (denom < 0.05f) denom = 0.05f;
         inv_denom_ = 1.0f / denom;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+        midpoint_lookup_.configure(denom, core_rate_);
+#endif
         break;
       }
       case CARD_4P:
@@ -964,6 +996,18 @@ class VoiceFilter {
 
   // -- SVF: zero-delay-feedback state variable, exponential-cell damping ----
   float ProcessSvf(float in) {
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+    if (midpoint_table_) {
+      const float rhs = (s1_ + g_ * (in - s2_)) * inv_denom_;
+      const float bp = midpoint_lookup_.solve(midpoint_table_.get(), rhs);
+      const float gbp = g_ * bp;
+      const float lp = s2_ + gbp;
+      const float hp = in - damping_ * bp - lp;
+      s1_ = 2.0f * bp - s1_;
+      s2_ = HardClip(lp + gbp, 6.5f);
+      return mode_ == 1 ? -bp : mode_ == 2 ? hp : lp;
+    }
+#endif
     const float g = g_;
     const float hp = (in - (damping_ + g) * s1_ - s2_) * inv_denom_;
     const float bp = g * hp + s1_;
@@ -1117,6 +1161,10 @@ class VoiceFilter {
   float out_lp_coeff_, out_lp_;
   // Coefficients for the current smoothed controls.
   float hz_, g_, damping_, inv_denom_, w_, k_;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+  SvfMidpointOwner midpoint_table_;
+  SvfMidpointLookup midpoint_lookup_;
+#endif
   float v_[4];
   float s1_, s2_;
   Biquad dec_[kDecimatorSections];

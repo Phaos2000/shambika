@@ -343,27 +343,61 @@ int main (int argc, char** argv)
         check (cutoffByte (automated) == 43 && cutoffByte (automatedAfterTimer) == 43,
                "newer host automation survives save and timer publication");
 
-        sendCutoff (*plugin, 105);
+        // Even a point equal to the old parameter tree value is a host edit:
+        // the JUCE VST3 host adds it to the process parameter-change queue.
+        cutoff->setValueNotifyingHost (0);
+        render (*plugin, 1, blockSize);
+        sendCutoff (*plugin, 127);
+        cutoff->setValueNotifyingHost (0);
+        render (*plugin, 1, blockSize);
+        const int sameValue = cutoffByte (save (*plugin));
+        publish();
+        const int sameAfterTimer = cutoffByte (save (*plugin));
+        std::printf ("NRPN host return to zero: immediate %d published %d\n", sameValue, sameAfterTimer);
+        check (sameValue == 0 && sameAfterTimer == 0, "host point returning to underlying value supersedes NRPN");
+
+        auto audition = [&]
+        {
+            juce::MidiBuffer release;
+            for (int note : { 48, 55, 60, 64 })
+                release.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+            render (*plugin, 200, blockSize, release);
+            render (*plugin, 40, blockSize, chord);
+            return render (*plugin, 20, blockSize);
+        };
+        recall (*plugin, closed);
+        render (*plugin, 1, blockSize);
+        sendCutoff (*plugin, 127);  // The host tree still contains the older project's zero.
+        const auto beforeRestore = audition();
         recall (*plugin, closed);
         publish();
-        render (*plugin, 1, blockSize);
-        check (cutoffByte (save (*plugin)) == 0, "restoring an older project discards preceding live NRPN");
+        const auto afterRestore = audition();
+        std::printf ("NRPN same-tree restore: before RMS %.9g after %.9g reference closed %.9g\n",
+                     beforeRestore.rms, afterRestore.rms, liveClosed.rms);
+        check (beforeRestore.finite && afterRestore.finite && afterRestore.rms > 0
+               && beforeRestore.rms > 2 * afterRestore.rms && cutoffByte (save (*plugin)) == 0,
+               "older project clears pending NRPN in both engine and saved state when host tree already matches");
 
-        auto offline = formats.createPluginInstance (description, rate, blockSize, error);
-        check (offline != nullptr, "fresh offline VST3");
-        if (! offline) return 1;
-        recall (*offline, closed);
-        offline->setNonRealtime (true);
-        offline->setPlayConfigDetails (0, 2, rate, blockSize);
-        offline->prepareToPlay (rate, blockSize);
-        render (*offline, 1, blockSize);
-        sendCutoff (*offline, 101);
-        const auto offlineState = save (*offline);
-        std::printf ("NRPN prepared offline cutoff %d (expected 101)\n", cutoffByte (offlineState));
-        check (offline->isNonRealtime() && cutoffByte (offlineState) == 101,
-               "prepared offline NRPN saved without a publication timer");
-        offline->releaseResources();
+        // Change the mode of this same VST3 as a host starting a bounce would.
+        // A matching release/prepare pair forces setupProcessing(kOffline).
+        sendCutoff (*plugin, 127);
         plugin->releaseResources();
+        plugin->setNonRealtime (true);
+        plugin->setPlayConfigDetails (0, 2, rate, blockSize);
+        plugin->prepareToPlay (rate, blockSize);
+        const auto offlineAudio = audition();
+        const int inherited = cutoffByte (save (*plugin));
+        sendCutoff (*plugin, 101);
+        const int duringBounce = cutoffByte (save (*plugin));
+        plugin->releaseResources(); // setProcessing(false) commits the prepared image.
+        publish();
+        const int afterBounce = cutoffByte (save (*plugin));
+        std::printf ("NRPN prepared offline: inherited %d RMS %.9g edited %d committed %d\n",
+                     inherited, offlineAudio.rms, duringBounce, afterBounce);
+        check (plugin->isNonRealtime() && inherited == 127 && offlineAudio.finite
+               && offlineAudio.rms > 2 * liveClosed.rms, "prepared bounce inherits unpublished realtime cutoff and audio");
+        check (duringBounce == 101 && afterBounce == 101,
+               "later offline NRPN supersedes live edit both during and after the bounce");
         std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
         return failures ? 1 : 0;
     }

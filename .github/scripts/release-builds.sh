@@ -67,19 +67,19 @@ run() { # name, command...: log to <name>.log, remember a failure, keep going
 
 if [ "$phase" = test ]; then
   # The whole CTest suite (engine, filters, presets, VST3 host checks, UI).
-  run ctest "${runner[@]}" ctest --test-dir build -C Release --output-on-failure --timeout 1500
+  run ctest ${runner[@]+"${runner[@]}"} ctest --test-dir build -C Release --output-on-failure --timeout 1500
   host=$(bin ambika_plugin_host_test)
   ui=$(bin ambika_ui_test)
   preset=$(bin ambika_preset_test)
   # Heavier stress than CTest's: every rate 44.1-192 kHz x buffer 16-2048,
   # full polyphony on all parts and cards, extreme automation, state and
   # load/unload cycles; then a long soak and the preset audit.
-  run release-stress "${runner[@]}" "$host" "$vst3" --release-stress 3
-  run instance-stress "${runner[@]}" "$host" "$vst3" --instance-stress
-  run soak "${runner[@]}" "$host" "$vst3" --soak 120
-  run preset-audit env AMBIKA_AUDIT=1 "${runner[@]}" "$preset"
+  run release-stress ${runner[@]+"${runner[@]}"} "$host" "$vst3" --release-stress 3
+  run instance-stress ${runner[@]+"${runner[@]}"} "$host" "$vst3" --instance-stress
+  run soak ${runner[@]+"${runner[@]}"} "$host" "$vst3" --soak 120
+  run preset-audit env AMBIKA_AUDIT=1 ${runner[@]+"${runner[@]}"} "$preset"
   for mode in release-layout release-interactions clipboard; do
-    run "ui-$mode" "${runner[@]}" "$ui" "--$mode"
+    run "ui-$mode" ${runner[@]+"${runner[@]}"} "$ui" "--$mode"
   done
   exit "$status"
 fi
@@ -96,15 +96,15 @@ unzip -o -q pv.zip
 pvargs=(--strictness-level 10 --timeout-ms 1800000 --verbose
         --sample-rates 44100,48000,88200,96000,176400,192000
         --block-sizes 16,32,64,128,256,512,1024,2048)
-run pluginval-vst3 "${runner[@]}" "$pv" "${pvargs[@]}" --validate "$vst3"
+run pluginval-vst3 ${runner[@]+"${runner[@]}"} "$pv" "${pvargs[@]}" --validate "$vst3"
 case "$target" in
   linux-x64)
     # LV2: discoverable and described (lilv), then loads in pluginval when it
     # hosts LV2.
     run lv2-info env LV2_PATH="$(pwd)/$root/LV2" lv2info https://github.com/phaos2000/shambika
-    run pluginval-lv2 "${runner[@]}" "$pv" "${pvargs[@]}" --validate "$(pwd)/$root/LV2/Shambika.lv2"
+    run pluginval-lv2 ${runner[@]+"${runner[@]}"} "$pv" "${pvargs[@]}" --validate "$(pwd)/$root/LV2/Shambika.lv2"
     result=0
-    timeout 30s "${runner[@]}" "$root/Standalone/Shambika" > standalone.log 2>&1 || result=$?
+    timeout 30s ${runner[@]+"${runner[@]}"} "$root/Standalone/Shambika" > standalone.log 2>&1 || result=$?
     if [ "$result" = 124 ]; then echo "PASS standalone" | tee -a summary.log; else echo "FAIL standalone ($result)" | tee -a summary.log; status=1; fi
     ;;
   mac-universal)

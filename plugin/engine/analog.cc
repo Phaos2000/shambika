@@ -166,7 +166,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
         }
       bool processed;
       if constexpr (four_pole)
-        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
+        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, ticks * os, os);
       else
         processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, ticks * os, os);
       if (!processed)
@@ -187,7 +187,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
       const int span = std::min(4, voices[0]->oversampling_ - j);
       bool processed;
       if constexpr (four_pole)
-        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, span, span, ambika_filters::ZenerClamp);
+        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, span, span);
       else
         processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, span, span);
       if (!processed)

@@ -237,15 +237,12 @@ endif()
 # Bit-exact CPU optimisations (cpu-rebase-20261205). Each one gives the same
 # output bits as the plain code; turn the option off to build without them.
 #   AMBIKA_OWN_EXP              bundled copy of ucrt expf for the filter decay path
-#   AMBIKA_BRANCHLESS_CLIP(2)   branch-free Mission soft clip (AVX2 batch)
 #   AMBIKA_WIDE_TILES           wider sample-rate-converter tiles (AVX2)
-#   AMBIKA_MIXED_MISSION_BATCH  Mission voices with different settings share one AVX2 batch
 # PUBLIC so every target that includes ambika_filters.h sees the same inline code.
 option(AMBIKA_CPU_FAST_PATHS "Enable the bit-exact CPU optimisations" ON)
 if(AMBIKA_CPU_FAST_PATHS)
 	target_compile_definitions(ambika_engine PUBLIC
-		AMBIKA_OWN_EXP AMBIKA_BRANCHLESS_CLIP AMBIKA_BRANCHLESS_CLIP2
-		AMBIKA_WIDE_TILES AMBIKA_MIXED_MISSION_BATCH)
+		AMBIKA_OWN_EXP AMBIKA_WIDE_TILES)
 endif()
 
 # --- Tests -------------------------------------------------------------------

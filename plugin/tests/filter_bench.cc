@@ -1074,8 +1074,10 @@ void Whistle(int card, int oversampling, int cutoff, int resonance, bool tuned, 
 
 // The grid of the correction table. Rows are cutoff values at 2x, a quarter
 // of an octave apart. The solver step is 1 / VoiceFilter::kCoreRate at 2x and
-// 4x alike; the lowest rows are measured at 8x with two solver steps one
-// octave up, which is the same cutoff per solver step. Columns are resonance values from the onset of oscillation to 255.
+// 4x alike. SMR4 can measure its lowest rows at 8x one octave up;
+// the time-continuous 4P clamp instead depends on absolute step duration,
+// so all 4P rows must use the production 2x step. Columns are resonance
+// values from the onset of oscillation to 255.
 struct WhistleGrid { int card; const char* name; int top_cutoff; int first_byte; int byte_step; int columns; };
 const int kWhistleRows = 41;
 const int kWhistleCutoffStep = 6;
@@ -1137,7 +1139,7 @@ int WhistleHeader() {
     std::vector<double> cents(static_cast<size_t>(grid.columns)), rms(static_cast<size_t>(grid.columns));
     for (int row = 0; row < kWhistleRows; ++row) {
       const int cutoff = low_cutoff + kWhistleCutoffStep * row;
-      const bool low = cutoff < 48;
+      const bool low = grid.card == af::CARD_SMR4 && cutoff < 48;
       for (int column = 0; column < grid.columns; ++column) {
         Whistle(grid.card, low ? 8 : 2, low ? cutoff + 24 : cutoff, grid.first_byte + grid.byte_step * column,
                 false, &cents[column], &rms[column]);

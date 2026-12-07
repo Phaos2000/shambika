@@ -439,8 +439,8 @@ inline float HardClip(float x, float limit) {
 // settings are untouched.
 //
 // r: resonance 0..1. x: cutoff in radians per solver step (w * step). The
-// offset depends on the internal rate only through x, so one table serves
-// 2x and 4x.
+// 2x and 4x production modes have the same core step, so one table serves
+// both. The 4P clamp has explicit step-duration dependence at other rates.
 const float kWhistleFadeBytes = 16.0f;
 
 inline float WhistleCents(Card card, float r, float x) {
@@ -930,22 +930,8 @@ class VoiceFilter {
     // on the scalar path. The Ambika 4P AVX2 path remains sample-exact.
     return card_ == CARD_4P && !extras_;
   }
-  bool MissionBatchEligible() const {
-    // CANDIDATE filter-4pm-exact: only the capacitance-weighted cell 1
-    // (AMBIKA_4PM_EXACT_CJ > 0, study) stays on the scalar path; the section
-    // 13 exact law runs in the AVX2 batch (filter-4pm-exact3).
-    return Mission4PM() && !exact_cap_;
-  }
-  int MissionFlavour() const { return flavour_; }
-  // Batched voices must share one core rate (Liquid/Wobbly may run at 1.5x).
-  double MissionCoreRate() const { return core_rate_; }
-  int MissionPoleMixMode() const { return pole_mix_; }
   template<int Count = 6>
-  static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold,
-                           float (*zener)(float, float, float));
-  template<int Count = 6>
-  static bool ProcessMissionSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold,
-                                   float (*zener)(float, float, float));
+  static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
   template<int Count = 6>
   static bool ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
   template<int Count = 6>
@@ -973,18 +959,6 @@ class VoiceFilter {
   static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
 
  private:
-  // exact: CANDIDATE filter-4pm-exact3 section 13 law (AMBIKA_4PM_EXACT);
-  // a separate instantiation so the default path compiles as before.
-  template<bool fast_first, bool wobble, int Count, bool fast_decay = false, bool exact = false>
-  static bool ProcessMissionSixImpl(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold, float (*zener)(float, float, float));
-#if defined(AMBIKA_MIXED_MISSION_BATCH)
-  // One batch whose lanes may differ in pole mix and flavour (same time
-  // step). Each lane performs exactly the operations of its own specialised
-  // ProcessMissionSixImpl form. ZenerClamp only.
-  template<int Count, bool exact = false>
-  static bool ProcessMissionMixedImpl(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
-#endif
-
   // One core sample, volts in, volts out (after the VCA).
   float ProcessCore(float in, float raw) {
     if (card_ == CARD_SVF) {
@@ -1684,6 +1658,21 @@ class VoiceFilter {
     return mix[pm];
   }
 
+  // Time-continuous empirical paired-Zener limiter. For excess voltage
+  // d = |v| - knee > 0, solve d' = -d^3/(3 * headroom^2 * h0) exactly.
+  // h0 is the old limiter's nominal core step. Its leading cubic term
+  // matches the original soft knee, while subdivision no longer changes
+  // the modeled dissipation. This is not a measured diode current law.
+  static float Continuous4PClamp(float x, float h) {
+    const float a = std::fabs(x);
+    if (a <= 4.3f) return x;
+    const float d = a - 4.3f;
+    const float q = d / 0.70f;
+    const float attenuated = d / std::sqrt(1.0f + (2.0f/3.0f) *
+        (h * static_cast<float>(kCoreRate)) * q*q);
+    return std::copysign(4.3f + attenuated, x);
+  }
+
   // The Ambika card has no switchable pole network or SFM. Keep the
   // fixed circuit out of the experimental Mission integrator, while
   // preserving the RK4 operation order and the per-step limiter.
@@ -1718,7 +1707,7 @@ class VoiceFilter {
       for (int i = 0; i < 4; ++i)
         v_[i] += (h / 6.0f) * (sum[i] + d[i]);
       v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_, v_[0])
-                          : ZenerClamp(v_[0], 4.3f, 0.70f);
+                          : Continuous4PClamp(v_[0], h);
       for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
     }
     return v_[3];

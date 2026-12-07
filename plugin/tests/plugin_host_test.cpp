@@ -346,6 +346,34 @@ int main (int argc, char** argv)
                                                : "invalid footer length leaves component unchanged");
             check (render (*plugin, 2, blockSize).finite, "audio remains finite");
         }
+        // Preserve a well-formed outer length and separator, but replace
+        // the private bytes with a noncanonical tree. Reject before touching
+        // either the bypass field or the otherwise valid processor payload.
+        const auto replacePrivate = [&] (const juce::MemoryBlock& bytes)
+        {
+            const auto* raw = static_cast<const char*> (saved.getData());
+            const auto length = juce::ByteOrder::littleEndianInt64 (raw + saved.getSize() - footer);
+            juce::MemoryOutputStream stream;
+            stream.write (saved.getData(), saved.getSize() - footer - (size_t) length);
+            stream.write (bytes.getData(), bytes.getSize());
+            stream.writeInt64 ((juce::int64) bytes.getSize());
+            stream.write (magic, sizeof (magic) - 1);
+            return stream.getMemoryBlock();
+        };
+        for (int kind = 0; kind < 5; ++kind)
+        {
+            juce::ValueTree privateData (kind == 0 ? "Unexpected" : "JUCEPrivateData");
+            privateData.setProperty ("Bypass", kind == 1 ? juce::var (1) : juce::var (true), nullptr);
+            if (kind == 2) privateData.setProperty ("Unexpected", true, nullptr);
+            if (kind == 3) privateData.appendChild (juce::ValueTree ("Child"), nullptr);
+            juce::MemoryOutputStream encoded;
+            privateData.writeToStream (encoded);
+            if (kind == 4) encoded.writeByte (0);
+            restore (live);
+            restore (replacePrivate (encoded.getMemoryBlock()));
+            expect (97, false, "noncanonical private state leaves component unchanged " + juce::String (kind));
+            check (render (*plugin, 2, blockSize).finite, "audio remains finite after rejected private data");
+        }
         restore (saved);
         expect (17, true, "valid component including bypass restores after rejected state");
         plugin->releaseResources();

@@ -6,25 +6,28 @@
 #include <cstdio>
 #include "ambika_filters.h"
 #include "analog.h"
+#include "engine.h"
 
 namespace af = ambika_filters;
 constexpr double rate = 78400.0;
 struct Oscillation { double hz, rms; };
 
-Oscillation measure(af::Card card, bool twoPole, int cv, int res, int steps, bool tuned=false) {
+Oscillation measure(af::Card card, bool twoPole, int cv, int res, int steps, bool tuned=false,
+                    double nativeRate=rate/2, int os=2) {
+  const double sampleRate=nativeRate*os;
   af::VoiceFilter f;
-  f.Init(rate,39200.0,steps);
+  f.Init(sampleRate,nativeRate,steps);
   f.SetCard(card);
   f.SetTwoPole(twoPole);
   f.SetTunedWhistle(tuned);
   f.SetControls(cv,res,0,1.0f);
-  const int n = static_cast<int>(rate*0.5);
+  const int n = static_cast<int>(sampleRate*0.5);
   double first=-1,last=-1,ss=0;
   int count=0;
   float previous=0;
   for (int i=-2*n; i<n; ++i) {
-    if (i%2 == 0) f.Tick();
-    const float y = f.Process(i < -2*n+30 ? 0.25f : 0.f);
+    if ((i+2*n)%os == 0) f.Tick();
+    const float y = f.Process(i < -2*n+15*os ? 0.25f : 0.f);
     if (i>=0) {
       ss += double(y)*y;
       if (previous<=0 && y>0) {
@@ -36,7 +39,7 @@ Oscillation measure(af::Card card, bool twoPole, int cv, int res, int steps, boo
     }
     previous=y;
   }
-  return {count>1 ? (count-1)*rate/(last-first) : 0, std::sqrt(ss/n)};
+  return {count>1 ? (count-1)*sampleRate/(last-first) : 0, std::sqrt(ss/n)};
 }
 
 int main() {
@@ -110,21 +113,26 @@ int main() {
   // Each pair lies halfway between cutoff rows (1 + 6*n) and resonance
   // columns (211 + 4*n). A regenerated SMR4 table must tune both output taps.
   struct TunedPoint { int cv, res; };
-  double worstSmrTuned=0;
-  for (const auto& point : {TunedPoint{160,213}, TunedPoint{214,233}, TunedPoint{238,249}}) {
-    for (bool twoPole : {false,true}) {
-      const auto osc=measure(af::CARD_SMR4,twoPole,point.cv,point.res,
-                             ambika::plugin::AnalogVoice::kSolverSteps,true);
-      const double cents=1200*std::log2(osc.hz/af::CutoffToHz(af::CARD_SMR4,point.cv));
-      const bool pass=std::isfinite(cents) && std::abs(cents)<=0.6 &&
-                      std::isfinite(osc.rms) && osc.rms>=0.02;
-      if (!pass) ++failures;
-      worstSmrTuned=std::max(worstSmrTuned,std::abs(cents));
-      std::printf("%s tuned SMR4 LP%d CV%d R%d: %+.5fc %.5fVrms\n",
-                  pass?"ok":"FAIL",twoPole?2:4,point.cv,point.res,cents,osc.rms);
+  const auto checkSmrTuning = [&](double nativeRate, int os) {
+    double worstSmrTuned=0;
+    for (const auto& point : {TunedPoint{160,213}, TunedPoint{214,233}, TunedPoint{238,249}}) {
+      for (bool twoPole : {false,true}) {
+        const auto osc=measure(af::CARD_SMR4,twoPole,point.cv,point.res,
+                               ambika::plugin::AnalogVoice::kSolverSteps,true,nativeRate,os);
+        const double cents=1200*std::log2(osc.hz/af::CutoffToHz(af::CARD_SMR4,point.cv));
+        const bool pass=std::isfinite(cents) && std::abs(cents)<=0.6 &&
+                        std::isfinite(osc.rms) && osc.rms>=0.02;
+        if (!pass) ++failures;
+        worstSmrTuned=std::max(worstSmrTuned,std::abs(cents));
+        std::printf("%s tuned SMR4 LP%d CV%d R%d: %+.5fc %.5fVrms\n",
+                    pass?"ok":"FAIL",twoPole?2:4,point.cv,point.res,cents,osc.rms);
+      }
     }
-  }
-  std::printf("SMR4 off-grid tuned whistle: worst %.5fc\n",worstSmrTuned);
+    std::printf("SMR4 %.6f Hz %dx off-grid tuned whistle: worst %.5fc\n",nativeRate,os,worstSmrTuned);
+  };
+  checkSmrTuning(rate/2,2);  // original nominal-clock regression
+  for (int os : {ambika::plugin::Engine::kOversampling, ambika::plugin::Engine::kMaxOversampling})
+    checkSmrTuning(ambika::plugin::Engine::kNativeSampleRate,os);
   // Driven response with the same native DAC hold and input as the engine,
   // against a 16x finer solver. Do not compare waveform phase above the
   // oscillation onset: the unlocked oscillator phase is not reproducible.

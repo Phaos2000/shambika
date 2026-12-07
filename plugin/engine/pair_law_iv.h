@@ -7,7 +7,7 @@
 namespace ambika_filters {
 constexpr int kPairLawIvSize = 2049;
 constexpr float kPairLawIvPerVolt = 256.0f;
-const double kPairLawIv[kPairLawIvSize] = {
+inline constexpr double kPairLawIv[kPairLawIvSize] = {
   0.000000000e+00, 1.739854683e-14, 3.646002192e-14, 5.723742588e-14, 7.977882509e-14, 1.041343728e-13,
   1.303634043e-13, 1.584934159e-13, 1.886115109e-13, 2.207512058e-13, 2.549871379e-13, 2.913887020e-13,
   3.299890058e-13, 3.709011543e-13, 4.141722661e-13, 4.598756970e-13, 5.081118711e-13, 5.590065231e-13,

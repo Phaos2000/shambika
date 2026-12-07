@@ -1712,6 +1712,61 @@ int main()
         }
     }
 
+#if defined(AMBIKA_TEST_OVERSAMPLING)
+    // An oversampling request must not publish a factor before it can
+    // rebuild the engine, and project recall must agree with the real rate.
+    {
+        AmbikaAudioProcessor p;
+        p.setOversampling (2);
+        p.prepareToPlay (48000.0, 64);
+        juce::MemoryBlock project2x;
+        p.getStateInformation (project2x);
+        juce::WaitableEvent started, finished;
+        std::thread setter;
+        bool startedOk = false, early = false, oldFactor = false;
+        {
+            const juce::ScopedLock blockRebuild (p.getCallbackLock());
+            setter = std::thread ([&]
+            {
+                started.signal();
+                p.setOversampling (4);
+                finished.signal();
+            });
+            startedOk = started.wait (2000);
+            // A blocked rebuild cannot finish. Check the published setting
+            // after allowing the setter an opportunity to reach that lock.
+            early = finished.wait (100);
+            oldFactor = p.oversampling() == 2 && p.engineOversamplingForTest() == 2;
+        }
+        setter.join();
+        check (startedOk && ! early && oldFactor && p.oversampling() == 4
+                   && p.engineOversamplingForTest() == 4,
+               "OVERSAMPLING: publish only after engine rebuild");
+        for (int repeat = 0; repeat < 8; ++repeat)
+        {
+            p.setStateInformation (project2x.getData(), (int) project2x.getSize());
+            juce::WaitableEvent go (true);
+            std::thread editor ([&] { go.wait(); p.setOversampling (4); });
+            std::thread recall ([&]
+            {
+                go.wait();
+                p.setStateInformation (project2x.getData(), (int) project2x.getSize());
+            });
+            go.signal();
+            editor.join();
+            recall.join();
+            juce::MemoryBlock current;
+            p.getStateInformation (current);
+            auto xml = AmbikaAudioProcessor::getXmlFromBinary (current.getData(), (int) current.getSize());
+            check (xml && xml->getIntAttribute ("oversampling") == p.oversampling()
+                       && p.oversampling() == p.engineOversamplingForTest(),
+                   "OVERSAMPLING: concurrent editor change and recall agree with engine and saved state");
+        }
+        p.setOversampling (2);
+        p.releaseResources();
+    }
+#endif
+
     // Bug 7: the waveform and sequence-length ranges grew, so their host
     // parameters have new IDs (old automation lanes are not replayed on other
     // values); a project saved with the old IDs keeps its values.
@@ -2958,6 +3013,8 @@ int main()
                 for (int v = 0; v < kNumVoices; ++v)
                     set (p, voiceCardId (v), 0.f);
                 set (p, "filter_cutoff", 91.f);
+                const auto previousPolicy = p.loadsPresetCards();
+                const juce::ScopeGuard restorePolicy { [&p, previousPolicy] { p.setLoadsPresetCards (previousPolicy); } };
                 p.setLoadsPresetCards (preparationPolicy);
                 p.prepareToPlay (48000., 64);
                 const bool prepared = p.beginPreparedMidiRender();
@@ -2991,7 +3048,8 @@ int main()
                     cards &= get (p, voiceCardId (v)) == (load ? 2.f : 0.f);
                 check (committed.wasOk() && finite && cards
                            && get (p, "filter_cutoff") == 33.f
-                           && library.presetName (0) == "Live card policy",
+                           && library.presetName (0) == "Live card policy"
+                           && library.presetFile (0) == library.midiBankFile (1, 42),
                        juce::String ("PREPARED CARD POLICY: ") + (rootSelector ? "root " : "MIDI ")
                          + (load ? "LOAD" : "IGNORE") + " after preparation");
                 p.releaseResources();
@@ -3036,6 +3094,67 @@ int main()
         check (p.prepareOfflineMidiBank(), "OFFLINE LIFECYCLE: deactivate/reactivate can prewarm again");
         p.releaseResources();
     }
+    // Normal lifecycle entry refreshes an invalidated prewarmed library.
+    // Folder and slot edits during an active session never replace its bank.
+    {
+        AmbikaAudioProcessor p;
+        auto& library = p.presets();
+        library.setUseTrash (false);
+        p.setExtrasMaster (false);
+        for (int v = 0; v < kNumVoices; ++v) set (p, voicePartId (v), 1.f);
+        set (p, partChannelId (0), 1.f);
+        const auto a = dir.getChildFile ("bank-revision-A");
+        const auto b = dir.getChildFile ("bank-revision-B");
+        const auto make = [&] (const juce::File& root, const juce::String& name, int cutoff)
+        {
+            library.setDirectory (root);
+            set (p, "filter_cutoff", (float) cutoff);
+            return library.save (0, name, {}, {}, {}, true).wasOk()
+                && library.assignMidiSlot (library.presetFile (0), 1, 12, true).wasOk();
+        };
+        const bool fixtures = make (a, "Bank A", 27) && make (b, "Bank B", 73);
+        check (fixtures, "BANK REVISION: independent slot fixtures");
+        if (fixtures)
+        {
+            p.prepareToPlay (48000., 64);
+            library.setDirectory (a);
+            const bool warmed = p.prepareOfflineMidiBank();
+            const auto revision = library.midiBankRevision();
+            library.setDirectory (a);
+            check (warmed && library.midiBankRevision() == revision,
+                   "BANK REVISION: selecting the same root does not invalidate");
+            library.setDirectory (b);
+            check (library.midiBankRevision() != revision,
+                   "BANK REVISION: folder switch invalidates prewarmed generation");
+            const auto play = [&] (const juce::String& name, int cutoff)
+            {
+                juce::AudioBuffer<float> audio (2, 64);
+                audio.clear();
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 1), 0);
+                midi.addEvent (juce::MidiMessage::programChange (1, 12), 0);
+                p.processBlock (audio, midi);
+                return p.finishOfflineProcessing() && library.presetName (0) == name
+                    && get (p, "filter_cutoff") == (float) cutoff;
+            };
+            const bool began = p.beginOfflineProcessing();
+            // A switch after lifecycle entry cannot replace the frozen B bank.
+            library.setDirectory (a);
+            check (began && play ("Bank B", 73),
+                   "BANK REVISION: refresh B at entry, retain it while active");
+
+            const bool warmedA = p.prepareOfflineMidiBank();
+            const auto beforeEdit = library.midiBankRevision();
+            const bool replaced = make (a, "Bank A updated", 49);
+            check (warmedA && replaced && library.midiBankRevision() != beforeEdit,
+                   "BANK REVISION: overwriting a slot invalidates prewarm");
+            const bool beganUpdated = p.beginOfflineProcessing();
+            check (beganUpdated && play ("Bank A updated", 49),
+                   "BANK REVISION: next normal lifecycle reads the replacement");
+            p.releaseResources();
+        }
+    }
+
     // MULTI can change direct routing and the gain enable at a nonzero
     // sample offset. Verify main and enabled direct bus, including the
     // portions where the direct bus was not routed.

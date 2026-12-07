@@ -284,7 +284,17 @@ namespace ambika_plugin
     void PresetManager::setDirectory (const juce::File& newDirectory)
     {
         const juce::ScopedLock guard (directoryLock);
+        if (directory == newDirectory) return;
         directory = newDirectory;
+        ++bankRevision;
+    }
+
+    void PresetManager::noteMidiBankMutation (const juce::File& file) const
+    {
+        const juce::ScopedLock guard (directoryLock);
+        // Lexical path test only: never hold this lock over filesystem I/O.
+        if (file.isAChildOf (directory.getChildFile ("MIDI Banks")))
+            ++bankRevision;
     }
 
     juce::String PresetManager::sanitiseFileName (const juce::String& name)
@@ -644,6 +654,7 @@ namespace ambika_plugin
             return juce::Result::fail ("MIDI slot is occupied.");
         if (! slot.replaceWithData (bytes.getData(), bytes.getSize()))
             return juce::Result::fail ("Could not write MIDI slot.");
+        noteMidiBankMutation (slot);
         return juce::Result::ok();
     }
 
@@ -1044,8 +1055,13 @@ namespace ambika_plugin
     {
         // Every slot belongs to the same selected library, even if the
         // editor changes folders concurrently with host preparation.
-        const auto root = getDirectory();
         auto result = std::make_unique<PreparedMidiBank>();
+        juce::File root;
+        {
+            const juce::ScopedLock guard (directoryLock);
+            root = directory;
+            result->revision = bankRevision;
+        }
         const auto add = [&](int bank, int slot)
         {
             const auto index = PreparedMidiBank::index(bank, slot);
@@ -1426,6 +1442,7 @@ namespace ambika_plugin
         if (const auto written = writePresetFile (file, name, tags, author, comment, values, captureFilter (part));
             written.failed())
             return written;
+        noteMidiBankMutation (file);
 
         const juce::ScopedLock infoGuard (infoLock);
         auto& c = current[(size_t) part];
@@ -1803,6 +1820,7 @@ namespace ambika_plugin
         root->setProperty ("multi", juce::var (multi));
         if (! file.replaceWithText (juce::JSON::toString (juce::var (root), false)))
             return juce::Result::fail ("Could not write " + file.getFullPathName());
+        noteMidiBankMutation (file);
 
         const juce::ScopedLock infoGuard (infoLock);
         currentMulti = { name.trim(), file, savedTags, author.trim(), comment.trim(), std::move (savedSnapshot) };
@@ -2087,6 +2105,8 @@ namespace ambika_plugin
             return juce::Result::fail ("Could not write " + target.getFullPathName());
         if (target != file)
             file.deleteFile();
+        noteMidiBankMutation (target);
+        if (target != file) noteMidiBankMutation (file);
         const juce::ScopedLock infoGuard (infoLock);
         if (currentMulti.file == file)
         {
@@ -2130,6 +2150,7 @@ namespace ambika_plugin
             return juce::Result::fail ("The preset file no longer exists.");
         if (! (useTrash && file.moveToTrash()) && ! file.deleteFile())
             return juce::Result::fail ("Could not delete " + file.getFullPathName());
+        noteMidiBankMutation (file);
         const juce::ScopedLock infoGuard (infoLock);
         for (auto& c : current)
             if (c.file == file)

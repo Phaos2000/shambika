@@ -315,14 +315,23 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::applyOversampling (int factor)
     {
         factor = factor >= 4 ? 4 : 2;
-        if (oversamplingSetting.exchange (factor) == factor)
-            return;
+        // Use the same control-thread transaction as project recall and save.
+        // The old exchange before the callback lock allowed two writers to
+        // publish in one order but rebuild the actual engine in the opposite.
+        const juce::ScopedLock transaction (programTransaction);
+        int latency = 0;
         {
             // Rebuilds the rate converters (it allocates): the audio callback waits.
             const juce::ScopedLock lock (getCallbackLock());
+            if (oversamplingSetting.load (std::memory_order_relaxed) == factor)
+                return;
             engine->SetOversampling (factor);
+            latency = engine->latency_samples();
+            oversamplingSetting.store (factor, std::memory_order_release);
         }
-        setLatencySamples (engine->latency_samples());
+        // Do not notify the host while holding the callback lock. The
+        // transaction still serializes other oversampling writers.
+        setLatencySamples (latency);
     }
 
     void AmbikaAudioProcessor::setOversampling (int factor)
@@ -660,10 +669,25 @@ namespace ambika_plugin
 
     bool AmbikaAudioProcessor::preparePreparedMidiStorageLocked()
     {
-        if (! preparedRenderBank)
-            preparedRenderBank = presetManager.prepareMidiBank();
-        if (! preparedRenderBank)
-            return false;
+        // This control-thread lifecycle boundary may replace the bank.
+        // An active render retains its immutable generation; do not publish
+        // or destroy banks in processBlock or in a folder-setting callback.
+        if (! preparedRenderBank || preparedRenderBank->sourceRevision() != presetManager.midiBankRevision())
+        {
+            preparedBankReady.store (false, std::memory_order_release);
+            bool current = false;
+            for (int attempt = 0; attempt < 3; ++attempt)
+            {
+                auto replacement = presetManager.prepareMidiBank();
+                if (! replacement) return false;
+                if (replacement->sourceRevision() != presetManager.midiBankRevision())
+                    continue;
+                preparedRenderBank = std::move (replacement);
+                current = true;
+                break;
+            }
+            if (! current) return false;
+        }
 
         const auto ids = PresetManager::multiParameterIds();
         if (preparedGlobalParams.size() != (size_t) ids.size())
@@ -717,7 +741,8 @@ namespace ambika_plugin
             const juce::ScopedLock transaction (programTransaction);
             if (preparedRenderActive.load (std::memory_order_acquire))
                 return true;
-            if (preparedBankReady.load (std::memory_order_acquire) && preparedRenderBank)
+            if (preparedBankReady.load (std::memory_order_acquire) && preparedRenderBank
+                && preparedRenderBank->sourceRevision() == presetManager.midiBankRevision())
                 return true;
             if (! preparePreparedMidiStorageLocked())
             {

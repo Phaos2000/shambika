@@ -260,6 +260,23 @@ if(BUILD_TESTING)
 	add_executable(ambika_root_mailbox_test tests/root_mailbox_test.cpp)
 	target_link_libraries(ambika_root_mailbox_test PRIVATE Threads::Threads)
 	add_test(NAME ambika_root_mailbox COMMAND ambika_root_mailbox_test)
+	add_executable(ambika_vst3_private_state_test tests/vst3_private_state_test.cpp)
+	add_test(NAME ambika_vst3_private_state COMMAND ambika_vst3_private_state_test)
+	add_executable(ambika_pair_inverse_test tests/pair_inverse_test.cc)
+	target_link_libraries(ambika_pair_inverse_test PRIVATE Threads::Threads)
+	if(_ambika_avx2_options)
+		target_sources(ambika_pair_inverse_test PRIVATE tests/pair_inverse_avx2_test.cc)
+		set_property(SOURCE tests/pair_inverse_avx2_test.cc APPEND PROPERTY COMPILE_OPTIONS ${_ambika_avx2_options})
+		target_compile_definitions(ambika_pair_inverse_test PRIVATE AMBIKA_PAIR_TEST_RUNTIME_AVX2=1)
+		target_link_libraries(ambika_pair_inverse_test PRIVATE ambika_engine)
+	endif()
+	add_test(NAME ambika_pair_inverse COMMAND ambika_pair_inverse_test)
+	add_executable(ambika_pair_filter_fallback_test tests/pair_filter_fallback_test.cc)
+	target_link_libraries(ambika_pair_filter_fallback_test PRIVATE ambika_engine)
+	add_test(NAME ambika_pair_filter_fallback COMMAND ambika_pair_filter_fallback_test)
+	add_executable(ambika_pair_filter_mixed_env_test tests/pair_filter_mixed_env_test.cc)
+	target_link_libraries(ambika_pair_filter_mixed_env_test PRIVATE ambika_engine)
+	add_test(NAME ambika_pair_filter_mixed_env COMMAND ambika_pair_filter_mixed_env_test)
 	add_executable(ambika_multi_snapshot_migration_test tests/multi_snapshot_migration_test.cc)
 	add_test(NAME ambika_multi_snapshot_migration COMMAND ambika_multi_snapshot_migration_test)
 	add_executable(ambika_engine_test tests/engine_test.cc)
@@ -372,7 +389,8 @@ if(AMBIKA_BUILD_PLUGIN)
 		shambika_patch_wrapper(
 		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>]=]
 		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>
-#include "PluginParameterEventSink.h"]=])
+#include "PluginParameterEventSink.h"
+#include "Vst3PrivateState.h"=])
 	shambika_patch_wrapper(
 		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges)]=]
 		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges, bool isFlush)]=])
@@ -459,6 +477,39 @@ if(AMBIKA_BUILD_PLUGIN)
                     return;
 
                 size -= privateDataSize + footerBytes;]=])
+	# Even a short ValueTree can declare huge child/array counts. The pinned
+	# writer emits one bool and no children; reject any other private shape
+	# before either bypass or processor state is changed.
+	shambika_patch_wrapper(
+		[=[    void setJucePrivateStateInformation (const void* data, int sizeInBytes)
+    {
+        if (pluginInstance->getBypassParameter() == nullptr)
+        {
+            if (comPluginInstance->getBypassParameter() != nullptr)
+            {
+                auto privateData = ValueTree::readFromData (data, static_cast<size_t> (sizeInBytes));
+                setBypassed (static_cast<bool> (privateData.getProperty ("Bypass", var (false))));
+            }
+        }
+    }]=]
+		[=[    bool setJucePrivateStateInformation (const void* data, int sizeInBytes)
+    {
+        if (sizeInBytes <= 0)
+            return false;
+        const auto bypass = ambika_plugin::decodeVst3PrivateBypass (data, static_cast<size_t> (sizeInBytes));
+        if (bypass == ambika_plugin::Vst3PrivateBypass::invalid)
+            return false;
+        if (pluginInstance->getBypassParameter() == nullptr
+            && comPluginInstance->getBypassParameter() != nullptr)
+            setBypassed (bypass == ambika_plugin::Vst3PrivateBypass::on);
+        return true;
+    }]=])
+	shambika_patch_wrapper(
+		[=[                if (privateDataSize > 0)
+                    setJucePrivateStateInformation (buffer + size, static_cast<int> (privateDataSize));]=]
+		[=[                if (privateDataSize > 0
+                    && ! setJucePrivateStateInformation (buffer + size, static_cast<int> (privateDataSize)))
+                    return;]=])
 	set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 	file(WRITE "${_vst3_generated}.tmp" "${_vst3_source}")
 	configure_file("${_vst3_generated}.tmp" "${_vst3_generated}" COPYONLY)
@@ -703,6 +754,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_include_directories(ambika_preset_test PRIVATE source)
 		target_compile_definitions(ambika_preset_test PRIVATE
 			AMBIKA_TEST_ROOT_MAILBOX=1
+			AMBIKA_TEST_OVERSAMPLING=1
 			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
 			AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches")
 		target_compile_definitions(ambika_preset_test PRIVATE

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(ShambikaPerf LANGUAGES C CXX)
+include(CTest)
+set(AMBIKA_BUILD_PLUGIN OFF CACHE BOOL "")
+add_subdirectory("${SHAMBIKA_SOURCE}/plugin" plugin)
+add_executable(cpu_check cpu.cc)
+target_compile_features(cpu_check PRIVATE cxx_std_20)
+target_link_libraries(cpu_check PRIVATE ambika_engine)

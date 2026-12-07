@@ -103,8 +103,9 @@ struct Filter {
   af::VoiceFilter filter;
   int oversampling;
   int phase = 0;
-  Filter(int card, int oversampling_, int steps, int cutoff, int resonance) : oversampling(oversampling_) {
-    filter.Init(kNative * oversampling, kNative, steps);
+  Filter(int card, int oversampling_, int steps, int cutoff, int resonance, double nativeRate = kNative)
+      : oversampling(oversampling_) {
+    filter.Init(nativeRate * oversampling, nativeRate, steps);
     filter.SetCard(static_cast<af::Card>(card));
     filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance), 0, 1.0f);
   }
@@ -267,12 +268,14 @@ double MeasuredCutoffHz(int card, int cutoff) {
 // After a small kick, does the ringing grow? Compares the energy of two
 // half-second windows, so it finds the point where the damping changes sign
 // rather than the point where the oscillation has become loud.
-bool Grows(int card, int cutoff, int resonance) {
-  Filter f(card, kAuditOversampling, AnalogVoice::kSolverSteps, cutoff, resonance);
-  const long rate = static_cast<long>(kAuditRate);
+bool Grows(int card, int cutoff, int resonance, int os = kAuditOversampling,
+           double nativeRate = kNative, bool twoPole = false) {
+  Filter f(card, os, AnalogVoice::kSolverSteps, cutoff, resonance, nativeRate);
+  f.filter.SetTwoPole(twoPole);
+  const long rate = std::lround(nativeRate * os);
   double a = 0.0, b = 0.0;
   for (long i = 0; i < rate * 3 / 2; ++i) {
-    const double y = f.Step(i < 16 ? 0.1f : 0.0f);
+    const double y = f.Step(i < 8 * os ? 0.1f : 0.0f);
     if (i >= rate) b += y * y; else if (i >= rate / 2) a += y * y;
   }
   // The floor keeps a ring that has already died away (two windows of the
@@ -523,37 +526,38 @@ int SvfSmrReference() {
 constexpr double kSmrFeedbackDivider = 1000.0 / 11000.0;
 constexpr double kSmrNominalLoop = kSmrFeedbackDivider * 19.2 * (5.0 / 18000.0) * 10000.0;
 constexpr double kSmrNominalFeedforward = (220.0 / 10220.0) / kSmrFeedbackDivider;
-constexpr int kSmrWindow = 12250;  // 81 cycles at 518.4 Hz, sampling at 78.4 kHz
+constexpr double kSmrWindowSeconds = 6125.0 / 39200.0;  // 81 cycles at 518.4 Hz
 
 struct SmrForcedMeasurement {
   std::complex<double> gain;
   double amplitudeChange, windowChange;
 };
 
-SmrForcedMeasurement MeasureSmrResonance(int cv, int res, bool twoPole, int bin) {
-  const double rate = 2 * kNative;
+SmrForcedMeasurement MeasureSmrResonance(int cv, int res, bool twoPole, int bin,
+                                         double nativeRate, int os, int windowSamples) {
+  const double rate = nativeRate * os;
   const double fc = 16.2 * std::exp2(cv / 24.0);
   // Slowest real pole of (1+s/w)^4 + k. Wait ten time constants, then
   // compare consecutive coherent windows to verify actual ring-up has ended.
   const double decay = 2 * af::kPi * fc * (1 - std::pow(kSmrNominalLoop * res / (4 * 255), 0.25));
-  const int warmWindows = std::max(1, static_cast<int>(std::ceil(10 * rate / (decay * kSmrWindow))));
+  const int warmWindows = std::max(1, static_cast<int>(std::ceil(10 * rate / (decay * windowSamples))));
   constexpr double amplitude = 2e-6;  // stay in the linear region even at the sharpest peak
-  Filter small(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
-  Filter large(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
-  Filter silence(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
+  Filter small(af::CARD_SMR4, os, AnalogVoice::kSolverSteps, cv, res, nativeRate);
+  Filter large(af::CARD_SMR4, os, AnalogVoice::kSolverSteps, cv, res, nativeRate);
+  Filter silence(af::CARD_SMR4, os, AnalogVoice::kSolverSteps, cv, res, nativeRate);
   for (Filter* f : {&small, &large, &silence}) f->filter.SetTwoPole(twoPole);
-  std::vector<std::complex<double>> detector(kSmrWindow);
-  std::vector<float> held(kSmrWindow);
-  for (int i = 0; i < kSmrWindow; ++i) {
-    const double phase = 2 * af::kPi * bin * i / kSmrWindow;
+  std::vector<std::complex<double>> detector(windowSamples);
+  std::vector<float> held(windowSamples);
+  for (int i = 0; i < windowSamples; ++i) {
+    const double phase = 2 * af::kPi * bin * i / windowSamples;
     detector[i] = {std::sin(phase), std::cos(phase)};
-    held[i] = static_cast<float>(amplitude * detector[i - i % 2].real());
+    held[i] = static_cast<float>(amplitude * detector[i - i % os].real());
   }
   std::complex<double> previous{}, quiet{}, loud{};
   for (int window = 0; window < warmWindows + 2; ++window) {
     previous = quiet;
     quiet = loud = 0.0;
-    for (int i = 0; i < kSmrWindow; ++i) {
+    for (int i = 0; i < windowSamples; ++i) {
       // Same reset seed and controls. Subtract the response to excitation
       // noise at zero external input before normalizing the two drive levels.
       const double background = silence.Step(0.0f);
@@ -565,18 +569,20 @@ SmrForcedMeasurement MeasureSmrResonance(int cv, int res, bool twoPole, int bin)
       }
     }
   }
-  return {quiet * (2.0 / (amplitude * kSmrWindow)),
+  return {quiet * (2.0 / (amplitude * windowSamples)),
           std::abs(loud / (2.0 * quiet) - 1.0), std::abs(previous / quiet - 1.0)};
 }
 
-int SmrResonanceReference() {
+int SmrResonanceReference(double nativeRate, int os) {
   using Complex = std::complex<double>;
+  // A whole number of DAC holds keeps consecutive windows phase coherent.
+  const int windowSamples = static_cast<int>(std::lround(nativeRate * kSmrWindowSeconds)) * os;
   int failures = 0, cases = 0;
   struct Probe { int cv, bin, firstRes; };
   // At the pole and on its lower flank. Use frequencies low enough that
   // converter image leakage into the normalized measurement is negligible.
   for (const auto& probe : {Probe{120,81,192}, Probe{168,323,208}}) {
-    const double hz = probe.bin * (2 * kNative / kSmrWindow);
+    const double hz = probe.bin * nativeRate * os / windowSamples;
     const double fc = 16.2 * std::exp2(probe.cv / 24.0);
     const Complex j(0.0, hz), p(1.0, hz / fc);
     const auto denominator = p * p * p * p;
@@ -584,10 +590,10 @@ int SmrResonanceReference() {
     const auto feedforward = j / (j + 1.0 / (2 * af::kPi * 10220 * 220e-9));
     const auto compensation = kSmrNominalFeedforward * feedforward / input;
     for (bool twoPole : {false, true}) {
-      const auto control = MeasureSmrResonance(probe.cv, 0, twoPole, probe.bin);
+      const auto control = MeasureSmrResonance(probe.cv, 0, twoPole, probe.bin, nativeRate, os, windowSamples);
       for (int res : {192, 208, 210}) {
         if (res < probe.firstRes) continue;
-        const auto sample = MeasureSmrResonance(probe.cv, res, twoPole, probe.bin);
+        const auto sample = MeasureSmrResonance(probe.cv, res, twoPole, probe.bin, nativeRate, os, windowSamples);
         const auto ratio = sample.gain / control.gain;
         const double k = kSmrNominalLoop * res / 255.0;
         // At either tap H(k)/H(0) = (1+k*compensation)*p^4/(p^4+k).
@@ -610,8 +616,25 @@ int SmrResonanceReference() {
       }
     }
   }
-  std::printf("SMR4 nominal forced response: %d cases, %d failures, component kMax %.6f\n",
-              cases, failures, kSmrNominalLoop);
+  // Four equal poles cross the imaginary axis at k=4. At a midrange
+  // cutoff the adjacent PWM bytes settle within the existing growth windows.
+  const int onset = static_cast<int>(std::ceil(4.0 * 255 / kSmrNominalLoop));
+  for (bool twoPole : {false, true}) {
+    const bool below = Grows(af::CARD_SMR4, 168, onset - 1, os, nativeRate, twoPole);
+    const bool above = Grows(af::CARD_SMR4, 168, onset, os, nativeRate, twoPole);
+    if (below || !above) ++failures;
+    std::printf("%s SMR4 LP%d CV168 onset %d/%d: growing %d/%d\n",
+                !below && above ? "ok" : "FAIL", twoPole ? 2 : 4, onset - 1, onset, below, above);
+  }
+  std::printf("SMR4 %.6f Hz %dx: %d nominal forced responses, 2 onset brackets, %d failures, component kMax %.6f\n",
+              nativeRate, os, cases, failures, kSmrNominalLoop);
+  return failures ? 1 : 0;
+}
+
+int SmrResonanceReference() {
+  int failures = SmrResonanceReference(kNative, 2);  // retain the original 518.4 Hz regression
+  for (int os : {ambika::plugin::Engine::kOversampling, ambika::plugin::Engine::kMaxOversampling})
+    failures += SmrResonanceReference(ambika::plugin::Engine::kNativeSampleRate, os);
   return failures ? 1 : 0;
 }
 

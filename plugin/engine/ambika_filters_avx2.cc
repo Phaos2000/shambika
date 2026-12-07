@@ -2,6 +2,8 @@
 
 #if defined(_M_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
+#include "pair_limit_avx2.h"
+#include <limits>
 #endif
 
 namespace ambika_filters {
@@ -14,7 +16,8 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
-          f[j]->core_rate_ != f[0]->core_rate_) {
+          f[j]->core_rate_ != f[0]->core_rate_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0])) {
         return false;
       }
     }
@@ -178,7 +181,9 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
-          f[j]->core_rate_ != f[0]->core_rate_) {
+          f[j]->core_rate_ != f[0]->core_rate_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0]) ||
+          f[j]->pair_inv_4p_.get() != f[0]->pair_inv_4p_.get()) {
         return false;
       }
     }
@@ -273,15 +278,19 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
           // Plain Ambika 4P's paired Zener knee includes one forward junction
           // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
           if (f[0]->pair_law_4p_) {
-            float lane[8];
-            _mm256_storeu_ps(lane, v[0]);
-            for (int j = 0; j < Count; ++j) lane[j] = PairLimit(f[0]->pair_inv_4p_, lane[j]);
-            v[0] = _mm256_loadu_ps(lane);
+            v[0] = PairLimitAvx2(f[0]->pair_inv_4p_->data(), v[0]);
           } else if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_andnot_ps(b(-0.0f), v[0]), b(4.3f), _CMP_GT_OQ))) {
-            float lane[8];
-            _mm256_storeu_ps(lane, v[0]);
-            for (int j = 0; j < Count; ++j) lane[j] = Continuous4PClamp(lane[j], f[0]->step_);
-            v[0] = _mm256_loadu_ps(lane);
+            const auto absV = _mm256_andnot_ps(b(-0.0f), v[0]);
+            // Preserve the old scalar handling of nonfinite state.
+            if (_mm256_movemask_ps(_mm256_cmp_ps(absV, b(std::numeric_limits<float>::max()), _CMP_LE_OQ)) == 0xff) {
+              const float factor = (2.0f / 3.0f) * (f[0]->step_ * static_cast<float>(kCoreRate));
+              v[0] = Continuous4PClampAvx2(v[0], factor);
+            } else {
+              float lane[8];
+              _mm256_storeu_ps(lane, v[0]);
+              for (int j = 0; j < Count; ++j) lane[j] = Continuous4PClamp(lane[j], f[0]->step_);
+              v[0] = _mm256_loadu_ps(lane);
+            }
           }
           for (int i = 1; i < 4; ++i)
             v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), v[i]));
@@ -347,7 +356,9 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
 #if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_SVF || f[j]->inner_ != f[0]->inner_ ||
-          f[j]->core_rate_ != f[0]->core_rate_ || f[j]->in_hp_coeff_ != f[0]->in_hp_coeff_) {
+          f[j]->core_rate_ != f[0]->core_rate_ || f[j]->in_hp_coeff_ != f[0]->in_hp_coeff_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0]) ||
+          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()) {
         return false;
       }
     }
@@ -420,10 +431,7 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
         const __m256 bp = _mm256_add_ps(ghp, s1);
         s1 = _mm256_add_ps(ghp, bp);
         if (f[0]->pair_law_) {
-          float lane[8]; _mm256_storeu_ps(lane, s1);
-          for (int j = 0; j < Count; ++j) lane[j] = PairLimit(f[0]->pair_inv_svf_, lane[j]);
-          lane[6] = lane[0]; lane[7] = lane[1];
-          s1 = _mm256_loadu_ps(lane);
+          s1 = PairLimitAvx2(f[0]->pair_inv_svf_->data(), s1);
         } else if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_andnot_ps(b(-0.0f), s1),
                                                b(3.6f), _CMP_GT_OQ))) {
           if (zener == ZenerClamp) {

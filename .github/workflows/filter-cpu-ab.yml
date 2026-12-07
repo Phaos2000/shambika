@@ -1,0 +1,96 @@
+name: Shambika paired filter CPU benchmark
+# Diagnostic only. The native release workflow remains the correctness gate.
+# Compare the exact same harness and Release compiler settings on one runner.
+on:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/filter-cpu-ab.yml'
+      - 'plugin/tests/perf/**'
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Exact 40-character baseline commit SHA'
+        required: true
+        default: '26e91f9b48e7a574d8fddaf39332363dadf1c236'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: filter-cpu-ab-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  paired-linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BASE_SHA: ${{ inputs.baseline || '26e91f9b48e7a574d8fddaf39332363dadf1c236' }}
+      CAND_SHA: ${{ github.sha }}
+    steps:
+      - name: Check immutable revisions
+        shell: bash
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CAND_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: baseline
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CAND_SHA }}
+          path: candidate
+          submodules: recursive
+          persist-credentials: false
+      - name: Configure and build identical harnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CAND_SHA"
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          mkdir -p evidence
+          {
+            printf 'baseline=%s\ncandidate=%s\n' "$BASE_SHA" "$CAND_SHA"
+            uname -a
+            c++ --version
+            cmake --version
+            lscpu
+            printf 'compile parallelism=2, compile nice=5\n'
+            printf 'benchmark affinity=one allowed logical CPU, inherited normal priority\n'
+            printf '7 alternating pairs, 1000 ms rendered audio per trial, 48000 Hz, 64 frames\n'
+          } > evidence/environment.txt
+          for variant in baseline candidate; do
+            cmake -S candidate/plugin/tests/perf -B "build-$variant" -G Ninja \
+              -DSHAMBIKA_SOURCE="$PWD/$variant" -DCMAKE_BUILD_TYPE=Release \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON \
+              -DAMBIKA_CPU_FAST_PATHS=ON 2>&1 | tee "evidence/configure-$variant.log"
+            nice -n 5 cmake --build "build-$variant" --target cpu_check --parallel 2 \
+              2>&1 | tee "evidence/build-$variant.log"
+          done
+      - name: Paired full-engine timing and exact output
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "pinned_cpu=$cpu" >> evidence/environment.txt
+          # Both variants run serially, alternating their order per trial.
+          # No timing pass/fail threshold on shared hosted runner hardware.
+          python3 candidate/plugin/tests/perf/matrix.py \
+            build-baseline/cpu_check build-candidate/cpu_check \
+            evidence/paired.csv 7 1000 "$cpu" 48000 64 2>&1 | tee evidence/matrix.log
+          python3 candidate/plugin/tests/perf/summarize.py evidence/paired.csv \
+            2>&1 | tee evidence/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filter-cpu-paired-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn

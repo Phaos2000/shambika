@@ -160,6 +160,13 @@ namespace ambika_plugin
         void setImportsYam(bool on) { yamImport.store(on, std::memory_order_relaxed); }
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
+#if defined(AMBIKA_TEST_OVERSAMPLING)
+        int engineOversamplingForTest()
+        {
+            const juce::ScopedLock lock (getCallbackLock());
+            return engine->oversampling();
+        }
+#endif
         // EXTRAS: the features eureka adds to the hardware (see Extras.h),
         // each a host parameter saved with the song, under a master switch.
         // An EXTRA is on when the master and its own switch are on; with all

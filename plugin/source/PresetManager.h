@@ -5,6 +5,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -105,6 +106,7 @@ namespace ambika_plugin
         const PreparedMidiIdentity* identity(int address) const noexcept;
         size_t readyCount() const noexcept { return ready; }
         size_t invalidCount() const noexcept { return invalid; }
+        uint64_t sourceRevision() const noexcept { return revision; }
 
     private:
         friend class PresetManager;
@@ -116,6 +118,7 @@ namespace ambika_plugin
         std::array<std::unique_ptr<const PreparedMidiIdentity>, addressCount> identities {};
         std::array<PreparedMidiSlotStatus, addressCount> statuses {};
         size_t ready = 0, invalid = 0;
+        uint64_t revision = 0;
     };
 
     class PresetManager
@@ -155,6 +158,8 @@ namespace ambika_plugin
         void setDirectory (const juce::File& directory);
         juce::File getDirectory() const { const juce::ScopedLock guard (directoryLock); return directory; }
         bool usesDefaultDirectory() const { return getDirectory() == defaultDirectory(); }
+        // Control-thread only: revision for the selected MIDI library.
+        uint64_t midiBankRevision() const { const juce::ScopedLock guard (directoryLock); return bankRevision; }
         // First use: the old folder copied over (default folder only), then
         // the folder created. Scan, save, import and the FOLDER key call it.
         juce::Result prepareDirectory() const;
@@ -355,6 +360,7 @@ namespace ambika_plugin
         void applyValues (int part, const std::vector<int>& values, bool patchOnly = false);
         static juce::String sanitiseFileName (const juce::String& name);
         static std::vector<int> valuesFromJson (const juce::var& parameters);
+        void noteMidiBankMutation (const juce::File& file) const;
         static juce::File midiBankFileAt (const juce::File& root, int bank, int program);
         juce::Result resolveMidiProgramFile (const juce::File& root, int bank, int program, juce::File&) const;
         juce::Result prepareMidiSlotAt (const juce::File& root, int bank, int program, PreparedMidiSlot&, PreparedMidiIdentity*) const;
@@ -366,9 +372,10 @@ namespace ambika_plugin
 
 
         juce::AudioProcessorValueTreeState& state;
-        // Only copy the root under this lock; never scan or read files while held.
+        // Copy the root/revision together; never scan or read files while held.
         mutable juce::CriticalSection directoryLock;
         juce::File directory;
+        mutable uint64_t bankRevision = 1;
         bool useTrash = true;
         std::array<Current, kNumParts> current;
         CurrentMulti currentMulti;

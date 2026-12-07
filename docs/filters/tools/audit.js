@@ -1,6 +1,7 @@
 // Accuracy audit of the Ambika filter card models.
 //
-//   node audit.js [measured.txt]
+//   node audit.js [measured.txt | --constants-only]
+// AMBIKA_AUDIT_ROOT optionally points to a pinned checkout for reproducibility.
 //
 // Part A derives every constant of the model from the part values on the
 // three schematics and prints it next to the figure found in
@@ -11,7 +12,7 @@
 // Output is Markdown tables.
 const fs = require('fs');
 const path = require('path');
-const root = path.join(__dirname, '..', '..', '..');
+const root = process.env.AMBIKA_AUDIT_ROOT || path.join(__dirname, '..', '..', '..');
 const header = fs.readFileSync(path.join(root, 'plugin/engine/ambika_filters.h'), 'utf8');
 
 // ---- helpers ---------------------------------------------------------------
@@ -44,26 +45,43 @@ const cdiv = (a, b) => { const d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[
 const cabs = a => Math.hypot(a[0], a[1]);
 
 // ---- constants found in the code -------------------------------------------
-const rows3 = all(/\{\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f\s*\}/g, 3, 'card constants row');
+const rows3 = all(/\{\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f,\s*([\d.]+)f\s*\}/g, 3, 'card constants row');
 const names = ['SVF', '4P', 'SMR4'];
 const code = {};
 names.forEach((n, i) => {
-  const [cutoffCorner, resoCorner, vcaCorner, f0, ffHz, vcaScale, vcaGain] = rows3[i];
-  code[n] = { cutoffCorner, resoCorner, vcaCorner, f0, ffHz, vcaScale, vcaGain };
+  const [cutoffCorner, resoCorner, vcaCorner, f0, ffHz, vcaScale, vcaGain, inputHp, outputHp, outputLp] = rows3[i];
+  code[n] = { cutoffCorner, resoCorner, vcaCorner, f0, ffHz, vcaScale, vcaGain, inputHp, outputHp, outputLp };
 });
 const [svfA, svfExp, svfB] = one(/return ([\d.]+)f \* std::pow\(10\.0f, -([\d.]+)f \* r\) - ([\d.]+)f;/, 'SvfDamping');
-const [k4p] = one(/FourPoleLoopGain\(float r\) \{ return ([\d.]+)f \* r; \}/, 'FourPoleLoopGain');
-const [ksmr] = one(/Smr4LoopGain\(float r\) \{ return ([\d.]+)f \* r; \}/, 'Smr4LoopGain');
-const [vcaExp, vcaFloor, vcaTop] = one(/return -([\d.]+)f \* std::log10\(([\d.e-]+)f \+ \(([\d.]+)f - [\d.e-]+f\) \* level\);/, 'SvfVcaAttenuation');
+const f32 = Math.fround;
+const div32 = (a, b) => f32(f32(a) / f32(b));
+const mul32 = (a, b) => f32(f32(a) * f32(b));
+const [fbNum4p, fbDen4p] = one(/kFourPoleFeedbackDivider\s*=\s*([\d.]+)f\s*\/\s*([\d.]+)f;/, '4P feedback divider');
+const fbDiv4p = div32(fbNum4p, fbDen4p);
+const [ffNum4p, ffDen4p] = one(/kFourPoleFeedforwardRatio\s*=\s*\(([\d.]+)f\s*\/\s*([\d.]+)f\)\s*\/\s*kFourPoleFeedbackDivider;/, '4P feedforward');
+const ff4p = div32(div32(ffNum4p, ffDen4p), fbDiv4p);
+const [gm4p, pwm4p, rin4p, load4p] = one(/FourPoleLoopGain\(float r\)\s*\{\s*return kFourPoleFeedbackDivider \* ([\d.]+)f \* \(([\d.]+)f \/ ([\d.]+)f\) \* ([\d.]+)f \* r;/, '4P loop gain');
+const k4p = mul32(mul32(mul32(fbDiv4p, gm4p), div32(pwm4p, rin4p)), load4p);
+const [fbNumSmr, fbDenSmr, gmSmr, pwmSmr, rinSmr, loadSmr] = one(/Smr4LoopGain\(float r\)\s*\{\s*constexpr float fullScale = \(([\d.]+)f \/ ([\d.]+)f\) \* ([\d.]+)f \* \(([\d.]+)f \/ ([\d.]+)f\) \* ([\d.]+)f;\s*return fullScale \* r;/, 'SMR4 loop gain');
+const ksmr = mul32(mul32(mul32(div32(fbNumSmr, fbDenSmr), gmSmr), div32(pwmSmr, rinSmr)), loadSmr);
+const [dacStep, voltsPerDecade, vcaDivNum, vcaDivDen] = one(/decades_per_code\s*=\s*\(([\d.]+)f \/ ([\d.]+)f\) \* \(([\d.]+)f \/ ([\d.]+)f\);/, 'SVF VCA DAC law');
+const vcaDecadesPerCode = mul32(div32(dacStep, voltsPerDecade), div32(vcaDivNum, vcaDivDen));
+const [vcaShut] = one(/kSvfVcaShut\s*=\s*([\d.]+)f/, 'SVF VCA shut threshold');
+const firmwareResources = fs.readFileSync(path.join(root, 'voicecard/resources.cc'), 'utf8');
+const tableMatch = firmwareResources.match(/lut_res_vca_linearization\[\]\s+PROGMEM\s*=\s*\{([^}]+)\}/);
+if (!tableMatch) throw new Error('missing firmware VCA table');
+const vcaTable = tableMatch[1].match(/\d+/g).map(Number);
+if (vcaTable.length !== 256 || vcaTable.some((v, i) => !Number.isInteger(v) || v < 0 || (i && v > vcaTable[i - 1]))) throw new Error('invalid firmware VCA table');
+const svfVcaGain = byte => {
+  const attenuation = mul32(vcaTable[byte], vcaDecadesPerCode);
+  return attenuation >= vcaShut ? 0 : Math.exp(-f32(2.3025851) * attenuation);
+};
 const [dacVolts] = one(/kDacVolts = ([\d.]+)f/, 'kDacVolts');
 const [thermal2] = one(/kThermal2 = ([\d.]+)f/, 'kThermal2');
 const [svfRail] = one(/kSvfOutputRail = ([\d.]+)f/, 'kSvfOutputRail');
-const dividers = all(/const float kS = kThermal2 \/ ([\d.]+)f;/g, 2, 'stage divider');
-const [smrFbDiv] = one(/kSfb = kThermal2 \/ ([\d.]+)f/, 'kSfb');
-const ffs = all(/const float kFeedforward = ([\d.]+)f;/g, 2, 'kFeedforward');
-const [wobble] = one(/HardClip\(([\d.]+)f \* p\.wobble \* v\[0\]/, 'wobble depth');
-const fbDiv4p = dividers[0][0], stageDivSmr = dividers[1][0];
-const ff4p = ffs[0][0], ffSmr = ffs[1][0];
+const [stageDivSmr] = one(/const float kS = kThermal2 \/ ([\d.]+)f;/, 'SMR4 stage divider');
+const [smrFbDiv] = one(/kSfb = kThermal2 \/ ([\d.]+)f/, 'SMR4 kSfb');
+const [ffSmr] = one(/const float kFeedforward = ([\d.]+)f;/, 'SMR4 feedforward');
 
 // ---- Part A: schematic derivations -----------------------------------------
 // Device figures: datasheet typical values at 25 C ambient.
@@ -101,10 +119,9 @@ add('SVF', 'resonance feedback gain', 'R18 33k / R19 15k', svf.fb, svfA);
 add('SVF', 'fixed band-pass feed', 'R18 33k / R22 330k', svf.bp, svfB);
 add('SVF', 'resonance exponent', '5 V x 5k / 20k x 1.515 per V', svf.exp, svfExp);
 add('SVF', 'self-oscillation from PWM', '255 x log10(22) / exponent', svf.onset, 255 * Math.log10(svfA / svfB) / svfExp);
-add('SVF', 'VCA exponent', '0.8333 V per decade x 5k / 5.47k x 1.515', svf.vcaExp, vcaExp);
+add('SVF', 'VCA attenuation per DAC code', '1 mV x 5k / 5.47k / 0.660 V per decade', 0.001 * 5000 / 5470 * K2164, vcaDecadesPerCode, ' decades');
 add('SVF', 'VCA smoothing', '470R parallel 5k, 1 uF', corner(par(470, 5e3), 1e-6), code.SVF.vcaCorner, ' Hz');
 add('SVF', 'output clip referred to the filter', '6.5 V rail / (47k / 33k)', 6.5 / svf.out, svfRail, ' V');
-add('SVF', 'wobble depth (4-Pole Mission mode)', 'octaves per volt: 1.515 x 0.213 x log2(10)', K2164 * 0.213 * Math.log2(10), wobble);
 
 // 4P (Voicecard-4P-v01)
 const p4 = {};
@@ -172,6 +189,8 @@ console.log('With the rounded constant the firmware author used for the V2164 (3
 console.log('voicecard/resources/lookup_tables.py) the SVF and 4P anchor is ' + fmt(svf.cell * Math.pow(10, -1.5 * svf.offset)) + ' Hz, 8 cents from the note A (13.75 Hz).\n');
 
 // ---- Part B: the built model against its own laws --------------------------
+const constantsOnly = process.argv[2] === '--constants-only';
+if (constantsOnly) process.exit(0);
 const measuredFile = process.argv[2];
 if (measuredFile) {
   const lines = fs.readFileSync(measuredFile, 'utf8').split(/\r?\n/).filter(l => l && !l.startsWith('#'));
@@ -195,7 +214,7 @@ if (measuredFile) {
     const den = cadd([1, 0], [sign * k * g4[0], sign * k * g4[1]]);
     return cabs(cdiv(cmul(gp, num), den));
   };
-  const fullGain = card => card === 'SVF' ? Math.pow(vcaTop, vcaExp) : code[card].vcaGain;
+  const fullGain = card => card === 'SVF' ? svfVcaGain(255) : code[card].vcaGain;
   const B = [];
   let worst = 0, failed = 0;
   const put = (what, card, arg, measured, expected, unit, tolerance, note = '') => {
@@ -227,11 +246,11 @@ if (measuredFile) {
       put('gain at the cutoff', a, 'resonance ' + b, value, e, '%', 0.5);
     } else if (name === 'vca_gain') {
       const level = +b / 255;
-      const e = a === 'SVF' ? (+b === 0 ? 0 : Math.pow(vcaFloor + (vcaTop - vcaFloor) * level, vcaExp)) : code[a].vcaGain * level;
+      const e = a === 'SVF' ? svfVcaGain(+b) : code[a].vcaGain * level;
       if (e === 0) put('VCA gain', a, 'level ' + b, value, 0, 'abs', 1e-9); else put('VCA gain', a, 'level ' + b, value, e, '%', 0.5);
     } else if (name === 'full_level_peak') {
       const s = code[a].vcaScale;
-      const e = a === 'SVF' ? dacVolts * Math.pow(vcaTop, vcaExp) : code[a].vcaGain * s * Math.tanh(dacVolts / s);
+      const e = a === 'SVF' ? dacVolts * svfVcaGain(255) : code[a].vcaGain * s * Math.tanh(dacVolts / s);
       put('peak of a full-level sine, V', a, '', value, e, '%', 0.5);
     } else if (name === 'cutoff_smoothing_hz') put('cutoff smoothing, Hz', a, '', value, code[a].cutoffCorner, '%', 0.5);
     else if (name === 'vca_smoothing_hz') put('VCA smoothing, Hz', a, '', value, code[a].vcaCorner, '%', 0.5);
@@ -243,7 +262,8 @@ if (measuredFile) {
     else if (name === 'two_pole_gain') put('2-pole tap gain', a, b + ' x cutoff', value, ladder(a, +b, 1, 0, 2), '%', 0.5);
     else throw new Error('unknown line: ' + l);
   }
-  console.log('## B. The built model against its own laws\n');
+  console.log('## B. Legacy response diagnostics against simplified laws\n');
+  console.log('These diagnostics omit coupling/decimator effects and are not the current complex-response or hardware-calibration acceptance tests. Do not interpret a comparison with these simplified laws as physical parity.\n');
   console.log('Measured with "ambika_filter_bench audit": 2x oversampling, 2 solver steps, as shipped.');
   console.log('Filter gains are relative to the gain with the VCA fully open (' + names.map(n => n + ' ' + fmt(fullGain(n))).join(', ') + ').\n');
   table(['Card', 'Measurement', 'At', 'Measured', 'Expected', 'Deviation', 'Verdict'], B);

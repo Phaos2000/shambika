@@ -28,9 +28,8 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <mutex>
+#include "pair_inverse.h"
 #include "ambika_whistle_table.h"
-#include "pair_law_iv.h"
 #include "voicecard/resources.h"
 
 namespace ambika_filters {
@@ -158,7 +157,6 @@ inline bool PairLaw4PEnabled() {
   }();
   return enabled;
 }
-constexpr int kPairInvSize = 12 * 256 + 1;   // implicit-step inverse, 0..12 V
 inline float ZenerClamp(float x, float knee, float headroom) {
   const float a = std::fabs(x);
   if (a <= knee) return x;
@@ -360,7 +358,8 @@ class VoiceFilter {
     for (int j=0; j<count; ++j) {
       if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
-          f[j]->core_rate_ != f[0]->core_rate_) {
+          f[j]->core_rate_ != f[0]->core_rate_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0])) {
         for (int k=0; k<count; ++k) output[k]=f[k]->Process(input[k]);
         return;
       }
@@ -514,7 +513,9 @@ class VoiceFilter {
     static_assert(count >= 2 && count <= 4);
     for (int j = 0; j < count; ++j) {
       if (f[j]->card_ != CARD_SVF || f[j]->inner_ != f[0]->inner_ ||
-          f[j]->core_rate_ != f[0]->core_rate_) {
+          f[j]->core_rate_ != f[0]->core_rate_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0]) ||
+          f[j]->pair_inv_svf_.get() != f[0]->pair_inv_svf_.get()) {
         for (int k = 0; k < count; ++k) output[k] = f[k]->Process(input[k]);
         return;
       }
@@ -581,7 +582,7 @@ class VoiceFilter {
       if (f[0]->pair_law_) {
         float z[4];
         _mm_storeu_ps(z, s1);
-        for (int j = 0; j < count; ++j) z[j] = PairLimit(f[0]->pair_inv_svf_, z[j]);
+        for (int j = 0; j < count; ++j) z[j] = PairLimit(f[0]->pair_inv_svf_->data(), z[j]);
         s1 = _mm_loadu_ps(z);
       } else if (_mm_movemask_ps(_mm_cmpgt_ps(_mm_andnot_ps(b(-0.0f), s1), b(3.6f)))) {
         float z[4];
@@ -706,7 +707,24 @@ class VoiceFilter {
   // 20 kHz, -62 dB at 58.4 kHz (the lowest frequency that folds below 20 kHz
   // at 78.4 kHz). Four direct-form II transposed biquads.
   static constexpr int kDecimatorSections = 4;
+  // SIMD broadcasts decimator and output coupling coefficients from lane 0.
+  // Record the arithmetic modes at their preparation boundaries so voices
+  // initialized under different modes can safely fall back to scalar code.
+  struct PreparationMode {
+    int rounding = 0;
+    unsigned simd = 0;
+    bool operator==(const PreparationMode&) const = default;
+  };
+  static PreparationMode CurrentPreparationMode() noexcept {
+    return {std::fegetround(), PairSimdMode()};
+  }
+  bool SharedCoefficientsMatch(const VoiceFilter& other) const noexcept {
+    return decimator_mode_ == other.decimator_mode_ &&
+           smoothing_mode_ == other.smoothing_mode_ &&
+           out_hp_coeff_ == other.out_hp_coeff_;
+  }
   void ConfigureInternalRate() {
+    decimator_mode_ = CurrentPreparationMode();
     inner_ = static_cast<int>(std::ceil(kCoreRate / sample_rate_ - 1e-9));
     if (inner_ < 1) inner_ = 1;
     core_rate_ = sample_rate_ * inner_;
@@ -718,54 +736,13 @@ class VoiceFilter {
     BuildPairLaw();
   }
 
-  // Backward-Euler step of the pair current on a 220 pF capacitor:
-  // y + kappa * I(y) = x, tabulated on x = m / 256 V.
-  static void BuildPairInverse(float* t, double kappa) {
-    int k = 0;
-    auto big_x = [&](int j) { return j / 256.0 + kappa * kPairLawIv[j]; };
-    for (int m = 0; m < kPairInvSize; ++m) {
-      const double x = m / 256.0;
-      while (k + 1 < kPairLawIvSize - 1 && big_x(k + 1) < x) ++k;
-      const double x0 = big_x(k), x1 = big_x(k + 1);
-      double y;
-      if (x >= x1) y = (k + 1) / 256.0;
-      else y = (k + (x - x0) / (x1 - x0)) / 256.0;
-      t[m] = static_cast<float>(y);
-    }
-  }
-  // Shared by every filter; built once per kappa (core rate / substeps).
-  static const float* PairInverse(double kappa) {
-    struct Slot { double kappa; float t[kPairInvSize]; };
-    static Slot slots[32];
-    static int used = 0;
-    static std::mutex lock;
-    std::lock_guard<std::mutex> guard(lock);
-    for (int i = 0; i < used; ++i) {
-      if (slots[i].kappa == kappa) return slots[i].t;
-    }
-    if (used == 32) return nullptr;   // never expected; falls back to the clamp
-    Slot& s = slots[used];
-    s.kappa = kappa;
-    BuildPairInverse(s.t, kappa);
-    ++used;
-    return s.t;
-  }
+  // Only build the tables needed by the selected limiter policy. Owners
+  // outlive every process call and no cache access occurs in the DSP path.
   void BuildPairLaw() {
-    pair_inv_svf_ = PairInverse((1.0 / core_rate_) / 220e-12);
-    pair_inv_4p_ = PairInverse(static_cast<double>(step_) / 220e-12);
-    pair_law_ = PairLawEnabled() && pair_inv_svf_ && pair_inv_4p_;
+    pair_law_ = PairLawEnabled();
     pair_law_4p_ = pair_law_ && PairLaw4PEnabled();
-  }
-  static float PairLimit(const float* t, float x) {
-    const float a = std::fabs(x) * 256.0f;
-    float y;
-    if (!(a < static_cast<float>(kPairInvSize - 1))) {
-      y = a == a ? t[kPairInvSize - 1] : 0.0f;
-    } else {
-      const int i = static_cast<int>(a);
-      y = t[i] + (a - static_cast<float>(i)) * (t[i + 1] - t[i]);
-    }
-    return std::copysign(y, x);
+    pair_inv_svf_ = pair_law_ ? PairInverse((1.0 / core_rate_) / 220e-12) : PairInverseOwner{};
+    pair_inv_4p_ = pair_law_4p_ ? PairInverse(static_cast<double>(step_) / 220e-12) : PairInverseOwner{};
   }
 
   void DesignDecimator() {
@@ -832,6 +809,7 @@ class VoiceFilter {
   }
 
   void UpdateSmoothing() {
+    smoothing_mode_ = CurrentPreparationMode();
     const CardConstants& c = ConstantsFor(card_);
     cutoff_coeff_ = OnePole(c.cutoff_corner_hz);
     reso_coeff_ = OnePole(c.reso_corner_hz);
@@ -989,7 +967,7 @@ class VoiceFilter {
     const float g = g_;
     const float hp = (in - (damping_ + g) * s1_ - s2_) * inv_denom_;
     const float bp = g * hp + s1_;
-    s1_ = pair_law_ ? PairLimit(pair_inv_svf_, g * hp + bp)
+    s1_ = pair_law_ ? PairLimit(pair_inv_svf_->data(), g * hp + bp)
                     : ZenerClamp(g * hp + bp, 3.6f, 0.7f);   // 2 x 3.6 V across the BP cap
     const float lp = g * bp + s2_;
     s2_ = HardClip(g * bp + lp, 6.5f);           // op-amp rail on +/-8 V
@@ -1050,7 +1028,7 @@ class VoiceFilter {
       derivative(mid, d);
       for (int i = 0; i < 4; ++i)
         v_[i] += (h / 6.0f) * (sum[i] + d[i]);
-      v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_, v_[0])
+      v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_->data(), v_[0])
                           : Continuous4PClamp(v_[0], h);
       for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
     }
@@ -1107,6 +1085,7 @@ class VoiceFilter {
 
   struct Biquad { float b0, b1, b2, a1, a2, z1, z2; };
 
+  PreparationMode decimator_mode_, smoothing_mode_;
   double sample_rate_;
   double control_rate_;
   double core_rate_;
@@ -1116,8 +1095,8 @@ class VoiceFilter {
   float step_;
   bool pair_law_ = false;
   bool pair_law_4p_ = false;
-  const float* pair_inv_svf_ = nullptr;
-  const float* pair_inv_4p_ = nullptr;
+  PairInverseOwner pair_inv_svf_;
+  PairInverseOwner pair_inv_4p_;
   Card card_;
   bool two_pole_;
   bool tuned_whistle_;

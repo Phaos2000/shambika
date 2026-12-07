@@ -1,0 +1,9 @@
+name: Launch candidate engine qualification
+on:
+  push:
+    branches: [qa/launch-20261207]
+permissions:
+  contents: read
+jobs:
+  candidate-engine:
+    uses: ./.github/workflows/realtime-engine-qualification.yml

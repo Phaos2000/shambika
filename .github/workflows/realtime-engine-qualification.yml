@@ -3,12 +3,13 @@ name: Shambika complete realtime engine qualification
 # No experimental filter solver, no release or installer publication.
 on:
   push:
-    branches: [ambika-parity, qa/launch-20261207]
+    branches: [ambika-parity]
     paths:
       - '.github/workflows/realtime-engine-qualification.yml'
       - 'plugin/tests/perf/realtime_check.cc'
       - 'plugin/tests/perf/realtime_matrix.py'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

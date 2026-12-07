@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace
 {
@@ -221,6 +222,78 @@ int main (int argc, char** argv)
 
     plugin->setPlayConfigDetails (0, 2, rate, blockSize);
     plugin->prepareToPlay (rate, blockSize);
+
+    if (argc >= 3 && juce::String (argv[2]) == "--state-footer")
+    {
+        auto* cutoff = findParameter (*plugin, "P1 Cutoff");
+        auto* bypass = plugin->getBypassParameter();
+        check (cutoff != nullptr && bypass != nullptr, "state footer test parameters");
+        if (! cutoff || ! bypass) return 1;
+
+        cutoff->setValueNotifyingHost (0.25f);
+        bypass->setValueNotifyingHost (1.0f);
+        render (*plugin, 1, blockSize);
+        juce::MemoryBlock saved;
+        plugin->getStateInformation (saved);
+        const float savedCutoff = cutoff->getValue();
+
+        auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+        auto* component = xml ? xml->getChildByName ("IComponent") : nullptr;
+        juce::MemoryBlock original;
+        if (! component || ! original.fromBase64Encoding (component->getAllSubText()))
+            return 1;
+        constexpr char magic[] = "JUCEPrivateData";
+        constexpr size_t footer = sizeof (juce::uint64) + sizeof (magic) - 1;
+        const size_t size = original.getSize();
+        if (size <= footer + sizeof (juce::uint64)
+            || std::memcmp (static_cast<const char*> (original.getData()) + size - sizeof (magic) + 1,
+                            magic, sizeof (magic) - 1) != 0)
+            return 1;
+        const auto privateBytes = juce::ByteOrder::littleEndianInt64 (
+            static_cast<const char*> (original.getData()) + size - footer);
+        if (privateBytes > size - footer - sizeof (juce::uint64))
+            return 1;
+
+        for (bool corruptSeparator : { false, true })
+        {
+            cutoff->setValueNotifyingHost (0.75f);
+            bypass->setValueNotifyingHost (0.0f);
+            render (*plugin, 1, blockSize);
+            // Flush host edits and capture the actual current value.
+            juce::MemoryBlock current;
+            plugin->getStateInformation (current);
+            const float expected = cutoff->getValue();
+            check (std::abs (expected - savedCutoff) > 0.1f && bypass->getValue() < 0.5f,
+                   "state footer test has distinct current and saved values");
+
+            auto malformed = original;
+            auto* bytes = static_cast<char*> (malformed.getData());
+            if (corruptSeparator)
+                bytes[size - footer - (size_t) privateBytes - sizeof (juce::uint64)] = 1;
+            else
+            {
+                const auto wrongLength = juce::ByteOrder::swapIfBigEndian ((juce::uint64) size);
+                std::memcpy (bytes + size - footer, &wrongLength, sizeof (wrongLength));
+            }
+            component->deleteAllChildElements();
+            component->addTextElement (malformed.toBase64Encoding());
+            juce::MemoryBlock badState;
+            juce::AudioProcessor::copyXmlToBinary (*xml, badState);
+            // This is the real hosted VST3 IComponent path, not a direct
+            // call into Shambika's AudioProcessor.
+            plugin->setStateInformation (badState.getData(), (int) badState.getSize());
+            check (std::abs (cutoff->getValue() - expected) < 1e-6f
+                       && bypass->getValue() < 0.5f,
+                   corruptSeparator ? "invalid footer separator leaves state unchanged"
+                                    : "invalid footer length leaves state unchanged");
+            check (render (*plugin, 2, blockSize).finite, "audio remains finite");
+        }
+        plugin->setStateInformation (saved.getData(), (int) saved.getSize());
+        check (std::abs (cutoff->getValue() - savedCutoff) < 1e-6f && bypass->getValue() >= 0.5f,
+               "valid state including bypass restores after rejected state");
+        plugin->releaseResources();
+        return failures ? 1 : 0;
+    }
 
     if (argc >= 4 && juce::String (argv[2]) == "--soak")
     {

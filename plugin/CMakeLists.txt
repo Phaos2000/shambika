@@ -431,7 +431,30 @@ if(AMBIKA_BUILD_PLUGIN)
         }
 
         return kResultTrue;]=])
-set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
+	# A malformed JUCE private-state footer must not underflow the payload
+	# length or change the bypass state. The pinned writer stores only bypass
+	# metadata, preceded by an eight-byte zero separator.
+	shambika_patch_wrapper(
+		[=[        auto size = (uint64) sizeAsInt;]=]
+		[=[        if (data == nullptr || sizeAsInt <= 0)
+            return;
+        auto size = (uint64) sizeAsInt;]=])
+	shambika_patch_wrapper(
+		[=[                size -= privateDataSize + jucePrivDataIdentifierSize + sizeof (uint64);]=]
+		[=[                const auto footerBytes = jucePrivDataIdentifierSize + sizeof (uint64);
+                if (size < footerBytes + sizeof (uint64)
+                    || privateDataSize > size - footerBytes - sizeof (uint64)
+                    || privateDataSize > 1024)
+                    return;
+
+                const auto payloadBytes = size - footerBytes - privateDataSize - sizeof (uint64);
+                uint64 separator = 0;
+                std::memcpy (&separator, buffer + payloadBytes, sizeof (separator));
+                if (payloadBytes == 0 || separator != 0)
+                    return;
+
+                size -= privateDataSize + footerBytes;]=])
+	set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 	file(WRITE "${_vst3_generated}.tmp" "${_vst3_source}")
 	configure_file("${_vst3_generated}.tmp" "${_vst3_generated}" COPYONLY)
 	get_target_property(_vst3_sources juce_audio_plugin_client_VST3 INTERFACE_SOURCES)
@@ -605,6 +628,9 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		string(REGEX REPLACE "/[^/]+\\.vst3/Contents/.*$" "" AMBIKA_VST3_DIR "${AMBIKA_VST3_DIR}")
 		add_test(NAME ambika_plugin_host_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
+		add_test(NAME ambika_vst3_state_footer_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --state-footer)
+		set_tests_properties(ambika_vst3_state_footer_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 		add_test(NAME ambika_vst3_program_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --program-check)
 		set_tests_properties(ambika_vst3_program_test PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)

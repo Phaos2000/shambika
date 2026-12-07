@@ -1,5 +1,19 @@
 name: REAPER Windows host torture
 on:
+  workflow_call:
+    inputs:
+      build_run_id:
+        description: Successful native build run ID
+        required: true
+        type: string
+      build_sha:
+        description: Exact native build commit
+        required: true
+        type: string
+      zip_sha256:
+        description: SHA-256 of the distributable Windows ZIP
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -11,6 +25,10 @@ on:
         description: Exact 40-character native build commit SHA
         required: true
         default: '0cad9fc94614b3dd1ab60027726ed71238ff6770'
+        type: string
+      zip_sha256:
+        description: Expected SHA-256 of the distributable Windows ZIP
+        required: false
         type: string
   push:
     branches: [ambika-parity]
@@ -49,12 +67,23 @@ jobs:
           Write-Host "Verified native commit $($verified.commit) run $($verified.run_id) artifact $($verified.artifact_id)"
       - name: Prepare isolated REAPER and tested package
         shell: pwsh
+        env:
+          EXPECTED_ZIP_SHA256: ${{ inputs.zip_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $PWD 'reaper-test'
           New-Item -ItemType Directory -Path $root | Out-Null
           $zip = Get-ChildItem incoming/verified -Recurse -File -Filter 'Shambika-windows-x64.zip'
           if (@($zip).Count -ne 1) { throw 'Missing or ambiguous verified package' }
+          $zipDigest = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:EXPECTED_ZIP_SHA256 -and ($env:EXPECTED_ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $zipDigest -cne $env:EXPECTED_ZIP_SHA256)) {
+            throw 'Distributable Windows ZIP SHA-256 mismatch'
+          }
+          $proofPath = 'incoming/native-package-provenance.json'
+          $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+          $proof | Add-Member -NotePropertyName package_sha256 -NotePropertyValue $zipDigest
+          $proof | ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding UTF8
+          Write-Host "Verified Windows distribution ZIP SHA-256 $zipDigest"
           Expand-Archive $zip.FullName (Join-Path $root 'package')
           $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
           if (!$vst) { throw 'Missing VST3 bundle' }
@@ -95,6 +124,12 @@ jobs:
           dummy_blocksize=512
           "@ | Set-Content -Encoding ascii $cfg
           "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Launch and reopen packaged standalone
+        shell: powershell
+        run: |
+          $package = (Resolve-Path reaper-test/package).Path
+          $exeHash = (Get-FileHash -LiteralPath (Join-Path $package 'Shambika.exe')).Hash
+          .github/scripts/check-packaged-standalone.ps1 -PackageDir $package -ExpectedExeHash $exeHash -Evidence (Resolve-Path reaper-test)
       - name: REAPER lifecycle and MIDI stress
         shell: pwsh
         run: |
@@ -300,6 +335,7 @@ jobs:
           path: |
             reaper-test/*.log
             reaper-test/*.rpp
+            reaper-test/standalone.json
             reaper-test/reaper.ini
             incoming/native-package-provenance.json
             incoming/artifact-download.log

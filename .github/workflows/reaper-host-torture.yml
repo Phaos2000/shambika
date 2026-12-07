@@ -170,8 +170,20 @@ jobs:
                 r.OnStopButton()
                 check(r.TrackFX_Delete(t,0),"remove restored FX")
                 log("PASS removal and 30 timed editor/automation cycles")
-                if not playing then log("FAIL transport did not start"); return end
-                log("PASS COMPLETE")
+                log("CONTROL starting same MIDI project without Shambika")
+                r.SetEditCurPos(0,false,false)
+                r.OnPlayButton()
+                local ct=r.time_precise()
+                local function control()
+                  if (r.GetPlayState() & 1)==0 and r.time_precise()-ct<5 then r.defer(control); return end
+                  local controlPlaying=(r.GetPlayState() & 1)==1
+                  log("CONTROL transport "..tostring(controlPlaying).." state="..r.GetPlayState())
+                  r.OnStopButton()
+                  if playing then log("PASS COMPLETE")
+                  elseif controlPlaying then log("FAIL Shambika transport failed but blank control played")
+                  else log("FAIL transport unavailable in both Shambika and control; audio stress unverified") end
+                end
+                r.defer(control)
               end
               r.defer(close)
             end

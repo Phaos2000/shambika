@@ -10,3 +10,8 @@ target_link_libraries(cpu_check PRIVATE ambika_engine)
 add_executable(live_oversampling_check live_oversampling_check.cc)
 target_compile_features(live_oversampling_check PRIVATE cxx_std_20)
 target_link_libraries(live_oversampling_check PRIVATE ambika_engine)
+
+find_package(Threads REQUIRED)
+add_executable(session_capacity session_capacity.cc)
+target_compile_features(session_capacity PRIVATE cxx_std_20)
+target_link_libraries(session_capacity PRIVATE ambika_engine Threads::Threads)

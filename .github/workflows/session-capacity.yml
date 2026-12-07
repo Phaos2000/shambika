@@ -1,0 +1,40 @@
+name: Shambika multi-instance session capacity
+on:
+  workflow_dispatch:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/session-capacity.yml'
+      - 'plugin/tests/perf/session_capacity*'
+permissions:
+  contents: read
+concurrency:
+  group: session-capacity-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure and build shipping engine
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/revision.txt
+          lscpu | tee evidence/environment.txt
+          cmake -S plugin/tests/perf -B build-session -G Ninja -DCMAKE_BUILD_TYPE=Release -DSHAMBIKA_SOURCE="$PWD" -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DAMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=OFF -DAMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS=OFF 2>&1 | tee evidence/configure.log
+          cmake --build build-session --target session_capacity --parallel 2 2>&1 | tee evidence/build.log
+      - name: Run complete session matrix
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/session_capacity_matrix.py build-session/session_capacity evidence 3 2>&1 | tee evidence/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: session-capacity-evidence
+          path: evidence/
+          retention-days: 14

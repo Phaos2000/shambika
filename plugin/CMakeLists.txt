@@ -253,6 +253,16 @@ if(AMBIKA_CPU_FAST_PATHS)
 	target_compile_definitions(ambika_engine PUBLIC AMBIKA_WIDE_TILES)
 endif()
 
+option(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC "Qualify grouped SRC for three direct voices" OFF)
+if(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
+    target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=1)
+endif()
+
+option(AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC "Qualify grouped SRC with inline weight interpolation" OFF)
+if(AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC)
+    target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=1)
+endif()
+
 option(AMBIKA_EXPERIMENTAL_PARTIAL_HP "Qualify exact partial-batch output coupling" OFF)
 if(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
     target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_PARTIAL_HP=1)

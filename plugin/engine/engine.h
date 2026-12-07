@@ -231,6 +231,7 @@ class Engine : private PartNoteSink {
 
  private:
   bool RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs);
+  bool RenderThreeDirect(float* left, float* right, int num_samples, float* const* voice_outputs);
   void RenderControlBlock();
 
   // Engine-level allocation (cyclic / poly). slot is the MIDI channel

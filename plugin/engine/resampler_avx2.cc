@@ -193,7 +193,57 @@ static inline void ConvolveTile(const float* weights, const float* const* inputs
 }
 #endif
 
-bool ConvolveGroupAvx2(const float* a, const float* b, const float* const* inputs, int channels, int taps, float blend, float* outputs) {
+#if defined(AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC) && (defined(_M_AVX2) || defined(__AVX2__))
+#define AMBIKA_HAVE_FUSED_DIRECT_SRC
+// A centered direct voice already shares one FIR between L and R. When all
+// remaining unique channels fit in a tile, consume each interpolated weight
+// immediately across those channels instead of writing and rereading it.
+template<int Channels>
+static bool ConvolveInterpolatedGroup(const float* a, const float* b, const float* const* inputs,
+                                     int taps, float blend, float* outputs) {
+  const auto indices = std::make_index_sequence<Channels>{};
+  const __m256 blend8 = _mm256_set1_ps(blend);
+  const __m128 blend4 = _mm_set1_ps(blend);
+  __m128 sums[Channels];
+  for (auto& sum : sums) sum = _mm_setzero_ps();
+  int tap = 0;
+  for (; tap + 8 <= taps; tap += 8) {
+    const __m256 w0 = _mm256_loadu_ps(a + tap);
+    const __m256 delta = _mm256_sub_ps(_mm256_loadu_ps(b + tap), w0);
+    const __m256 w = _mm256_add_ps(w0, _mm256_mul_ps(blend8, delta));
+    GroupAccumulate8(sums, inputs, tap, w, indices);
+  }
+  if (tap + 4 <= taps) {
+    const __m128 w0 = _mm_loadu_ps(a + tap);
+    const __m128 delta = _mm_sub_ps(_mm_loadu_ps(b + tap), w0);
+    const __m128 w = _mm_add_ps(w0, _mm_mul_ps(blend4, delta));
+    GroupAccumulate4(sums, inputs, tap, w, indices);
+    tap += 4;
+  }
+  float tailWeights[3];
+  for (int i = tap; i < taps; ++i) tailWeights[i - tap] = a[i] + blend * (b[i] - a[i]);
+  for (int ch = 0; ch < Channels; ++ch) {
+    alignas(16) float lanes[4];
+    _mm_store_ps(lanes, sums[ch]);
+    float value = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
+    for (int i = tap; i < taps; ++i) value += inputs[ch][i] * tailWeights[i - tap];
+    outputs[ch] = value;
+  }
+  return true;
+}
+
+// Keep the general case's 16-KiB scratch array out of the small-group frame.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool ConvolveStagedGroup(
+#else
+bool ConvolveGroupAvx2(
+#endif
+    const float* a, const float* b, const float* const* inputs,
+    int channels, int taps, float blend, float* outputs) {
 #if defined(_M_AVX2) || defined(__AVX2__)
   if (taps > 4096 || channels < 3) return false;
   alignas(32) float weights[4096];
@@ -233,6 +283,22 @@ bool ConvolveGroupAvx2(const float* a, const float* b, const float* const* input
   return false;
 #endif
 }
+
+#if defined(AMBIKA_HAVE_FUSED_DIRECT_SRC)
+bool ConvolveGroupAvx2(const float* a, const float* b, const float* const* inputs,
+                       int channels, int taps, float blend, float* outputs) {
+  if (taps > 4096) return false;
+  switch (channels) {
+    case 3: return ConvolveInterpolatedGroup<3>(a, b, inputs, taps, blend, outputs);
+    case 4: return ConvolveInterpolatedGroup<4>(a, b, inputs, taps, blend, outputs);
+    case 5: return ConvolveInterpolatedGroup<5>(a, b, inputs, taps, blend, outputs);
+    case 6: return ConvolveInterpolatedGroup<6>(a, b, inputs, taps, blend, outputs);
+    case 7: return ConvolveInterpolatedGroup<7>(a, b, inputs, taps, blend, outputs);
+    case 8: return ConvolveInterpolatedGroup<8>(a, b, inputs, taps, blend, outputs);
+    default: return ConvolveStagedGroup(a, b, inputs, channels, taps, blend, outputs);
+  }
+}
+#endif
 
 }  // namespace plugin
 }  // namespace ambika

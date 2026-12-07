@@ -31,7 +31,10 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+#define AMBIKA_EXP_X86 1
 #include <immintrin.h>
+#endif
 #if defined(_WIN32) && defined(_MSC_VER)
 #include <math.h>  // _get_FMA3_enable (UCRT)
 #endif
@@ -74,6 +77,7 @@ inline int ReadCrtFma() {
 #endif
 }
 
+#if defined(AMBIKA_EXP_X86)
 // Everything below works on the low lane of SSE registers so the compiler can
 // neither contract nor reorder anything: each intrinsic is the ucrtbase
 // instruction it stands for.
@@ -100,6 +104,7 @@ inline __m128d PlainPath(__m128d xd, __m128d nd, __m128d t, __m128d scale) {
   const __m128d y = _mm_add_sd(_mm_mul_sd(q, t), t);
   return _mm_mul_sd(y, scale);
 }
+#endif
 }  // namespace detail
 
 // Re-reads which ucrtbase code path is active. Called from DspPrepareRuntime
@@ -111,6 +116,43 @@ inline int RefreshCrtMode() {
   return v;
 }
 
+#if !defined(AMBIKA_EXP_X86)
+// Other CPUs (Apple silicon): the same table method in plain doubles, every
+// multiply and add rounded on its own (the ucrtbase non-FMA path; contraction
+// off), n rounded to nearest as MXCSR's default. Identical results to the x86
+// plain path except where flush-to-zero would apply.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+inline float ExpF(float x) {
+  const uint32_t bits = std::bit_cast<uint32_t>(x);
+  if ((bits & 0x7fffffffu) >= 0x7f800000u) {
+    if (bits == 0x7f800000u) return x;
+    if (bits == 0xff800000u) return 0.0f;
+    return std::bit_cast<float>(bits | 0x00400000u);
+  }
+  const double xd = (double) x;
+  const double t = detail::kInvLn2x64 * xd;
+  if (t >= detail::kOverT) return std::bit_cast<float>(0x7f800000u);
+  if (t < detail::kUnderT) return 0.0f;
+  const int n = (int) std::nearbyint(t);
+  const double nd = (double) n;
+  const int j = n & 63;
+  const int m = (n - j) >> 6;
+  const double tj = std::bit_cast<double>(detail::kTable[j]);
+  const double scale = std::bit_cast<double>(uint64_t(uint32_t(m + 1023)) << 52);
+  volatile double prod = detail::kLn2d64 * nd;  // volatile: no fused multiply-add
+  const double r = xd - prod;
+  volatile double a = detail::kC3 * r;
+  const double p = a + detail::kC2;
+  volatile double rr = r * r;
+  volatile double b = rr * p;
+  const double q = b + r;
+  volatile double c = q * tj;
+  const double y = c + tj;
+  return (float) (y * scale);
+}
+#else
 inline float ExpF(float x) {
   const uint32_t bits = std::bit_cast<uint32_t>(x);
   if ((bits & 0x7fffffffu) >= 0x7f800000u) {
@@ -134,6 +176,7 @@ inline float ExpF(float x) {
   const __m128d y = mode ? detail::FmaPath(xd, nd, tj, scale) : detail::PlainPath(xd, nd, tj, scale);
   return _mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(), y));  // cvtsd2ss (FTZ applies)
 }
+#endif
 
 // The Mission decay call sites use DecayExp so one source builds both ways:
 // AMBIKA_OWN_EXP -> bundled ExpF, otherwise the C runtime's expf as before.

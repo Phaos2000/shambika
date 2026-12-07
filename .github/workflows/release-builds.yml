@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: release-builds-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false  # a run in progress finishes; only the newest waiting run is kept
 jobs:
   build-test:
     name: ${{ matrix.target }}

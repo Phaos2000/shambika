@@ -1,0 +1,152 @@
+name: REAPER multi-instance session qualification
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful native build workflow run ID
+        required: true
+        default: '47782009472'
+        type: string
+      build_sha:
+        description: Exact 40-character native build commit SHA
+        required: true
+        default: 'b207dd878f1b5165e34b62030da1a6f9725263ff'
+        type: string
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/reaper-multi-instance.yml'
+      - '.github/scripts/reaper_session.lua'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reaper:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify native revision and fetch exact artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REAPER_BUILD_RUN_ID: ${{ inputs.build_run_id || '47782009472' }}
+          REAPER_BUILD_SHA: ${{ inputs.build_sha || 'b207dd878f1b5165e34b62030da1a6f9725263ff' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verifier = '.github/scripts/verify-reaper-build.ps1'
+          & $verifier -Repository $env:GITHUB_REPOSITORY -RunId $env:REAPER_BUILD_RUN_ID -Commit $env:REAPER_BUILD_SHA -SelfTest
+          $verified = & $verifier -Repository $env:GITHUB_REPOSITORY -RunId $env:REAPER_BUILD_RUN_ID -Commit $env:REAPER_BUILD_SHA | ConvertFrom-Json
+          New-Item -ItemType Directory -Path incoming | Out-Null
+          $archive = Join-Path $PWD 'incoming\artifact.zip'
+          $errors = Join-Path $PWD 'incoming\artifact-download.log'
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($verified.artifact_id)/zip"
+          $download = Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api', $endpoint) -Wait -PassThru -RedirectStandardOutput $archive -RedirectStandardError $errors
+          if ($download.ExitCode -ne 0) { throw "Artifact download failed: $($download.ExitCode)" }
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $verified.artifact_digest) { throw 'Native artifact archive digest mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath incoming\verified
+          $verified | ConvertTo-Json | Set-Content -LiteralPath incoming\native-package-provenance.json -Encoding UTF8
+          Write-Host "Verified native commit $($verified.commit) run $($verified.run_id) artifact $($verified.artifact_id)"
+      - name: Prepare isolated REAPER and tested package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $PWD 'reaper-test'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip = Get-ChildItem incoming/verified -Recurse -File -Filter 'Shambika-windows-x64.zip'
+          if (@($zip).Count -ne 1) { throw 'Missing or ambiguous verified package' }
+          Expand-Archive $zip.FullName (Join-Path $root 'package')
+          $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
+          if (!$vst) { throw 'Missing VST3 bundle' }
+          Get-FileHash (Join-Path $vst.FullName 'Contents/x86_64-win/Shambika.vst3') | Format-List
+          $installer = Join-Path $root 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "REAPER installer signature: $($sig.Status)" }
+          $install = Join-Path $root 'app'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          # REAPER's installer may ignore a custom directory in silent mode.
+          # Extract its ordinary application payload first; use a standard
+          # silent installation on this disposable VM if extraction fails.
+          & 7z x -y "-o$install" $installer | Out-Host
+          $app = Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if (!$app) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+            $app = Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue
+          }
+          if (!$app) { throw 'Could not locate REAPER executable' }
+          Write-Host "REAPER executable: $($app.FullName)"
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          $cfg = Join-Path $root 'reaper.ini'
+          @"
+          [REAPER]
+          vstpath64=$($vst.Parent.FullName)
+          vstpath=$($vst.Parent.FullName)
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@ | Set-Content -Encoding ascii $cfg
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Eight-instance project create, playback, save and reopen
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:REAPER_TEST_ROOT
+          $exe = $env:REAPER_TEST_EXE
+          $cfg = Join-Path $root 'reaper.ini'
+          $log = Join-Path $root 'reaper-session.log'
+          $create = Join-Path $root 'create.lua'
+          $reopen = Join-Path $root 'reopen.lua'
+          Copy-Item -LiteralPath '.github/scripts/reaper_session.lua' -Destination (Join-Path $root 'session.lua')
+          'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' | Set-Content -LiteralPath $create -Encoding utf8
+          'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' | Set-Content -LiteralPath $reopen -Encoding utf8
+          function Run-Phase($arguments,$marker) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            try {
+              $deadline = (Get-Date).AddSeconds(180)
+              while (!$p.HasExited -and (Get-Date) -lt $deadline) {
+                if (Test-Path -LiteralPath $log) {
+                  if ((Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or (Select-String -LiteralPath $log -Pattern 'FAIL ' -Quiet)) { break }
+                }
+                Start-Sleep -Seconds 1
+                $p.Refresh()
+              }
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+              if (!(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or (Select-String -LiteralPath $log -Pattern 'FAIL ' -Quiet)) {
+                Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Where-Object Message -Match 'reaper.exe|Shambika' | Select-Object -First 3 -ExpandProperty Message | Write-Host
+                throw "REAPER phase did not reach $marker"
+              }
+            } finally {
+              $p.Refresh()
+              if (!$p.HasExited) { Write-Host "REAPER window: $($p.MainWindowTitle)"; Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit() }
+            }
+          }
+          $common = @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"")
+          Run-Phase ($common + @('-new',"`"$create`"")) 'PASS PHASE1'
+          $project = Join-Path $root 'reaper-session.rpp'
+          if (!(Test-Path -LiteralPath $project)) { throw 'Missing saved project' }
+          Run-Phase ($common + @("`"$project`"","`"$reopen`"")) 'PASS COMPLETE'
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reaper-multi-instance-evidence
+          path: |
+            reaper-test/reaper-session.log
+            reaper-test/reaper-session.rpp
+            reaper-test/expected.tsv
+            reaper-test/reaper.ini
+            incoming/native-package-provenance.json
+            incoming/artifact-download.log
+          retention-days: 14

@@ -507,13 +507,15 @@ if(AMBIKA_BUILD_PLUGIN)
                     return kResultFalse;
         }
 
+        comPluginInstance->nrpnMirrors.setProcessing (state != 0);
         return kResultTrue;]=])
 
 	shambika_patch_wrapper(
 		[=[                if (! owner.vst3IsPlaying)
                     setValueAndNotifyIfChanged (param, (float) v);]=]
 		[=[                if (! owner.vst3IsPlaying
-                    && ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh != &param)
+                    && ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh != &param
+                    && (owner.audioProcessor == nullptr || ! owner.audioProcessor->nrpnMirrors.controllerOnly (param.getParameterIndex())))
                     setValueAndNotifyIfChanged (param, (float) v);]=])
 	shambika_patch_wrapper(
 		[=[        if (inParameterChangedCallback || inSetState)
@@ -552,10 +554,24 @@ if(AMBIKA_BUILD_PLUGIN)
                             Steinberg::int32 queueIndex = 0, pointIndex = 0;
                             const auto id = out.processor->getVSTParamIDForIndex (index);
                             if (auto* queue = out.changes->addParameterData (id, queueIndex))
-                                queue->addPoint (offset, value, pointIndex);
+                                if (queue->addPoint (offset, value, pointIndex) == kResultOk)
+                                    out.processor->nrpnMirrors.markReported (index);
                         });
                     }
                 }]=])
+	shambika_patch_wrapper(
+		[=[    explicit JuceAudioProcessor (AudioProcessor* source) noexcept
+        : audioProcessor (source)]=]
+		[=[    ambika_plugin::VST3NrpnControllerMirrors nrpnMirrors;
+
+    explicit JuceAudioProcessor (AudioProcessor* source) noexcept
+        : nrpnMirrors (static_cast<size_t> (source->getParameters().size())), audioProcessor (source)]=])
+	shambika_patch_wrapper(
+		[=[                                                                queue->addPoint (0, value, pointIndex);]=]
+		[=[                                                                // A MIDI output already in this queue came from
+                                                                // this block and supersedes the cached offset-zero value.
+                                                                if (queue->getPointCount() == 0)
+                                                                    queue->addPoint (0, value, pointIndex);]=])
 	# A malformed JUCE private-state footer must not underflow the payload
 	# length or change the bypass state. The pinned writer stores only bypass
 	# metadata, preceded by an eight-byte zero separator.

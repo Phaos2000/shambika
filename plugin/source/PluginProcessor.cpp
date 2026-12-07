@@ -224,7 +224,7 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::setDefaultCard (int stored)
     {
         stored = juce::jlimit (0, kNumVoiceCards - 1, stored);
-        if (defaultCardSetting == stored)
+        if (defaultCard() == stored)
             return;
         defaultCardSetting = stored;
         prepareUserSettings();
@@ -233,7 +233,7 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setLoadsPresetCards (bool on)
     {
-        if (presetCardsSetting == on)
+        if (loadsPresetCards() == on)
             return;
         presetCardsSetting = on;
         prepareUserSettings();
@@ -389,8 +389,8 @@ namespace ambika_plugin
         // New instances: the EXTRAS switches and the layout option as the
         // user's default.
         presetManager.extrasDefaults = [this] { return extrasDefaults(); };
-        presetManager.presetCardsLoad = [this] { return presetCardsSetting; };
-        presetManager.defaultCard = [this] { return defaultCardSetting; };
+        presetManager.presetCardsLoad = [this] { return loadsPresetCards(); };
+        presetManager.defaultCard = [this] { return defaultCard(); };
         presetManager.fitDefaultCards();  // a new instance: the default card on every voice
         {
             const auto defaults = extrasDefaults();
@@ -1091,7 +1091,7 @@ namespace ambika_plugin
             if (!receive || receive==channel+1) mask |= (uint8_t)(1u<<p);
         }
         if (!payload->multi && !mask) return false;
-        if (!PresetManager::applyPreparedMidiSlot(*payload,mask,preparedImage)) return false;
+        if (!PresetManager::applyPreparedMidiSlot(*payload,mask,preparedImage,loadsPresetCards())) return false;
         projectPreparedFrame();
         const int address=bank*PreparedMidiBank::slotsPerBank+slot;
         for(size_t p=0;p<kNumParts;++p)

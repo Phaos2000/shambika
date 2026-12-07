@@ -264,9 +264,10 @@ namespace ambika_plugin
 
     juce::Result PresetManager::prepareDirectory() const
     {
-        if (usesDefaultDirectory())
+        const auto root = getDirectory();
+        if (root == defaultDirectory())
             migrateLegacyFolder();
-        return directory.createDirectory();
+        return root.createDirectory();
     }
 
     PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s)
@@ -282,6 +283,7 @@ namespace ambika_plugin
 
     void PresetManager::setDirectory (const juce::File& newDirectory)
     {
+        const juce::ScopedLock guard (directoryLock);
         directory = newDirectory;
     }
 
@@ -310,7 +312,7 @@ namespace ambika_plugin
 
     juce::File PresetManager::fileForName (const juce::String& name) const
     {
-        return directory.getChildFile (sanitiseFileName (name) + fileExtension);
+        return getDirectory().getChildFile (sanitiseFileName (name) + fileExtension);
     }
 
     bool PresetManager::readInfo (const juce::File& file, PresetInfo& info)
@@ -420,11 +422,13 @@ namespace ambika_plugin
     std::vector<PresetInfo> PresetManager::scan() const
     {
         // Called when the browser opens or the user steps through presets.
-        prepareDirectory();
+        const auto root = getDirectory();
+        if (root == defaultDirectory()) migrateLegacyFolder();
+        root.createDirectory();
         std::vector<PresetInfo> presets (factoryPresets());
-        if (! directory.isDirectory())
+        if (! root.isDirectory())
             return presets;
-        for (const auto& entry : juce::RangedDirectoryIterator (directory, true,
+        for (const auto& entry : juce::RangedDirectoryIterator (root, true,
                                                                 juce::String ("*") + fileExtension + ";*" + multiExtension
                                                                     + ";*.eurekapatch;*.eurekaseq",
                                                                 juce::File::findFiles))
@@ -498,6 +502,7 @@ namespace ambika_plugin
 
     void PresetManager::applyFilter (int part, const juce::var& filter)
     {
+        if (! loadsPresetCards()) return;
         const auto rows = preparedFilterChoices (filter);
         if (rows.empty()) return;
         size_t k = 0;
@@ -542,11 +547,16 @@ namespace ambika_plugin
 
     juce::File PresetManager::midiBankFile (int bank, int program) const
     {
+        return midiBankFileAt (getDirectory(), bank, program);
+    }
+
+    juce::File PresetManager::midiBankFileAt (const juce::File& root, int bank, int program)
+    {
         if (bank < 0 || bank >= 52 || program < 0 || program >= 128) return {};
         const bool multi = bank >= 26;
         const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + bank % 26));
         const auto slot = juce::String (program).paddedLeft ('0', 3);
-        return directory.getChildFile ("MIDI Banks").getChildFile (multi ? "Multis" : "Programs")
+        return root.getChildFile ("MIDI Banks").getChildFile (multi ? "Multis" : "Programs")
                         .getChildFile (letter).getChildFile (slot + (multi ? multiExtension : fileExtension));
     }
 
@@ -637,9 +647,9 @@ namespace ambika_plugin
         return juce::Result::ok();
     }
 
-    juce::Result PresetManager::resolveMidiProgramFile (int bank, int program, juce::File& file) const
+    juce::Result PresetManager::resolveMidiProgramFile (const juce::File& root, int bank, int program, juce::File& file) const
     {
-        const auto slot = midiBankFile (bank, program);
+        const auto slot = midiBankFileAt (root, bank, program);
         if (slot == juce::File()) return juce::Result::fail ("Unsupported MIDI bank or program");
         const bool multi = bank >= 26;
         file = slot;
@@ -667,12 +677,13 @@ namespace ambika_plugin
 
     juce::Result PresetManager::loadMidiProgram (int bank, int program, uint8_t partMask)
     {
-        if (midiBankFile (bank, program) == juce::File())
+        const auto root = getDirectory();
+        if (midiBankFileAt (root, bank, program) == juce::File())
             return juce::Result::fail ("Unsupported MIDI bank or program");
         const bool multi = bank >= 26;
         if (!multi && !(partMask & 0x3f)) return juce::Result::ok();
         juce::File file;
-        if (const auto resolved = resolveMidiProgramFile (bank, program, file); resolved.failed()) return resolved;
+        if (const auto resolved = resolveMidiProgramFile (root, bank, program, file); resolved.failed()) return resolved;
         if (multi) return load (0, file);
         for (int part = 0; part < kNumParts; ++part)
             if (partMask & (1 << part))
@@ -700,7 +711,7 @@ namespace ambika_plugin
     {
         std::vector<float> result;
         const auto* list = filter.getArray();
-        if (list == nullptr || list->isEmpty() || ! loadsPresetCards()) return result;
+        if (list == nullptr || list->isEmpty()) return result;
         auto* parameter = state.getParameter (voiceCardId (0));
         // Retain the row position even if an old row only has retired fields.
         for (int i = 0; i < juce::jmin (kNumVoices, list->size()); ++i)
@@ -714,16 +725,15 @@ namespace ambika_plugin
         return result;
     }
 
-    std::vector<std::pair<size_t, float>> PresetManager::nativeMultiGlobals (const juce::var& multi) const
+    std::vector<std::pair<size_t, float>> PresetManager::nativeMultiGlobals (const juce::var& multi, bool loadCards) const
     {
         std::vector<std::pair<size_t, float>> result;
         const auto ids = multiParameterIds();
         const auto defaults = userExtrasDefaults();
-        const bool cards = loadsPresetCards();
         for (int i = 0; i < ids.size(); ++i)
         {
             const auto& id = ids[i];
-            if (! cards && id.endsWith ("_card"))
+            if (! loadCards && id.endsWith ("_card"))
                 continue;  // the installed cards stay, as on the hardware
             if (auto* parameter = state.getParameter (id))
             {
@@ -795,7 +805,7 @@ namespace ambika_plugin
         return image;
     }
 
-    bool PresetManager::applyPreparedMidiSlot (const PreparedMidiSlot& slot, uint8_t partMask, MidiParameterImage& image) noexcept
+    bool PresetManager::applyPreparedMidiSlot (const PreparedMidiSlot& slot, uint8_t partMask, MidiParameterImage& image, bool loadCards) noexcept
     {
         // multiParameterIds: 6 clock/allocation values, 3 choices per
         // physical voice (owner, output, card), then ranges
@@ -819,7 +829,7 @@ namespace ambika_plugin
             const auto& values = slot.parts[slot.multi ? p : 0];
             for (size_t k = 0; k < count; ++k)
                 if (values[k] != INT_MIN) image.parts[p][k] = values[k];
-            if (! slot.multi && ! slot.relativeFilters.empty())
+            if (loadCards && ! slot.multi && ! slot.relativeFilters.empty())
             {
                 size_t filter = 0;
                 for (size_t v = 0; v < kNumVoices; ++v)
@@ -831,7 +841,12 @@ namespace ambika_plugin
                 }
             }
         }
-        for (const auto& [index, value] : slot.globals) image.globals[index] = value;
+        for (const auto& [index, value] : slot.globals)
+        {
+            const bool card = index >= voiceBase && index < voiceBase + voiceStride * kNumVoices
+                && (index - voiceBase) % voiceStride == 2;
+            if (loadCards || ! card) image.globals[index] = value;
+        }
         return true;
     }
 
@@ -1027,6 +1042,9 @@ namespace ambika_plugin
 
     std::unique_ptr<const PreparedMidiBank> PresetManager::prepareMidiBank() const
     {
+        // Every slot belongs to the same selected library, even if the
+        // editor changes folders concurrently with host preparation.
+        const auto root = getDirectory();
         auto result = std::make_unique<PreparedMidiBank>();
         const auto add = [&](int bank, int slot)
         {
@@ -1034,7 +1052,7 @@ namespace ambika_plugin
             if (result->statuses[index] != PreparedMidiSlotStatus::Missing) return;
             PreparedMidiSlot payload;
             PreparedMidiIdentity identity;
-            if (prepareMidiSlot(bank, slot, payload,&identity).wasOk())
+            if (prepareMidiSlotAt(root, bank, slot, payload,&identity).wasOk())
             {
                 result->entries[index] = std::make_unique<const PreparedMidiSlot>(std::move(payload));
                 result->identities[index] = std::make_unique<const PreparedMidiIdentity>(std::move(identity));
@@ -1055,7 +1073,7 @@ namespace ambika_plugin
         // No library migration, directory creation or recursive scan.
         for (int bank = 1; bank < PreparedMidiBank::bankCount; ++bank)
         {
-            const auto folder = midiBankFile(bank, 0).getParentDirectory();
+            const auto folder = midiBankFileAt(root, bank, 0).getParentDirectory();
             if (!folder.isDirectory()) continue;
             const auto pattern = juce::String("*") + (bank >= 26 ? multiExtension : fileExtension);
             for (const auto& entry : juce::RangedDirectoryIterator(folder, false, pattern, juce::File::findFiles))
@@ -1064,7 +1082,7 @@ namespace ambika_plugin
                 const auto stem = file.getFileNameWithoutExtension();
                 if (stem.length() != 3 || !stem.containsOnly("0123456789")) continue;
                 const int slot = stem.getIntValue();
-                if (slot >= PreparedMidiBank::slotsPerBank || file != midiBankFile(bank, slot)) continue;
+                if (slot >= PreparedMidiBank::slotsPerBank || file != midiBankFileAt(root, bank, slot)) continue;
                 add(bank, slot);
             }
         }
@@ -1073,10 +1091,15 @@ namespace ambika_plugin
 
     juce::Result PresetManager::prepareMidiSlot (int bank, int program, PreparedMidiSlot& out, PreparedMidiIdentity* identity) const
     {
+        return prepareMidiSlotAt (getDirectory(), bank, program, out, identity);
+    }
+
+    juce::Result PresetManager::prepareMidiSlotAt (const juce::File& root, int bank, int program, PreparedMidiSlot& out, PreparedMidiIdentity* identity) const
+    {
         out = {};
         if(identity) *identity={};
         juce::File file;
-        if (const auto resolved = resolveMidiProgramFile (bank, program, file); resolved.failed()) return resolved;
+        if (const auto resolved = resolveMidiProgramFile (root, bank, program, file); resolved.failed()) return resolved;
         PreparedMidiSlot prepared;
         prepared.multi = bank >= 26;
         // Keep the numeric voice layout contract explicit; fail preparation
@@ -1136,7 +1159,7 @@ namespace ambika_plugin
                     const auto* parts = json.getProperty ("parts", {}).getArray();
                     for (int p = 0; p < kNumParts; ++p)
                         prepared.parts[(size_t)p] = valuesFromJson (parts->getReference(p).getProperty("parameters", {}));
-                    prepared.globals = nativeMultiGlobals (json.getProperty ("multi", {}));
+                    prepared.globals = nativeMultiGlobals (json.getProperty ("multi", {}), true);
                     if (identity)
                     {
                         identity->multi=infoFromJson(json,file,file.getFileNameWithoutExtension());
@@ -1396,7 +1419,7 @@ namespace ambika_plugin
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A preset called \"" + name.trim() + "\" already exists.");
         if (const auto created = prepareDirectory(); created.failed())
-            return juce::Result::fail ("Could not create the preset folder " + directory.getFullPathName()
+            return juce::Result::fail ("Could not create the preset folder " + getDirectory().getFullPathName()
                                        + ": " + created.getErrorMessage());
 
         const auto values = captureValues (part);
@@ -1418,7 +1441,7 @@ namespace ambika_plugin
 
     juce::File PresetManager::scopedFileForName (ScopedPresetType type, const juce::String& name) const
     {
-        return directory.getChildFile (type == ScopedPresetType::Patch ? "Patches" : "Sequences")
+        return getDirectory().getChildFile (type == ScopedPresetType::Patch ? "Patches" : "Sequences")
                         .getChildFile (sanitiseFileName (name) + scopedExtension (type));
     }
 
@@ -1593,6 +1616,12 @@ namespace ambika_plugin
         }
         fitDefaultCards();
         applyLayout (initLayoutAllOnPart1());
+
+        // The new filter cards and voice routing are part of the Init sound,
+        // not user edits. Take the baseline after the entire operation.
+        const juce::ScopedLock infoGuard (infoLock);
+        for (int part = 0; part < kNumParts; ++part)
+            takeSnapshot (part);
     }
 
     bool PresetManager::initLayoutAllOnPart1() const
@@ -1720,7 +1749,7 @@ namespace ambika_plugin
         if (file.existsAsFile() && ! overwrite)
             return juce::Result::fail ("A multi called \"" + name.trim() + "\" already exists.");
         if (const auto prepared = prepareDirectory(); prepared.failed())
-            return juce::Result::fail ("Could not create the preset folder " + directory.getFullPathName()
+            return juce::Result::fail ("Could not create the preset folder " + getDirectory().getFullPathName()
                                        + ": " + prepared.getErrorMessage());
         if (const auto created = file.getParentDirectory().createDirectory(); created.failed())
             return juce::Result::fail ("Could not create the multi folder " + file.getParentDirectory().getFullPathName()
@@ -1808,7 +1837,7 @@ namespace ambika_plugin
             c.comment = entry.getProperty ("comment", {}).toString();
             c.snapshot = captureValues (part);  // filter snapshot below, after the routing
         }
-        applyPreparedGlobals (nativeMultiGlobals (json.getProperty ("multi", {})));
+        applyPreparedGlobals (nativeMultiGlobals (json.getProperty ("multi", {}), loadsPresetCards()));
         // The multi's own voice cards and routing are the reference now.
         for (int part = 0; part < kNumParts; ++part)
             current[(size_t) part].filterSnapshot = captureFilterSnapshot (part);
@@ -1960,7 +1989,7 @@ namespace ambika_plugin
     int PresetManager::importToLibrary (const juce::Array<juce::File>& files, juce::StringArray& errors, bool yamHardware)
     {
         using namespace ambika_format;
-        const auto folder = directory.getChildFile ("Imported");
+        const auto folder = getDirectory().getChildFile ("Imported");
         prepareDirectory();
         if (const auto created = folder.createDirectory(); created.failed())
         {
@@ -2114,8 +2143,34 @@ namespace ambika_plugin
         return juce::Result::ok();
     }
 
+    PresetInfo PresetManager::currentInfo (int part, StorageObjectType type) const
+    {
+        if (type == StorageObjectType::Patch || type == StorageObjectType::Sequence)
+            return scopedInfo (part, type == StorageObjectType::Patch ? ScopedPresetType::Patch : ScopedPresetType::Sequence);
+        const juce::ScopedLock guard (infoLock);
+        PresetInfo info;
+        info.objectType = type;
+        info.multi = type == StorageObjectType::Multi;
+        const auto copy = [&info] (const auto& c)
+        {
+            info.name = c.name;
+            info.file = c.file;
+            info.tags = c.tags;
+            info.author = c.author;
+            info.comment = c.comment;
+        };
+        if (info.multi)
+            copy (currentMulti);
+        else if (part >= 0 && part < kNumParts)
+            copy (current[(size_t) part]);
+        info.factory = isFactory (info.file);
+        return info;
+    }
+
     bool PresetManager::isModified (int part) const
     {
+        const juce::ScopedLock guard (infoLock);
+        if (part < 0 || part >= kNumParts) return false;
         return captureValues (part) != current[(size_t) part].snapshot || filterChanged (part);
     }
 
@@ -2124,7 +2179,8 @@ namespace ambika_plugin
         const auto presets = scan();
         if (presets.empty())
             return {};
-        const auto& file = current[(size_t) part].file;
+        if (part < 0 || part >= kNumParts) return {};
+        const auto file = presetFile (part);
         int index = -1;
         const int count = (int) presets.size();
         for (int i = 0; i < count; ++i)

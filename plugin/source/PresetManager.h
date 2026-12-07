@@ -153,8 +153,8 @@ namespace ambika_plugin
         // the host is merely loading or scanning the plug-in); the user can
         // choose another one (the processor stores it). Tests point it elsewhere.
         void setDirectory (const juce::File& directory);
-        juce::File getDirectory() const { return directory; }
-        bool usesDefaultDirectory() const { return directory == defaultDirectory(); }
+        juce::File getDirectory() const { const juce::ScopedLock guard (directoryLock); return directory; }
+        bool usesDefaultDirectory() const { return getDirectory() == defaultDirectory(); }
         // First use: the old folder copied over (default folder only), then
         // the folder created. Scan, save, import and the FOLDER key call it.
         juce::Result prepareDirectory() const;
@@ -197,7 +197,7 @@ namespace ambika_plugin
         std::unique_ptr<const PreparedMidiBank> prepareMidiBank() const;
         MidiParameterImage captureMidiParameterImage() const;
         static juce::StringArray multiParameterIds();
-        static bool applyPreparedMidiSlot (const PreparedMidiSlot&, uint8_t partMask, MidiParameterImage&) noexcept;
+        static bool applyPreparedMidiSlot (const PreparedMidiSlot&, uint8_t partMask, MidiParameterImage&, bool loadCards) noexcept;
 
         // A multi file also loads through load(), whatever the part.
         juce::Result loadMulti (const juce::File& file);
@@ -254,26 +254,28 @@ namespace ambika_plugin
         juce::Result remove (const juce::File& file);
 
         juce::File fileForName (const juce::String& name) const;
-        juce::File multiDirectory() const { return directory.getChildFile ("Multis"); }
+        juce::File multiDirectory() const { return getDirectory().getChildFile ("Multis"); }
         juce::File multiFileForName (const juce::String& name) const;
 
         // The multi last loaded or saved (empty name if none).
-        juce::String multiName() const { return currentMulti.name; }
-        juce::File multiFile() const { return currentMulti.file; }
-        juce::StringArray multiTags() const { return currentMulti.tags; }
-        juce::String multiAuthor() const { return currentMulti.author; }
-        juce::String multiComment() const { return currentMulti.comment; }
+        juce::String multiName() const { const juce::ScopedLock guard (infoLock); return currentMulti.name; }
+        juce::File multiFile() const { const juce::ScopedLock guard (infoLock); return currentMulti.file; }
+        juce::StringArray multiTags() const { const juce::ScopedLock guard (infoLock); return currentMulti.tags; }
+        juce::String multiAuthor() const { const juce::ScopedLock guard (infoLock); return currentMulti.author; }
+        juce::String multiComment() const { const juce::ScopedLock guard (infoLock); return currentMulti.comment; }
         bool isMultiModified() const;
         // True when a multi load should store a version first: the multi was
         // changed, or no multi baseline exists yet (nothing loaded or saved).
         bool multiNeedsVersion() const;
 
         // What each part currently holds, for the editor.
-        juce::String presetName (int part) const { return current[(size_t) part].name; }
-        juce::File presetFile (int part) const { return current[(size_t) part].file; }
-        juce::StringArray presetTags (int part) const { return current[(size_t) part].tags; }
-        juce::String presetAuthor (int part) const { return current[(size_t) part].author; }
-        juce::String presetComment (int part) const { return current[(size_t) part].comment; }
+        juce::String presetName (int part) const { const juce::ScopedLock guard (infoLock); return current[(size_t) part].name; }
+        juce::File presetFile (int part) const { const juce::ScopedLock guard (infoLock); return current[(size_t) part].file; }
+        juce::StringArray presetTags (int part) const { const juce::ScopedLock guard (infoLock); return current[(size_t) part].tags; }
+        juce::String presetAuthor (int part) const { const juce::ScopedLock guard (infoLock); return current[(size_t) part].author; }
+        juce::String presetComment (int part) const { const juce::ScopedLock guard (infoLock); return current[(size_t) part].comment; }
+        // Coherent metadata for the browser and save dialog (never audio-thread).
+        PresetInfo currentInfo (int part, StorageObjectType type) const;
         // True when the part's parameters differ from the loaded/saved preset.
         bool isModified (int part) const;
 
@@ -353,15 +355,19 @@ namespace ambika_plugin
         void applyValues (int part, const std::vector<int>& values, bool patchOnly = false);
         static juce::String sanitiseFileName (const juce::String& name);
         static std::vector<int> valuesFromJson (const juce::var& parameters);
-        juce::Result resolveMidiProgramFile (int bank, int program, juce::File&) const;
+        static juce::File midiBankFileAt (const juce::File& root, int bank, int program);
+        juce::Result resolveMidiProgramFile (const juce::File& root, int bank, int program, juce::File&) const;
+        juce::Result prepareMidiSlotAt (const juce::File& root, int bank, int program, PreparedMidiSlot&, PreparedMidiIdentity*) const;
         static std::vector<int> nativeProgramValues (const juce::var& parameters);
         std::vector<float> preparedFilterChoices (const juce::var&) const;
-        std::vector<std::pair<size_t, float>> nativeMultiGlobals (const juce::var&) const;
+        std::vector<std::pair<size_t, float>> nativeMultiGlobals (const juce::var&, bool loadCards) const;
         std::vector<std::pair<size_t, float>> hardwareMultiGlobals (const ambika_format::Object&) const;
         void applyPreparedGlobals (const std::vector<std::pair<size_t, float>>&);
 
 
         juce::AudioProcessorValueTreeState& state;
+        // Only copy the root under this lock; never scan or read files while held.
+        mutable juce::CriticalSection directoryLock;
         juce::File directory;
         bool useTrash = true;
         std::array<Current, kNumParts> current;

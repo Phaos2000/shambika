@@ -781,7 +781,35 @@ int main (int argc, char** argv)
                     q->getStateInformation (again);
                     juce::MemoryBlock third;
                     p->getStateInformation (third);
-                    restored = again.getSize() > 0 && third == state;
+                    // Verify the restored instance, not just a second
+                    // serialization of the original. Compare the component's
+                    // persisted parameter image rather than host XML formatting.
+                    const auto componentParameters = [] (const juce::MemoryBlock& bytes)
+                    {
+                        juce::MemoryBlock inner;
+                        auto outer = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+                        if (outer)
+                            if (auto* node = outer->getChildByName ("IComponent"))
+                                inner.fromBase64Encoding (node->getAllSubText());
+                        auto xml = juce::AudioProcessor::getXmlFromBinary (inner.getData(), (int) inner.getSize());
+                        return xml ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+                    };
+                    const auto expected = componentParameters (state);
+                    const auto recalled = componentParameters (again);
+                    int compared = 0, recalledCount = 0;
+                    restored = expected.isValid() && recalled.isValid() && third == state;
+                    for (const auto& node : expected)
+                        if (node.hasType ("PARAM"))
+                        {
+                            const auto other = recalled.getChildWithProperty ("id", node.getProperty ("id"));
+                            restored &= other.isValid() && other.hasProperty ("value")
+                                && std::abs ((float) node.getProperty ("value") - (float) other.getProperty ("value")) <= 1e-5f;
+                            ++compared;
+                        }
+                    for (const auto& node : recalled)
+                        if (node.hasType ("PARAM"))
+                            ++recalledCount;
+                    restored &= compared > 100 && compared == recalledCount;
                     q->releaseResources();
                 }
                 // Back to the default sound (as loading a project would:

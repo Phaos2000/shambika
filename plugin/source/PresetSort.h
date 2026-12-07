@@ -116,22 +116,7 @@ namespace ambika_plugin::preset_sort
     inline ScopedPresetType scopedType (Type t) { return t == Type::Patch ? ScopedPresetType::Patch : ScopedPresetType::Sequence; }
     inline PresetInfo currentInfo (const PresetManager& p, int part, Type t)
     {
-        if (t == Type::Patch || t == Type::Sequence) return p.scopedInfo (part, scopedType (t));
-        PresetInfo i;
-        i.objectType = t;
-        i.multi = t == Type::Multi;
-        if (i.multi)
-        {
-            i.name = p.multiName(); i.file = p.multiFile(); i.tags = p.multiTags();
-            i.author = p.multiAuthor(); i.comment = p.multiComment();
-        }
-        else
-        {
-            i.name = p.presetName (part); i.file = p.presetFile (part); i.tags = p.presetTags (part);
-            i.author = p.presetAuthor (part); i.comment = p.presetComment (part);
-        }
-        i.factory = PresetManager::isFactory (i.file);
-        return i;
+        return p.currentInfo (part, t);
     }
     inline bool isCurrent (const PresetManager& p, int part, const PresetInfo& i)
     {

@@ -121,9 +121,9 @@ namespace ambika_plugin
         // and on INIT ALL PARTS; OPTIONS > CARDS sets it. PRESET CARDS off
         // (the default, as the hardware): programs and multis play through
         // the cards fitted; on: they load their own cards.
-        int defaultCard() const { return defaultCardSetting; }
+        int defaultCard() const { return defaultCardSetting.load (std::memory_order_relaxed); }
         void setDefaultCard (int stored);
-        bool loadsPresetCards() const { return presetCardsSetting; }
+        bool loadsPresetCards() const { return presetCardsSetting.load (std::memory_order_relaxed); }
         void setLoadsPresetCards (bool on);
         // Voice layout INIT ALL gives (host parameter multi_all_voices_on_part1,
         // saved with the song): off = the hardware's (voices 1, 3, 5 on part 1
@@ -344,8 +344,8 @@ namespace ambika_plugin
         bool showKnobValuesSetting = false;
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;
-        int defaultCardSetting = 0;
-        bool presetCardsSetting = false;
+        std::atomic<int> defaultCardSetting { 0 };
+        std::atomic<bool> presetCardsSetting { false };
         std::array<int, kNumVoices> appliedVoiceParts {};
         // Filter card per physical voice.
         std::array<std::atomic<float>*, kNumVoices> rawVoiceCards {};

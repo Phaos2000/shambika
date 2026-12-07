@@ -2054,6 +2054,10 @@ int main()
         for (int v = 0; v < kNumVoices; ++v)
             allSmr4 = allSmr4 && get (processor, voiceCardId (v)) == 2.0f;
         check (allSmr4, "INIT ALL PARTS fits the default card (SMR4) to every voice");
+        bool allClean = true;
+        for (int part = 0; part < kNumParts; ++part)
+            allClean = allClean && ! presets.isModified (part);
+        check (allClean, "INIT ALL PARTS marks the final default-card layout unmodified");
         {
             AmbikaAudioProcessor fresh;
             bool freshSmr4 = true;
@@ -2338,12 +2342,58 @@ int main()
     }
 
 
+    // Metadata is read by editors concurrently with DAW project recall.
+    {
+        AmbikaAudioProcessor p;
+        auto& library = p.presets();
+        library.setDirectory (dir.getChildFile ("metadata-concurrency"));
+        std::array<juce::ValueTree, 2> states { juce::ValueTree ("Metadata"), juce::ValueTree ("Metadata") };
+        std::array<PresetInfo, 2> expected;
+        bool fixturesOk = true;
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::String name = "Snapshot " + juce::String (i);
+            fixturesOk &= library.save (0, name, { name }, name, name, false).wasOk();
+            library.writeState (states[(size_t) i]);
+            expected[(size_t) i] = library.currentInfo (0, StorageObjectType::Program);
+            fixturesOk &= expected[(size_t) i].name == name;
+        }
+        check (fixturesOk, "concurrent metadata snapshot fixtures");
+        std::atomic<bool> started { false }, stop { false };
+        std::thread writer ([&]
+        {
+            started.store (true, std::memory_order_release);
+            for (unsigned i = 0; ! stop.load (std::memory_order_acquire); ++i)
+            {
+                library.readState (states[i % 2]);
+                std::this_thread::yield();
+            }
+        });
+        while (! started.load (std::memory_order_acquire)) std::this_thread::yield();
+        bool coherent = true;
+        for (int i = 0; i < 2048; ++i)
+        {
+            const auto info = preset_sort::currentInfo (library, 0, StorageObjectType::Program);
+            const auto matches = [&info] (const PresetInfo& ref)
+            {
+                return info.name == ref.name && info.file == ref.file && info.tags == ref.tags
+                    && info.author == ref.author && info.comment == ref.comment;
+            };
+            coherent &= matches (expected[0]) || matches (expected[1]);
+            coherent &= ! library.isModified (0);
+        }
+        stop.store (true, std::memory_order_release);
+        writer.join();
+        check (coherent, "preset metadata and modified baseline remain coherent during recall");
+    }
+
     // Prepared numeric MIDI payloads must match the existing loader, with
     // no dependency on live APVTS values during preparation or application.
     {
         AmbikaAudioProcessor p;
         auto& library = p.presets();
         library.setDirectory(dir.getChildFile("prepared-midi"));
+        p.setLoadsPresetCards (true);
         const auto equal = [](const MidiParameterImage& a, const MidiParameterImage& b)
         {
             return a.parts == b.parts && a.globals == b.globals;
@@ -2360,7 +2410,7 @@ int main()
             std::array<const int*,kNumParts> pointers{};
             for(int i=0;i<kNumParts;++i) pointers[(size_t)i]=image.parts[(size_t)i].data();
             const auto* globals=image.globals.data();
-            ok = ok && PresetManager::applyPreparedMidiSlot(prepared,mask,image);
+            ok = ok && PresetManager::applyPreparedMidiSlot(prepared,mask,image,p.loadsPresetCards());
             for(int i=0;i<kNumParts;++i) ok &= pointers[(size_t)i]==image.parts[(size_t)i].data();
             ok &= globals==image.globals.data();
             const auto loaded=library.loadMidiProgram(bank,slot,mask);
@@ -2467,6 +2517,33 @@ int main()
             "PREPARED MIDI: legacy MULTI defaults");
 
 
+        // PRESET CARDS is evaluated at selection time, not bank preparation.
+        for (bool preparationPolicy : { false, true })
+        {
+            p.setLoadsPresetCards (preparationPolicy);
+            auto cached = library.prepareMidiBank();
+            p.setLoadsPresetCards (! preparationPolicy);
+            for (const auto address : { std::pair{1,42}, std::pair{51,127} })
+            {
+                for (int v = 0; v < kNumVoices; ++v)
+                {
+                    set (p, voicePartId (v), 1.f);
+                    set (p, voiceCardId (v), 0.f);
+                }
+                auto image = library.captureMidiParameterImage();
+                const auto* slot = cached->lookup (address.first, address.second);
+                const bool load = p.loadsPresetCards();
+                const bool applied = slot && PresetManager::applyPreparedMidiSlot (*slot, 1, image, load);
+                const auto result = library.loadMidiProgram (address.first, address.second, 1);
+                const int voice = address.first == 1 ? 0 : 4;
+                const float expectedCard = load ? (address.first == 1 ? 2.f : 3.f) : 0.f;
+                check (applied && result.wasOk() && equal (image, library.captureMidiParameterImage())
+                           && get (p, voiceCardId (voice)) == expectedCard,
+                       "prepared program/multi honours changed PRESET CARDS policy");
+            }
+        }
+        p.setLoadsPresetCards (true);
+
         // Build two immutable bank generations from the observed files.
         // Old readers keep their generation alive while a replacement is
         // prepared on the owner thread, with no refcounting in lookup.
@@ -2486,7 +2563,7 @@ int main()
         auto beforeBank=library.captureMidiParameterImage();
         auto referenceBank=beforeBank;
         const auto* cachedLegacy=firstBank->lookup(1,42);
-        check(cachedLegacy && PresetManager::applyPreparedMidiSlot(*cachedLegacy,5,referenceBank),
+        check(cachedLegacy && PresetManager::applyPreparedMidiSlot(*cachedLegacy,5,referenceBank,p.loadsPresetCards()),
             "PREPARED BANK: apply frozen native payload");
         check(overrideFile.deleteFile() && badSlot.deleteFile()
             && legacy.replaceWithText(R"json({"format":"eureka-preset","version":1,"name":"Updated","parameters":{"filter_cutoff":88}})json"),
@@ -2500,7 +2577,7 @@ int main()
                 for(int i=0;i<1024;++i)
                 {
                     const auto* slot=firstBank->lookup(1,42);
-                    if(slot!=cachedLegacy || !slot || !PresetManager::applyPreparedMidiSlot(*slot,5,image)
+                    if(slot!=cachedLegacy || !slot || !PresetManager::applyPreparedMidiSlot(*slot,5,image,p.loadsPresetCards())
                         || !equal(image,referenceBank))
                         readersOk.store(false,std::memory_order_relaxed);
                 }
@@ -2515,7 +2592,7 @@ int main()
             && secondBank->status(0,7)==SlotStatus::Ready
             && secondBank->status(1,43)==SlotStatus::Missing
             && updated && updated!=cachedLegacy
-            && PresetManager::applyPreparedMidiSlot(*updated,5,newImage)
+            && PresetManager::applyPreparedMidiSlot(*updated,5,newImage,p.loadsPresetCards())
             && !equal(newImage,referenceBank)
             && equal(beforeBank,library.captureMidiParameterImage()),
             "PREPARED BANK: 4096 concurrent frozen applications across replacement preparation");
@@ -2528,22 +2605,66 @@ int main()
         PreparedMidiSlot frozen;
         auto oldImage=library.captureMidiParameterImage(), expectedImage=oldImage;
         check(library.prepareMidiSlot(1,42,frozen).wasOk()
-            && PresetManager::applyPreparedMidiSlot(frozen,1,expectedImage)
+            && PresetManager::applyPreparedMidiSlot(frozen,1,expectedImage,p.loadsPresetCards())
             && legacy.deleteFile()
-            && PresetManager::applyPreparedMidiSlot(frozen,1,oldImage)
+            && PresetManager::applyPreparedMidiSlot(frozen,1,oldImage,p.loadsPresetCards())
             && equal(oldImage,expectedImage)
             && library.prepareMidiSlot(1,42,invalid).failed(),
             "PREPARED MIDI: frozen payload remains valid after file removal");
         auto malformed=oldImage;
         malformed.parts[0].clear();
         const auto beforeMalformed=malformed;
-        check(!PresetManager::applyPreparedMidiSlot(frozen,1,malformed)
+        check(!PresetManager::applyPreparedMidiSlot(frozen,1,malformed,p.loadsPresetCards())
             && equal(malformed,beforeMalformed),"PREPARED MIDI: invalid image rejected before mutation");
         std::printf("PREPARED MIDI TOTAL: %d comparisons, %lld numeric values, %d failures\n",
                     comparisons,parameterComparisons,failures-failuresBefore);
         check(failures==failuresBefore,"PREPARED MIDI: complete equivalence suite");
     }
 
+
+    // A host preparing a bank while the editor selects another folder
+    // must get one coherent root, not slots assembled from two libraries.
+    {
+        AmbikaAudioProcessor p;
+        auto& library = p.presets();
+        const auto first = dir.getChildFile ("bank-folder-A");
+        const auto second = dir.getChildFile ("bank-folder-B");
+        for (const auto& root : { first, second })
+        {
+            library.setDirectory (root);
+            for (int bank : { 1, 2 })
+            {
+                const auto slot = library.midiBankFile (bank, 42);
+                slot.getParentDirectory().createDirectory();
+                check (slot.replaceWithText (R"json({"format":"eureka-preset","version":1,"name":"Folder snapshot","parameters":{"filter_cutoff":17}})json"),
+                       "bank folder snapshot fixture");
+            }
+        }
+        std::atomic<bool> stop { false }, started { false };
+        std::thread writer ([&]
+        {
+            started.store (true, std::memory_order_release);
+            while (! stop.load (std::memory_order_acquire))
+            {
+                library.setDirectory (first);
+                library.setDirectory (second);
+                std::this_thread::yield();
+            }
+        });
+        while (! started.load (std::memory_order_acquire)) std::this_thread::yield();
+        bool coherent = true;
+        for (int repeat = 0; repeat < 8; ++repeat)
+        {
+            auto bank = library.prepareMidiBank();
+            const auto* a = bank->identity (PreparedMidiBank::slotsPerBank + 42);
+            const auto* b = bank->identity (2 * PreparedMidiBank::slotsPerBank + 42);
+            coherent &= a && b && ((a->program.file.isAChildOf (first) && b->program.file.isAChildOf (first))
+                                   || (a->program.file.isAChildOf (second) && b->program.file.isAChildOf (second)));
+        }
+        stop.store (true, std::memory_order_release);
+        writer.join();
+        check (coherent, "prepared bank uses one folder snapshot during concurrent selection");
+    }
 
     // Prepared render-session path: compare timestamped MIDI
     // to an explicit ordinary preset load at exactly the same boundary.

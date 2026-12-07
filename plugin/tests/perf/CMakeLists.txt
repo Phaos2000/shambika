@@ -6,3 +6,7 @@ add_subdirectory("${SHAMBIKA_SOURCE}/plugin" plugin)
 add_executable(cpu_check cpu.cc)
 target_compile_features(cpu_check PRIVATE cxx_std_20)
 target_link_libraries(cpu_check PRIVATE ambika_engine)
+
+add_executable(live_oversampling_check live_oversampling_check.cc)
+target_compile_features(live_oversampling_check PRIVATE cxx_std_20)
+target_link_libraries(live_oversampling_check PRIVATE ambika_engine)

@@ -25,7 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      BASE_SHA: ${{ inputs.baseline || '26e91f9b48e7a574d8fddaf39332363dadf1c236' }}
+      # Compare automatic pushes to the immediately preceding development revision.
+      BASE_SHA: ${{ inputs.baseline || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || '26e91f9b48e7a574d8fddaf39332363dadf1c236' }}
       CAND_SHA: ${{ github.sha }}
     steps:
       - name: Check immutable revisions
@@ -71,7 +72,7 @@ jobs:
               -DSHAMBIKA_SOURCE="$PWD/$variant" -DCMAKE_BUILD_TYPE=Release \
               -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON \
               -DAMBIKA_CPU_FAST_PATHS=ON 2>&1 | tee "evidence/configure-$variant.log"
-            nice -n 5 cmake --build "build-$variant" --target cpu_check --parallel 2 \
+            nice -n 5 cmake --build "build-$variant" --target cpu_check live_oversampling_check --parallel 2 \
               2>&1 | tee "evidence/build-$variant.log"
           done
       - name: Paired full-engine timing and exact output
@@ -87,6 +88,14 @@ jobs:
             evidence/paired.csv 7 1000 "$cpu" 48000 64 2>&1 | tee evidence/matrix.log
           python3 candidate/plugin/tests/perf/summarize.py evidence/paired.csv \
             2>&1 | tee evidence/summary.txt
+      - name: Paired live oversampling setup and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          python3 candidate/plugin/tests/perf/switch_compare.py \
+            build-baseline/live_oversampling_check build-candidate/live_oversampling_check \
+            evidence/switch-paired.csv 7 "$cpu" 2>&1 | tee evidence/switch-summary.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

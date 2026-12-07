@@ -22,6 +22,10 @@ const uint8_t kAllSoundOff = 120;
 const uint8_t kResetAllControllers = 121;
 const uint8_t kAllNotesOff = 123;
 
+int OversamplingFactor(int requested) {
+  return requested >= Engine::kMaxOversampling ? Engine::kMaxOversampling : Engine::kOversampling;
+}
+
 }  // namespace
 
 void Engine::Init(double host_sample_rate) {
@@ -41,6 +45,7 @@ void Engine::Init(double host_sample_rate) {
     voices_[i].set_pan_mod(extra(kExtraPanMod));
     voices_[i].set_yam(extra(kExtraYam));
   }
+  resamplers_->Init(oversampling_, host_sample_rate_);
   InitAnalogPath();
   for (uint8_t i = 0; i < kNumParts; ++i) {
     parts_[i].Init(voices_, i, &controller_rng_);
@@ -69,29 +74,53 @@ void Engine::Init(double host_sample_rate) {
   idle_ticks_ = 0;
 }
 
+void Engine::OversamplingStreams::Init(int factor, double hostRate) {
+  const double internalRate = kNativeSampleRate * factor;
+  left.Init(internalRate, hostRate, kAudioBlockSize * factor);
+  right.InitLike(left);
+  for (auto& pair : voices)
+    for (auto& channel : pair) channel.InitLike(left);
+  hostRate_ = hostRate;
+  factor_ = factor;
+}
+
 void Engine::InitAnalogPath() {
   const double internal_rate = kNativeSampleRate * oversampling_;
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     analog_[i].Init(internal_rate, oversampling_);
     ApplyVoiceCard(i);
   }
-  // Every converter starts again together, so the voice outputs stay in
-  // step with the main mix.
-  resampler_left_.Init(internal_rate, host_sample_rate_, kAudioBlockSize * oversampling_);
-  resampler_right_.InitLike(resampler_left_);
-  for (auto& pair : voice_resamplers_) {
-    for (auto& r : pair) r.InitLike(resampler_left_);
-  }
   latency_samples_ = static_cast<int>(std::lround(
-      resampler_left_.latency_in_input_samples() * host_sample_rate_ / internal_rate));
+      resamplers_->left.latency_in_input_samples() * host_sample_rate_ / internal_rate));
   pan_coefficient_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * internal_rate)));
 }
 
+Engine::PreparedOversampling Engine::PrepareOversampling(int factor, double hostSampleRate) {
+  if (!std::isfinite(hostSampleRate) || hostSampleRate <= 0.0) return {};
+  auto prepared = std::make_unique<OversamplingStreams>();
+  prepared->Init(OversamplingFactor(factor), hostSampleRate);
+  return prepared;
+}
+
+bool Engine::InstallPreparedOversampling(int factor, PreparedOversampling& prepared) {
+  factor = OversamplingFactor(factor);
+  if (!prepared || prepared->factor_ != factor || prepared->hostRate_ != host_sample_rate_)
+    return false;
+  if (oversampling_ != factor) {
+    resamplers_.swap(prepared);
+    oversampling_ = factor;
+    InitAnalogPath();
+  }
+  // A consumed token can only retire storage. Its ring buffers and shared
+  // kernel survive until the control thread releases it outside the lock.
+  prepared->factor_ = 0;
+  return true;
+}
+
 void Engine::SetOversampling(int factor) {
-  factor = factor >= kMaxOversampling ? kMaxOversampling : kOversampling;
-  if (factor == oversampling_) return;
-  oversampling_ = factor;
-  InitAnalogPath();
+  if (OversamplingFactor(factor) == oversampling_) return;
+  auto prepared = PrepareOversampling(factor, host_sample_rate_);
+  InstallPreparedOversampling(factor, prepared);
 }
 
 namespace {
@@ -305,8 +334,8 @@ void Engine::SetDirectOutputs(uint8_t mask) {
   for (uint8_t v = 0; v < kNumVoices; ++v) {
     if ((mask & (1 << v)) && !(direct_mask_ & (1 << v))) {
       // Joins from silence, aligned with the main output.
-      voice_resamplers_[v][0].SyncTo(resampler_left_);
-      voice_resamplers_[v][1].SyncTo(resampler_left_);
+      resamplers_->voices[v][0].SyncTo(resamplers_->left);
+      resamplers_->voices[v][1].SyncTo(resamplers_->left);
     }
   }
   direct_mask_ = mask;
@@ -757,10 +786,10 @@ void Engine::RenderControlBlock() {
     }
     pan_[i] = pan;
     if (direct) {
-      voice_resamplers_[i][0].PushStereo(voice_resamplers_[i][1], mix_left, mix_right, n);
+      resamplers_->voices[i][0].PushStereo(resamplers_->voices[i][1], mix_left, mix_right, n);
     }
   }
-  resampler_left_.PushStereo(resampler_right_, block_left_, block_right_, n);
+  resamplers_->left.PushStereo(resamplers_->right, block_left_, block_right_, n);
 }
 
 #if defined(_MSC_VER)
@@ -771,14 +800,14 @@ __attribute__((noinline))
 bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs) {
   for(int v=0;v<kNumVoices;++v)
     if(!voice_level(v)||!voice_outputs[2*v]||!voice_outputs[2*v+1]) return false;
-  Resampler* ls[kNumVoices+1]={&resampler_left_},*rs[kNumVoices+1]={&resampler_right_};
+  Resampler* ls[kNumVoices+1]={&resamplers_->left},*rs[kNumVoices+1]={&resamplers_->right};
   float* outs[kNumVoices+1]={left},*rights[kNumVoices+1]={right};
   for(int v=0;v<kNumVoices;++v){
-    ls[v+1]=&voice_resamplers_[v][0]; rs[v+1]=&voice_resamplers_[v][1];
+    ls[v+1]=&resamplers_->voices[v][0]; rs[v+1]=&resamplers_->voices[v][1];
     outs[v+1]=voice_outputs[2*v]; rights[v+1]=voice_outputs[2*v+1];
   }
   for(int i=0;i<n;++i){
-    while(!resampler_left_.CanPop()) RenderControlBlock();
+    while(!resamplers_->left.CanPop()) RenderControlBlock();
     Resampler::PopStereoGroup(ls,rs,outs,rights,kNumVoices+1,i);
   }
   return true;
@@ -794,24 +823,24 @@ void Engine::Render(float* left, float* right, int num_samples,
   if (densePermitted && direct_mask_ == ((1u << kNumVoices) - 1u) && voice_outputs &&
       RenderDenseDirect(left,right,num_samples,voice_outputs)) return;
   for (int i = 0; i < num_samples; ++i) {
-    while (!resampler_left_.CanPop()) {
+    while (!resamplers_->left.CanPop()) {
       RenderControlBlock();
     }
     if (!direct_mask_) {
       // Main mix only: pop the outputs already available together. Control
       // blocks still run exactly when the next output needs one.
-      i += resampler_left_.PopStereoRun(resampler_right_, &left[i], &right[i], num_samples - i) - 1;
+      i += resamplers_->left.PopStereoRun(resamplers_->right, &left[i], &right[i], num_samples - i) - 1;
       continue;
     }
-    resampler_left_.PopStereo(resampler_right_, &left[i], &right[i]);
+    resamplers_->left.PopStereo(resamplers_->right, &left[i], &right[i]);
     for (uint8_t v = 0; v < kNumVoices; ++v) {
       if (!(direct_mask_ & (1 << v))) continue;
       // Popped even without a destination, to stay in step with the mix.
       if (voice_outputs != nullptr && voice_outputs[2 * v] != nullptr) {
-        voice_resamplers_[v][0].PopStereo(voice_resamplers_[v][1],
+        resamplers_->voices[v][0].PopStereo(resamplers_->voices[v][1],
             &voice_outputs[2 * v][i], &voice_outputs[2 * v + 1][i]);
       } else {
-        voice_resamplers_[v][0].DiscardStereo(voice_resamplers_[v][1]);
+        resamplers_->voices[v][0].DiscardStereo(resamplers_->voices[v][1]);
       }
     }
   }

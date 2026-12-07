@@ -74,6 +74,11 @@ namespace ambika_plugin
             programMaskHook = hook;
             programMaskContext = context;
         }
+        void setOversamplingPreparationHookForTest (void (*hook)(void*, int, double), void* context) noexcept
+        {
+            oversamplingPreparationHook = hook;
+            oversamplingPreparationContext = context;
+        }
         void setPreparedRootClaimHookForTest (void (*hook)(AmbikaAudioProcessor&)) noexcept
         {
             preparedRootClaimHook = hook;
@@ -152,8 +157,7 @@ namespace ambika_plugin
         // 39.2 kHz: 2 (default) or 4 (quality: the cutoff and the whistle stay
         // true up to the top of the range, at about twice the filter cost).
         // Saved with the project; a change from the editor is also the per-user
-        // default ("oversampling") for new instances. Applied at once; the
-        // audio pauses for a moment while it changes.
+        // default ("oversampling") for new instances.
         bool receivesPrograms() const { return receivePrograms.load(std::memory_order_relaxed); }
         void setReceivesPrograms(bool on);
         bool importsYam() const { return yamImport.load(std::memory_order_relaxed); }
@@ -336,6 +340,8 @@ namespace ambika_plugin
         void (*programMaskHook)(void*) = nullptr;
         void* programMaskContext = nullptr;
         void (*preparedRootClaimHook)(AmbikaAudioProcessor&) = nullptr;
+        void (*oversamplingPreparationHook)(void*, int, double) = nullptr;
+        void* oversamplingPreparationContext = nullptr;
 #endif
         void loadPresetFolderSetting (const juce::PropertiesFile& settings);
 
@@ -359,8 +365,12 @@ namespace ambika_plugin
         std::atomic<float>* rawAllVoicesOnPart1 = nullptr;
         int64_t appliedExtrasMask = -1;
         void setBoolParameter (const juce::String& id, bool on);
-        void applyOversampling (int factor);  // this instance only
-        std::atomic<int> oversamplingSetting { 2 };
+        bool applyOversampling (int factor, bool saveAsDefault = false);
+        void publishEngineLatency();
+        // The callback lock protects request order, engine rate changes and latency publication ownership.
+        uint64_t oversamplingRequest = 0;
+        bool publishingEngineLatency = false;
+        std::atomic<int> oversamplingSetting { 2 };  // applied factor for the editor and project state
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
         juce::String themeSetting { "pixel" };
         bool showKnobValuesSetting = false;

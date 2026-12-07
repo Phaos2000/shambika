@@ -126,6 +126,145 @@ namespace
         auto* raw = p.parameters().getRawParameterValue (id);
         return raw == nullptr ? NAN : raw->load();
     }
+
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+    // A real processor setter stops at the entry to off-lock preparation. The
+    // unusual rates give the 4x request a fresh sinc cache key in each run.
+    void checkLiveOversampling (const juce::File& dir, bool hostReprepares)
+    {
+        const double initialRate = hostReprepares ? 47993.0 : 47991.0;
+        constexpr double newRate = 96000.0;
+        constexpr int blockSize = 256;
+        const juce::String label = hostReprepares ? "LIVE OVERSAMPLING reprepare: " : "LIVE OVERSAMPLING cancel: ";
+        AmbikaAudioProcessor candidate, reference;
+        auto layout = candidate.getBusesLayout();
+        layout.outputBuses.set (1, juce::AudioChannelSet::stereo());
+        for (auto* p : { &candidate, &reference })
+        {
+            if (! p->setBusesLayout (layout) || p->getTotalNumOutputChannels() != 4)
+            {
+                check (false, label + "stereo main and voice 1 direct buses available");
+                return;
+            }
+            p->presets().setDirectory (dir.getChildFile ("live-oversampling"));
+            p->setOversampling (2);
+            p->setAllExtras (false);
+            p->setExtra (AdditionId::OwnOutputs, true);
+            for (int v = 0; v < kNumVoices; ++v)
+                set (*p, voicePartId (v), v < 2 ? float (v + 1) : 0.0f);
+            set (*p, partChannelId (0), 1.0f);
+            set (*p, partChannelId (1), 2.0f);
+            set (*p, voiceOutputId (0), 1.0f);
+            p->prepareToPlay (initialRate, blockSize);
+        }
+        auto savedFactor = [] (AmbikaAudioProcessor& p) {
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            const auto xml = AmbikaAudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+            return xml != nullptr ? xml->getIntAttribute ("oversampling", -1) : -1;
+        };
+        auto compareBlocks = [&] (int blocks, bool startNotes, const juce::String& phase) {
+            bool exact = true;
+            double mainEnergy = 0, directEnergy = 0;
+            for (int n = 0; n < blocks; ++n)
+            {
+                juce::MidiBuffer events;
+                if (startNotes && n == 0)
+                {
+                    events.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                    events.addEvent (juce::MidiMessage::noteOn (2, 67, (juce::uint8) 100), 17);
+                }
+                juce::MidiBuffer referenceEvents (events);
+                juce::AudioBuffer<float> actual (4, blockSize), expected (4, blockSize);
+                actual.clear();
+                expected.clear();
+                candidate.processBlock (actual, events);
+                reference.processBlock (expected, referenceEvents);
+                for (int c = 0; c < 4; ++c)
+                    for (int i = 0; i < blockSize; ++i)
+                    {
+                        const float x = actual.getSample (c, i), y = expected.getSample (c, i);
+                        exact = exact && std::isfinite (x) && x == y;
+                        (c < 2 ? mainEnergy : directEnergy) += double (y) * y;
+                    }
+            }
+            std::printf ("%s%s: %d PCM values, main %.9g direct %.9g, exact %d\n",
+                         label.toRawUTF8(), phase.toRawUTF8(), blocks * blockSize * 4,
+                         mainEnergy, directEnergy, (int) exact);
+            check (exact && mainEnergy > 1e-6 && directEnergy > 1e-6 && candidate.voiceDirect (0),
+                   label + phase + " main/direct audio matches the serial reference");
+        };
+        compareBlocks (8, true, "initial held notes");
+
+        struct Barrier
+        {
+            explicit Barrier (double rate) : initialRate (rate) {}
+            double initialRate;
+            juce::WaitableEvent entered, resume;
+            std::atomic<int> initial { 0 }, at96k { 0 }, unexpected { 0 };
+            std::atomic<bool> expired { false };
+        } barrier { initialRate };
+        candidate.setOversamplingPreparationHookForTest ([] (void* context, int factor, double rate) {
+            auto& b = *static_cast<Barrier*> (context);
+            if (factor == 4 && rate == b.initialRate && b.initial.fetch_add (1) == 0)
+            {
+                b.entered.signal();
+                if (! b.resume.wait (15000)) b.expired = true;
+            }
+            else if (factor == 4 && rate == newRate)
+                ++b.at96k;
+            else
+                ++b.unexpected;
+        }, &barrier);
+        std::thread setter ([&] { candidate.setOversampling (4); });
+        const bool entered = barrier.entered.wait (5000);
+        const auto& callback = candidate.getCallbackLock();
+        const bool acquired = entered && callback.tryEnter();
+        check (acquired, label + "host acquired the JUCE callback lock while preparation was paused");
+        if (acquired)
+        {
+            const juce::ScopeGuard unlock { [&] { callback.exit(); } };
+            compareBlocks (3, false, "during cold preparation");
+        }
+        if (acquired)
+        {
+            check (candidate.oversampling() == 2 && savedFactor (candidate) == 2
+                   && candidate.getLatencySamples() == reference.getLatencySamples(),
+                   label + "active factor, project state and latency still describe 2x");
+            if (hostReprepares)
+            {
+                candidate.prepareToPlay (newRate, blockSize);
+                reference.prepareToPlay (newRate, blockSize);
+                check (candidate.getLatencySamples() == reference.getLatencySamples(),
+                       label + "96 kHz latency matches serial 2x preparation");
+                // Host preparation resets the engine. Hold fresh notes at
+                // 96 kHz across the eventual 4x installation.
+                compareBlocks (8, true, "after host preparation");
+            }
+            else
+                candidate.setOversampling (2);
+        }
+        barrier.resume.signal();
+        setter.join();
+        candidate.setOversamplingPreparationHookForTest (nullptr, nullptr);
+        check (entered && ! barrier.expired && barrier.initial == 1 && barrier.unexpected == 0
+               && barrier.at96k == (hostReprepares ? 1 : 0),
+               label + "preparation visits exactly the intended host rates");
+
+        const int finalFactor = hostReprepares ? 4 : 2;
+        // Inspect persistence before the serial setter can alter the user default.
+        {
+            AmbikaAudioProcessor nextInstance;
+            check (nextInstance.oversampling() == finalFactor && candidate.oversampling() == finalFactor
+                   && savedFactor (candidate) == finalFactor, label + "instance, saved project and new-instance default agree");
+        }
+        if (hostReprepares) reference.setOversampling (4);
+        check (candidate.getLatencySamples() == reference.getLatencySamples(),
+               label + "final host latency agrees with the serial processor");
+        compareBlocks (8, false, "after setter completion");
+        candidate.setOversampling (2);
+    }
+#endif
 }
 
 int main()
@@ -1711,6 +1850,11 @@ int main()
             check (loaded.oversampling() == 4, "(and on an instance at 4x it stays 4x)");
         }
     }
+
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+    checkLiveOversampling (dir, false);
+    checkLiveOversampling (dir, true);
+#endif
 
 #if defined(AMBIKA_TEST_OVERSAMPLING)
     // An oversampling request must not publish a factor before it can

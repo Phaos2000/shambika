@@ -17,6 +17,7 @@
 #define AMBIKA_PLUGIN_ENGINE_H_
 
 #include <stdint.h>
+#include <memory>
 
 #include "analog.h"
 #include "part.h"
@@ -185,6 +186,33 @@ class Engine : private PartNoteSink {
   // Render() may run.
   void SetOversampling(int factor);
   int oversampling() const { return oversampling_; }
+
+  struct OversamplingState {
+    double hostSampleRate;
+    int factor;
+  };
+  // Read under the same lock that serializes Init, Render and live installation.
+  OversamplingState oversampling_state() const noexcept { return {host_sample_rate_, oversampling_}; }
+
+  class OversamplingStreams {
+   public:
+    OversamplingStreams() = default;
+    OversamplingStreams(const OversamplingStreams&) = delete;
+    OversamplingStreams& operator=(const OversamplingStreams&) = delete;
+   private:
+    friend class Engine;
+    void Init(int factor, double hostRate);
+    double hostRate_ = 0.0;
+    int factor_ = 0;
+    Resampler left, right;
+    Resampler voices[kNumVoices][2];
+  };
+  using PreparedOversampling = std::unique_ptr<OversamplingStreams>;
+  // Build fresh converters without touching the running engine. Installation
+  // requires the render lock and leaves retired buffers in the caller's token.
+  // A successful call consumes the token. A mismatch leaves it available.
+  static PreparedOversampling PrepareOversampling(int factor, double hostSampleRate);
+  bool InstallPreparedOversampling(int factor, PreparedOversampling& prepared);
   uint8_t direct_outputs() const { return direct_mask_; }
 
   // Renders stereo output at the host rate. voice_outputs, if not null,
@@ -237,9 +265,8 @@ class Engine : private PartNoteSink {
   Part parts_[kNumParts];
   PartMapping mappings_[kNumParts];
   uint8_t voice_parts_[kNumVoices];
-  Resampler resampler_left_;
-  Resampler resampler_right_;
-  Resampler voice_resamplers_[kNumVoices][2];
+  // Keep each set of stereo peers at fixed addresses throughout its lifetime.
+  PreparedOversampling resamplers_ = std::make_unique<OversamplingStreams>();
   float voice_left_[kNumVoices][kAudioBlockSize * kMaxOversampling];
   float voice_right_[kNumVoices][kAudioBlockSize * kMaxOversampling];
   uint8_t direct_mask_ = 0;
@@ -252,7 +279,7 @@ class Engine : private PartNoteSink {
   uint32_t additions_ = kDefaultExtras;
   int oversampling_ = kOversampling;
   double host_sample_rate_ = 48000.0;
-  // Analog stages and rate converters for oversampling_ and the host rate.
+  // Reset the analog stages, using the installed converters for latency.
   void InitAnalogPath();
   // Filter card per voice, kept here so it survives Init().
   uint8_t voice_card_[kNumVoices] = {};

@@ -312,35 +312,92 @@ namespace ambika_plugin
         writeExtrasDefaults (*openUserSettings(), d);
     }
 
-    void AmbikaAudioProcessor::applyOversampling (int factor)
+    bool AmbikaAudioProcessor::applyOversampling (int factor, bool saveAsDefault)
     {
         factor = factor >= 4 ? 4 : 2;
-        // Use the same control-thread transaction as project recall and save.
-        // The old exchange before the callback lock allowed two writers to
-        // publish in one order but rebuild the actual engine in the opposite.
-        const juce::ScopedLock transaction (programTransaction);
-        int latency = 0;
+        // All editors in this process share the user default. Project recall changes only this instance.
+        static std::atomic<uint64_t> latestDefaultRequest { 0 };
+        uint64_t request, defaultRequest = 0;
+        double hostRate;
+        bool alreadyApplied;
         {
-            // Rebuilds the rate converters (it allocates): the audio callback waits.
+            const juce::ScopedLock transaction (programTransaction);
             const juce::ScopedLock lock (getCallbackLock());
-            if (oversamplingSetting.load (std::memory_order_relaxed) == factor)
-                return;
-            engine->SetOversampling (factor);
-            latency = engine->latency_samples();
-            oversamplingSetting.store (factor, std::memory_order_release);
+            request = ++oversamplingRequest;  // A no-op also supersedes an unfinished switch.
+            if (saveAsDefault)
+                defaultRequest = ++latestDefaultRequest;
+            const auto current = engine->oversampling_state();
+            hostRate = current.hostSampleRate;
+            alreadyApplied = current.factor == factor;
         }
-        // Do not notify the host while holding the callback lock. The
-        // transaction still serializes other oversampling writers.
-        setLatencySamples (latency);
+
+        if (saveAsDefault)
+        {
+            static juce::CriticalSection defaultWriteLock;
+            const juce::ScopedLock lock (defaultWriteLock);
+            if (defaultRequest == latestDefaultRequest.load())
+            {
+                prepareUserSettings();
+                openUserSettings()->setValue ("oversampling", factor);
+            }
+        }
+        if (alreadyApplied)
+            return false;
+
+        for (;;)
+        {
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+            if (oversamplingPreparationHook)
+                oversamplingPreparationHook (oversamplingPreparationContext, factor, hostRate);
+#endif
+            auto prepared = ambika::plugin::Engine::PrepareOversampling (factor, hostRate);
+            if (! prepared)
+                return false;
+            {
+                const juce::ScopedLock transaction (programTransaction);
+                const juce::ScopedLock lock (getCallbackLock());
+                if (request != oversamplingRequest)
+                    return false;
+                if (engine->InstallPreparedOversampling (factor, prepared))
+                {
+                    oversamplingSetting.store (factor);
+                    return true;
+                }
+                // The host changed its sample rate while the converter was being built.
+                hostRate = engine->oversampling_state().hostSampleRate;
+            }
+        }
+    }
+
+    void AmbikaAudioProcessor::publishEngineLatency()
+    {
+        int latency;
+        {
+            const juce::ScopedLock lock (getCallbackLock());
+            if (publishingEngineLatency)
+                return;
+            publishingEngineLatency = true;
+            latency = engine->latency_samples();
+        }
+        for (;;)
+        {
+            // Host listeners may re-enter. One publisher drains any changes made during notification.
+            setLatencySamples (latency);
+            const juce::ScopedLock lock (getCallbackLock());
+            const int current = engine->latency_samples();
+            if (latency == current)
+            {
+                publishingEngineLatency = false;
+                return;
+            }
+            latency = current;
+        }
     }
 
     void AmbikaAudioProcessor::setOversampling (int factor)
     {
-        factor = factor >= 4 ? 4 : 2;
-        applyOversampling (factor);
-        // Also the default for new instances.
-        prepareUserSettings();
-        openUserSettings()->setValue ("oversampling", factor);
+        if (applyOversampling (factor, true))
+            publishEngineLatency();
     }
 
     void AmbikaAudioProcessor::setColours (juce::uint32 display, juce::uint32 led, bool save)
@@ -560,27 +617,31 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
-        engine->Init (sampleRate);
-        midiClock.reset (sampleRate);
-        sampleClock = 0;
-        expectedHostSampleValid = false;
-        // Engine::Init restores the defaults; push every parameter again.
-        for (auto& values : appliedValues)
-            std::fill (values.begin(), values.end(), INT_MIN);
-        appliedRawValid.fill (false);
-        appliedVoiceParts.fill (INT_MIN);
-        appliedVoiceMode = appliedUnison = -1;
-        for (auto& range : appliedKeyRange)
-            range.fill (INT_MIN);
-        captureRenderParameters();
-        applyParameters();
-        setLatencySamples (engine->latency_samples());
+        {
+            // Host preparation and a live editor switch may overlap. Keep the full engine reset
+            // and parameter reapplication together so both use the same rate and voice cards.
+            const juce::ScopedLock lock (getCallbackLock());
+            engine->Init (sampleRate);
+            midiClock.reset (sampleRate);
+            sampleClock = 0;
+            expectedHostSampleValid = false;
+            for (auto& values : appliedValues)
+                std::fill (values.begin(), values.end(), INT_MIN);
+            appliedRawValid.fill (false);
+            appliedVoiceParts.fill (INT_MIN);
+            appliedVoiceMode = appliedUnison = -1;
+            for (auto& range : appliedKeyRange)
+                range.fill (INT_MIN);
+            captureRenderParameters();
+            applyParameters();
+        }
 
         left.assign ((size_t) juce::jmax (1, samplesPerBlock), 0.0f);
         right.assign (left.size(), 0.0f);
         voiceScratch.assign (left.size() * 2 * kNumVoices, 0.0f);
         gainSmoothed.reset (sampleRate, 0.02);
         gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (renderFrame.gainDb));
+        publishEngineLatency();
     }
 
 
@@ -2022,6 +2083,7 @@ namespace ambika_plugin
     {
         if (! stateBlobIsSafe (data, sizeInBytes))
             return;  // Too deep or too large to parse safely: keep the current state.
+        bool latencyChanged = false;
         if (auto xml = getXmlFromBinary (data, sizeInBytes))
         {
             if (xml->hasTagName (state.state.getType()))
@@ -2037,7 +2099,7 @@ namespace ambika_plugin
                 // The project's oversampling, so that it renders the same on
                 // every machine. Older projects keep this instance's setting.
                 if (tree.hasProperty ("oversampling"))
-                    applyOversampling ((int) tree.getProperty ("oversampling"));
+                    latencyChanged = applyOversampling ((int) tree.getProperty ("oversampling"));
                 tree.removeProperty ("oversampling", nullptr);
                 // EXTRAS (state version 4). Songs saved before version 4 played
                 // every addition that existed then, so they load with the
@@ -2121,6 +2183,8 @@ namespace ambika_plugin
                 presetManager.readState (tree);
             }
         }
+        if (latencyChanged)
+            publishEngineLatency();
     }
 }
 

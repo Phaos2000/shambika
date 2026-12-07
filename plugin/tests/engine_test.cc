@@ -6,7 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ambika_filters.h"
@@ -1151,6 +1154,115 @@ void TestOversampling() {
   }
 }
 
+void TestPreparedOversampling() {
+  constexpr int voices = ambika::plugin::kNumVoices;
+  constexpr int channels = 2 + 2 * voices;
+  constexpr int maxFrames = 257;
+  constexpr float unwritten = -19.0f;
+  Engine synchronous, prepared;
+  auto start = [&](double hostRate) {
+    for (Engine* e : {&synchronous, &prepared}) {
+      e->Init(hostRate);
+      e->SetAdditions(1u << ambika::plugin::kExtraPan);
+      auto settings = e->part(0).settings();
+      ambika::plugin::SetPartField(&settings, ambika::plugin::PART_PAN, -27);
+      e->part(0).SetSettings(settings);
+      e->SetDirectOutputs(0x15);
+      for (int v = 0; v < voices; ++v) {
+        e->SetVoiceCard(static_cast<uint8_t>(v), static_cast<uint8_t>(v % 3), v == 5);
+        e->NoteOn(0, static_cast<uint8_t>(48 + v * 4), static_cast<uint8_t>(97 + v));
+      }
+    }
+  };
+
+  using Audio = std::array<std::array<float, maxFrames>, channels>;
+  const auto render = [&](Engine& e, Audio& audio, int n) {
+    std::array<float*, 2 * voices> direct{};
+    for (auto& channel : audio) channel.fill(unwritten);
+    for (int ch = 0; ch < 2 * voices; ++ch) direct[ch] = audio[ch + 2].data();
+    e.Render(audio[0].data(), audio[1].data(), n, direct.data());
+  };
+
+  // Compare after each irregular host block, including the firmware's last
+  // 40 DAC bytes. Main and routed stereo pairs must carry nonzero audio;
+  // an unrouted pair must stay untouched on both paths.
+  const auto compare = [&](const char* label, double hostRate, int factor) {
+    const auto state = prepared.oversampling_state();
+    bool exact = state.hostSampleRate == hostRate && state.factor == factor &&
+                 synchronous.oversampling() == factor &&
+                 synchronous.latency_samples() == prepared.latency_samples() &&
+                 synchronous.direct_outputs() == prepared.direct_outputs();
+    Audio a, b;
+    std::array<bool, channels> audible{};
+    std::array<bool, voices> advanced{};
+    bool stereo = false;
+    for (int frames : {113, 257, 193, 71}) {
+      std::array<std::array<uint8_t, ambika::kAudioBlockSize>, voices> previous{};
+      for (int v = 0; v < voices; ++v)
+        std::copy_n(synchronous.voice(v).output(), ambika::kAudioBlockSize, previous[v].begin());
+      render(synchronous, a, frames);
+      render(prepared, b, frames);
+      for (int ch = 0; ch < channels; ++ch) {
+        const bool active = ch < 2 || ((synchronous.direct_outputs() >> ((ch - 2) / 2)) & 1);
+        exact &= std::memcmp(a[ch].data(), b[ch].data(), frames * sizeof(float)) == 0;
+        for (int i = 0; i < frames; ++i) {
+          exact &= active ? std::isfinite(a[ch][i]) && a[ch][i] != unwritten : a[ch][i] == unwritten;
+          if (active && std::abs(a[ch][i]) > 1e-7f) audible[ch] = true;
+          if (ch == 0 && a[0][i] != a[1][i]) stereo = true;
+        }
+      }
+      for (int v = 0; v < voices; ++v) {
+        const auto& x = synchronous.voice(v);
+        const auto& y = prepared.voice(v);
+        exact &= x.gate() == y.gate() && x.trigger_count() == y.trigger_count() &&
+                 x.pitch_target() == y.pitch_target() && x.vca() == y.vca() &&
+                 x.cutoff() == y.cutoff() && x.resonance() == y.resonance() &&
+                 std::memcmp(x.output(), y.output(), ambika::kAudioBlockSize) == 0;
+        advanced[v] = advanced[v] || !std::equal(previous[v].begin(), previous[v].end(), x.output());
+      }
+    }
+    for (int ch = 0; ch < channels; ++ch)
+      if (ch < 2 || ((synchronous.direct_outputs() >> ((ch - 2) / 2)) & 1)) exact &= audible[ch];
+    exact &= stereo && std::all_of(advanced.begin(), advanced.end(), [](bool v) { return v; });
+    Check(exact, label);
+  };
+
+  constexpr double rate = 48000.0, otherRate = 44100.0;
+  start(rate);
+  auto from = Engine::PrepareOversampling(4, rate);
+  auto four = std::move(from);
+  auto two = Engine::PrepareOversampling(2, rate);
+  auto other = Engine::PrepareOversampling(4, otherRate);
+  compare("prepared oversampling: held main/direct stereo and firmware at initial 2x", rate, 2);
+
+  Check(!prepared.InstallPreparedOversampling(4, from), "prepared oversampling: moved-from packet rejects");
+  Check(!prepared.InstallPreparedOversampling(2, four), "prepared oversampling: mismatched factor rejects");
+  compare("prepared oversampling: factor rejection preserves the full running stream", rate, 2);
+  Check(!prepared.InstallPreparedOversampling(4, other), "prepared oversampling: mismatched host rate rejects");
+  compare("prepared oversampling: host-rate rejection preserves the full running stream", rate, 2);
+
+  synchronous.SetOversampling(4);
+  Check(prepared.InstallPreparedOversampling(4, four), "prepared oversampling: compatible 2x to 4x install succeeds");
+  compare("prepared oversampling: 2x to 4x matches synchronous stereo, latency and firmware", rate, 4);
+  for (Engine* e : {&synchronous, &prepared}) e->SetDirectOutputs(0x2a);
+  compare("prepared oversampling: complementary direct stereo voice pairs match at 4x", rate, 4);
+
+  synchronous.SetOversampling(2);
+  Check(prepared.InstallPreparedOversampling(2, two), "prepared oversampling: compatible 4x to 2x install succeeds");
+  compare("prepared oversampling: 4x to 2x matches synchronous stereo, latency and firmware", rate, 2);
+  Check(!prepared.InstallPreparedOversampling(4, four), "prepared oversampling: consumed packet rejects after switching back");
+  auto same = Engine::PrepareOversampling(2, rate);
+  Check(prepared.InstallPreparedOversampling(2, same) && !prepared.InstallPreparedOversampling(2, same),
+        "prepared oversampling: matching no-op succeeds once and consumes its packet");
+  compare("prepared oversampling: reuse rejection and no-op preserve running audio", rate, 2);
+
+  start(otherRate);
+  synchronous.SetOversampling(4);
+  Check(prepared.InstallPreparedOversampling(4, other),
+        "prepared oversampling: rate-mismatched packet remains usable at its prepared rate");
+  compare("prepared oversampling: 44.1 kHz install matches the independently reset synchronous engine", otherRate, 4);
+}
+
 void TestPan() {
   const double rate = 48000.0;
   Engine engine;
@@ -2215,6 +2327,7 @@ int main() {
   TestFilterCards();
   TestVoiceCards();
   TestOversampling();
+  TestPreparedOversampling();
   TestPan();
   TestVoiceModes();
   TestStuckNotes();

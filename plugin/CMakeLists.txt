@@ -738,6 +738,9 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		string(REGEX REPLACE "/[^/]+\\.vst3/Contents/.*$" "" AMBIKA_VST3_DIR "${AMBIKA_VST3_DIR}")
 		add_test(NAME ambika_plugin_host_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
+		add_test(NAME ambika_vst3_nrpn_state_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --nrpn-state)
+		set_tests_properties(ambika_vst3_nrpn_state_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 		add_test(NAME ambika_vst3_state_footer_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --state-footer)
 		set_tests_properties(ambika_vst3_state_footer_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)

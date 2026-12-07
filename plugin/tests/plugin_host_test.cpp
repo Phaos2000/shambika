@@ -223,6 +223,151 @@ int main (int argc, char** argv)
     plugin->setPlayConfigDetails (0, 2, rate, blockSize);
     plugin->prepareToPlay (rate, blockSize);
 
+    if (argc >= 3 && juce::String (argv[2]) == "--nrpn-state")
+    {
+        auto save = [] (juce::AudioPluginInstance& instance)
+        {
+            juce::MemoryBlock bytes;
+            instance.getStateInformation (bytes);
+            return bytes;
+        };
+        auto cutoffByte = [] (const juce::MemoryBlock& bytes)
+        {
+            // Read the VST3 component, independently of the host controller cache.
+            auto outer = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+            auto* node = outer ? outer->getChildByName ("IComponent") : nullptr;
+            juce::MemoryBlock component;
+            if (! node || ! component.fromBase64Encoding (node->getAllSubText())) return -1;
+            auto inner = juce::AudioProcessor::getXmlFromBinary (component.getData(), (int) component.getSize());
+            if (! inner) return -1;
+            auto cutoff = juce::ValueTree::fromXml (*inner).getChildWithProperty ("id", "filter_cutoff");
+            return (int) cutoff.getProperty ("value", -1);
+        };
+        auto recall = [] (juce::AudioPluginInstance& instance, const juce::MemoryBlock& bytes)
+        {
+            instance.setStateInformation (bytes.getData(), (int) bytes.getSize());
+        };
+        auto sendCutoff = [&] (juce::AudioPluginInstance& instance, int value)
+        {
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 99, 0), 0);
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 98, 16), 0);
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 6, 0), 0);
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 38, value), 0);
+            // Join without dispatching on the host message thread.
+            std::thread audio ([&] { render (instance, 1, blockSize, midi); });
+            audio.join();
+        };
+        auto publish = []
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+               #if JUCE_WINDOWS
+                MSG msg;
+                while (PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessage (&msg);
+                }
+                juce::Thread::sleep (10);
+               #else
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+               #endif
+                juce::Timer::callPendingTimersSynchronously();
+            }
+        };
+
+        auto* cutoff = findParameter (*plugin, "P1 Cutoff");
+        check (cutoff != nullptr, "P1 Cutoff available for immediate project recall");
+        if (! cutoff) return 1;
+        cutoff->setValueNotifyingHost (0);
+        render (*plugin, 1, blockSize);
+        const auto closed = save (*plugin);
+        check (cutoffByte (closed) == 0 && ! plugin->isNonRealtime(), "closed realtime starting state");
+
+        juce::MidiBuffer chord;
+        for (int note : { 48, 55, 60, 64 })
+            chord.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+        render (*plugin, 40, blockSize, chord);
+        const auto liveClosed = render (*plugin, 20, blockSize);
+        sendCutoff (*plugin, 127);
+        const auto immediate = save (*plugin); // No message dispatch since processBlock.
+        render (*plugin, 10, blockSize);
+        const auto liveOpen = render (*plugin, 20, blockSize);
+        check (liveOpen.finite && liveClosed.finite && liveOpen.rms > 2 * liveClosed.rms,
+               "NRPN audibly opens the playing instrument");
+        publish();
+        const auto published = save (*plugin);
+        std::printf ("NRPN component before %d immediate %d published %d; live RMS %.9g -> %.9g\n",
+                     cutoffByte (closed), cutoffByte (immediate), cutoffByte (published),
+                     liveClosed.rms, liveOpen.rms);
+        check (cutoffByte (immediate) == 127, "save immediately after realtime NRPN");
+        check (cutoffByte (published) == 127, "save after publication timer");
+
+        auto reopenAudio = [&] (const juce::MemoryBlock& bytes, int expected)
+        {
+            std::vector<float> samples;
+            auto fresh = formats.createPluginInstance (description, rate, blockSize, error);
+            check (fresh != nullptr, "reopen project in a fresh VST3");
+            if (! fresh) return samples;
+            recall (*fresh, bytes);
+            fresh->setPlayConfigDetails (0, 2, rate, blockSize);
+            fresh->prepareToPlay (rate, blockSize);
+            check (cutoffByte (save (*fresh)) == expected, "fresh instance restores cutoff " + juce::String (expected));
+            juce::AudioBuffer<float> audio (2, blockSize);
+            for (int block = 0; block < 40; ++block)
+            {
+                auto midi = block == 0 ? chord : juce::MidiBuffer();
+                audio.clear();
+                fresh->processBlock (audio, midi);
+                for (int ch = 0; ch < 2; ++ch)
+                    samples.insert (samples.end(), audio.getReadPointer (ch), audio.getReadPointer (ch) + blockSize);
+            }
+            fresh->releaseResources();
+            return samples;
+        };
+        const auto pcm = reopenAudio (immediate, 127);
+        const auto openPcm = reopenAudio (published, 127);
+        const auto closedPcm = reopenAudio (closed, 0);
+        check (! pcm.empty() && pcm == openPcm && pcm != closedPcm,
+               "immediate reopen matches post-publication stereo samples and differs from closed control");
+
+        sendCutoff (*plugin, 96);
+        cutoff->setValueNotifyingHost (43.f / 127);
+        render (*plugin, 1, blockSize); // Deliver the host's VST3 parameter change.
+        const auto automated = save (*plugin);
+        publish();
+        const auto automatedAfterTimer = save (*plugin);
+        std::printf ("NRPN subsequent automation: immediate %d published %d (expected 43)\n",
+                     cutoffByte (automated), cutoffByte (automatedAfterTimer));
+        check (cutoffByte (automated) == 43 && cutoffByte (automatedAfterTimer) == 43,
+               "newer host automation survives save and timer publication");
+
+        sendCutoff (*plugin, 105);
+        recall (*plugin, closed);
+        publish();
+        render (*plugin, 1, blockSize);
+        check (cutoffByte (save (*plugin)) == 0, "restoring an older project discards preceding live NRPN");
+
+        auto offline = formats.createPluginInstance (description, rate, blockSize, error);
+        check (offline != nullptr, "fresh offline VST3");
+        if (! offline) return 1;
+        recall (*offline, closed);
+        offline->setNonRealtime (true);
+        offline->setPlayConfigDetails (0, 2, rate, blockSize);
+        offline->prepareToPlay (rate, blockSize);
+        render (*offline, 1, blockSize);
+        sendCutoff (*offline, 101);
+        const auto offlineState = save (*offline);
+        std::printf ("NRPN prepared offline cutoff %d (expected 101)\n", cutoffByte (offlineState));
+        check (offline->isNonRealtime() && cutoffByte (offlineState) == 101,
+               "prepared offline NRPN saved without a publication timer");
+        offline->releaseResources();
+        plugin->releaseResources();
+        std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc >= 3 && juce::String (argv[2]) == "--state-footer")
     {
         // The hosted JUCE parameter cache can lag the component after a

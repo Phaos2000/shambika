@@ -5,6 +5,7 @@ param(
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'reaper-retry-provenance.ps1')
 function Assert-Run($run, [string]$repo, [string]$id, [string]$sha) {
     if ($id -cnotmatch '^[1-9][0-9]{0,19}$' -or $sha -cnotmatch '^[0-9a-f]{40}$') {
         throw 'Expected numeric run ID and exact lowercase 40-character commit SHA'
@@ -18,13 +19,14 @@ function Assert-Run($run, [string]$repo, [string]$id, [string]$sha) {
     }
     if (!$run.run_started_at -or [int]$run.run_attempt -lt 1) { throw 'Missing native run attempt metadata' }
 }
-function Select-Package($list, $run) {
+function Select-Package($list, $run, [switch]$AllowCarried) {
     $matches = @($list.artifacts | Where-Object {
-        $_.name -ceq 'Shambika-windows-x64' -and !$_.expired -and
-        $_.created_at -and ([DateTimeOffset]$_.created_at) -ge ([DateTimeOffset]$run.run_started_at)
+        $_.name -ceq 'Shambika-windows-x64' -and !$_.expired
     })
     if ($matches.Count -ne 1) { throw 'Expected exactly one current, unexpired Windows package artifact' }
     $a = $matches[0]
+    if (!$a.created_at -or (([DateTimeOffset]$a.created_at -lt [DateTimeOffset]$run.run_started_at) -and
+        !($AllowCarried -and $run.run_attempt -gt 1))) { throw 'Artifact does not belong to this attempt' }
     if ([string]$a.id -cnotmatch '^[1-9][0-9]{0,19}$' -or
         $a.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or [long]$a.size_in_bytes -le 0) {
         throw 'Missing package ID, digest or size'
@@ -77,6 +79,7 @@ if ($SelfTest) {
         $failed=$false;try {$null=Select-Package $items $run}catch{$failed=$true}
         if(!$failed){throw 'Missing or ambiguous artifact escaped'};$negative++
     }
+    & (Join-Path $PSScriptRoot 'test-reaper-retry-provenance.ps1')
     "Self-test: 3 positive and $negative negative cases passed"
     return
 }
@@ -88,8 +91,14 @@ $run = Get-Api "repos/$Repository/actions/runs/$RunId"
 Assert-Run $run $Repository $RunId $Commit
 $list = Get-Api "repos/$Repository/actions/runs/$RunId/artifacts?per_page=100"
 if ([int]$list.total_count -gt 100) {throw 'Artifact list exceeds verified pagination limit'}
-$artifact=Select-Package $list $run
-[pscustomobject]@{
+$artifact=Select-Package $list $run -AllowCarried
+$result = [ordered]@{
     repository=$Repository; run_id=$RunId; commit=$Commit; attempt=$run.run_attempt
     artifact_id=[string]$artifact.id; artifact_digest=$artifact.digest; artifact_size=[long]$artifact.size_in_bytes
-} | ConvertTo-Json -Compress
+}
+if ([DateTimeOffset]$artifact.created_at -lt [DateTimeOffset]$run.run_started_at) {
+    $producer = Get-CarriedPackageOrigin $run $artifact
+    $result['producer_attempt'] = $producer.attempt
+    $result['windows_job_id'] = $producer.job_id
+}
+$result | ConvertTo-Json -Compress

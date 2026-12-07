@@ -41,8 +41,13 @@
 #include <vector>
 #include <string>
 
+#if defined(_M_X64) || defined(__SSE2__)
 #include <pmmintrin.h>
 #include <xmmintrin.h>
+#define BENCH_FTZ_DAZ() (_MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON), _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON))
+#else
+#define BENCH_FTZ_DAZ() ((void) 0)  // Apple silicon: no MXCSR
+#endif
 
 #include "ambika_filters.h"
 #include "analog.h"
@@ -1269,8 +1274,7 @@ int FoldCheck() {
 // released, with all six voices on each card type, and with the chord held.
 int IdleBench() {
   // As in the plugin (juce::ScopedNoDenormals): denormals flushed to zero.
-  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
-  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+  BENCH_FTZ_DAZ();
   const double rate = 48000.0;
   const int block = 512;
   std::vector<float> left(block), right(block);
@@ -1305,8 +1309,7 @@ int IdleBench() {
 // existing AVX2 Ambika 4P path. Run interleaved through AnalogVoice::ProcessBatch
 // so this checks the same dispatch boundary used by the engine.
 int MissionCpuBench() {
-  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
-  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+  BENCH_FTZ_DAZ();
   constexpr int kVoices = 6;
   constexpr int kInputBlock = 128;
   constexpr int kRepeats = 5;

@@ -1,0 +1,180 @@
+name: REAPER Windows host torture
+on:
+  workflow_dispatch:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/reaper-host-torture.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reaper:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shambika-windows-x64
+          run-id: 47718939243
+          github-token: ${{ github.token }}
+          path: incoming
+      - name: Prepare isolated REAPER and tested package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $PWD 'reaper-test'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip = Get-ChildItem incoming -Recurse -Filter 'Shambika-windows-x64.zip' | Select-Object -First 1
+          if (!$zip) { throw 'Missing tested package' }
+          Expand-Archive $zip.FullName (Join-Path $root 'package')
+          $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
+          if (!$vst) { throw 'Missing VST3 bundle' }
+          Get-FileHash (Join-Path $vst.FullName 'Contents/x86_64-win/Shambika.vst3') | Format-List
+          $installer = Join-Path $root 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "REAPER installer signature: $($sig.Status)" }
+          $install = Join-Path $root 'app'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          # REAPER's installer may ignore a custom directory in silent mode.
+          # Extract its ordinary application payload first; use a standard
+          # silent installation on this disposable VM if extraction fails.
+          & 7z x -y "-o$install" $installer | Out-Host
+          $app = Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if (!$app) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+            $app = Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue
+          }
+          if (!$app) { throw 'Could not locate REAPER executable' }
+          Write-Host "REAPER executable: $($app.FullName)"
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          $cfg = Join-Path $root 'reaper.ini'
+          @"
+          [REAPER]
+          vstpath64=$($vst.Parent.FullName)
+          vstpath=$($vst.Parent.FullName)
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@ | Set-Content -Encoding ascii $cfg
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+      - name: REAPER lifecycle and MIDI stress
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:REAPER_TEST_ROOT
+          $script = Join-Path $root 'torture.lua'
+          @'
+          local r = reaper
+          local root = r.GetResourcePath()
+          local logfile = root .. "/reaper-torture.log"
+          local function log(s)
+            local f=assert(io.open(logfile,"a")); f:write(os.date("!%H:%M:%S")," ",s,"\n"); f:close()
+          end
+          local function check(b,msg)
+            if not b then log("FAIL "..msg); error(msg) end
+          end
+          local function later(sec, fn)
+            local start=r.time_precise()
+            local function wait() if r.time_precise()-start>=sec then fn() else r.defer(wait) end end
+            r.defer(wait)
+          end
+          local function add(track)
+            local i=r.TrackFX_AddByName(track,"VST3i: Shambika",false,-1)
+            if i<0 then i=r.TrackFX_AddByName(track,"Shambika",false,-1) end
+            check(i>=0,"Shambika scan/insert")
+            local ok,name=r.TrackFX_GetFXName(track,i,"")
+            check(ok and name:find("Shambika",1,true),"wrong FX")
+            return i
+          end
+          log("START REAPER "..r.GetAppVersion())
+          local ok,mode=r.GetAudioDeviceInfo("MODE")
+          log("audio mode "..tostring(ok).." "..tostring(mode))
+          check(r.CountTracks(0)==0,"not a fresh project")
+          r.InsertTrackAtIndex(0,true)
+          local t=r.GetTrack(0,0)
+          local i=add(t)
+          log("PASS scan/instantiate")
+          local count=r.TrackFX_GetNumParams(t,i)
+          check(count>0,"no parameters")
+          for k=1,30 do
+            r.TrackFX_Show(t,i,3)
+            r.TrackFX_Show(t,i,2)
+            check(r.TrackFX_Delete(t,i),"delete failed")
+            i=add(t)
+            if k%5==0 then log("PASS editor/insert/delete cycle "..k) end
+          end
+          local item=r.CreateNewMIDIItemInProj(t,0,12,false)
+          local take=r.GetActiveTake(item)
+          for k=0,95 do
+            local st=r.MIDI_GetPPQPosFromProjTime(take,k*0.10)
+            local en=r.MIDI_GetPPQPosFromProjTime(take,k*0.10+0.17)
+            r.MIDI_InsertNote(take,false,false,st,en,k%6,48+k%36,100,false)
+          end
+          r.MIDI_Sort(take)
+          local path=root.."/reaper-torture.rpp"
+          r.TrackFX_SetParamNormalized(t,i,0,0.37)
+          local expected=r.TrackFX_GetParamNormalized(t,i,0)
+          r.Main_SaveProjectEx(0,path,0)
+          log("PASS save")
+          r.Main_openProject(path)
+          t=r.GetTrack(0,0)
+          check(t and r.TrackFX_GetCount(t)>0,"project restore FX")
+          i=0
+          check(math.abs(r.TrackFX_GetParamNormalized(t,i,0)-expected)<0.01,"parameter restore")
+          log("PASS project reload")
+          r.SetEditCurPos(0,false,false)
+          r.Main_OnCommand(1007,0)
+          later(1,function()
+            check((r.GetPlayState() & 1)==1,"playback not active")
+            log("PASS playback started")
+            local n=0
+            local function tick()
+              n=n+1
+              r.TrackFX_Show(t,i,3)
+              r.TrackFX_SetParamNormalized(t,i,n%count,(n%17)/16)
+              r.TrackFX_Show(t,i,2)
+              if n<30 then later(0.15,tick) else
+                r.Main_OnCommand(1016,0)
+                log("PASS MIDI plus live editor/automation cycles")
+                r.TrackFX_Delete(t,i)
+                r.Main_SaveProjectEx(0,path,0)
+                log("PASS removal")
+                log("PASS COMPLETE")
+                r.Main_OnCommand(40004,0)
+              end
+            end
+            tick()
+          end)
+          '@ | Set-Content -Encoding utf8 $script
+          $exe = $env:REAPER_TEST_EXE
+          $cfg = Join-Path $root 'reaper.ini'
+          $log = Join-Path $root 'reaper-torture.log'
+          $p = Start-Process -FilePath $exe -ArgumentList @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"",' -new'.Trim(),"`"$script`"") -PassThru
+          $deadline = (Get-Date).AddMinutes(4)
+          while (!$p.HasExited -and (Get-Date) -lt $deadline) {
+            if (Test-Path $log) { if (Select-String -Path $log -Pattern 'PASS COMPLETE' -Quiet) { break } }
+            Start-Sleep -Seconds 2
+            $p.Refresh()
+          }
+          if (Test-Path $log) { Get-Content $log } else { Write-Host 'No script log; REAPER setup or startup failed' }
+          if (!$p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue }
+          if (!(Test-Path $log) -or !(Select-String -Path $log -Pattern 'PASS COMPLETE' -Quiet)) { throw 'REAPER test failed or timed out' }
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reaper-host-torture-logs
+          path: |
+            reaper-test/*.log
+            reaper-test/*.rpp
+            reaper-test/reaper.ini

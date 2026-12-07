@@ -36,8 +36,20 @@ jobs:
           $sig = Get-AuthenticodeSignature $installer
           if ($sig.Status -ne 'Valid') { throw "REAPER installer signature: $($sig.Status)" }
           $install = Join-Path $root 'app'
-          $p = Start-Process $installer -ArgumentList @('/S',"/D=$install") -Wait -PassThru
-          if ($p.ExitCode -ne 0 -or !(Test-Path (Join-Path $install 'reaper.exe'))) { throw 'REAPER installation failed' }
+          New-Item -ItemType Directory -Path $install | Out-Null
+          # REAPER's installer may ignore a custom directory in silent mode.
+          # Extract its ordinary application payload first; use a standard
+          # silent installation on this disposable VM if extraction fails.
+          & 7z x -y "-o$install" $installer | Out-Host
+          $app = Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if (!$app) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+            $app = Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue
+          }
+          if (!$app) { throw 'Could not locate REAPER executable' }
+          Write-Host "REAPER executable: $($app.FullName)"
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
           $cfg = Join-Path $root 'reaper.ini'
           @"
           [REAPER]
@@ -144,7 +156,7 @@ jobs:
             tick()
           end)
           '@ | Set-Content -Encoding utf8 $script
-          $exe = Join-Path $root 'app/reaper.exe'
+          $exe = $env:REAPER_TEST_EXE
           $cfg = Join-Path $root 'reaper.ini'
           $log = Join-Path $root 'reaper-torture.log'
           $p = Start-Process -FilePath $exe -ArgumentList @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"",' -new'.Trim(),"`"$script`"") -PassThru

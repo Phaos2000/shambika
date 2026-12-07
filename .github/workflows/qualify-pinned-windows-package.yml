@@ -1,0 +1,20 @@
+name: Qualify pinned Windows release package
+on:
+  push:
+    branches: [qa/reaper-package-47792926899-53478996]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  single:
+    uses: ./.github/workflows/reaper-host-torture.yml
+    with:
+      build_run_id: '47792926899'
+      build_sha: '728ca74f3f321aa51552d4ec737f56bd53fe9f0f'
+      zip_sha256: '83e5f4ca8fa86c94d152e7261e383326077c2df8d481776e9674a37a7b28d32a'
+  eight:
+    uses: ./.github/workflows/reaper-multi-instance.yml
+    with:
+      build_run_id: '47792926899'
+      build_sha: '728ca74f3f321aa51552d4ec737f56bd53fe9f0f'
+      zip_sha256: '83e5f4ca8fa86c94d152e7261e383326077c2df8d481776e9674a37a7b28d32a'

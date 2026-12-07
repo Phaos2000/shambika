@@ -272,6 +272,12 @@ if(BUILD_TESTING)
 	# Check the original SVF DAC table and signed SVF / SMR4 tap responses.
 	add_test(NAME ambika_svf_smr_schematic COMMAND ambika_filter_bench svf-smr-parity)
 	add_test(NAME ambika_svf_smr_reference COMMAND ambika_filter_bench svf-smr-reference)
+	add_executable(ambika_4p_reference_test tests/ambika_4p_reference_test.cc)
+	target_link_libraries(ambika_4p_reference_test PRIVATE ambika_engine)
+	add_test(NAME ambika_4p_reference COMMAND ambika_4p_reference_test)
+	add_executable(ambika_ladder_convergence_test tests/ambika_ladder_convergence_test.cc)
+	target_link_libraries(ambika_ladder_convergence_test PRIVATE ambika_engine)
+	add_test(NAME ambika_ladder_convergence COMMAND ambika_ladder_convergence_test)
 	# Renders a note through one card to a raw file, for comparisons with
 	# recordings.
 	add_executable(ambika_filter_render tests/filter_render.cc)

@@ -97,12 +97,18 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
         const __m256 ff = sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
-          __m256 d1[4], d2[4], mid[4];
+          __m256 d1[4], d2[4], d3[4], d4[4], mid[4];
           derivative(v, ff, d1);
           for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d1[i]));
           derivative(mid, ff, d2);
-          for (int i = 0; i < 4; ++i)
-            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), add(v[i], mul(step, d2[i]))));
+          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d2[i]));
+          derivative(mid, ff, d3);
+          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(step, d3[i]));
+          derivative(mid, ff, d4);
+          for (int i = 0; i < 4; ++i) {
+            const auto sum = add(add(add(d1[i], mul(b(2.f), d2[i])), mul(b(2.f), d3[i])), d4[i]);
+            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), add(v[i], mul(b(f[0]->step_/6.f), sum))));
+          }
         }
         const __m256 filtered = _mm256_blendv_ps(v[3], v[1], poleMask);
         const __m128 filteredLo = _mm256_castps256_ps128(filtered);
@@ -191,10 +197,11 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
       y = select(_mm256_cmp_ps(x, b(4.97f), _CMP_GT_OQ), b(1.f), y);
       return select(_mm256_cmp_ps(x, b(-4.97f), _CMP_LT_OQ), b(-1.f), y);
     };
-    const float Sfb = kThermal2 / 0.0449f;
+    const float Sfb = kThermal2 / kFourPoleFeedbackDivider;
     const __m256 negW = _mm256_xor_ps(pack([](auto& q) { return q.w_; }), b(-0.0f));
     const __m256 kSfb = mul(pack([](auto& q) { return q.k_; }), b(Sfb));
     const __m256 step = b(f[0]->step_), half = b(0.5f * f[0]->step_);
+    const __m256 sixth = b(f[0]->step_ / 6.0f);
     const __m256 ffCoeff = pack([](auto& q) { return q.ff_coeff_; });
     __m256 ffLow = pack([](auto& q) { return q.ff_low_; });
     const __m256 vcaScale = pack([](auto& q) { return q.vca_scale_; });
@@ -231,7 +238,7 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
       const __m256 rawInput = _mm256_loadu_ps(raw);
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&](const __m256* state, __m256 ff, __m256* d) {
-        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(0.22f), ff)), b(Sfb)))));
+        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
         d[0] = mul(negW, add(x, state[0]));
         for (int i = 1; i < 4; ++i) d[i] = mul(negW, add(state[i-1], state[i]));
       };
@@ -239,11 +246,17 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
         const __m256 ff = sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
-          __m256 d1[4], d2[4], mid[4];
+          __m256 d1[4], d2[4], d3[4], d4[4], mid[4];
           derivative(v, ff, d1);
           for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d1[i]));
           derivative(mid, ff, d2);
-          for (int i = 0; i < 4; ++i) v[i] = add(v[i], mul(step, d2[i]));
+          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d2[i]));
+          derivative(mid, ff, d3);
+          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(step, d3[i]));
+          derivative(mid, ff, d4);
+          for (int i = 0; i < 4; ++i)
+            v[i] = add(v[i], mul(sixth, add(add(add(d1[i], mul(b(2.0f), d2[i])),
+                                               mul(b(2.0f), d3[i])), d4[i])));
           // Plain Ambika 4P's paired Zener knee includes one forward junction
           // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
           if (f[0]->pair_law_4p_) {

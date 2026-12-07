@@ -54,13 +54,13 @@ enum ExtraBit : uint8_t {
   kExtraVoiceRouting,    // voice layout switch (caller)
   kExtraOwnOutputs,      // per-voice outputs (caller)
   kExtraOutputGain,      // output gain knob (caller)
-  kExtraFourPoleModes,   // 4P card: Shruthi 4-Pole Mission modes and flavours
+  kExtraFourPoleModes,   // Reserved legacy bit; no longer supported
   kExtraTunedWhistle,    // 4P / SMR4 self-oscillation in tune with the cutoff
   kExtraLevelMatch,      // self-oscillation at one level on every card
   kExtraSmoothSyncLfos,  // every clock-synced LFO sweeps (hardware: 2nd+ step per tick)
   kNumExtras
 };
-static constexpr uint32_t kAllExtras = (1u << kNumExtras) - 1;
+static constexpr uint32_t kAllExtras = ((1u << kNumExtras) - 1) & ~(1u << kExtraFourPoleModes);
 // New engines start with the hardware features only.
 static constexpr uint32_t kDefaultExtras = 0u;
 // Historical behaviour, not the default for new instances. Kept for old
@@ -173,9 +173,9 @@ class Engine : private PartNoteSink {
   bool voice_two_pole(uint8_t voice) const {
     return voice < kNumVoices && voice_two_pole_[voice];
   }
-  // Shruthi 4-Pole Mission mode (0..14) and flavour (0..3) of a 4P card.
-  // A plug-in addition: heard only while kExtraFourPoleModes is on.
-  void SetVoiceFourPoleExtras(uint8_t voice, uint8_t pole_mix, uint8_t flavour);
+  // Retired compatibility entry point: legacy state cannot change the
+  // Ambika LP4 circuit. Remove after dropping legacy callers.
+  void SetVoiceFourPoleExtras(uint8_t, uint8_t, uint8_t) {}
   // Self-oscillation of the 4P and SMR4 cards in tune with the cutoff (off
   // by default: the circuits whistle sharp or flat of it). A plug-in
   // addition: the kExtraTunedWhistle bit of the additions mask. Survives Init().
@@ -260,10 +260,7 @@ class Engine : private PartNoteSink {
   // Filter card per voice, kept here so it survives Init().
   uint8_t voice_card_[kNumVoices] = {};
   bool voice_two_pole_[kNumVoices] = {};
-  uint8_t voice_pole_mix_[kNumVoices] = {};
-  uint8_t voice_flavour_[kNumVoices] = {};
   void ApplyVoiceCard(uint8_t voice);
-  void ApplyMissionRateCut();
 
   uint8_t voice_mode_ = VOICE_MODE_PER_PART;
   uint8_t unison_ = 1;

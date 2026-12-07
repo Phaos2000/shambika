@@ -11,7 +11,8 @@
 // The 4P core follows the structure of Tyler Coy's model of the Mutable
 // Instruments Ripples filter (GPL-3.0): four inverting gain-cell integrators,
 // transconductance feedback with a loudness-compensating feedforward, and a
-// two-stage Runge-Kutta step. No code was copied; the component values are
+// Runge-Kutta integration (fourth-order for Ambika 4P and SMR4). No code
+// was copied; the component values are
 // the Ambika's.
 //
 // Signals are in volts (the oscillator DAC swings +/-2.04 V).
@@ -142,8 +143,12 @@ inline double CutoffToHz(Card card, double cutoff_pwm) {
 inline float SvfDamping(float r) {
   return 2.2f * std::pow(10.0f, -1.894f * r) - 0.1f;
 }
-// 4P: loop gain = 0.0449 * 19.2/A * (5 V * r / 22k) * 33k.
-inline float FourPoleLoopGain(float r) { return 6.47f * r; }
+// 4P: exact nominal resistor ratios from the Ambika schematic.
+constexpr float kFourPoleFeedbackDivider = 470.0f / 10470.0f;
+constexpr float kFourPoleFeedforwardRatio = (220.0f / 22220.0f) / kFourPoleFeedbackDivider;
+inline float FourPoleLoopGain(float r) {
+  return kFourPoleFeedbackDivider * 19.2f * (5.0f / 22000.0f) * 33000.0f * r;
+}
 // Shruthi 4-Pole Mission: R30=10k/R31=1k in the feedback divider,
 // R23=18k in the resonance current source. This is the small-signal loop
 // gain derived from those parts, not a fit to an audio recording.
@@ -713,12 +718,18 @@ class VoiceFilter {
       ffLow=add(ffLow,mul(ffCoeff,sub(rawInput,ffLow)));
       const __m128 ff=sub(rawInput,ffLow);
       for(int s=0;s<f[0]->substeps_;++s){
-        __m128 d1[4],d2[4],mid[4];
+        __m128 d1[4],d2[4],d3[4],d4[4],mid[4];
         derivative(v,ff,d1);
         for(int i=0;i<4;++i) mid[i]=add(v[i],mul(half,d1[i]));
         derivative(mid,ff,d2);
-        for(int i=0;i<4;++i)
-          v[i]=_mm_min_ps(b(6.5f),_mm_max_ps(b(-6.5f),add(v[i],mul(step,d2[i]))));
+        for(int i=0;i<4;++i) mid[i]=add(v[i],mul(half,d2[i]));
+        derivative(mid,ff,d3);
+        for(int i=0;i<4;++i) mid[i]=add(v[i],mul(step,d3[i]));
+        derivative(mid,ff,d4);
+        for(int i=0;i<4;++i) {
+          const auto sum=add(add(add(d1[i],mul(b(2.f),d2[i])),mul(b(2.f),d3[i])),d4[i]);
+          v[i]=_mm_min_ps(b(6.5f),_mm_max_ps(b(-6.5f),add(v[i],mul(b(f[0]->step_/6.f),sum))));
+        }
       }
       const __m128 filtered=select(poleMask,v[1],v[3]);
       const __m128d lo=_mm_cvtps_pd(filtered);
@@ -1693,8 +1704,8 @@ class VoiceFilter {
     p.k = LoopGain4P();
     p.wobble = (fl == FLAVOUR_WOBBLY || fl == FLAVOUR_WHACKY) ? 1.0f : 0.0f;
     p.fast_first = Mission4PM() && !FirstCellInLoop(pm);
-    p.feedback_scale = kThermal2 / (Mission4PM() ? 0.0909091f : 0.0449f);
-    p.feedforward_ratio = Mission4PM() ? (0.00990099f / 0.0909091f) : 0.22f;
+    p.feedback_scale = kThermal2 / (Mission4PM() ? 0.0909091f : kFourPoleFeedbackDivider);
+    p.feedforward_ratio = Mission4PM() ? (0.00990099f / 0.0909091f) : kFourPoleFeedforwardRatio;
     p.first_knee = Mission4PM() ? 3.1f : 4.3f;
     p.wobble_state = sfm_low_;
     p.effective_w = p.w;
@@ -1718,6 +1729,22 @@ class VoiceFilter {
       p_mid.wobble_state = sfm_low_ +
           0.5f * sfm_step * (mid[0] - sfm_low_);
       Derivative4P(mid, in, ff, p_mid, d2, &x);
+      // The Ambika LP4 loop near self-oscillation is sensitive to the
+      // midpoint rule's artificial gain at high cutoff. Use classical RK4
+      // for this circuit, without touching the separate 4PM integrator.
+      if (!Mission4PM()) {
+        float stage[4], d3[4], d4[4];
+        for (int i = 0; i < 4; ++i) stage[i] = v_[i] + 0.5f * h * d2[i];
+        Derivative4P(stage, in, ff, p, d3, &x);
+        for (int i = 0; i < 4; ++i) stage[i] = v_[i] + h * d3[i];
+        Derivative4P(stage, in, ff, p, d4, &x);
+        for (int i = 0; i < 4; ++i)
+          v_[i] += (h / 6.0f) * (d1[i] + 2.0f*d2[i] + 2.0f*d3[i] + d4[i]);
+        v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_, v_[0])
+                            : ZenerClamp(v_[0], 4.3f, 0.70f);
+        for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
+        continue;
+      }
       const float c_mid = exact ? ExactCTotal(mid[0]) : 220e-12f;
       if (exact) d2[0] *= 220e-12f / c_mid;
       for (int i = 1; i < 4; ++i) v_[i] += h * d2[i];
@@ -1770,14 +1797,21 @@ class VoiceFilter {
     }
   }
 
+  // RK4 suppresses artificial high-frequency loop gain and phase error
+  // from the midpoint solver when the ladder is near self-oscillation.
   float ProcessSmr4(float in, float ff) {
     const float h = step_;
     for (int s = 0; s < substeps_; ++s) {
-      float d1[4], d2[4], mid[4];
+      float d1[4], d2[4], d3[4], d4[4], mid[4];
       DerivativeSmr4(v_, in, ff, w_, k_, d1);
       for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
       DerivativeSmr4(mid, in, ff, w_, k_, d2);
-      for (int i = 0; i < 4; ++i) v_[i] = HardClip(v_[i] + h * d2[i], 6.5f);
+      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d2[i];
+      DerivativeSmr4(mid, in, ff, w_, k_, d3);
+      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + h * d3[i];
+      DerivativeSmr4(mid, in, ff, w_, k_, d4);
+      for (int i = 0; i < 4; ++i)
+        v_[i] = HardClip(v_[i] + (h / 6.0f) * (d1[i] + 2.0f*d2[i] + 2.0f*d3[i] + d4[i]), 6.5f);
     }
     return two_pole_ ? v_[1] : v_[3];
   }

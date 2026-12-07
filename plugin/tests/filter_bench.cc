@@ -420,7 +420,7 @@ int SvfSmrParity() {
         const double be=std::abs(bp-std::complex<double>(0,-ratio));
         const double he=std::abs(hp-std::complex<double>(-ratio*ratio,0));
         bpError=std::max(bpError,be); hpError=std::max(hpError,he);
-        if (be>0.008 || he>0.008) ++failures;
+        if (be>0.0002 || he>0.0002) ++failures;
         ++cases;
         const double sf=af::CutoffToHz(af::CARD_SMR4,cv);
         const double shz=std::round(sf*n/rate)*rate/n;
@@ -429,7 +429,7 @@ int SvfSmrParity() {
         const std::complex<double> p(1,shz/sf);
         const double se=std::abs(l2/l4-p*p)/std::abs(p*p);
         smrError=std::max(smrError,se);
-        if (se>0.025) ++failures;
+        if (se>0.0003) ++failures;
         ++cases;
         std::printf("%dx CV%d R%d SVF BP/LP %.5f %+.5fi HP/LP %.5f %+.5fi SMR4 tap relative error %.5f\n",
                     os,cv,res,bp.real(),bp.imag(),hp.real(),hp.imag(),se);
@@ -477,11 +477,11 @@ int SvfSmrReference() {
           const auto measured=ComplexResponse(card,2,cv,res,mode,two,hz);
           const double error=20.0*std::log10(std::abs(measured)/std::abs(expected));
           worst[kind]=std::max(worst[kind],std::abs(error));
-          if(!std::isfinite(error) || std::abs(error)>0.5) ++failures;
+          if(!std::isfinite(error) || std::abs(error)>0.2) ++failures;
           ++cases;
         }
   }
-  std::printf("Nominal circuit magnitude: %d cases, %d outside 0.5 dB\n",cases,failures);
+  std::printf("Nominal circuit magnitude: %d cases, %d outside 0.2 dB\n",cases,failures);
   for(int i=0;i<5;++i) std::printf("%s worst magnitude error %.5f dB\n",
       i==0?"SVF LP":i==1?"SVF BP":i==2?"SVF HP":i==3?"SMR4 2P":"SMR4 4P",worst[i]);
   auto oscillation=[](af::Card card,bool two,int cv,int os) {

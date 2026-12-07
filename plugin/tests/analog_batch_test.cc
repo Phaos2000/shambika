@@ -64,19 +64,6 @@ bool RunCase(int os, int scenario, size_t& compared, int voices = kVoices) {
         scalar[v].SetCard(af::CARD_SMR4);
         batch[v].SetCard(af::CARD_SMR4);
       }
-      if (scenario == 7) {
-        const bool extras = b >= 1780 && b < 1950;
-        const int mix = v % af::PM_COUNT;
-        const int flavour = v % af::FLAVOUR_COUNT;
-        scalar[v].SetFourPoleExtras(extras, mix, flavour);
-        batch[v].SetFourPoleExtras(extras, mix, flavour);
-      } else if (scenario >= 8) {
-        const bool extras = b >= 1780 && b < 1950;
-        const int mix = scenario >= 13 ? (scenario-13)%af::PM_COUNT : scenario == 9 ? af::PM_LP3 : scenario == 10 ? af::PM_HP3 : scenario == 11 ? af::PM_PHASER : scenario == 12 && v >= 3 ? af::PM_LP3 : af::PM_LP4;
-        const int flavour = scenario >= 13 ? (scenario-13)/af::PM_COUNT : af::FLAVOUR_LIQUID;
-        scalar[v].SetFourPoleExtras(extras, mix, flavour);
-        batch[v].SetFourPoleExtras(extras, mix, flavour);
-      }
       for (int s = 0; s < kSamples; ++s)
         input[v][s] = muted ? 128 :
             static_cast<uint8_t>((b * kSamples + s) * (v + 3) + 23 * v);
@@ -131,11 +118,11 @@ int main() {
   std::printf("AVX2 batch dispatch: %d\n", AnalogVoice::Avx2BatchEnabled());
   size_t compared = 0;
   for (int os : {1, 2, 4})
-    for (int scenario = 0; scenario < 13 + 4*af::PM_COUNT; ++scenario)
+    for (int scenario = 0; scenario < 7; ++scenario)
       if (!RunCase(os, scenario, compared)) return 1;
-  // Explicit partial batches including the specialized liquid LP4 4PM path.
+  // Explicit partial batches covering every Ambika card, including 4P LP4.
   for (int os : {1, 2, 4})
-    for (int scenario = 0; scenario < 13 + 4*af::PM_COUNT; ++scenario)
+    for (int scenario = 0; scenario < 7; ++scenario)
       for (int voices : {2, 3, 4, 5})
         if (!RunCase(os, scenario, compared, voices)) return 1;
   std::printf("PASS: %zu sample-exact comparisons\n", compared);

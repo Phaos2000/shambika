@@ -244,7 +244,6 @@ int main(int argc, char** argv) {
   const bool table = argc > 1 && std::strcmp(argv[1], "table") == 0;
   const char* only = argc > 2 ? argv[2] : nullptr;
   const int step = argc > 3 ? std::atoi(argv[3]) : 12;
-  const char* kFlavours[] = { "liquid", "ms", "wobbly", "whacky" };
   std::vector<Setting> settings;
   // The ctest check runs at resonance 0 and 63; the diagnostic modes can
   // also name 32, 40, 48 and 56.
@@ -254,10 +253,7 @@ int main(int argc, char** argv) {
   for (int reso : resos) {
     for (int mode = 0; mode < 4; ++mode)
       settings.push_back({ 0, false, mode, 0, 0, reso, "SVF mode " + std::to_string(mode) });
-    for (int pm = 0; pm < 15; ++pm)
-      for (int fl = 0; fl < 4; ++fl)
-        settings.push_back({ 1, false, 0, pm, fl, reso,
-                             "4P mix " + std::to_string(pm) + " " + kFlavours[fl] });
+    settings.push_back({ 1, false, 0, 0, 0, reso, "4P LP4" });
     settings.push_back({ 2, false, 0, 0, 0, reso, "SMR4" });
     settings.push_back({ 2, true, 0, 0, 0, reso, "SMR4 2-pole" });
   }
@@ -519,7 +515,7 @@ int main(int argc, char** argv) {
 
   if (argc > 1 && std::strcmp(argv[1], "level-sweep") == 0) {
     for (const Setting& s : settings) {
-      if (s.card == 1 || (s.card == 0 && s.mode != 0)) continue;
+      if (s.card == 0 && s.mode != 0) continue;
       double sum = 0.0, max_peak = 0.0;
       for (int note = 36; note <= 84; note += 12) {
         const Measure m = PlayNote(s, note, true);
@@ -539,29 +535,11 @@ int main(int argc, char** argv) {
   // firmware's cutoff byte clips at 255; both are the hardware's behaviour.
   // Every setting must stay finite and below kPeakLimit on every note.
   const double kSpreadLimit = 4.5;   // dB
-  // Exact 4PM (AMBIKA_4PM_EXACT=1): the self-oscillating Liquid whistle level
-  // follows the cutoff as on the hardware (VOL take 1: -4.9 dB from cutoff 80
-  // to 40), so the Liquid resonance-63 spread gets its own limit.
-  const double kExactWhistleSpreadLimit = 6.5;   // dB
-  // LP3 (3-cell loop) sits just over onset at resonance 63: MZD's 4PM card
-  // whistles at cutoff 60-100 and is silent at 40, so low notes lose it.
-  const double kSlpWhistleSpreadLimit = 8.0;   // dB
-  const bool mission_exact = ambika_filters::FourPmExactEnabled();
   const double kPeakLimit = 0.5;     // DAC full scale = 1
   const int kSpreadTop = 84;
   auto spread_checked = [](const Setting& s) {
     if (s.card == 0) return s.mode < 2;   // LP, BP
-    if (s.card == 2) return true;
-    // The published 4PM wobbly flavour feeds LP1 through an RC into the
-    // cutoff summer. Its pitch-spread depends on the patch waveform and the
-    // resulting modulation, so a static-note level target is not meaningful.
-    // Finite output and peak bounds still apply, and its small-signal pole
-    // response is checked separately against the published resistor network.
-    if (s.flavour == 2) return false;
-    static const bool passes_bass[15] = {
-      true, true, true, false, false, false, false, true, true,
-      false, false, false, false, true, true };   // 11, 12: hp2, hp3 + lp1
-    return passes_bass[s.pole_mix];
+    return true; // Ambika LP4 and both SMR4 taps
   };
 
   // Common LP target at resonance 63 (mean of notes 36..84).
@@ -599,10 +577,7 @@ int main(int argc, char** argv) {
       std::snprintf(cell, sizeof(cell), " %d:%.1f/%.2f", note, db, m.peak);
       row += cell;
     }
-    const double spread_limit =
-        (mission_exact && s.card == 1 && s.flavour == 0 && s.resonance == 63)
-            ? (s.pole_mix == 1 ? kSlpWhistleSpreadLimit : kExactWhistleSpreadLimit) : kSpreadLimit;
-    const bool spread_bad = spread_checked(s) && hi - lo > spread_limit;
+    const bool spread_bad = spread_checked(s) && hi - lo > kSpreadLimit;
     const bool bad = !finite || max_peak > kPeakLimit || spread_bad;
     std::printf("%-30s spread %5.1f dB (low %5.1f @%d, high %5.1f @%d) peak %.2f%s%s\n",
                 s.name.c_str(), hi - lo, lo, lo_note, hi, hi_note, max_peak,
@@ -635,8 +610,7 @@ int main(int argc, char** argv) {
       {0,false,2,63,-0.03,0.03,false}, {0,false,3,63,-0.03,0.03,false}, // patch clamps 3 to HP
       {2,false,0,0,-1.50,-1.10,false}, {2,true,0,0,-1.80,-1.30,false},
       {2,false,0,63,3.95,4.05,false}, {2,true,0,63,1.40,2.50,false},
-      {1,false,0,63,7.25,7.35,false},
-      {1,false,0,63,-0.03,0.03,true}
+      {1,false,0,63,7.25,7.35,false}
     };
     for (const auto& point : points) {
       const Setting card = {point.card, point.two, point.mode, 0, 0, point.resonance, "gain"};

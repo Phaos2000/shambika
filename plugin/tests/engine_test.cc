@@ -1340,45 +1340,15 @@ void TestVoiceCards() {
   Check(RelativeDifference(smr4_two_pole, reinitialised) < 1e-6,
         "cards: after a change of sample rate the voices still play their card");
 
-  // 4-Pole Mission modes and flavours: an addition, so heard only with the
-  // additions on, and kept while they are off.
-  const std::vector<float> hp3 = RenderCards(extras(af::PM_COUNT > 6 ? 6 : 0, 0));
-  const std::vector<float> wobbly = RenderCards(extras(0, 2));
-  Check(Measure(hp3).finite && RelativeDifference(four_pole, hp3) > 0.05,
-        "cards: a 4P pole-mix mode changes the sound");
-  Check(Measure(wobbly).finite && RelativeDifference(four_pole, wobbly) > 0.001,
-        "cards: a 4P flavour changes the sound");
-  bool modes_finite = true;
-  for (int mode = 0; mode < af::PM_COUNT; ++mode) {
-    for (int flavour = 0; flavour < af::FLAVOUR_COUNT; ++flavour) {
-      const Stats stats = Measure(RenderCards(extras(mode, flavour)));
-      modes_finite = modes_finite && stats.finite && stats.peak < 8.0;
-    }
-  }
-  Check(modes_finite, "cards: all 15 modes x 4 flavours render finite, bounded audio");
-  const auto hardware = [](Engine& engine) { engine.SetAdditions(0u); };
-  const std::vector<float> plain_off = RenderCards([&](Engine& engine) {
-    all(af::CARD_4P, false)(engine);
-    hardware(engine);
-  });
-  const std::vector<float> extras_off = RenderCards([&](Engine& engine) {
+  // Retired Shruthi mode/flavour and mask values must not change Ambika LP4.
+  const std::vector<float> legacy = RenderCards([&](Engine& engine) {
     extras(6, 2)(engine);
-    hardware(engine);
+    engine.SetAdditions(ambika::plugin::kLegacyExtras | (1u << ambika::plugin::kExtraFourPoleModes));
+    Check(!engine.extra(ambika::plugin::kExtraFourPoleModes),
+          "cards: retired 4PM extra is removed from the engine mask");
   });
-  const std::vector<float> extras_set_while_off = RenderCards([&](Engine& engine) {
-    hardware(engine);
-    extras(6, 2)(engine);
-  });
-  Check(RelativeDifference(plain_off, extras_off) < 1e-6
-            && RelativeDifference(plain_off, extras_set_while_off) < 1e-6,
-        "cards: with the additions off a 4P card is the hardware's 4-pole low-pass");
-  const std::vector<float> back_on = RenderCards([&](Engine& engine) {
-    extras(6, 0)(engine);
-    engine.SetAdditions(0u);
-    engine.SetAdditions(ambika::plugin::kLegacyExtras);
-  });
-  Check(RelativeDifference(hp3, back_on) < 1e-6,
-        "cards: the 4P mode comes back when the additions are switched on again");
+  Check(RelativeDifference(four_pole, legacy) < 1e-6,
+        "cards: legacy 4PM values cannot replace the Ambika LP4 circuit");
 
   // In-tune whistle: an addition too, off by default, kept by Init().
   const auto whistling = [voices](int card, bool tuned, bool additions) {

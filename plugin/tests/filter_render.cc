@@ -81,8 +81,9 @@ int main(int argc, char** argv) {
     engine.SetVoiceCard(v, byte("card"), arg["twopole"] != 0.0);
     engine.SetVoiceFourPoleExtras(v, byte("polemix"), byte("flavour"));
   }
-  if (arg["4pm"] != 0.0) {
-    engine.SetAdditions(1u << ambika::plugin::kExtraFourPoleModes);
+  if (arg["4pm"] != 0.0 || arg["polemix"] != 0.0 || arg["flavour"] != 0.0) {
+    std::fprintf(stderr, "Shruthi 4PM is no longer supported by this renderer.\n");
+    return 2;
   }
   ambika::Patch patch = engine.part(0).patch();
   patch.osc[0].shape = byte("shape");

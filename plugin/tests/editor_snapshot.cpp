@@ -50,30 +50,24 @@ namespace
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     }
 
-    // The edited part's voices on the 4P card (EXTRAS > 4P MODES on), the
-    // first with another flavour: the FILTER head reads CARD 4P, MIXED
-    // flavour when the part has two voices or more. Put back when it ends.
+    // The edited part's voices on mixed hardware cards. Restore when done.
     struct MixedPartCards
     {
         explicit MixedPartCards (ambika_plugin::AmbikaAudioProcessor& p) : processor (p)
         {
             using namespace ambika_plugin;
             keep (kExtrasMasterId);
-            keep (additionHostId (AdditionId::FourPoleModes));
             for (int v = 0; v < kNumVoices; ++v)
             {
                 keep (voiceCardId (v));
-                keep (voiceFlavourId (v));
             }
             setParameter (processor, kExtrasMasterId, 1.0f);
-            setParameter (processor, additionHostId (AdditionId::FourPoleModes), 1.0f);
             bool first = true;
             for (int v = 0; v < kNumVoices; ++v)
                 if (auto* part = processor.parameters().getParameter (voicePartId (v));
                     part != nullptr && juce::roundToInt (part->convertFrom0to1 (part->getValue())) == processor.editedPart() + 1)
                 {
-                    setParameter (processor, voiceCardId (v), 1.0f);
-                    setParameter (processor, voiceFlavourId (v), first ? 2.0f : 0.0f);
+                    setParameter (processor, voiceCardId (v), first ? 2.0f : 1.0f);
                     first = false;
                 }
         }
@@ -1180,8 +1174,7 @@ namespace
             const std::pair<juce::String, const char*> multiLists[] = {
                 { juce::String ("#") + ambika_plugin::kGrooveTemplateId, "groove-list-" },
                 { "#" + ambika_plugin::voicePartId (0), "voice-part-list-" },
-                { "#" + ambika_plugin::partChannelId (0), "channel-list-" },
-                { "#" + ambika_plugin::voicePoleMixId (0), "pole-mix-list-" } };
+                { "#" + ambika_plugin::partChannelId (0), "channel-list-" } };
             for (const auto& [id, name] : multiLists)
             {
                 panel->showPage (2, 0);
@@ -1191,11 +1184,11 @@ namespace
             }
             panel->openListFor ({});
             {
-                // The FILTER head's CARD, POLE MIX and FLAVOUR, the flavour MIXED, and its list.
+                // The FILTER head's mixed CARD selection and list.
                 const MixedPartCards mixed (processor);
                 panel->showPage (0, 0);
                 writePng (panel->renderImage(), dir.getChildFile (juce::String ("synth-part-cards-") + sizes[si] + ".png"));
-                panel->openPartCardList (ambika_plugin::page_model::kPartFlavour);
+                panel->openPartCardList (ambika_plugin::page_model::kPartCard);
                 writePng (panel->renderImage(), dir.getChildFile (juce::String ("part-card-list-") + sizes[si] + ".png"));
                 panel->openListFor ({});
             }
@@ -1612,7 +1605,7 @@ int main (int argc, char** argv)
         auto setAll = [&] (bool on) {
             setParameter (processor, kExtrasMasterId, 1.0f);
             for (int i = 0; i < kNumAdditions; ++i)
-                setParameter (processor, additionHostId (additionInfo (additionAt (i)).id), on ? 1.0f : 0.0f);
+                if (additionOffered (additionAt (i))) setParameter (processor, additionHostId (additionInfo (additionAt (i)).id), on ? 1.0f : 0.0f);
         };
         static const char* const pageNames[] = { "synth", "mod", "multi", "presets", "seq", "extras", "options" };
         for (const auto& theme : { themes::pixel, themes::hardware })
@@ -2168,11 +2161,11 @@ int main (int argc, char** argv)
         card->setValueNotifyingHost (keptCard);
     }
     {
-        // The FILTER head's CARD, POLE MIX and FLAVOUR, the flavour MIXED, and its list.
+        // The FILTER head's mixed CARD selection and list.
         const MixedPartCards mixed (processor);
         editor->showPage (0);
         snapshot (*editor, dir, "synth-part-cards");
-        editor->showPartCards (ambika_plugin::page_model::kPartFlavour);
+        editor->showPartCards (ambika_plugin::page_model::kPartCard);
         snapshot (*editor, dir, "part-card-list");
     }
     editor->showPage (1);
@@ -2224,22 +2217,16 @@ int main (int argc, char** argv)
     render (processor, twoParts);
     snapshot (*editor, dir, "multi-2parts");
 
-    // Filter cards: voice 2 a 4P in a 4-Pole Mission mode (additions), voice
-    // 3 an SMR4, voice 6 an SMR4 with the 2-pole jumper. Then the 4P mode of
-    // voice 2 while it is being turned.
+    // Filter cards: voice 2 a hardware 4P, voice 3 an SMR4, voice 6 an SMR4 with the 2-pole jumper.
     setParameter (processor, ambika_plugin::voiceCardId (1), 1.0f);
-    setParameter (processor, ambika_plugin::voicePoleMixId (1), 9.0f);
-    setParameter (processor, ambika_plugin::voiceFlavourId (1), 2.0f);
     setParameter (processor, ambika_plugin::voiceCardId (2), 2.0f);
     setParameter (processor, ambika_plugin::voiceCardId (5), 3.0f);
     editor->showPage (2);
     snapshot (*editor, dir, "multi-cards");
-    editor->focusParameter (ambika_plugin::voicePoleMixId (1), true);
+    editor->focusParameter (ambika_plugin::voiceCardId (1), true);
     snapshot (*editor, dir, "multi-cards-edit");
     for (int v = 0; v < 6; ++v)
         setParameter (processor, ambika_plugin::voiceCardId (v), 0.0f);
-    setParameter (processor, ambika_plugin::voicePoleMixId (1), 0.0f);
-    setParameter (processor, ambika_plugin::voiceFlavourId (1), 0.0f);
 
     editor->editPart (1);
     editor->showPage (0);

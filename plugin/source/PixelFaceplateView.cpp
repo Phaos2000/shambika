@@ -1026,8 +1026,6 @@ namespace ambika_plugin
         {
             if (id == voiceOutputId (v))
                 return AdditionId::OwnOutputs;
-            if (id == voicePoleMixId (v) || id == voiceFlavourId (v))
-                return AdditionId::FourPoleModes;
         }
         // Values the hardware lacks: the YAM shapes and the pan mod target.
         const auto text = lower (p->getCurrentValueAsText());
@@ -1398,19 +1396,16 @@ namespace ambika_plugin
                  if (id != "filter_mode") return juce::String();
                  return smr4 ? juce::String ("lp") : fourPole ? juce::String (kNoModeFixed) : juce::String();
              });
-        // The part's CARD, POLE MIX and FLAVOUR: keys in the FILTER head strip
+        // The part's CARD: key in the FILTER head strip
         // over MODE, ENV 2 and LFO 2, as the SYNC key; a click lists the values
         // and the pick sets every voice on the part. MIXED when they differ.
         {
             const auto cards = page_model::partCards (audioProcessor.editedPart(), [this] (const juce::String& id) { return rawInt (id); });
-            const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
-            const juce::StringArray names[] = { voiceCardNames(), poleMixNames(), flavourNames() };
+            const juce::StringArray names[] = { voiceCardNames() };
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
-                if (page_model::kPoleMixHidden && s != page_model::kPartCard)
-                    continue;  // POLE MIX and FLAVOUR: Shruthi additions, hidden
                 const int kx = kLeft + (2 + s) * kPitch + layout::kInset, ky = kRowY[1], kw = kPitch - 2 * layout::kInset;
-                const bool on = ! cards.voices.empty() && (s == page_model::kPartCard || (modes && cards.fourPole));
+                const bool on = ! cards.voices.empty();
                 const int value = cards.value[s];
                 const auto selected = value < 0 ? juce::String (page_model::kPartCardMixed)
                                     : s == page_model::kPartCard && page_model::cardOf (value) == page_model::kSmr4Card
@@ -1422,9 +1417,7 @@ namespace ambika_plugin
                 else
                     canvas.fill (kx, ky, kw, Canvas::bandHeight, BLK);
                 canvas.text5 (text, lx, ky + 2, ! on ? D3 : value < 0 ? LT : WH);
-                const juce::String reason = cards.voices.empty() ? "No voice plays this part (the MULTI page)"
-                                          : ! modes ? "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour"
-                                                    : "No voice on this part has the 4P card";
+                const juce::String reason = "No voice plays this part (the MULTI page)";
                 addHit ({ kx, ky, kw, Canvas::bandHeight }, [this, s, on, reason]
                 {
                     if (! on)
@@ -1688,7 +1681,6 @@ namespace ambika_plugin
 
         // Voice cards.
         constexpr int cardY = kRowY[0], cardH = 106;
-        const bool fourPoleModes = audioProcessor.extraOn (AdditionId::FourPoleModes);
         const bool ownOutputs = audioProcessor.extraOn (AdditionId::OwnOutputs);
         for (int v = 0; v < kNumVoices; ++v)
         {
@@ -1764,7 +1756,7 @@ namespace ambika_plugin
                 hits.push_back (std::move (h));
                 drawWell (k, (int) knobs.size() - 1, x + 59, wellY);
             }
-            const bool settings = (fourPole && fourPoleModes && ! page_model::kPoleMixHidden) || smr4Card;
+            const bool settings = smr4Card;
             const int sx = x + 79, sy = wellY - 18;
             if (settings)
                 canvas.selectorWell (sx, sy, 16, 36);
@@ -1777,9 +1769,7 @@ namespace ambika_plugin
             {
                 if (! settings)
                     return notify (! fourPole ? "The SVF card has no settings of its own"
-                                   : page_model::k4PHidden ? "Legacy card: plays as saved"
-                                   : page_model::kMissionHidden ? "The 4P card is a 4-pole low-pass, with no settings of its own"
-                                                           : "Turn on EXTRAS > 4P MODES to choose the 4-pole mode and flavour",
+                                   : "The 4P card is a 4-pole low-pass, with no settings of its own",
                                    ! fourPole ? false : true);
                 showCardSettings (v);
             });
@@ -2224,6 +2214,7 @@ namespace ambika_plugin
             bool anyOn = false, allOn = true;
             for (int a = 0; a < kNumAdditions; ++a)
             {
+                if (! additionOffered (additionAt (a))) continue;
                 const bool s = audioProcessor.extraSwitch (additionAt (a));
                 anyOn = anyOn || s;
                 allOn = allOn && s;
@@ -3096,15 +3087,13 @@ namespace ambika_plugin
             }
     }
 
-    // A voice card's settings in the list panel: the 4P card's POLE MIX and
-    // FLAVOUR (with EXTRAS > 4P MODES on), or the SMR4 card's jumper pair.
+    // A voice card's settings in the list panel: the SMR4 card's jumper pair.
     void PixelFaceplateView::drawCardSettings()
     {
         const int v = cardSettingsVoice;
         const int card = juce::jlimit (0, kNumVoiceCards - 1, rawInt (voiceCardId (v)));
-        const bool fourPole = page_model::cardOf (card) == 1 && audioProcessor.extraOn (AdditionId::FourPoleModes) && ! page_model::kPoleMixHidden;
         const bool smr4 = page_model::cardOf (card) == page_model::kSmr4Card;
-        if (! fourPole && ! smr4)
+        if (! smr4)
         {
             cardSettingsVoice = -1;
             dialog = Dialog::None;
@@ -3128,43 +3117,17 @@ namespace ambika_plugin
             l.head = true;
             lines.push_back (std::move (l));
         };
-        if (smr4)
-        {
-            const bool jumper = page_model::jumperOf (card);
-            head ("JUMPER");
-            entry ("24 db 4-pole", ! jumper, [this, v] { setJumper (v, false); notify (page_model::kJumperNote); });
-            entry ("12 db 2-pole", jumper, [this, v] { setJumper (v, true); notify (page_model::kJumperNote); });
-        }
-        else
-        {
-            const auto pickInto = [this] (const juce::String& id, int value)
-            {
-                return [this, id, value]
-                {
-                    if (auto* p = parameter (id))
-                    {
-                        p->beginChangeGesture();
-                        p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
-                        p->endChangeGesture();
-                    }
-                };
-            };
-            const auto& modes = poleMixNames();
-            const int mode = rawInt (voicePoleMixId (v)), flavour = rawInt (voiceFlavourId (v));
-            head ("POLE MIX");
-            for (int i = 0; i < modes.size(); ++i)
-                entry (modes[i], i == mode, pickInto (voicePoleMixId (v), i));
-            head ("FLAVOUR");
-            const auto& flavours = flavourNames();
-            for (int i = 0; i < flavours.size(); ++i)
-                entry (flavours[i], i == flavour, pickInto (voiceFlavourId (v), i));
-        }
+        const bool jumper = page_model::jumperOf (card);
+        head ("JUMPER");
+        entry ("24 db 4-pole", ! jumper, [this, v] { setJumper (v, false); notify (page_model::kJumperNote); });
+        entry ("12 db 2-pole", jumper, [this, v] { setJumper (v, true); notify (page_model::kJumperNote); });
         drawDropDown (lines, cardAnchors[(size_t) v].isEmpty() ? listAnchor : cardAnchors[(size_t) v],
                       [this] { dialog = Dialog::None; cardSettingsVoice = -1; });
     }
 
     void PixelFaceplateView::showPartCards (int setting)
     {
+        if (setting != page_model::kPartCard) return;
         wheelBurst.end();
         listKnob = {};
         listHighlight = -1;
@@ -3176,7 +3139,7 @@ namespace ambika_plugin
         refresh();
     }
 
-    // The part's CARD, POLE MIX or FLAVOUR in the list panel: every value,
+    // The part's CARD in the list panel: every value,
     // ticked when all the part's voices have it; a pick sets them all.
     void PixelFaceplateView::drawPartCards()
     {
@@ -3185,7 +3148,7 @@ namespace ambika_plugin
         const auto close = [this] { dialog = Dialog::None; partCardList = -1; };
         if (cards.voices.empty())
             return close();
-        const auto names = s == page_model::kPartCard ? voiceCardNames() : s == page_model::kPartPoleMix ? poleMixNames() : flavourNames();
+        const auto names = voiceCardNames();
         std::vector<ListLine> lines;
         ListLine h;
         h.text = page_model::kPartCardLabels[s];

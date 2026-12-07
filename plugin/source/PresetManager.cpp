@@ -1,6 +1,7 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "PresetManager.h"
+#include "LegacyMultiSnapshot.h"
 
 #include "EurekaFactory.h"
 
@@ -379,8 +380,6 @@ namespace ambika_plugin
             ids.add (voicePartId (voice));
             ids.add (voiceOutputId (voice));
             ids.add (voiceCardId (voice));
-            ids.add (voicePoleMixId (voice));
-            ids.add (voiceFlavourId (voice));
         }
         for (int part = 0; part < kNumParts; ++part)
         {
@@ -492,8 +491,6 @@ namespace ambika_plugin
             auto* entry = new juce::DynamicObject();
             entry->setProperty ("voice", voice + 1);
             entry->setProperty ("card", rawChoice (voiceCardId (voice)));
-            entry->setProperty ("mode", rawChoice (voicePoleMixId (voice)));
-            entry->setProperty ("flavour", rawChoice (voiceFlavourId (voice)));
             list.add (juce::var (entry));
         }
         return list.isEmpty() ? juce::var() : juce::var (list);
@@ -507,25 +504,22 @@ namespace ambika_plugin
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
             if (! voiceOnPart (voice, part)) continue;
-            const auto& row = rows[k++ % rows.size()];
-            const std::array<juce::String, 3> ids { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) };
-            for (size_t i = 0; i < row.size(); ++i)
-                if (auto* parameter = state.getParameter (ids[i]); row[i] >= 0.f && parameter
-                    && !juce::exactlyEqual (parameter->getValue(), row[i]))
-                {
-                    parameter->beginChangeGesture();
-                    parameter->setValueNotifyingHost (row[i]);
-                    parameter->endChangeGesture();
-                }
+            const auto value = rows[k++ % rows.size()];
+            if (auto* parameter = state.getParameter (voiceCardId (voice)); value >= 0.f && parameter
+                && !juce::exactlyEqual (parameter->getValue(), value))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (value);
+                parameter->endChangeGesture();
+            }
         }
     }
 
-    std::array<std::array<int, 4>, kNumVoices> PresetManager::captureFilterSnapshot (int part) const
+    std::array<std::array<int, 2>, kNumVoices> PresetManager::captureFilterSnapshot (int part) const
     {
-        std::array<std::array<int, 4>, kNumVoices> snapshot {};
+        std::array<std::array<int, 2>, kNumVoices> snapshot {};
         for (int voice = 0; voice < kNumVoices; ++voice)
-            snapshot[(size_t) voice] = { voiceOnPart (voice, part) ? 1 : 0, rawChoice (voiceCardId (voice)),
-                                         rawChoice (voicePoleMixId (voice)), rawChoice (voiceFlavourId (voice)) };
+            snapshot[(size_t) voice] = { voiceOnPart (voice, part) ? 1 : 0, rawChoice (voiceCardId (voice)) };
         return snapshot;
     }
 
@@ -702,27 +696,20 @@ namespace ambika_plugin
         return values;
     }
 
-    std::vector<std::array<float, 3>> PresetManager::preparedFilterChoices (const juce::var& filter) const
+    std::vector<float> PresetManager::preparedFilterChoices (const juce::var& filter) const
     {
-        std::vector<std::array<float, 3>> result;
+        std::vector<float> result;
         const auto* list = filter.getArray();
         if (list == nullptr || list->isEmpty() || ! loadsPresetCards()) return result;
-        const std::array<juce::String, 3> ids { voiceCardId (0), voicePoleMixId (0), voiceFlavourId (0) };
-        const std::array<const char*, 3> keys { "card", "mode", "flavour" };
-        // Only six voices can ever consume entries. Keep modulo behaviour
-        // for short lists and ignore unused entries beyond the sixth.
+        auto* parameter = state.getParameter (voiceCardId (0));
+        // Retain the row position even if an old row only has retired fields.
         for (int i = 0; i < juce::jmin (kNumVoices, list->size()); ++i)
         {
-            std::array<float, 3> row {-1.f, -1.f, -1.f};
             const auto& entry = list->getReference (i);
-            for (size_t k = 0; k < keys.size(); ++k)
-                if (auto* parameter = state.getParameter (ids[k]); parameter && entry.hasProperty (keys[k]))
-                {
-                    const int value = juce::jlimit (0, juce::jmax (0, parameter->getNumSteps() - 1),
-                                                    (int) entry.getProperty (keys[k], 0));
-                    row[k] = parameter->convertTo0to1 ((float) value);
-                }
-            result.push_back (row);
+            float value = -1.f;
+            if (parameter && entry.hasProperty("card"))
+                value = parameter->convertTo0to1((float) juce::jlimit(0, parameter->getNumSteps()-1, (int) entry.getProperty("card",0)));
+            result.push_back(value);
         }
         return result;
     }
@@ -736,7 +723,7 @@ namespace ambika_plugin
         for (int i = 0; i < ids.size(); ++i)
         {
             const auto& id = ids[i];
-            if (! cards && (id.endsWith ("_card") || id.endsWith ("_4p_mode") || id.endsWith ("_4p_flavour")))
+            if (! cards && id.endsWith ("_card"))
                 continue;  // the installed cards stay, as on the hardware
             if (auto* parameter = state.getParameter (id))
             {
@@ -810,10 +797,10 @@ namespace ambika_plugin
 
     bool PresetManager::applyPreparedMidiSlot (const PreparedMidiSlot& slot, uint8_t partMask, MidiParameterImage& image) noexcept
     {
-        // multiParameterIds: 6 clock/allocation values, 5 choices per
-        // physical voice (owner, output, card, mode, flavour), then ranges
+        // multiParameterIds: 6 clock/allocation values, 3 choices per
+        // physical voice (owner, output, card), then ranges
         // and extras. This layout is checked by preparation before use.
-        constexpr size_t voiceBase = 6, voiceStride = 5;
+        constexpr size_t voiceBase = 6, voiceStride = 3;
         const auto count = (size_t) ambika::plugin::NumParameters();
         if (image.globals.size() < voiceBase + voiceStride * kNumVoices)
             return false;
@@ -839,9 +826,8 @@ namespace ambika_plugin
                 {
                     const auto base = voiceBase + v * voiceStride;
                     if (juce::roundToInt (image.globals[base] * kNumParts) != (int) p + 1) continue;
-                    const auto& row = slot.relativeFilters[filter++ % slot.relativeFilters.size()];
-                    for (size_t k = 0; k < row.size(); ++k)
-                        if (row[k] >= 0.f) image.globals[base + 2 + k] = row[k];
+                    const auto card = slot.relativeFilters[filter++ % slot.relativeFilters.size()];
+                    if (card >= 0.f) image.globals[base + 2] = card;
                 }
             }
         }
@@ -1098,10 +1084,9 @@ namespace ambika_plugin
         const auto ids = multiParameterIds();
         for (int v = 0; v < kNumVoices; ++v)
         {
-            const int i = 6 + 5 * v;
+            const int i = 6 + 3 * v;
             if (ids[i] != voicePartId(v) || ids[i+1] != voiceOutputId(v)
-                || ids[i+2] != voiceCardId(v) || ids[i+3] != voicePoleMixId(v)
-                || ids[i+4] != voiceFlavourId(v))
+                || ids[i+2] != voiceCardId(v))
                 return juce::Result::fail ("MIDI voice layout changed");
         }
         using namespace ambika_format;
@@ -1578,8 +1563,6 @@ namespace ambika_plugin
         {
             routing.add (voicePartId (voice));
             routing.add (voiceOutputId (voice));
-            routing.add (voicePoleMixId (voice));
-            routing.add (voiceFlavourId (voice));
         }
         for (int part = 0; part < kNumParts; ++part)
         {
@@ -2226,23 +2209,19 @@ namespace ambika_plugin
             const auto reference = captureMultiSnapshot();
             const auto saved = parseJsonGuarded (multi.getProperty ("snapshotV1", {}).toString());
             const auto* array = saved.getArray();
-            if (array != nullptr && ((size_t) array->size() == reference.size()
-                || (size_t) array->size() + 2 * kNumParts == reference.size()))
+            if (array != nullptr && (size_t) array->size() <= reference.size() + 2 * kNumVoices + 1)
             {
-                const bool legacyYam = (size_t) array->size() != reference.size();
-                const int oldStride = ambika::plugin::NumParameters() - 2;
-                int i = 0;
+                std::vector<int> values;
+                values.reserve ((size_t) array->size());
                 for (const auto& value : *array)
                 {
-                    if (! value.isInt()) { currentMulti.snapshot.clear(); break; }
-                    currentMulti.snapshot.push_back ((int) value);
-                    ++i;
-                    if (legacyYam && i <= oldStride * kNumParts && i % oldStride == 0)
-                    {
-                        currentMulti.snapshot.push_back (0);
-                        currentMulti.snapshot.push_back (0);
-                    }
+                    if (! value.isInt()) { values.clear(); break; }
+                    values.push_back ((int) value);
                 }
+                if (! values.empty())
+                    currentMulti.snapshot = migrateMultiSnapshot (values, reference.size(),
+                        (size_t) ambika::plugin::NumParameters(), kNumParts, kNumVoices,
+                        (size_t) AdditionId::FourPoleModes);
             }
             // Old projects did not store a multi baseline; retain their prior
             // behavior by using the restored instrument as the reference.

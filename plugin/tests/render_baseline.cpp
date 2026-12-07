@@ -186,8 +186,6 @@ int main (int argc, char** argv)
         {
             const juce::String n (v + 1);
             setParameter (processor, ("multi_voice" + n + "_card").toRawUTF8(), cards[v] - '0');
-            setParameter (processor, ("multi_voice" + n + "_4p_mode").toRawUTF8(), std::atoi (argv[6]));
-            setParameter (processor, ("multi_voice" + n + "_4p_flavour").toRawUTF8(), std::atoi (argv[7]));
         }
         const int hold = (int) (rate * std::atof (argv[8])), gap = (int) (rate * std::atof (argv[9]));
         std::vector<std::pair<int, juce::MidiMessage>> events;

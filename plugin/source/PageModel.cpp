@@ -85,7 +85,7 @@ namespace ambika_plugin::page_model
 
     juce::String partCardId (int setting, int voice)
     {
-        return setting == kPartCard ? voiceCardId (voice) : setting == kPartPoleMix ? voicePoleMixId (voice) : voiceFlavourId (voice);
+        return setting == kPartCard ? voiceCardId (voice) : juce::String();
     }
 
     PartCards partCards (int part, const std::function<int (const juce::String&)>& raw)
@@ -95,7 +95,7 @@ namespace ambika_plugin::page_model
         {
             if (raw (voicePartId (v)) != part + 1)
                 continue;
-            for (int s = 0; s < kNumPartCardSettings; ++s)
+            for (int s = 0; s <= kPartCard; ++s)
             {
                 const int value = raw (partCardId (s, v));
                 if (cards.voices.empty())
@@ -103,7 +103,6 @@ namespace ambika_plugin::page_model
                 else if (cards.value[s] != value)
                     cards.value[s] = -1;
             }
-            cards.fourPole = cards.fourPole || cardOf (raw (voiceCardId (v))) == k4PCard;
             cards.voices.push_back (v);
         }
         return cards;
@@ -160,7 +159,7 @@ namespace ambika_plugin::page_model
         int on = 0;
         for (int i = 0; i < kNumAdditions; ++i)
             on += (int) ((switches >> i) & 1u);
-        return juce::String (on) + " OF " + juce::String (kNumAdditions);
+        return juce::String (on) + " OF " + juce::String (kNumOfferedAdditions);
     }
 
     juce::String fitValue (const juce::String& text, int room)

@@ -50,8 +50,11 @@ namespace ambika_plugin
 
     const AdditionInfo& additionInfo (AdditionId id);
     inline AdditionId additionAt (int index) { return (AdditionId) index; }
-    inline uint32_t additionBit (AdditionId id) { return 1u << (int) id; }
-    constexpr uint32_t kAllAdditionsMask = (1u << kNumAdditions) - 1;
+    inline constexpr uint32_t additionBit (AdditionId id) { return 1u << (int) id; }
+    // Reserve the old bit forever; never shift the surviving engine bits.
+    inline constexpr bool additionOffered (AdditionId id) { return id != AdditionId::FourPoleModes; }
+    constexpr int kNumOfferedAdditions = kNumAdditions - 1;
+    constexpr uint32_t kAllAdditionsMask = ((1u << kNumAdditions) - 1) & ~additionBit (AdditionId::FourPoleModes);
 
     // Host parameter IDs: the master, each flag ("extras_<name>"), and the
     // voice layout option.

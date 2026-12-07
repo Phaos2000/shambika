@@ -152,7 +152,7 @@ namespace ambika_plugin
         // kept while it is off. New instances and INIT ALL take the per-user
         // default, which only saveExtrasAsDefault() writes.
         bool extrasMasterOn() const { return rawExtrasMaster->load (std::memory_order_relaxed) >= 0.5f; }
-        bool extraSwitch (AdditionId id) const { return rawExtras[(size_t) id]->load (std::memory_order_relaxed) >= 0.5f; }
+        bool extraSwitch (AdditionId id) const { const auto i = (size_t) id; return i < rawExtras.size() && rawExtras[i] != nullptr && rawExtras[i]->load (std::memory_order_relaxed) >= 0.5f; }
         bool extraOn (AdditionId id) const { return extrasMasterOn() && extraSwitch (id) && page_model::extraOffered (id); }
         uint32_t extrasMask() const;  // bit n = extraOn (AdditionId n)
         // Editor clicks: this instance only, as one host gesture each.
@@ -198,7 +198,7 @@ namespace ambika_plugin
         {
             std::array<std::vector<float>, kNumParts> parts;
             std::array<int, kNumVoices> owners {}, outputs {};
-            std::array<std::array<int, 3>, kNumVoices> cards {};
+            std::array<int, kNumVoices> cards {};
             std::array<std::array<int, 3>, kNumParts> ranges {};
             uint32_t extras = 0;
             int mode = 0, unison = 1, groove = 0, grooveDepth = 0, release = 0;
@@ -347,9 +347,9 @@ namespace ambika_plugin
         int defaultCardSetting = 0;
         bool presetCardsSetting = false;
         std::array<int, kNumVoices> appliedVoiceParts {};
-        // Filter card per voice: card, 4P mode, 4P flavour.
-        std::array<std::array<std::atomic<float>*, 3>, kNumVoices> rawVoiceCards {};
-        std::array<std::array<int, 3>, kNumVoices> appliedVoiceCards {};
+        // Filter card per physical voice.
+        std::array<std::atomic<float>*, kNumVoices> rawVoiceCards {};
+        std::array<int, kNumVoices> appliedVoiceCards {};
         std::atomic<float>* outputGain = nullptr;
         std::array<std::array<std::atomic<float>*, 3>, kNumParts> rawKeyRange {};  // low, high, channel
         std::array<std::array<int, 3>, kNumParts> appliedKeyRange {};

@@ -39,12 +39,11 @@ namespace ambika_plugin
     juce::String voiceCardId (int voice);
     inline constexpr int kNumVoiceCards = 4;
     // Shruthi 4-Pole Mission mode and flavour of a 4P card (additions).
+    // Old state IDs, retained only for migration and regression fixtures.
     juce::String voicePoleMixId (int voice);
     juce::String voiceFlavourId (int voice);
     // Display names, in parameter order.
     juce::StringArray voiceCardNames();
-    juce::StringArray poleMixNames();
-    juce::StringArray flavourNames();
     // Keyboard split per part (same IDs as earlier builds, so their key
     // ranges load again).
     juce::String partKeyLowId (int part);

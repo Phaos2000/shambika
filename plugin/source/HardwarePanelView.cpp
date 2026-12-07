@@ -170,8 +170,6 @@ namespace ambika_plugin
             {
                 if (id == voiceOutputId (v))
                     return AdditionId::OwnOutputs;
-                if (id == voicePoleMixId (v) || id == voiceFlavourId (v))
-                    return AdditionId::FourPoleModes;
             }
             return std::nullopt;
         }
@@ -2166,22 +2164,19 @@ namespace ambika_plugin
                                 { "mix_fuzz", "FUZZ" }, { "mix_crush", "CRUSH" } });
         const auto filterBox = box (gr, { { "FILTER", 0 } }, 0, 5, 3);
         {
-            // The part's CARD, POLE MIX and FLAVOUR: drop-down cells in the head
+            // The part's CARD: drop-down cell in the head
             // strip over MODE, ENV 2 and LFO 2; a pick sets every voice on the
             // part. The list is the first voice's; MIXED when the voices differ.
             const auto cards = partCards();
-            const bool modes = audioProcessor.extraOn (AdditionId::FourPoleModes);
             for (int s = 0; s < page_model::kNumPartCardSettings; ++s)
             {
-                if (page_model::kPoleMixHidden && s != page_model::kPartCard)
-                    continue;  // POLE MIX and FLAVOUR: Shruthi additions, hidden
                 const bool model = s == page_model::kPartCard;
                 const int w = model ? 48 : 55;
                 const int x = model ? cx1 (2) - w / 2 : e1 (2 + s) + 2;
                 const int valueY = un (g.CY (3) + 2 * g.U + g.FH + g.q (8));
                 const int y = model ? valueY - 4 : filterBox.y + 1;
                 auto* p = cards.voices.empty() ? nullptr : parameter (page_model::partCardId (s, cards.voices.front()));
-                const bool on = p != nullptr && (s == page_model::kPartCard || (modes && cards.fourPole));
+                const bool on = p != nullptr;
                 Control c;
                 c.kind = Kind::DropDown;
                 c.area = sc (x, y, w, 15);
@@ -2189,8 +2184,7 @@ namespace ambika_plugin
                 c.label = page_model::kPartCardLabels[s];
                 c.section = "filter";
                 c.note = on ? juce::String (page_model::kPartCardNote)
-                       : p == nullptr ? juce::String ("no voice plays this part")
-                       : ! modes ? juce::String ("EXTRAS > 4P MODES is off") : juce::String ("no voice on this part has the 4p card");
+                       : juce::String ("no voice plays this part");
                 c.nav = true;
                 c.fixedText = ! on;
                 const auto shown = [this, s]
@@ -2512,16 +2506,14 @@ namespace ambika_plugin
         // frame-ink rule above it across the table.
         // With the 4P card hidden its lines (4P, POLE MIX, FLAVOUR) go and the
         // lines below close up: the filter section is SVF, SMR4 and JUMPER.
-        const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "POLE MIX", "FLAVOUR", "JUMPER" };
+        const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "", "", "JUMPER" };
         const auto lineOf = [] (int r)  // r: the line in vrows, 1-based on the table
         {
-            if (! page_model::kPoleMixHidden)
-                return r;
             if (! page_model::k4PHidden)  // POLE MIX and FLAVOUR go: SVF, 4P, SMR4, JUMPER
                 return r <= 5 ? r : r == 8 ? 6 : -1;
             return r <= 3 ? r : r == 4 ? -1 : r == 5 ? 4 : r == 8 ? 5 : -1;
         };
-        const int filterLines = page_model::k4PHidden ? 3 : page_model::kPoleMixHidden ? 4 : 6;
+        const int filterLines = page_model::k4PHidden ? 3 : 4;
         const int filterTop = v.top + 3 * kLine, filterHead = 58;  // one column: the labels in the next (A08-6)
         for (int r = 0; r < 8; ++r)
             if (const int line = lineOf (r + 1); line > 0)
@@ -2570,14 +2562,6 @@ namespace ambika_plugin
                     cardP->endChangeGesture();
                 };
                 controls.push_back (c);
-            }
-            if (! page_model::kPoleMixHidden)
-            {
-                const bool fourP = card == page_model::k4PCard && audioProcessor.extraOn (AdditionId::FourPoleModes);
-                dropCell (gr, cell, v.top + 6 * kLine, parameter (voicePoleMixId (i)), "POLE MIX", sec,
-                          fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
-                dropCell (gr, cell, v.top + 7 * kLine, parameter (voiceFlavourId (i)), "FLAVOUR", sec,
-                          fourP ? voiceNote : juce::String ("only on a 4p card, 4p modes on"), kLegend, fourP);
             }
             const bool smr4 = card == page_model::kSmr4Card;
             const bool twoPole = page_model::jumperOf (stored);
@@ -4156,6 +4140,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::openPartCardList (int setting)
     {
+        if (setting != page_model::kPartCard) return;
         const auto cards = partCards();
         if (cards.voices.empty())
             return;

@@ -146,13 +146,11 @@ juce::MemoryBlock configured(const juce::MemoryBlock& seed,const Values& v,int o
     }
     stateValue(*xml,ui::kExtrasMasterId,yam?1:0);
     for(int i=0;i<ui::kNumAdditions;++i)
-        stateValue(*xml,ui::additionHostId(ui::additionAt(i)),yam && ui::additionAt(i)==ui::AdditionId::Yam?1:0);
+        if (ui::additionOffered(ui::additionAt(i))) stateValue(*xml,ui::additionHostId(ui::additionAt(i)),yam && ui::additionAt(i)==ui::AdditionId::Yam?1:0);
     for(int i=0;i<ap::kNumVoices;++i){
         stateValue(*xml,ui::voicePartId(i),1);
         stateValue(*xml,ui::voiceCardId(i),0);
         stateValue(*xml,ui::voiceOutputId(i),0);
-        stateValue(*xml,ui::voicePoleMixId(i),0);
-        stateValue(*xml,ui::voiceFlavourId(i),0);
     }
     for(int i=0;i<ap::kNumParts;++i){
         stateValue(*xml,ui::partChannelId(i),i+1);

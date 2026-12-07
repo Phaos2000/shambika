@@ -1120,13 +1120,11 @@ int main()
         set (processor, "filter_resonance", 33.0f);  // Part 1 now differs from "Multi Lead".
         set (processor, partParameterId (1, juce::String ("filter_resonance")), 44.0f);
         // Filter cards: voice 2 an SMR4, voice 5 an SMR4 with the 2-pole
-        // jumper, voice 3 a 4P in a 4-Pole Mission mode and flavour. Set
+        // jumper, voice 3 a hardware 4P. Set
         // before "Multi Pad" is saved: they are part of part 2's sound.
         set (processor, voiceCardId (1), 2.0f);
         set (processor, voiceCardId (4), 3.0f);
         set (processor, voiceCardId (2), 1.0f);
-        set (processor, voicePoleMixId (2), 7.0f);
-        set (processor, voiceFlavourId (2), 2.0f);
         check (presets.save (1, "Multi Pad", { "Pad" }, {}, {}, true).wasOk(), "save a preset for part 2");
         set (processor, voicePartId (0), 2.0f);
         set (processor, voicePartId (5), 6.0f);
@@ -1140,7 +1138,7 @@ int main()
         juce::StringArray ids { kVoiceModeId, kUnisonId };
         for (int voice = 0; voice < kNumVoices; ++voice)
             ids.addArray ({ voicePartId (voice), voiceOutputId (voice),
-                            voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) });
+                            voiceCardId (voice) });
         for (int part = 0; part < kNumParts; ++part)
         {
             ids.addArray ({ partKeyLowId (part), partKeyHighId (part) });
@@ -1193,10 +1191,12 @@ int main()
         check (get (processor, voiceCardId (1)) == 0.0f && get (processor, voiceCardId (4)) == 0.0f
                    && get (processor, voiceCardId (2)) == 0.0f,
                "initialising all parts fits the default card to every voice");
-        check (get (processor, voicePoleMixId (2)) == 0.0f && get (processor, voiceFlavourId (2)) == 0.0f,
-               "initialising all parts resets the 4P mode and flavour to the hardware sound (lp4, liquid)");
+        check (processor.parameters().getParameter (voicePoleMixId (2)) == nullptr
+                   && processor.parameters().getParameter (voiceFlavourId (2)) == nullptr
+                   && processor.parameters().getParameter (additionHostId (AdditionId::FourPoleModes)) == nullptr,
+               "retired Shruthi controls are not host parameters");
         for (int voice = 0; voice < kNumVoices; ++voice)
-            for (const auto& id : { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) })
+            for (const auto& id : { voiceCardId (voice) })
                 set (processor, id, 0.0f);
 
         check (presets.load (4, multiFile).wasOk(), "load the multi");
@@ -1235,9 +1235,37 @@ int main()
         check (presets.multiName() == "My Setup" && presets.multiFile() == multiFile && presets.presetName (1) == "Multi Pad",
                "a project restores the multi's name");
         check (get (processor, voiceCardId (1)) == 2.0f && get (processor, voiceCardId (4)) == 3.0f
-                   && get (processor, voiceCardId (2)) == 1.0f && get (processor, voicePoleMixId (2)) == 7.0f
-                   && get (processor, voiceFlavourId (2)) == 2.0f && get (processor, voiceCardId (0)) == 0.0f,
-               "a project restores each voice's filter card, 4P mode and flavour");
+                   && get (processor, voiceCardId (2)) == 1.0f && get (processor, voiceCardId (0)) == 0.0f,
+               "a project restores each voice's hardware filter card");
+
+        // v4 sessions may contain retired Mission controls, including duplicate nodes.
+        {
+            auto tree = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize()));
+            tree.setProperty ("stateVersion", 4, nullptr);
+            juce::StringArray retired { additionHostId (AdditionId::FourPoleModes) };
+            for (int v = 0; v < kNumVoices; ++v)
+                retired.addArray ({ voicePoleMixId (v), voiceFlavourId (v) });
+            for (const auto& id : retired)
+                for (int duplicate = 0; duplicate < 2; ++duplicate)
+                {
+                    juce::ValueTree child ("PARAM");
+                    child.setProperty ("id", id, nullptr);
+                    child.setProperty ("value", 1, nullptr);
+                    tree.appendChild (child, nullptr);
+                }
+            juce::MemoryBlock legacy, rewritten;
+            AmbikaAudioProcessor::copyXmlToBinary (*tree.createXml(), legacy);
+            processor.setStateInformation (legacy.getData(), (int) legacy.getSize());
+            processor.getStateInformation (rewritten);
+            auto migrated = juce::ValueTree::fromXml (*AmbikaAudioProcessor::getXmlFromBinary (rewritten.getData(), (int) rewritten.getSize()));
+            bool absent = true;
+            for (const auto& id : retired)
+                absent &= ! migrated.getChildWithProperty ("id", id).isValid()
+                       && processor.parameters().getParameter (id) == nullptr;
+            check (absent && get (processor, voiceCardId (2)) == 1.0f
+                          && get (processor, voiceCardId (4)) == 3.0f,
+                   "old Mission fields are removed while hardware cards survive");
+        }
 
         // A project or multi from before the filter cards: every voice an SVF.
         {
@@ -1265,8 +1293,8 @@ int main()
             bool allSvf = true;
             for (int voice = 0; voice < kNumVoices; ++voice)
                 allSvf = allSvf && get (processor, voiceCardId (voice)) == 0.0f
-                         && get (processor, voicePoleMixId (voice)) == 0.0f && get (processor, voiceFlavourId (voice)) == 0.0f;
-            check (removed == 3 * kNumVoices && allSvf && get (processor, kUnisonId) == 3.0f,
+                        ;
+            check (removed == kNumVoices && allSvf && get (processor, kUnisonId) == 3.0f,
                    "a project saved before the filter cards loads with every voice on the SVF card");
 
             // The multi file is JSON: drop the card entries of its "multi" object.
@@ -1276,14 +1304,14 @@ int main()
             {
                 removed = 0;
                 for (int voice = 0; voice < kNumVoices; ++voice)
-                    for (const auto& id : { voiceCardId (voice), voicePoleMixId (voice), voiceFlavourId (voice) })
+                    for (const auto& id : { voiceCardId (voice) })
                         if (multi->hasProperty (id))
                         {
                             multi->removeProperty (id);
                             ++removed;
                         }
                 const auto oldMulti = dir.getChildFile ("Multis").getChildFile ("Old Setup.eurekamulti");
-                if (removed == 3 * kNumVoices && oldMulti.replaceWithText (juce::JSON::toString (root)))
+                if (removed == kNumVoices && oldMulti.replaceWithText (juce::JSON::toString (root)))
                 {
                     set (processor, voiceCardId (3), 2.0f);
                     const auto result = presets.load (0, oldMulti);
@@ -1530,7 +1558,7 @@ int main()
         const auto old = dir.getChildFile ("Multis").getChildFile ("Old Extras.eurekamulti");
         old.replaceWithText (juce::JSON::toString (root));
         const auto defaults = presets.userExtrasDefaults();
-        check (presets.loadMulti (old).wasOk() && removed == 1 + kNumAdditions
+        check (presets.loadMulti (old).wasOk() && removed == 1 + kNumOfferedAdditions
                    && processor.extrasMasterOn() == defaults.master
                    && processor.extraSwitch (AdditionId::Unison) == defaults.flags[(size_t) AdditionId::Unison],
                "a multi saved before the EXTRAS takes the per-user default");
@@ -1594,7 +1622,7 @@ int main()
                "part-card aggregation retains the jumper and reports mixed pole settings");
         check (! pm::k4PHidden && pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 3 && pm::offeredCard (1) == pm::k4PCard
                    && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::k4PCard && pm::stepStoredCard (2, -1, kNumVoiceCards) == pm::k4PCard
-                   && ! pm::extraOffered (AdditionId::FourPoleModes) && pm::kPoleMixHidden,
+                   && ! pm::extraOffered (AdditionId::FourPoleModes),
                "the card choices offer the 4P card; the Shruthi 4P MODES extra is hidden");
         AmbikaAudioProcessor a;
         for (int v = 0; v < kNumVoices; ++v)
@@ -1912,31 +1940,28 @@ int main()
     }
 
     // A part preset carries the filter hardware of the voices on the part:
-    // card (with the SMR4 jumper), 4-pole mode and flavour.
+    // card (with the SMR4 jumper).
     {
         presets.setDirectory (dir);
         constexpr int part = 5;  // part 6
         auto filterOf = [&] (int v)
         {
-            return std::array<float, 3> { get (processor, voiceCardId (v)), get (processor, voicePoleMixId (v)),
-                                          get (processor, voiceFlavourId (v)) };
+            return get (processor, voiceCardId (v));
         };
-        auto setFilter = [&] (int v, float card, float mode, float flavour)
+        auto setFilter = [&] (int v, float card)
         {
             set (processor, voiceCardId (v), card);
-            set (processor, voicePoleMixId (v), mode);
-            set (processor, voiceFlavourId (v), flavour);
         };
-        auto same = [] (std::array<float, 3> a, std::array<float, 3> b) { return a == b; };
+        auto same = [] (float a, float b) { return a == b; };
         for (int v = 0; v < kNumVoices; ++v)
         {
             set (processor, voicePartId (v), 1.0f);  // all on part 1
-            setFilter (v, 0.0f, 0.0f, 0.0f);
+            setFilter (v, 0.0f);
         }
 
-        // One voice: voice 2, an SMR4 with the 2-pole jumper, 4P mode 5, flavour 2.
+        // One voice: voice 2, an SMR4 with the 2-pole jumper.
         set (processor, voicePartId (1), (float) (part + 1));
-        setFilter (1, 3.0f, 5.0f, 2.0f);
+        setFilter (1, 3.0f);
         check (presets.save (part, "Filter Solo", {}, {}, {}, true).wasOk(), "save a one-voice part");
         const auto solo = dir.getChildFile ("Filter Solo.eurekapreset");
         const auto soloJson = juce::JSON::parse (solo);
@@ -1948,36 +1973,36 @@ int main()
         set (processor, voiceCardId (1), 0.0f);
         check (presets.isModified (part), "changing the card of a voice on the part marks it modified");
         set (processor, voiceCardId (0), 1.0f);  // a voice on part 1
-        setFilter (1, 0.0f, 0.0f, 0.0f);
-        check (presets.load (part, solo).wasOk() && same (filterOf (1), { 3.0f, 5.0f, 2.0f }) && ! presets.isModified (part),
-               "loading restores the card, jumper, 4P mode and flavour");
-        check (same (filterOf (0), { 1.0f, 0.0f, 0.0f }) && same (filterOf (2), { 0.0f, 0.0f, 0.0f }),
+        setFilter (1, 0.0f);
+        check (presets.load (part, solo).wasOk() && same (filterOf (1), 3.0f) && ! presets.isModified (part),
+               "loading restores the hardware card and jumper");
+        check (same (filterOf (0), 1.0f) && same (filterOf (2), 0.0f),
                "voices on other parts keep their filters");
 
         // Several voices with mixed cards.
         set (processor, voicePartId (1), 1.0f);
         for (int v : { 2, 3, 4 })
             set (processor, voicePartId (v), (float) (part + 1));
-        setFilter (2, 0.0f, 1.0f, 0.0f);
-        setFilter (3, 1.0f, 2.0f, 1.0f);
-        setFilter (4, 2.0f, 3.0f, 2.0f);
+        setFilter (2, 0.0f);
+        setFilter (3, 1.0f);
+        setFilter (4, 2.0f);
         check (presets.save (part, "Filter Mix", {}, {}, {}, true).wasOk(), "save a three-voice part");
         const auto mix = dir.getChildFile ("Filter Mix.eurekapreset");
         for (int v : { 2, 3, 4 })
-            setFilter (v, 3.0f, 0.0f, 0.0f);
-        check (presets.load (part, mix).wasOk() && same (filterOf (2), { 0.0f, 1.0f, 0.0f })
-                   && same (filterOf (3), { 1.0f, 2.0f, 1.0f }) && same (filterOf (4), { 2.0f, 3.0f, 2.0f }),
+            setFilter (v, 3.0f);
+        check (presets.load (part, mix).wasOk() && same (filterOf (2), 0.0f)
+                   && same (filterOf (3), 1.0f) && same (filterOf (4), 2.0f),
                "each voice of the part gets its own card back, in voice order");
 
         // Moving a voice onto the part is not a change to the sound's settings.
         set (processor, voicePartId (5), (float) (part + 1));
-        setFilter (5, 3.0f, 4.0f, 1.0f);
+        setFilter (5, 3.0f);
         check (! presets.isModified (part), "moving a voice onto the part does not mark it modified");
         // More voices than entries: wraps round.
-        check (presets.load (part, mix).wasOk() && same (filterOf (5), { 0.0f, 1.0f, 0.0f }),
+        check (presets.load (part, mix).wasOk() && same (filterOf (5), 0.0f),
                "a fourth voice takes the first entry again");
-        check (presets.load (part, solo).wasOk() && same (filterOf (2), { 3.0f, 5.0f, 2.0f })
-                   && same (filterOf (5), { 3.0f, 5.0f, 2.0f }),
+        check (presets.load (part, solo).wasOk() && same (filterOf (2), 3.0f)
+                   && same (filterOf (5), 3.0f),
                "a one-voice preset sets every voice on the part");
 
         // A preset from before the filter was stored leaves the cards alone.
@@ -1986,11 +2011,11 @@ int main()
         const auto old = dir.getChildFile ("Filter Old.eurekapreset");
         old.replaceWithText (juce::JSON::toString (oldJson));
         for (int v : { 2, 3, 4, 5 })
-            setFilter (v, 1.0f, 6.0f, 1.0f);
-        check (presets.load (part, old).wasOk() && same (filterOf (2), { 1.0f, 6.0f, 1.0f })
-                   && same (filterOf (5), { 1.0f, 6.0f, 1.0f }),
+            setFilter (v, 1.0f);
+        check (presets.load (part, old).wasOk() && same (filterOf (2), 1.0f)
+                   && same (filterOf (5), 1.0f),
                "an old preset without \"filter\" leaves the cards as they are");
-        check (presets.load (part, PresetManager::factoryPresets()[3].file).wasOk() && same (filterOf (3), { 1.0f, 6.0f, 1.0f }),
+        check (presets.load (part, PresetManager::factoryPresets()[3].file).wasOk() && same (filterOf (3), 1.0f),
                "a factory program leaves the cards as they are");
 
         // A part with no voices writes no "filter".
@@ -2000,28 +2025,28 @@ int main()
                    && ! juce::JSON::parse (dir.getChildFile ("Filter None.eurekapreset")).hasProperty ("filter"),
                "a part without voices saves no filter list");
         check (presets.load (part, dir.getChildFile ("Filter None.eurekapreset")).wasOk()
-                   && same (filterOf (3), { 1.0f, 6.0f, 1.0f }),
+                   && same (filterOf (3), 1.0f),
                "... and loading it changes no card");
 
         // A multi keeps its own cards: the part presets it names do not override them.
         set (processor, voicePartId (2), (float) (part + 1));
         check (presets.load (part, mix).wasOk(), "(part 6 holds Filter Mix)");
-        setFilter (2, 2.0f, 9.0f, 3.0f);
+        setFilter (2, 2.0f);
         check (presets.saveMulti ("Filter Multi", {}, {}, {}, true).wasOk(), "save a multi with a changed card");
-        setFilter (2, 0.0f, 0.0f, 0.0f);
+        setFilter (2, 0.0f);
         check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
-                   && same (filterOf (2), { 2.0f, 9.0f, 3.0f }) && ! presets.isModified (part),
+                   && same (filterOf (2), 2.0f) && ! presets.isModified (part),
                "loading a multi gives exactly its saved cards");
 
         // OPTIONS > PRESET CARDS on IGNORE (the default, as the hardware):
         // programs and multis play through the cards fitted now.
         processor.setLoadsPresetCards (false);
-        setFilter (1, 1.0f, 0.0f, 0.0f);
-        setFilter (2, 1.0f, 0.0f, 0.0f);
-        check (presets.load (part, solo).wasOk() && same (filterOf (1), { 1.0f, 0.0f, 0.0f }),
+        setFilter (1, 1.0f);
+        setFilter (2, 1.0f);
+        check (presets.load (part, solo).wasOk() && same (filterOf (1), 1.0f),
                "PRESET CARDS IGNORE: a program keeps the fitted card");
         check (presets.loadMulti (dir.getChildFile ("Multis").getChildFile ("Filter Multi.eurekamulti")).wasOk()
-                   && same (filterOf (2), { 1.0f, 0.0f, 0.0f }),
+                   && same (filterOf (2), 1.0f),
                "PRESET CARDS IGNORE: a multi keeps the fitted cards");
         processor.setDefaultCard (2);
         presets.initialiseAll();
@@ -2357,7 +2382,6 @@ int main()
         {
             set(p,voicePartId(v),(float)(v%3+1));
             set(p,voiceCardId(v),(float)(v%4));
-            set(p,voicePoleMixId(v),(float)(v%3));
         }
         for(const auto& info:PresetManager::factoryPresets())
         {
@@ -3284,8 +3308,24 @@ int main()
         auto* values = snapshot.getArray();
         bool removed = values != nullptr && values->size() >= kNumParts * NumParameters();
         if (removed)
+        {
+            const int base = kNumParts * NumParameters();
+            for (int v = 0; v < kNumVoices; ++v)
+            {
+                values->insert (base + 6 + 5*v + 3, 7);
+                values->insert (base + 6 + 5*v + 4, 2);
+            }
+            values->insert (base + 6 + 5*kNumVoices + 3*kNumParts + 1 + (int) AdditionId::FourPoleModes, 1);
+            tree.setProperty ("stateVersion", 4, nullptr);
+            multi.setProperty ("snapshotV1", juce::JSON::toString (snapshot, true), nullptr);
+            juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), legacy);
+            migration.setStateInformation (legacy.getData(), (int) legacy.getSize());
+            check (library.isMultiModified(), "old Mission MULTI preserves a dirty baseline");
+            set (migration, partParameterId (4, "filter_cutoff"), 60);
+            check (! library.isMultiModified(), "old Mission MULTI baseline aligns after removing retired slots");
             for (int p = kNumParts - 1; p >= 0; --p)
                 values->removeRange ((p + 1) * NumParameters() - 2, 2);
+        }
         for (int p = 0; p < kNumParts; ++p)
             for (const auto* id : { "yam_filter_velocity", "yam_filter_tracking" })
                 tree.removeChild (tree.getChildWithProperty ("id", partParameterId (p, id)), nullptr);

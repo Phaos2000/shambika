@@ -72,7 +72,7 @@ namespace ambika_plugin
     {
         juce::StringArray ids { kExtrasMasterId };
         for (int i = 0; i < kNumAdditions; ++i)
-            ids.add (additionHostId (additionAt (i)));
+            if (additionOffered (additionAt (i))) ids.add (additionHostId (additionAt (i)));
         ids.add (kAllVoicesOnPart1Id);
         return ids;
     }
@@ -98,7 +98,7 @@ namespace ambika_plugin
             value = master;
         else if (hostId == kAllVoicesOnPart1Id)
             value = allVoicesOnPart1;
-        else if (const auto id = additionOfHostId (hostId); id != AdditionId::Count)
+        else if (const auto id = additionOfHostId (hostId); id != AdditionId::Count && additionOffered (id))
             value = flags[(size_t) id];
         else
             return false;
@@ -112,7 +112,7 @@ namespace ambika_plugin
                                ? ExtrasDefaults::legacy() : ExtrasDefaults();
         d.master = settings.getBoolValue (kExtrasMasterId, settings.getBoolValue ("additions", d.master));
         for (int i = 0; i < kNumAdditions; ++i)
-            d.flags[(size_t) i] = settings.getBoolValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
+            if (additionOffered (additionAt (i))) d.flags[(size_t) i] = settings.getBoolValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
         d.allVoicesOnPart1 = settings.getBoolValue ("allVoicesOnPart1", false);
         return d;
     }
@@ -121,7 +121,8 @@ namespace ambika_plugin
     {
         settings.setValue (kExtrasMasterId, d.master);
         for (int i = 0; i < kNumAdditions; ++i)
-            settings.setValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
+            if (additionOffered (additionAt (i))) settings.setValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
+        settings.removeValue (additionHostId (AdditionId::FourPoleModes));
         settings.setValue ("allVoicesOnPart1", d.allVoicesOnPart1);
         settings.removeValue ("additions");
     }

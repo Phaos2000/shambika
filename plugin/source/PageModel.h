@@ -112,29 +112,19 @@ namespace ambika_plugin::page_model
     // Filter cards. The stored choice is SVF, 4P, SMR4, or SMR4 with its
     // 2-pole jumper set; the interface shows three cards and the jumper as a
     // switch of its own, as on the hardware.
-    inline constexpr int k4PCard = 1;  // the card whose POLE MIX and FLAVOUR act
+    inline constexpr int k4PCard = 1;  // hardware four-pole low-pass
     inline constexpr int kSmr4Card = 2;
     inline int cardOf (int stored) { return stored < kSmr4Card ? stored : kSmr4Card; }
     inline bool jumperOf (int stored) { return stored > kSmr4Card; }
     // Full selected SMR4 name. Compact selectors use fitValue(..., 5).
     inline const char* smr4PoleName (int stored) { return jumperOf (stored) ? "SMR4 2-POLE" : "SMR4 4-POLE"; }
     inline int storedCard (int card, bool jumper) { return card == kSmr4Card && jumper ? kSmr4Card + 1 : card; }
-    // true hides the 4P card: no card choice offers it, and the 4P MODES
-    // extra and the POLE MIX and FLAVOUR controls are not shown. The engine
-    // and the parameters keep it either way, so presets and songs that use
-    // it still load and play. Shown (false) since the 4P work was finished.
+    // All three native Ambika filter cards are offered.
     inline constexpr bool k4PHidden = false;
-    // true hides the Shruthi 4-Pole Mission additions on the 4P card (POLE
-    // MIX, FLAVOUR and the 4P MODES extra): the Ambika 4P card has only its
-    // 4-pole low-pass, and Shambika keeps to the Ambika's own cards (phaos,
-    // 2026-12-06). The engine and the parameters keep them, so old presets
-    // still load, but the extra is never on, so they play LP4 liquid.
-    inline constexpr bool kMissionHidden = true;
-    inline constexpr bool kPoleMixHidden = k4PHidden || kMissionHidden;
     inline constexpr int kOfferedCards = k4PHidden ? 2 : 3;
     inline bool cardOffered (int card) { return ! (k4PHidden && card == k4PCard); }
     inline bool storedCardOffered (int stored) { return cardOffered (cardOf (stored)); }
-    inline bool extraOffered (AdditionId id) { return ! (kPoleMixHidden && id == AdditionId::FourPoleModes); }
+    inline bool extraOffered (AdditionId id) { return additionOffered (id); }
     // A card's place among the offered cards (-1: not offered), and back.
     inline int cardPosition (int card) { return ! k4PHidden || card < k4PCard ? card : card == k4PCard ? -1 : card - 1; }
     inline int offeredCard (int position) { return k4PHidden && position >= k4PCard ? position + 1 : position; }
@@ -155,23 +145,21 @@ namespace ambika_plugin::page_model
     // least one does). raw: a parameter id to its stored value.
     bool partOnSmr4 (int part, const std::function<int (const juce::String&)>& raw);
     // True when every voice playing the part is on a 4P card (and at least
-    // one does): the card ignores MODE (POLE MIX chooses its response).
+    // one does): the card ignores MODE (LP4 only).
     bool partOn4P (int part, const std::function<int (const juce::String&)>& raw);
-    inline constexpr const char* k4PModeNote = "The 4P card ignores the mode setting: POLE MIX (EXTRAS > 4P MODES) "
-                                               "chooses its response; off, it is a 4-pole low-pass.";
+    inline constexpr const char* k4PModeNote = "The Ambika 4P card is a four-pole low-pass; the mode setting has no effect.";
 
-    // The part's CARD, POLE MIX and FLAVOUR on its FILTER section: the filter
+    // The part's CARD on its FILTER section: the filter
     // hardware of every voice playing the part, set all at once (per voice:
     // the MULTI page). A value is -1 when the part's voices differ.
-    enum PartCardSetting { kPartCard, kPartPoleMix, kPartFlavour, kNumPartCardSettings };
-    inline constexpr const char* kPartCardLabels[kNumPartCardSettings] = { "CARD", "POLE MIX", "FLAVOUR" };
+    enum PartCardSetting { kPartCard, kNumPartCardSettings };
+    inline constexpr const char* kPartCardLabels[kNumPartCardSettings] = { "CARD" };
     inline constexpr const char* kPartCardMixed = "MIXED";
     inline constexpr const char* kPartCardNote = "Sets every voice on this part (per voice: the MULTI page)";
     struct PartCards
     {
         std::vector<int> voices;           // the voices on the part
-        int value[kNumPartCardSettings] { -1, -1, -1 };  // card as stored (with the jumper)
-        bool fourPole = false;             // a voice on the part has the 4P card
+        int value[kNumPartCardSettings] { -1 };  // card as stored (with the jumper)
     };
     PartCards partCards (int part, const std::function<int (const juce::String&)>& raw);
     juce::String partCardId (int setting, int voice);  // the voice's parameter for a setting

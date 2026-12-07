@@ -18,7 +18,7 @@ namespace ambika_plugin
     // A preset is the sound of one part: every patch and part parameter
     // (oscillators, mixer, filter, envelopes, LFOs, matrix, voicing, glide...),
     // plus the filter hardware of the voices playing the part: each voice's
-    // filter card (with the SMR4's 2-pole jumper), 4-pole mode and flavour.
+    // filter card (with the SMR4's 2-pole jumper).
     // The multi setup (channels, key ranges, voice assignment) is not part of a
     // preset; it is saved with the host project.
     //
@@ -53,7 +53,7 @@ namespace ambika_plugin
     {
         bool multi = false;
         std::array<std::vector<int>, kNumParts> parts;
-        std::vector<std::array<float, 3>> relativeFilters;
+        std::vector<float> relativeFilters;
         std::vector<std::pair<size_t, float>> globals;
     };
 
@@ -76,7 +76,7 @@ namespace ambika_plugin
     struct PreparedMidiPartBaseline
     {
         std::vector<int> values;
-        std::array<std::array<int, 4>, kNumVoices> filters {};
+        std::array<std::array<int, 2>, kNumVoices> filters {};
     };
 
     // Bounded last-writer record, not an event FIFO. A multi replaces all
@@ -296,10 +296,10 @@ namespace ambika_plugin
             juce::String author;
             juce::String comment;
             std::vector<int> snapshot;  // Engine values when loaded/saved.
-            // Per voice: on this part (1/0), card, 4-pole mode, flavour, when
+            // Per voice: on this part (1/0), card, when
             // loaded/saved. A voice on the part then and now counts towards
             // "modified"; moving voices between parts does not.
-            std::array<std::array<int, 4>, kNumVoices> filterSnapshot {};
+            std::array<std::array<int, 2>, kNumVoices> filterSnapshot {};
         };
         struct CurrentMulti
         {
@@ -336,13 +336,13 @@ namespace ambika_plugin
         // The filter settings of the voices on a part.
         int rawChoice (const juce::String& id) const;
         bool voiceOnPart (int voice, int part) const;
-        // The preset's "filter" list: one {voice, card, mode, flavour} per
+        // The preset's "filter" list: one {voice, card} per
         // voice on the part, in voice order; void when no voice is on it.
         juce::var captureFilter (int part) const;
         // Voice k of the part takes entry k (wrapping round). Anything but a
         // non-empty list leaves the cards as they are.
         void applyFilter (int part, const juce::var& filter);
-        std::array<std::array<int, 4>, kNumVoices> captureFilterSnapshot (int part) const;
+        std::array<std::array<int, 2>, kNumVoices> captureFilterSnapshot (int part) const;
         bool filterChanged (int part) const;
         void takeSnapshot (int part);  // values and filter
         juce::Result writePresetFile (const juce::File& file, const juce::String& name, const juce::StringArray& tags,
@@ -355,7 +355,7 @@ namespace ambika_plugin
         static std::vector<int> valuesFromJson (const juce::var& parameters);
         juce::Result resolveMidiProgramFile (int bank, int program, juce::File&) const;
         static std::vector<int> nativeProgramValues (const juce::var& parameters);
-        std::vector<std::array<float, 3>> preparedFilterChoices (const juce::var&) const;
+        std::vector<float> preparedFilterChoices (const juce::var&) const;
         std::vector<std::pair<size_t, float>> nativeMultiGlobals (const juce::var&) const;
         std::vector<std::pair<size_t, float>> hardwareMultiGlobals (const ambika_format::Object&) const;
         void applyPreparedGlobals (const std::vector<std::pair<size_t, float>>&);

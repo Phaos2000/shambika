@@ -248,6 +248,8 @@ endif()
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+	add_executable(ambika_multi_snapshot_migration_test tests/multi_snapshot_migration_test.cc)
+	add_test(NAME ambika_multi_snapshot_migration COMMAND ambika_multi_snapshot_migration_test)
 	add_executable(ambika_engine_test tests/engine_test.cc)
 	target_link_libraries(ambika_engine_test PRIVATE ambika_engine)
 	add_test(NAME ambika_engine_test COMMAND ambika_engine_test)

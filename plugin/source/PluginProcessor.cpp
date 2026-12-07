@@ -14,7 +14,7 @@ namespace ambika_plugin
 {
     namespace
     {
-        constexpr int kStateVersion = 4;  // 2: multi-part, 3: preset names, 4: EXTRAS switches.
+        constexpr int kStateVersion = 5;  // 5: retired Shruthi host parameters.
 
         // juce::XmlDocument (and XmlElement's destructor, and
         // ValueTree::fromXml) recurse once per nested element: a session blob
@@ -383,7 +383,8 @@ namespace ambika_plugin
         }
         rawExtrasMaster = state.getRawParameterValue (kExtrasMasterId);
         for (int i = 0; i < kNumAdditions; ++i)
-            rawExtras[(size_t) i] = state.getRawParameterValue (additionHostId (additionAt (i)));
+            if (additionOffered (additionAt (i)))
+                rawExtras[(size_t) i] = state.getRawParameterValue (additionHostId (additionAt (i)));
         rawAllVoicesOnPart1 = state.getRawParameterValue (kAllVoicesOnPart1Id);
         // New instances: the EXTRAS switches and the layout option as the
         // user's default.
@@ -455,10 +456,8 @@ namespace ambika_plugin
         {
             rawVoiceParts[(size_t) voice] = state.getRawParameterValue (voicePartId (voice));
             rawVoiceOutputs[(size_t) voice] = state.getRawParameterValue (voiceOutputId (voice));
-            rawVoiceCards[(size_t) voice] = { state.getRawParameterValue (voiceCardId (voice)),
-                                              state.getRawParameterValue (voicePoleMixId (voice)),
-                                              state.getRawParameterValue (voiceFlavourId (voice)) };
-            appliedVoiceCards[(size_t) voice] = { -1, -1, -1 };
+            rawVoiceCards[(size_t) voice] = state.getRawParameterValue (voiceCardId (voice));
+            appliedVoiceCards[(size_t) voice] = -1;
         }
         outputGain = state.getRawParameterValue (kOutputGainId);
         outputGainParameter = state.getParameter (kOutputGainId);
@@ -893,20 +892,26 @@ namespace ambika_plugin
         renderFrame.release = choice(5);
         for (size_t v = 0; v < kNumVoices; ++v)
         {
-            const auto base = 6 + 5*v;
+            const auto base = 6 + 3*v;
             renderFrame.owners[v] = choice(base);
             renderFrame.outputs[v] = choice(base+1);
-            for(size_t k=0; k<3; ++k) renderFrame.cards[v][k] = choice(base+2+k);
+            renderFrame.cards[v] = choice(base+2);
         }
-        constexpr size_t rangeBase = 6 + 5*kNumVoices;
+        constexpr size_t rangeBase = 6 + 3*kNumVoices;
         for (size_t p = 0; p < kNumParts; ++p)
             for(size_t k=0; k<3; ++k) renderFrame.ranges[p][k] = choice(rangeBase+3*p+k);
         constexpr size_t extrasBase = rangeBase + 3*kNumParts;
         renderFrame.extras = 0;
         if (raw(extrasBase) >= .5f)
+        {
+            size_t index = extrasBase + 1;
             for (int k=0; k<kNumAdditions; ++k)
-                if (raw(extrasBase+1+(size_t)k)>=.5f)
-                    renderFrame.extras |= additionBit(additionAt(k));
+            {
+                const auto id = additionAt(k);
+                if (! additionOffered(id)) continue;
+                if (raw(index++) >= .5f) renderFrame.extras |= additionBit(id);
+            }
+        }
         renderFrame.gainDb = (renderFrame.extras & additionBit(AdditionId::OutputGain))
             ? (outputGainParameter != nullptr ? outputGainParameter->convertFrom0to1 (preparedOutputGain)
                                               : outputGain->load (std::memory_order_relaxed))
@@ -1096,7 +1101,7 @@ namespace ambika_plugin
             auto& baseline=preparedCommit.partBaselines[p];
             std::copy(preparedImage.parts[p].begin(),preparedImage.parts[p].end(),baseline.values.begin());
             for(size_t v=0;v<kNumVoices;++v)
-                baseline.filters[v]={renderFrame.owners[v]==(int)p+1?1:0,renderFrame.cards[v][0],renderFrame.cards[v][1],renderFrame.cards[v][2]};
+                baseline.filters[v]={renderFrame.owners[v]==(int)p+1?1:0,renderFrame.cards[v]};
         }
         if(payload->multi)
         {
@@ -1129,8 +1134,7 @@ namespace ambika_plugin
             const auto i = (size_t) v;
             f.owners[i] = choice (rawVoiceParts[i]);
             f.outputs[i] = choice (rawVoiceOutputs[i]);
-            for (size_t k = 0; k < 3; ++k)
-                f.cards[i][k] = choice (rawVoiceCards[i][k]);
+            f.cards[i] = choice (rawVoiceCards[i]);
         }
         for (int p = 0; p < kNumParts; ++p)
         {
@@ -1189,12 +1193,11 @@ namespace ambika_plugin
         // jumper. Legacy mode/flavour values are not sent to the engine.
         for (int v = 0; v < kNumVoices; ++v)
         {
-            const auto& values = renderFrame.cards[(size_t) v];
+            const int card = renderFrame.cards[(size_t) v];
             auto& applied = appliedVoiceCards[(size_t) v];
-            const int card = values[0], mix = values[1], flavour = values[2];
-            if (card != applied[0])
+            if (card != applied)
                 engine->SetVoiceCard ((uint8_t) v, (uint8_t) juce::jmin (card, 2), card == 3);
-            applied = { card, mix, flavour };
+            applied = card;
         }
 
         // EXTRAS. A change to how notes reach the voices (voice modes,
@@ -2120,10 +2123,15 @@ namespace ambika_plugin
                     keep (partChannelId (p), 0);
                 // States from before the filter cards: every voice an SVF card.
                 for (int v = 0; v < kNumVoices; ++v)
-                {
                     keep (voiceCardId (v), 0);
-                    keep (voicePoleMixId (v), 0);
-                    keep (voiceFlavourId (v), 0);
+                // Strip old Shruthi parameters, even if a host saved duplicate
+                // nodes. Preserve every hardware card and surviving extra.
+                for (int i = tree.getNumChildren(); --i >= 0;)
+                {
+                    const auto id = tree.getChild(i).getProperty("id").toString();
+                    if (id == additionHostId(AdditionId::FourPoleModes)
+                        || (id.startsWith("multi_voice") && (id.endsWith("_4p_mode") || id.endsWith("_4p_flavour"))))
+                        tree.removeChild(i, nullptr);
                 }
                 receivePrograms.store ((bool) tree.getProperty ("receivePrograms", true), std::memory_order_relaxed);
                 yamImport.store ((bool) tree.getProperty ("yamImport", false), std::memory_order_relaxed);

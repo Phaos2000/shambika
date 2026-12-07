@@ -89,7 +89,7 @@ namespace ambika_plugin
             dialog = Dialog::List;
             refresh();
         }
-        // The part's CARD, POLE MIX or FLAVOUR list (page_model::PartCardSetting), from its FILTER key.
+        // The part's CARD list (page_model::PartCardSetting), from its FILTER key.
         void showPartCards (int setting);
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
         // The colours popup; a non-zero seed deals the random palettes from it.
@@ -319,8 +319,7 @@ namespace ambika_plugin
         // Rebuilds the zoomed overlay from overlay1x; returns the output area it covers.
         juce::Rectangle<int> buildOverlay();
         // The EXTRA a control or its current value belongs to: the whole
-        // control (voice mode, unison, pan, output gain, own output, 4P mode
-        // and flavour) or only the value shown (a YAM shape, the pan target).
+        // control (voice mode, unison, pan, output gain, own output) or only the value shown (a YAM shape, the pan target).
         std::optional<AdditionId> isAddition (const juce::RangedAudioParameter* p) const;
         bool isAdditionControl (const juce::RangedAudioParameter* p) const;
         // True when the value shown is one the hardware lacks and its EXTRA is

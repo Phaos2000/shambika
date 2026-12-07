@@ -334,6 +334,9 @@ if(AMBIKA_BUILD_PLUGIN)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vst3_wrapper}")
 	file(READ "${_vst3_wrapper}" _vst3_source)
 	function(shambika_patch_wrapper old new)
+		if(new MATCHES "shambika_patch_wrapper[(]")
+			message(FATAL_ERROR "Unterminated CMake bracket in VST3 wrapper replacement")
+		endif()
 		string(FIND "${_vst3_source}" "${old}" _anchor)
 		if(_anchor EQUAL -1)
 			message(FATAL_ERROR "JUCE VST3 program forwarding anchor changed; review wrapper")
@@ -390,7 +393,7 @@ if(AMBIKA_BUILD_PLUGIN)
 		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>]=]
 		[=[#include <juce_audio_plugin_client/detail/juce_PluginUtilities.h>
 #include "PluginParameterEventSink.h"
-#include "Vst3PrivateState.h"=])
+#include "Vst3PrivateState.h"]=])
 	shambika_patch_wrapper(
 		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges)]=]
 		[=[    void processParameterChanges (Vst::IParameterChanges& paramChanges, bool isFlush)]=])

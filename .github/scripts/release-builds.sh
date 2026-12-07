@@ -56,6 +56,15 @@ if [ "$phase" = build ]; then
 fi
 
 vst3="$(pwd)/$root/VST3/Shambika.vst3"
+if [ "$target" = windows-x64 ]; then
+  # The extra host, stress and validator invocations must load what ships.
+  package_dir=$(mktemp -d "$(pwd)/windows-package-$phase.XXXXXX")
+  7z x -y "-o$package_dir" Shambika-windows-x64.zip >/dev/null
+  vst3="$package_dir/Shambika.vst3"
+  test -f "$vst3/Contents/x86_64-win/Shambika.vst3"
+  sha256sum Shambika-windows-x64.zip "$vst3/Contents/x86_64-win/Shambika.vst3" \
+    "$package_dir/Shambika.exe" | tee "package-$phase-hashes.log"
+fi
 status=0
 run() { # name, command...: log to <name>.log, remember a failure, keep going
   local name="$1"; shift
@@ -69,6 +78,12 @@ if [ "$phase" = test ]; then
   # The whole CTest suite (engine, filters, presets, VST3 host checks, UI).
   run ctest ${runner[@]+"${runner[@]}"} ctest --test-dir build -C Release --output-on-failure --timeout 1500
   host=$(bin ambika_plugin_host_test)
+  if [ "$target" = windows-x64 ]; then
+    run packaged-factory "$host" "$vst3" --program-check
+    run packaged-nrpn-state "$host" "$vst3" --nrpn-state
+    # An older host falls through to its general test on an unknown switch.
+    grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' packaged-nrpn-state.log || status=1
+  fi
   ui=$(bin ambika_ui_test)
   preset=$(bin ambika_preset_test)
   # Heavier stress than CTest's: every rate 44.1-192 kHz x buffer 16-2048,
@@ -119,7 +134,7 @@ case "$target" in
     if kill -0 "$pid"; then echo "PASS standalone" | tee -a summary.log; kill "$pid"; else echo "FAIL standalone" | tee -a summary.log; status=1; fi
     ;;
   windows-x64)
-    powershell -NoProfile -Command '$p = Start-Process -FilePath "build/AmbikaPlugin_artefacts/Release/Standalone/Shambika.exe" -PassThru; Start-Sleep -Seconds 20; $p.Refresh(); if ($p.HasExited) { exit 1 } else { Stop-Process -Id $p.Id; exit 0 }' \
+    SHAMBIKA_PACKAGE_DIR="$(cygpath -w "$package_dir")" powershell -NoProfile -Command '$p = Start-Process -FilePath ([IO.Path]::Combine($env:SHAMBIKA_PACKAGE_DIR,"Shambika.exe")) -PassThru; Start-Sleep -Seconds 20; $p.Refresh(); if ($p.HasExited) { exit 1 } else { Stop-Process -Id $p.Id; exit 0 }' \
       && echo "PASS standalone" | tee -a summary.log || { echo "FAIL standalone" | tee -a summary.log; status=1; }
     ;;
 esac

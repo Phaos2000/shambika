@@ -101,7 +101,7 @@ public:
     // keeps admission open. Adding two to the high epoch field preserves all
     // selector and request bits at the same atomic boundary, including at wrap.
     Epoch beginPreparedGeneration() noexcept {
-        constexpr Word step = packEpoch(2);
+        const Word step = packEpoch(2);
         const auto old = state.fetch_add(step, std::memory_order_acq_rel);
         assert((generation(old) & 1u) == 0);
         return generation(old + step);

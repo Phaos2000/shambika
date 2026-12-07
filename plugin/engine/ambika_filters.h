@@ -585,7 +585,9 @@ class VoiceFilter {
       __m128 hp, bp, lp;
 #if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
       if (f[0]->midpoint_table_) {
-        const __m128 rhs = _mm_mul_ps(_mm_add_ps(s1, _mm_mul_ps(g, _mm_sub_ps(in, s2))), inv);
+        const __m128 hp0 = _mm_mul_ps(_mm_sub_ps(_mm_sub_ps(in, _mm_mul_ps(dg, s1)), s2), inv);
+        const __m128 increment = _mm_mul_ps(g, hp0);
+        const __m128 rhs = _mm_add_ps(s1, increment);
         float lane[4];
         _mm_storeu_ps(lane, rhs);
         for (int j = 0; j < count; ++j)
@@ -594,7 +596,7 @@ class VoiceFilter {
         const __m128 gbp = _mm_mul_ps(g, bp);
         lp = _mm_add_ps(s2, gbp);
         hp = _mm_sub_ps(_mm_sub_ps(in, _mm_mul_ps(damping, bp)), lp);
-        s1 = _mm_sub_ps(_mm_mul_ps(b(2.f), bp), s1);
+        s1 = _mm_add_ps(bp, _mm_sub_ps(increment, _mm_sub_ps(rhs, bp)));
         s2 = clip(_mm_add_ps(lp, gbp), 6.5f);
       } else
 #endif
@@ -998,12 +1000,15 @@ class VoiceFilter {
   float ProcessSvf(float in) {
 #if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
     if (midpoint_table_) {
-      const float rhs = (s1_ + g_ * (in - s2_)) * inv_denom_;
+      // Preserve small damping increments near the oscillation threshold.
+      const float hp0 = (in - (damping_ + g_) * s1_ - s2_) * inv_denom_;
+      const float increment = g_ * hp0;
+      const float rhs = s1_ + increment;
       const float bp = midpoint_lookup_.solve(midpoint_table_.get(), rhs);
       const float gbp = g_ * bp;
       const float lp = s2_ + gbp;
       const float hp = in - damping_ * bp - lp;
-      s1_ = 2.0f * bp - s1_;
+      s1_ = bp + (increment - (rhs - bp));
       s2_ = HardClip(lp + gbp, 6.5f);
       return mode_ == 1 ? -bp : mode_ == 2 ? hp : lp;
     }

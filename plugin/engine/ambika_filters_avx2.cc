@@ -443,7 +443,10 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
         __m256 hp, bp, lp;
 #if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
         if (f[0]->midpoint_table_) {
-          const __m256 rhs = _mm256_mul_ps(_mm256_add_ps(s1, _mm256_mul_ps(g, _mm256_sub_ps(in, s2))), inv);
+          const __m256 hp0 = _mm256_mul_ps(
+              _mm256_sub_ps(_mm256_sub_ps(in, _mm256_mul_ps(dg, s1)), s2), inv);
+          const __m256 increment = _mm256_mul_ps(g, hp0);
+          const __m256 rhs = _mm256_add_ps(s1, increment);
           const auto magnitude = _mm256_andnot_ps(b(-0.f), rhs);
           if (midRowsValid && _mm256_movemask_ps(_mm256_cmp_ps(magnitude, b(12.f), _CMP_LE_OQ)) == 0xff) {
             bp = SvfMidpointAvx2(*f[0]->midpoint_table_, rhs, midRows, midMix);
@@ -457,7 +460,7 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
           const __m256 gbp = _mm256_mul_ps(g, bp);
           lp = _mm256_add_ps(s2, gbp);
           hp = _mm256_sub_ps(_mm256_sub_ps(in, _mm256_mul_ps(damping, bp)), lp);
-          s1 = _mm256_sub_ps(_mm256_mul_ps(b(2.f), bp), s1);
+          s1 = _mm256_add_ps(bp, _mm256_sub_ps(increment, _mm256_sub_ps(rhs, bp)));
           s2 = clip(_mm256_add_ps(lp, gbp), 6.5f);
         } else
 #endif

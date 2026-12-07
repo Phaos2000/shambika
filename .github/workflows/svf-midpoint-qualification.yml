@@ -54,7 +54,7 @@ jobs:
               -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT="$v" \
               2>&1 | tee "evidence/configure-$v.log"
             targets=(cpu_check ambika_analog_batch_test ambika_filter_bench ambika_engine_test)
-            if [[ "$v" == ON ]]; then targets+=(ambika_svf_midpoint_integration_test); fi
+            if [[ "$v" == ON ]]; then targets+=(ambika_svf_midpoint_integration_test ambika_svf_midpoint_study); fi
             nice -n 5 cmake --build "build-$v" --target "${targets[@]}" --parallel 2 \
               2>&1 | tee "evidence/build-$v.log"
           done
@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           for v in OFF ON; do
-            ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_schematic|svf_smr_reference|svf_midpoint_integration)$' \
+            ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_schematic|svf_smr_reference|svf_midpoint_integration|svf_midpoint_onset)$' \
               --no-tests=error --output-on-failure 2>&1 | tee "evidence/ctest-$v.log"
           done
       - name: Matched whole-engine CPU measurements

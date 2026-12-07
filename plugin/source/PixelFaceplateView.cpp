@@ -2190,7 +2190,7 @@ namespace ambika_plugin
                 [this]
                 {
                     audioProcessor.setAllExtras (false);
-                    notify ("EXTRAS off: the plug-in behaves as the hardware");
+                    notify ("Every EXTRA off");
                 },
                 [this]
                 {
@@ -2201,7 +2201,7 @@ namespace ambika_plugin
                 {
                     edited();
                     audioProcessor.setExtrasMaster (! master);
-                    notify (master ? "BYPASS ALL: plays exactly like the Ambika" : "EXTRAS back as they were set");
+                    notify (master ? "BYPASS ALL: EXTRAS bypassed, settings kept" : "EXTRAS back as they were set");
                 },
                 [this]
                 {
@@ -4642,7 +4642,7 @@ namespace ambika_plugin
         deleteArmed = false;
         armedAtClick = false;
         if (result.wasOk())
-            notify ("Moved \"" + name + "\" to the Trash");
+            notify ("Removed \"" + name + "\"");
         else
             notify (result.getErrorMessage(), true);
         refreshLibrary();

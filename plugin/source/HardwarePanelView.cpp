@@ -683,7 +683,7 @@ namespace ambika_plugin
         const auto result = audioProcessor.presets().remove (info.file);
         if (result.wasOk())
             librarySelectionFile = juce::File();
-        libraryMessage = result.wasOk() ? "MOVED TO THE TRASH: " + upper (info.name) : upper (result.getErrorMessage());
+        libraryMessage = result.wasOk() ? "REMOVED: " + upper (info.name) : upper (result.getErrorMessage());
         rescan();
     }
 
@@ -2721,8 +2721,8 @@ namespace ambika_plugin
                           [this] { audioProcessor.setAllExtras (true); dirty = true; repaint(); },
                           [this, master] { audioProcessor.setExtrasMaster (! master); dirty = true; repaint(); },
                           [this] { audioProcessor.saveExtrasAsDefault(); } };
-            l.choiceNotes = { "every extra off: plays as the hardware", "every extra on",
-                              page_model::kBypassAllHelp, "saved as the default" };
+            l.choiceNotes = { "turn every extra off", "every extra on",
+                              page_model::kBypassAllHelp, "save extras and layout for new instances" };
             lines.push_back (l);
         }
         {
@@ -3350,7 +3350,7 @@ namespace ambika_plugin
         }, "library", "edit: name, sound tags and author", writable);
         key (gr, g.CX (13), ay (2), "DELETE", deleteArmed >= 0 && deleteArmed == librarySelected, Led::None,
              [this] { deleteSelected(); dirty = true; repaint(); }, "library",
-             "delete: press twice; the file goes to the trash", writable);
+             "delete: press twice to remove the file", writable);
         key (gr, g.CX (14), ay (2), "IMPORT", false, Led::None, [this] { importFiles(); }, "library",
              "import: adds Ambika files to the library");
         key (gr, g.CX (15), ay (2), "SAVE AS", false, Led::None, [this] { openSaveAs (SaveMode::Part); }, "library",

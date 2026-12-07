@@ -37,8 +37,8 @@ namespace ambika_plugin::page_model
         {
             std::vector<ExtrasRow> r;
             r.push_back ({ AdditionId::Count, kExtrasMasterId, "EXTRAS",
-                           "Master switch over every EXTRA. Off: the plug-in behaves as the hardware",
-                           "Every EXTRA. Off: as the hardware" });
+                           "Master switch for all EXTRAS. Off: bypasses every EXTRA and keeps its setting.",
+                           "Off: bypass every EXTRA" });
             for (int i = 0; i < kNumAdditions; ++i)
             {
                 if (! additionOffered (additionAt (i))) continue;

@@ -36,10 +36,10 @@ namespace ambika_plugin
                 // Reserved state ID/bit only. It has no user-visible control.
                 { AdditionId::FourPoleModes, "four_pole_modes", "", "", false, "" },
                 { AdditionId::TunedWhistle, "tuned_whistle", "RESO TUNE",
-                  "Tunes SMR4 and 4P self-oscillation to the cutoff frequency. Off: original circuit tuning", false,
+                  "Tunes SMR4 and 4P self-oscillation to the cutoff frequency. Off: modeled circuit tuning", false,
                   "Tune SMR4/4P resonance to cutoff pitch" },
                 { AdditionId::LevelMatch, "level_match", "LEVEL MATCH",
-                  "Evens out the filter cards: tames the SVF low-pass resonance peak, levels the SMR4 and raises 4P self-oscillation. Off: original modeled levels", false,
+                  "Adjusts SVF low-pass and SMR4 output levels and boosts 4P output at high resonance. Off: original modeled levels", false,
                   "Even out SVF, SMR4 and 4P levels" },
                 { AdditionId::SmoothSyncLfos, "smooth_sync_lfos", "SMOOTH LFOS",
                   "Clock-synced LFOs after the first one in a patch sweep smoothly. Off: as on the hardware, they jump once per MIDI clock tick (24 per beat)", false,

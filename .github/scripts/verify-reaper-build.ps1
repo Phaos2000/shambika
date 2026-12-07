@@ -10,7 +10,7 @@ function Assert-Run($run, [string]$repo, [string]$id, [string]$sha) {
         throw 'Expected numeric run ID and exact lowercase 40-character commit SHA'
     }
     if ([string]$run.id -cne $id -or $run.head_sha -cne $sha -or
-        $run.head_branch -cne 'ambika-parity' -or
+        $run.head_branch -cnotin @('ambika-parity', 'qa/launch-20261207') -or
         $run.path -cne '.github/workflows/release-builds.yml' -or
         $run.repository.full_name -ine $repo -or $run.head_repository.full_name -ine $repo -or
         $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
@@ -46,10 +46,13 @@ if ($SelfTest) {
     $a = [pscustomobject]@{id=456;name='Shambika-windows-x64';expired=$false;
         created_at='2026-12-07T00:01:00Z';digest=('sha256:'+('b'*64));size_in_bytes=100}
     Assert-Run $run $Repository '123' ('a'*40)
+    $qaRun=$run.PSObject.Copy(); $qaRun.head_branch='qa/launch-20261207'
+    Assert-Run $qaRun $Repository '123' ('a'*40)
     if ((Select-Package @{artifacts=@($a)} $run).id -ne 456) {throw 'Positive artifact fixture failed'}
     $negative=0
     foreach ($case in @(
         @{property='head_sha';value=('c'*40)}, @{property='head_branch';value='master'},
+        @{property='head_branch';value='qa/launch-20261207-other'},
         @{property='path';value='.github/workflows/reaper-host-torture.yml'},
         @{property='status';value='in_progress'}, @{property='conclusion';value='failure'},
         @{property='head_repository';value=@{full_name='other/repo'}},
@@ -74,7 +77,7 @@ if ($SelfTest) {
         $failed=$false;try {$null=Select-Package $items $run}catch{$failed=$true}
         if(!$failed){throw 'Missing or ambiguous artifact escaped'};$negative++
     }
-    "Self-test: 2 positive and $negative negative cases passed"
+    "Self-test: 3 positive and $negative negative cases passed"
     return
 }
 if ($Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or

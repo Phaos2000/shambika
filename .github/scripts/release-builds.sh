@@ -12,7 +12,7 @@ exe=""
 case "$target" in
   linux-x64)     gen=(-G Ninja -DCMAKE_BUILD_TYPE=Release); runner=(xvfb-run -a -s "-screen 0 1920x1200x24") ;;
   windows-x64)   gen=(-G "Visual Studio 17 2022" -A x64); exe=".exe" ;;
-  mac-universal) gen=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13) ;;
+  mac-universal) gen=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15) ;;
   *) echo "unknown target $target"; exit 2 ;;
 esac
 bin() { # path of a console test binary

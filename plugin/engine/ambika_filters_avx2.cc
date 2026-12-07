@@ -123,6 +123,31 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
           }
         }
         const __m256 filtered = _mm256_blendv_ps(v[3], v[1], poleMask);
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+        const __m128 filteredLo = _mm256_castps256_ps128(filtered);
+        __m128 hpFloatLo;
+        if constexpr (Count == 2) {
+          // Only two live lanes: preserve their exact double recurrence.
+          __m128d low = _mm256_castpd256_pd128(hpLo);
+          low = _mm_add_pd(low, _mm_mul_pd(_mm256_castpd256_pd128(hpCoeff),
+                         _mm_sub_pd(_mm_cvtps_pd(filteredLo), low)));
+          hpLo = _mm256_insertf128_pd(_mm256_setzero_pd(), low, 0);
+          hpFloatLo = _mm_cvtpd_ps(low);
+        } else {
+          hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredLo), hpLo)));
+          hpFloatLo = _mm256_cvtpd_ps(hpLo);
+        }
+        __m128 hpFloatHi = _mm_setzero_ps();
+        if constexpr (Count > 4) {
+          const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
+          hpHi = _mm256_add_pd(hpHi, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
+          hpFloatHi = _mm256_cvtpd_ps(hpHi);
+        }
+        const __m256 hpFloat = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(hpFloatLo), hpFloatHi, 1);
+#else
         const __m128 filteredLo = _mm256_castps256_ps128(filtered);
         const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
         hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
@@ -131,6 +156,7 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
                     _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
         const __m256 hpFloat = _mm256_insertf128_ps(
             _mm256_castps128_ps256(_mm256_cvtpd_ps(hpLo)), _mm256_cvtpd_ps(hpHi), 1);
+#endif
         const __m256 out = sub(filtered, hpFloat);
         const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
         outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
@@ -163,7 +189,11 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
     save([](auto& q, float x) { q.out_lp_ = x; }, outLp);
     double hp[8] = {};
     _mm256_storeu_pd(hp, hpLo);
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+    if constexpr (Count > 4) _mm256_storeu_pd(hp + 4, hpHi);
+#else
     _mm256_storeu_pd(hp + 4, hpHi);
+#endif
     for (int j = 0; j < Count; ++j) f[j]->out_hp_low_ = hp[j];
     if (f[0]->inner_ != 1) {
       for (int k = 0; k < kDecimatorSections; ++k) {
@@ -498,6 +528,31 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
             v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), v[i]));
         }
         const __m256 filtered = v[3];
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+        const __m128 filteredLo = _mm256_castps256_ps128(filtered);
+        __m128 hpFloatLo;
+        if constexpr (Count == 2) {
+          // Only two live lanes: preserve their exact double recurrence.
+          __m128d low = _mm256_castpd256_pd128(hpLo);
+          low = _mm_add_pd(low, _mm_mul_pd(_mm256_castpd256_pd128(hpCoeff),
+                         _mm_sub_pd(_mm_cvtps_pd(filteredLo), low)));
+          hpLo = _mm256_insertf128_pd(_mm256_setzero_pd(), low, 0);
+          hpFloatLo = _mm_cvtpd_ps(low);
+        } else {
+          hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredLo), hpLo)));
+          hpFloatLo = _mm256_cvtpd_ps(hpLo);
+        }
+        __m128 hpFloatHi = _mm_setzero_ps();
+        if constexpr (Count > 4) {
+          const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
+          hpHi = _mm256_add_pd(hpHi, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
+          hpFloatHi = _mm256_cvtpd_ps(hpHi);
+        }
+        const __m256 hpFloat = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(hpFloatLo), hpFloatHi, 1);
+#else
         const __m128 filteredLo = _mm256_castps256_ps128(filtered);
         const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
         hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
@@ -506,6 +561,7 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
                     _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
         const __m256 hpFloat = _mm256_insertf128_ps(
             _mm256_castps128_ps256(_mm256_cvtpd_ps(hpLo)), _mm256_cvtpd_ps(hpHi), 1);
+#endif
         const __m256 out = sub(filtered, hpFloat);
         const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
         outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
@@ -538,7 +594,11 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
     save([](auto& q, float x) { q.out_lp_ = x; }, outLp);
     double hp[8] = {};
     _mm256_storeu_pd(hp, hpLo);
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+    if constexpr (Count > 4) _mm256_storeu_pd(hp + 4, hpHi);
+#else
     _mm256_storeu_pd(hp + 4, hpHi);
+#endif
     for (int j = 0; j < Count; ++j) f[j]->out_hp_low_ = hp[j];
     if (f[0]->inner_ != 1) {
       for (int k = 0; k < kDecimatorSections; ++k) {
@@ -726,6 +786,31 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
         }
         const __m256 filtered = select(hpMask, hp,
             select(bpMask, _mm256_xor_ps(bp, b(-0.0f)), lp));
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+        const __m128 filteredLo = _mm256_castps256_ps128(filtered);
+        __m128 hpFloatLo;
+        if constexpr (Count == 2) {
+          // Only two live lanes: preserve their exact double recurrence.
+          __m128d low = _mm256_castpd256_pd128(hpLo);
+          low = _mm_add_pd(low, _mm_mul_pd(_mm256_castpd256_pd128(hpCoeff),
+                         _mm_sub_pd(_mm_cvtps_pd(filteredLo), low)));
+          hpLo = _mm256_insertf128_pd(_mm256_setzero_pd(), low, 0);
+          hpFloatLo = _mm_cvtpd_ps(low);
+        } else {
+          hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredLo), hpLo)));
+          hpFloatLo = _mm256_cvtpd_ps(hpLo);
+        }
+        __m128 hpFloatHi = _mm_setzero_ps();
+        if constexpr (Count > 4) {
+          const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
+          hpHi = _mm256_add_pd(hpHi, _mm256_mul_pd(hpCoeff,
+                      _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
+          hpFloatHi = _mm256_cvtpd_ps(hpHi);
+        }
+        const __m256 hpFloat = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(hpFloatLo), hpFloatHi, 1);
+#else
         const __m128 filteredLo = _mm256_castps256_ps128(filtered);
         const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
         hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
@@ -734,6 +819,7 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
                      _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
         const __m256 hpFloat = _mm256_insertf128_ps(
             _mm256_castps128_ps256(_mm256_cvtpd_ps(hpLo)), _mm256_cvtpd_ps(hpHi), 1);
+#endif
         const __m256 x = _mm256_mul_ps(_mm256_sub_ps(filtered, hpFloat), vca);
         outlp = _mm256_add_ps(outlp, _mm256_mul_ps(lpcoeff, _mm256_sub_ps(x, outlp)));
         y = clip(outlp, kSvfOutputRail);
@@ -768,7 +854,11 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
     save([](auto& q, float x) { q.out_lp_ = x; }, outlp);
     double hp[8] = {};
     _mm256_storeu_pd(hp, hpLo);
+#if defined(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+    if constexpr (Count > 4) _mm256_storeu_pd(hp + 4, hpHi);
+#else
     _mm256_storeu_pd(hp + 4, hpHi);
+#endif
     for (int j = 0; j < Count; ++j) f[j]->out_hp_low_ = hp[j];
     if (f[0]->inner_ != 1) {
       for (int k = 0; k < kDecimatorSections; ++k) {

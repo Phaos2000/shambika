@@ -253,6 +253,11 @@ if(AMBIKA_CPU_FAST_PATHS)
 	target_compile_definitions(ambika_engine PUBLIC AMBIKA_WIDE_TILES)
 endif()
 
+option(AMBIKA_EXPERIMENTAL_PARTIAL_HP "Qualify exact partial-batch output coupling" OFF)
+if(AMBIKA_EXPERIMENTAL_PARTIAL_HP)
+    target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_PARTIAL_HP=1)
+endif()
+
 option(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT "Qualify vectorized settled 4P input stage" OFF)
 if(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT)
     target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT=1)

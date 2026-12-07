@@ -85,6 +85,11 @@ jobs:
         shell: powershell
         run: |
           .github/scripts/preflight/run-release-reaper.ps1 -Zip (Resolve-Path incoming/verified/Shambika-windows-x64.zip) -ExpectedZipSha256 $env:PACKAGE_SHA -Bundle (Resolve-Path incoming/package/Shambika.vst3) -BuildSha $env:BUILD_SHA -NativeRun $env:NATIVE_RUN -ReaperExe $env:PREFLIGHT_REAPER -Instances 8
+      - name: Exercise Pixel and Panel Help in the extracted app and installed VST3
+        if: (success() || failure()) && env.PREFLIGHT_REAPER != ''
+        shell: powershell
+        run: |
+          .github/scripts/preflight/test-package-help.ps1 -Package (Resolve-Path incoming/package) -Reaper $env:PREFLIGHT_REAPER -Evidence (Resolve-Path evidence)
       - name: Preserve receipts
         if: always()
         shell: pwsh

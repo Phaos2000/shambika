@@ -15,3 +15,7 @@ find_package(Threads REQUIRED)
 add_executable(session_capacity session_capacity.cc)
 target_compile_features(session_capacity PRIVATE cxx_std_20)
 target_link_libraries(session_capacity PRIVATE ambika_engine Threads::Threads)
+
+add_executable(realtime_check realtime_check.cc)
+target_compile_features(realtime_check PRIVATE cxx_std_20)
+target_link_libraries(realtime_check PRIVATE ambika_engine)

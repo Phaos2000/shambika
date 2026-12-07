@@ -1,0 +1,83 @@
+name: Shambika complete realtime engine qualification
+# Production-only, same-revision portable reference versus optimized.
+# No experimental filter solver, no release or installer publication.
+on:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/realtime-engine-qualification.yml'
+      - 'plugin/tests/perf/realtime_check.cc'
+      - 'plugin/tests/perf/realtime_matrix.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: realtime-engine-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  realtime-linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      AMBIKA_PAIR_LAW: '1'
+      AMBIKA_PAIR_LAW_4P: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build portable and optimized references
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            git rev-parse HEAD
+            uname -a
+            c++ --version
+            cmake --version
+            lscpu
+            printf 'Reference: AVX2 OFF, wide SRC OFF. Optimized: AVX2 ON, wide SRC ON. Same production source, all experiments OFF.\n'
+            printf 'Single pinned logical CPU; normal timing priority; compile nice 5, 2 jobs. Three alternating pairs; 312 one-second and 84 thirty-second six-voice stress conditions.\n'
+            printf 'Timers include scheduled control/MIDI events and engine Render; file I/O, hashing and setup excluded. No DAW or physical board claim.\n'
+          } > evidence/environment.txt
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          for v in OFF ON; do
+            cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH="$v" \
+              -DAMBIKA_CPU_FAST_PATHS="$v" -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF \
+              -DAMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=OFF -DAMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS=OFF \
+              2>&1 | tee "evidence/configure-$v.log"
+            nice -n 5 cmake --build "build-$v" --target realtime_check --parallel 2 \
+              2>&1 | tee "evidence/build-$v.log"
+          done
+      - name: Verify harness and mixed-card routing smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/realtime_matrix.py --self-test
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "pinned_cpu=$cpu" >> evidence/environment.txt
+          python3 plugin/tests/perf/realtime_matrix.py \
+            --reference build-OFF/realtime_check --optimized build-ON/realtime_check \
+            --out evidence/smoke --cpu "$cpu" --smoke 2>&1 | tee evidence/smoke.log
+      - name: Full paired realtime acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          python3 plugin/tests/perf/realtime_matrix.py \
+            --reference build-OFF/realtime_check --optimized build-ON/realtime_check \
+            --out evidence/full --cpu "$cpu" --enforce 2>&1 | tee evidence/full.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: realtime-engine-qualification-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn

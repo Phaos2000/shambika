@@ -156,7 +156,7 @@ void AnalogVoice::RenderFour(AnalogVoice* const* voices,
   }
 }
 
-template<bool four_pole, int Count>
+template<bool four_pole, int Count, bool mixed_ladders>
 void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples) {
   ambika_filters::VoiceFilter* filters[6];
   uint8_t crush[6];
@@ -169,6 +169,14 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
   // Unused SIMD lanes may read a valid state, but kernels only update Count lanes.
   for (int k = Count; k < 6; ++k) filters[k] = filters[0]; 
   const int os = voices[0]->oversampling_;
+  const auto render = [&](const float* input, float* output, int samples, int hold) {
+    if constexpr (mixed_ladders)
+      return ambika_filters::VoiceFilter::ProcessMixedLadderPairs(filters, input, output, samples, hold);
+    else if constexpr (four_pole)
+      return ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, samples, hold);
+    else
+      return ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, samples, hold);
+  };
   bool settled = os > 0 && os <= 4;
   for (int k = 0; k < Count; ++k) settled &= filters[k]->ControlsSettled();
   if (settled) {
@@ -180,11 +188,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
           voices[k]->UpdateDac(blocks[k]->samples[i + t], crush[k]);
           input[t * 6 + k] = voices[k]->dac_value_;
         }
-      bool processed;
-      if constexpr (four_pole)
-        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, ticks * os, os);
-      else
-        processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, ticks * os, os);
+      const bool processed = render(input, output, ticks * os, os);
       if (!processed)
         for (int n = 0; n < ticks * os; ++n)
           for (int k = 0; k < Count; ++k) output[n * 6 + k] = filters[k]->Process(input[(n / os) * 6 + k]);
@@ -201,11 +205,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
     }
     for (int j = 0; j < voices[0]->oversampling_;) {
       const int span = std::min(4, voices[0]->oversampling_ - j);
-      bool processed;
-      if constexpr (four_pole)
-        processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, span, span);
-      else
-        processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, span, span);
+      const bool processed = render(input, output, span, span);
       if (!processed)
         for (int n = 0; n < span; ++n)
           for (int k = 0; k < Count; ++k) output[n * 6 + k] = filters[k]->Process(input[k]);
@@ -334,6 +334,13 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
     svf_size=0;
   }
 #endif
+  if (group_limit == 6 && size == 2 && fourp_size == 2 &&
+      group[0]->oversampling_ == fourp_group[0]->oversampling_) {
+    AnalogVoice* ladders[] = {group[0], group[1], fourp_group[0], fourp_group[1]};
+    const Block* ladder_inputs[] = {inputs[0], inputs[1], fourp_inputs[0], fourp_inputs[1]};
+    RenderSix<false, 4, true>(ladders, ladder_inputs, num_samples);
+    size = fourp_size = 0;
+  }
   switch (fourp_size) {
     case 2: RenderSix<true, 2>(fourp_group, fourp_inputs, num_samples); break;
     case 3: RenderSix<true, 3>(fourp_group, fourp_inputs, num_samples); break;

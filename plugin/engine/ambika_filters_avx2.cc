@@ -13,6 +13,183 @@ namespace ambika_filters {
 
 // Isolated AVX2 implementations. Only entered after runtime CPU/OS checks.
 // All active lanes keep the original scalar/SSE arithmetic order.
+// Each ladder has two voices. Pack the four stages of each pair as
+// [stage0A, stage0B, stage1A, stage1B, stage2A, stage2B, stage3A, stage3B].
+// The feedback saturator and VCA use the same rational curve on both cards,
+// so evaluate them once for the four voices, with the card-specific scales.
+bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* input,
+                                         float* output, int samples, int input_hold) {
+#if defined(_M_AVX2) || defined(__AVX2__)
+  if (f[0]->card_ != CARD_SMR4 || f[1]->card_ != CARD_SMR4 ||
+      f[2]->card_ != CARD_4P || f[3]->card_ != CARD_4P ||
+      f[2]->pair_inv_4p_.get() != f[3]->pair_inv_4p_.get()) return false;
+  for (int j = 1; j < 4; ++j) {
+    if (f[j]->core_rate_ != f[0]->core_rate_ || f[j]->inner_ != f[0]->inner_ ||
+        f[j]->step_ != f[0]->step_ || f[j]->substeps_ != f[0]->substeps_ ||
+        !(f[j]->decimator_mode_ == f[0]->decimator_mode_)) return false;
+  }
+  const auto pack = [&](auto get) {
+    return _mm_setr_ps(get(*f[0]), get(*f[1]), get(*f[2]), get(*f[3]));
+  };
+  const auto load_stages = [&](int j) {
+    return _mm256_setr_ps(f[j]->v_[0], f[j+1]->v_[0], f[j]->v_[1], f[j+1]->v_[1],
+                          f[j]->v_[2], f[j+1]->v_[2], f[j]->v_[3], f[j+1]->v_[3]);
+  };
+  const auto broadcast_pair = [](__m128 pair) {
+    const __m128 lanes = _mm_movelh_ps(pair, pair);
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(lanes), lanes, 1);
+  };
+  const auto b = [](float x) { return _mm_set1_ps(x); };
+  const auto B = [](float x) { return _mm256_set1_ps(x); };
+  const auto tanh4 = [&](__m128 x) {
+    const __m128 x2 = _mm_mul_ps(x, x);
+    const __m128 n = _mm_mul_ps(x, _mm_add_ps(b(135135.f), _mm_mul_ps(x2, _mm_add_ps(b(17325.f), _mm_mul_ps(x2, _mm_add_ps(b(378.f), x2))))));
+    const __m128 d = _mm_add_ps(b(135135.f), _mm_mul_ps(x2, _mm_add_ps(b(62370.f), _mm_mul_ps(x2, _mm_add_ps(b(3150.f), _mm_mul_ps(x2, b(28.f)))))));
+    return _mm_blendv_ps(_mm_div_ps(n, d), _mm_or_ps(_mm_and_ps(x, b(-0.f)), b(1.f)),
+                         _mm_cmpgt_ps(_mm_andnot_ps(b(-0.f), x), b(4.97f)));
+  };
+  const auto tanh8 = [&](__m256 x, __m256 x2) {
+    const __m256 n = _mm256_mul_ps(x, _mm256_add_ps(B(135135.f), _mm256_mul_ps(x2, _mm256_add_ps(B(17325.f), _mm256_mul_ps(x2, _mm256_add_ps(B(378.f), x2))))));
+    const __m256 d = _mm256_add_ps(B(135135.f), _mm256_mul_ps(x2, _mm256_add_ps(B(62370.f), _mm256_mul_ps(x2, _mm256_add_ps(B(3150.f), _mm256_mul_ps(x2, B(28.f)))))));
+    return _mm256_blendv_ps(_mm256_div_ps(n, d), _mm256_or_ps(_mm256_and_ps(x, B(-0.f)), B(1.f)),
+                            _mm256_cmp_ps(_mm256_andnot_ps(B(-0.f), x), B(4.97f), _CMP_GT_OQ));
+  };
+  const float smr_feedback = kThermal2 / 0.0909f;
+  const float four_feedback = kThermal2 / kFourPoleFeedbackDivider;
+  const __m128 feedback_scale = _mm_setr_ps(smr_feedback, smr_feedback, four_feedback, four_feedback);
+  const __m128 feedforward_ratio = _mm_setr_ps(0.237f, 0.237f, kFourPoleFeedforwardRatio, kFourPoleFeedforwardRatio);
+  const __m128 feedback_gain = _mm_mul_ps(pack([](const auto& q){return q.k_;}), feedback_scale);
+  const __m128 w = pack([](const auto& q){return q.w_;});
+  const __m256 smr_w = broadcast_pair(_mm_mul_ps(w, b(kThermal2 / 0.0211f)));
+  const __m256 four_w = broadcast_pair(_mm_xor_ps(_mm_movehl_ps(w, w), b(-0.f)));
+  const __m256 step = B(f[0]->step_);
+  const __m256 half = B(0.5f * f[0]->step_);
+  const __m256 sixth = B(f[0]->step_ / 6.f);
+  const __m128 ff_coeff = pack([](const auto& q){return q.ff_coeff_;});
+  const __m128 vca_scale = pack([](const auto& q){return q.vca_scale_;});
+  const __m128 vca_inv = pack([](const auto& q){return q.vca_inv_scale_;});
+  const __m128 vca_gain = pack([](const auto& q){return q.vca_gain_;});
+  const __m128 level_gain = pack([](const auto& q){return q.level_gain_;});
+  const __m128 lp_coeff = pack([](const auto& q){return q.out_lp_coeff_;});
+  const __m256d hp_coeff = _mm256_setr_pd(f[0]->out_hp_coeff_, f[1]->out_hp_coeff_, f[2]->out_hp_coeff_, f[3]->out_hp_coeff_);
+  const __m128 tap_mask = _mm_castsi128_ps(_mm_setr_epi32(f[0]->two_pole_ ? -1 : 0,
+                                                              f[1]->two_pole_ ? -1 : 0, 0, 0));
+  __m128 ff_low = pack([](const auto& q){return q.ff_low_;});
+  __m128 out_lp = pack([](const auto& q){return q.out_lp_;});
+  __m256d out_hp = _mm256_setr_pd(f[0]->out_hp_low_, f[1]->out_hp_low_, f[2]->out_hp_low_, f[3]->out_hp_low_);
+  __m128 z1[kDecimatorSections], z2[kDecimatorSections];
+  if (f[0]->inner_ != 1) for (int k = 0; k < kDecimatorSections; ++k) {
+    z1[k] = pack([&](const auto& q){return q.dec_[k].z1;});
+    z2[k] = pack([&](const auto& q){return q.dec_[k].z2;});
+  }
+  struct Ladders { __m256 smr, four; };
+  Ladders v{load_stages(0), load_stages(2)};
+  const __m256i predecessors = _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5);
+  const auto last_stages = [] (Ladders y) {
+    return _mm_shuffle_ps(_mm256_extractf128_ps(y.smr, 1), _mm256_extractf128_ps(y.four, 1), _MM_SHUFFLE(3, 2, 3, 2));
+  };
+  const auto advance = [](Ladders base, __m256 scale, Ladders increment) -> Ladders {
+    return {_mm256_add_ps(base.smr, _mm256_mul_ps(scale, increment.smr)),
+            _mm256_add_ps(base.four, _mm256_mul_ps(scale, increment.four))};
+  };
+  const auto rail = [&](__m256 x) { return _mm256_min_ps(B(6.5f), _mm256_max_ps(B(-6.5f), x)); };
+  for (int sample = 0, held = 0; sample < samples; ++sample) {
+    float coupled[4], raw[4];
+    for (int j = 0; j < 4; ++j) {
+      auto& q = *f[j];
+      q.noise_ = q.noise_ * 1664525u + 1013904223u;
+      raw[j] = input[j] + static_cast<float>(static_cast<int32_t>(q.noise_)) * (1e-5f / 2147483648.f);
+      q.in_hp_low_ += q.in_hp_coeff_ * (raw[j] - q.in_hp_low_);
+      coupled[j] = raw[j] - static_cast<float>(q.in_hp_low_);
+    }
+    const __m128 audio = _mm_loadu_ps(coupled);
+    const __m128 raw_input = _mm_loadu_ps(raw);
+    __m128 y = _mm_setzero_ps();
+    for (int c = 0; c < f[0]->inner_; ++c) {
+      ff_low = _mm_add_ps(ff_low, _mm_mul_ps(ff_coeff, _mm_sub_ps(raw_input, ff_low)));
+      const __m128 feedforward = _mm_mul_ps(feedforward_ratio, _mm_sub_ps(raw_input, ff_low));
+      const auto derivative = [&](Ladders state) -> Ladders {
+        const __m128 feedback = tanh4(_mm_div_ps(_mm_sub_ps(last_stages(state), feedforward), feedback_scale));
+        const __m128 first = _mm_sub_ps(audio, _mm_mul_ps(feedback_gain, feedback));
+        const __m256 before_smr = _mm256_blend_ps(_mm256_permutevar8x32_ps(state.smr, predecessors),
+                                                  _mm256_castps128_ps256(first), 3);
+        const __m256 before_four = _mm256_blend_ps(_mm256_permutevar8x32_ps(state.four, predecessors),
+                                                   _mm256_castps128_ps256(_mm_movehl_ps(first, first)), 3);
+        const __m256 e = _mm256_mul_ps(_mm256_sub_ps(before_smr, state.smr), B(0.0211f / kThermal2));
+        const __m256 e2 = _mm256_mul_ps(e, e);
+        const __m256 asym = _mm256_div_ps(_mm256_mul_ps(B(0.02f), e2), _mm256_add_ps(B(1.f), e2));
+        return {_mm256_mul_ps(smr_w, _mm256_add_ps(tanh8(e, e2), asym)),
+                _mm256_mul_ps(four_w, _mm256_add_ps(before_four, state.four))};
+      };
+      for (int s = 0; s < f[0]->substeps_; ++s) {
+        const Ladders a = derivative(v);
+        const Ladders b2 = derivative(advance(v, half, a));
+        const Ladders c3 = derivative(advance(v, half, b2));
+        const Ladders d = derivative(advance(v, step, c3));
+        const Ladders sum = advance(advance(a, B(2.f), b2), B(2.f), c3);
+        v = advance(v, sixth, {_mm256_add_ps(sum.smr, d.smr), _mm256_add_ps(sum.four, d.four)});
+        v.smr = rail(v.smr);
+        __m256 first_stage = v.four;
+        if (f[2]->pair_law_4p_) {
+          first_stage = PairLimitAvx2(f[2]->pair_inv_4p_->data(), first_stage);
+        } else {
+          const __m256 magnitude = _mm256_andnot_ps(B(-0.f), first_stage);
+          if (_mm256_movemask_ps(_mm256_cmp_ps(magnitude, B(4.3f), _CMP_GT_OQ)) & 3) {
+            float pair[4];
+            _mm_storeu_ps(pair, _mm256_castps256_ps128(first_stage));
+            pair[0] = Continuous4PClamp(pair[0], f[2]->step_);
+            pair[1] = Continuous4PClamp(pair[1], f[3]->step_);
+            first_stage = _mm256_castps128_ps256(_mm_loadu_ps(pair));
+          }
+        }
+        v.four = _mm256_blend_ps(rail(v.four), first_stage, 3);
+      }
+      const __m128 tap2 = _mm_movehl_ps(_mm256_castps256_ps128(v.smr), _mm256_castps256_ps128(v.smr));
+      const __m128 filtered = _mm_blendv_ps(last_stages(v), tap2, tap_mask);
+      out_hp = _mm256_add_pd(out_hp, _mm256_mul_pd(hp_coeff, _mm256_sub_pd(_mm256_cvtps_pd(filtered), out_hp)));
+      const __m128 out = _mm_sub_ps(filtered, _mm256_cvtpd_ps(out_hp));
+      const __m128 shaped = _mm_mul_ps(_mm_mul_ps(vca_scale, tanh4(_mm_mul_ps(out, vca_inv))), vca_gain);
+      out_lp = _mm_add_ps(out_lp, _mm_mul_ps(lp_coeff, _mm_sub_ps(shaped, out_lp)));
+      y = out_lp;
+      if (f[0]->inner_ != 1) for (int k = 0; k < kDecimatorSections; ++k) {
+        const auto& d = f[0]->dec_[k];
+        const __m128 bx = _mm_mul_ps(b(d.b0), y);
+        const __m128 next = _mm_add_ps(bx, z1[k]);
+        z1[k] = _mm_add_ps(_mm_sub_ps(_mm_mul_ps(b(d.b1), y), _mm_mul_ps(b(d.a1), next)), z2[k]);
+        z2[k] = _mm_sub_ps(bx, _mm_mul_ps(b(d.a2), next));
+        y = next;
+      }
+    }
+    _mm_storeu_ps(output, _mm_mul_ps(y, level_gain));
+    output += 6;
+    if (++held == input_hold) { input += 6; held = 0; }
+  }
+  float smr[8], four[8];
+  _mm256_storeu_ps(smr, v.smr);
+  _mm256_storeu_ps(four, v.four);
+  for (int k = 0; k < 4; ++k) for (int j = 0; j < 2; ++j) {
+    f[j]->v_[k] = smr[2*k + j];
+    f[2+j]->v_[k] = four[2*k + j];
+  }
+  const auto save = [&](auto put, __m128 value) {
+    float lanes[4];
+    _mm_storeu_ps(lanes, value);
+    for (int j = 0; j < 4; ++j) put(*f[j], lanes[j]);
+  };
+  double hp[4]; _mm256_storeu_pd(hp, out_hp);
+  for (int j = 0; j < 4; ++j) f[j]->out_hp_low_ = hp[j];
+  save([](auto& q, float x){q.ff_low_ = x;}, ff_low);
+  save([](auto& q, float x){q.out_lp_ = x;}, out_lp);
+  if (f[0]->inner_ != 1) for (int k = 0; k < kDecimatorSections; ++k) {
+    save([&](auto& q, float x){q.dec_[k].z1 = x;}, z1[k]);
+    save([&](auto& q, float x){q.dec_[k].z2 = x;}, z2[k]);
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
 template<int Count>
 bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)

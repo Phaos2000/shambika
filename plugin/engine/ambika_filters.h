@@ -674,6 +674,8 @@ class VoiceFilter {
   }
 
   // The native 4P loop admits exact independent-voice SIMD.
+  static bool ProcessMixedLadderPairs(VoiceFilter* const* filters, const float* input,
+                                      float* output, int samples, int input_hold);
   bool Plain4PBatchEligible() const { return card_ == CARD_4P; }
   template<int Count = 6>
   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);

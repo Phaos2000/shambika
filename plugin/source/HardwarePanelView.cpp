@@ -2143,7 +2143,7 @@ namespace ambika_plugin
                     if (lpOnly || ignored)
                         for (auto k = before; k < controls.size(); ++k)
                         {
-                            controls[k].note = lpOnly ? "smr4: low-pass only, as on the hardware" : "4p: pole mix sets the response";
+                            controls[k].note = lpOnly ? "smr4: low-pass only, as on the hardware" : "4p: four-pole low-pass, mode ignored";
                             controls[k].description = lpOnly ? page_model::kSmr4ModeNote : page_model::k4PModeNote;
                         }
                     continue;
@@ -2501,15 +2501,12 @@ namespace ambika_plugin
         field (gr, v, vc, v.top, 9, -1, true);
         for (int i = 0; i < kNumVoices; ++i)
             cellText (gr, vc[(size_t) i + 1], v.top, juce::String (i + 1), false, kLegend);
-        // The filter section (card, 4p mode and flavour, jumper): one head cell
-        // over its six lines in the head row's shade, the labels beside it, a
-        // frame-ink rule above it across the table.
-        // With the 4P card hidden its lines (4P, POLE MIX, FLAVOUR) go and the
-        // lines below close up: the filter section is SVF, SMR4 and JUMPER.
+        // Native filter section: SVF, 4P, SMR4, and the SMR4 jumper.
+        // Preserve the original layout indices for the existing table controls.
         const char* vrows[8] = { "PART", "OUTPUT", "SVF", "4P", "SMR4", "", "", "JUMPER" };
         const auto lineOf = [] (int r)  // r: the line in vrows, 1-based on the table
         {
-            if (! page_model::k4PHidden)  // POLE MIX and FLAVOUR go: SVF, 4P, SMR4, JUMPER
+            if (! page_model::k4PHidden)  // SVF, 4P, SMR4, JUMPER
                 return r <= 5 ? r : r == 8 ? 6 : -1;
             return r <= 3 ? r : r == 4 ? -1 : r == 5 ? 4 : r == 8 ? 5 : -1;
         };

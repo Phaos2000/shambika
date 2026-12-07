@@ -794,14 +794,7 @@ namespace ambika_plugin
 
         // Preserve a root selector announced before setProcessing(true), but
         // invalidate older asynchronous FIFO deliveries from the realtime path.
-        const auto pending = pendingHostProgram.load (std::memory_order_acquire);
-        const bool hasPendingRoot = (pending & (1u << 24))
-            && generation (pending) == generation (midiSelection.load (std::memory_order_acquire));
-        const auto rootPayload = (uint32_t) pending;
-        advanceMidiGeneration (false);
-        finishMidiGeneration();
-        if (hasPendingRoot)
-            publishHostProgram (generation (midiSelection.load (std::memory_order_acquire)), rootPayload);
+        rootMailbox.beginPreparedGeneration();
 
         preparedRenderActive.store (true, std::memory_order_release);
         offlineTransitionPending.store (true, std::memory_order_release);
@@ -1074,14 +1067,18 @@ namespace ambika_plugin
         }
         return changed;
     }
-    bool AmbikaAudioProcessor::applyPreparedProgram (uint8_t channel, uint8_t slot)
+    bool AmbikaAudioProcessor::applyPreparedProgram (uint8_t channel, uint8_t slot,
+                                                     std::optional<MidiRootMailbox::Epoch> claimedRootEpoch)
     {
-        const auto selection = midiSelection.load(std::memory_order_acquire);
-        const auto epoch = generation(selection);
-        if ((epoch & 1u) || !receivesPrograms()) return false;
-        const auto bank = (int)(selection & 0xffu);
-        if (channel == 0)
-            selectMidiField(epoch, 0xff00u, uint64_t(slot)<<8);
+        const auto selection = rootMailbox.snapshot();
+        const auto epoch = MidiRootMailbox::generation (selection);
+        if ((epoch & 1u) || !receivesPrograms() || (claimedRootEpoch && *claimedRootEpoch != epoch))
+            return false;
+        // Publishing the root already set its selector. Only a new raw MIDI
+        // event may select a slot here, and only within its original epoch.
+        if (!claimedRootEpoch && channel == 0 && !rootMailbox.selectRawSlot (epoch, slot))
+            return false;
+        const auto bank = (int) MidiRootMailbox::bank (selection);
         const auto* payload = preparedRenderBank->lookup(bank,slot);
         if (!payload) return false;
         uint8_t mask = 0;
@@ -1288,6 +1285,9 @@ namespace ambika_plugin
 
     uint8_t AmbikaAudioProcessor::midiProgramPartMask (uint8_t channel) const
     {
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+        if (programMaskHook) programMaskHook (programMaskContext);
+#endif
         uint8_t mask = 0;
         for (int p = 0; p < kNumParts; ++p)
         {
@@ -1298,51 +1298,21 @@ namespace ambika_plugin
         return mask;
     }
 
-    bool AmbikaAudioProcessor::selectMidiField (uint32_t epoch, uint64_t mask, uint64_t value)
-    {
-        auto word = midiSelection.load (std::memory_order_acquire);
-        while (generation (word) == epoch && (epoch & 1u) == 0)
-            if (midiSelection.compare_exchange_weak (word, (word & ~mask) | value,
-                                                    std::memory_order_acq_rel))
-                return true;
-        return false;
-    }
-
     void AmbikaAudioProcessor::selectMidiBank (uint8_t bank)
     {
-        const auto word = midiSelection.load (std::memory_order_acquire);
-        selectMidiField (generation (word), 0xffu, bank);
+        rootMailbox.selectBank (MidiRootMailbox::generation (rootMailbox.snapshot()), bank);
     }
 
     void AmbikaAudioProcessor::advanceMidiGeneration (bool resetSelection)
     {
-        // Only under programTransaction. CAS preserves concurrent bank or
-        // selector updates that occurred before the invalidation boundary.
-        auto word = midiSelection.load (std::memory_order_acquire);
-        uint64_t next;
-        do {
-            next = (uint64_t (generation (word) + 1u) << 32)
-                | (resetSelection ? (128u << 8) : (word & 0xffffu));
-        } while (! midiSelection.compare_exchange_weak (word, next, std::memory_order_acq_rel));
-        pendingHostProgram.store (next & 0xffffffff00000000ull, std::memory_order_release);
+        // Only under programTransaction. Closing preserves any selector
+        // updates committed before the invalidation boundary.
+        rootMailbox.close (resetSelection);
     }
 
     void AmbikaAudioProcessor::finishMidiGeneration()
     {
-        const auto word = midiSelection.load (std::memory_order_acquire);
-        const auto next = (uint64_t (generation (word) + 1u) << 32) | (word & 0xffffu);
-        // Initialize the mailbox before admitting the new producers.
-        pendingHostProgram.store (next & 0xffffffff00000000ull, std::memory_order_release);
-        midiSelection.store (next, std::memory_order_release);
-    }
-
-    void AmbikaAudioProcessor::publishHostProgram (uint32_t epoch, uint32_t payload)
-    {
-        auto word = pendingHostProgram.load (std::memory_order_acquire);
-        while (generation (word) == epoch && (epoch & 1u) == 0)
-            if (pendingHostProgram.compare_exchange_weak (word, (uint64_t(epoch) << 32) | payload,
-                                                          std::memory_order_acq_rel))
-                return;
+        rootMailbox.reopen();
     }
 
     void AmbikaAudioProcessor::setReceivesPrograms (bool on)
@@ -1356,15 +1326,11 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::enqueueMidiProgram (uint8_t channel, uint8_t slot)
     {
-        const auto selection = midiSelection.load (std::memory_order_acquire);
-        const auto epoch = generation (selection);
+        const auto selection = rootMailbox.snapshot();
+        const auto epoch = MidiRootMailbox::generation (selection);
         if ((epoch & 1u) || ! receivesPrograms()) return;
-        const int bank = (int) (selection & 0xff);
-        if (channel == 0)
-        {
-            if (! selectMidiField (epoch, 0xff00u, uint64_t(slot) << 8)) return;
-
-        }
+        const int bank = (int) MidiRootMailbox::bank (selection);
+        if (channel == 0 && ! rootMailbox.selectRawSlot (epoch, slot)) return;
         if (bank >= 52) return;
         const auto parts = midiProgramPartMask (channel);
         if (bank < 26 && ! parts) return;
@@ -1385,19 +1351,13 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setCurrentProgram (int index)
     {
-        const auto selection = midiSelection.load (std::memory_order_acquire);
-        const auto epoch = generation (selection);
+        const auto epoch = MidiRootMailbox::generation (rootMailbox.snapshot());
         if (index < 0 || index > 128 || (epoch & 1u) || ! receivesPrograms()) return;
-        if (! selectMidiField (epoch, 0xff00u, uint64_t(index) << 8)) return;
-        if (index == 128)
-        {
-            publishHostProgram (epoch, 0);
-            return;
-        }
-        const auto bank = (uint32_t) (selection & 0xff);
         // VST3's root program selector has no channel; use MIDI channel 1.
-        publishHostProgram (epoch, (1u << 24) | (bank << 16)
-                            | ((uint32_t) index << 8) | midiProgramPartMask (0));
+        // Capture routing before the atomic selection/publication. The
+        // mailbox captures the bank at the successful CAS; 128 cancels.
+        const auto parts = index == 128 ? 0u : (unsigned) midiProgramPartMask (0);
+        rootMailbox.publishRoot (epoch, (unsigned) index, parts);
     }
 
     void AmbikaAudioProcessor::timerCallback()
@@ -1421,7 +1381,7 @@ namespace ambika_plugin
         const auto deliver = [this] (const MidiProgramRequest& r)
         {
             if (receivesPrograms() && (r.epoch & 1u) == 0
-                && r.epoch == generation (midiSelection.load (std::memory_order_acquire)))
+                && r.epoch == MidiRootMailbox::generation (rootMailbox.snapshot()))
             {
                 beginRenderTransaction();
                 const juce::ScopeGuard end { [this] { endRenderTransaction(); } };
@@ -1440,11 +1400,8 @@ namespace ambika_plugin
             }
             deliver (request);
         }
-        auto host = pendingHostProgram.load (std::memory_order_acquire);
-        if ((host & (1u << 24)) &&
-            pendingHostProgram.compare_exchange_strong (host, host & 0xffffffff00000000ull,
-                                                        std::memory_order_acq_rel))
-            deliver ({ generation (host), (uint8_t) (host >> 16), (uint8_t) (host >> 8), (uint8_t) host });
+        if (const auto host = rootMailbox.takePending())
+            deliver ({ host->epoch, (uint8_t) host->bank, (uint8_t) host->slot, (uint8_t) host->parts });
     }
 
     void AmbikaAudioProcessor::handleMidi (const juce::MidiMessage& message)
@@ -1820,34 +1777,21 @@ namespace ambika_plugin
             // Direct root calls have block-boundary timing. Do not infer a
             // duplicate from matching MIDI program numbers: these are distinct
             // event sources and must both retain their provenance.
-            int rootSlot = -1;
-            auto host = pendingHostProgram.load (std::memory_order_acquire);
-            if ((host & (1u << 24))
-                && generation (host) == generation (midiSelection.load (std::memory_order_acquire))
-                && pendingHostProgram.compare_exchange_strong (host, host & 0xffffffff00000000ull,
-                                                               std::memory_order_acq_rel))
-                rootSlot = (uint8_t) (host >> 8);
-
-            const auto deliverRoot = [&]
-            {
-                if (rootSlot >= 0)
-                {
-                    if (applyPreparedProgram (0, (uint8_t) rootSlot))
-                        refreshPreparedRouting();
-                    rootSlot = -1;
-                }
-            };
+            auto root = rootMailbox.takePending();
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+            if (root && preparedRootClaimHook) preparedRootClaimHook (*this);
+#endif
 
             auto midiIt = midi.begin();
             const auto midiEnd = midi.end();
             size_t parameterIndex = 0;
-            while (midiIt != midiEnd || parameterIndex < parameterPointCountForBlock || rootSlot >= 0)
+            while (midiIt != midiEnd || parameterIndex < parameterPointCountForBlock || root)
             {
                 const int midiPosition = midiIt != midiEnd
                     ? juce::jlimit (0, numSamples, (*midiIt).samplePosition) : numSamples + 1;
                 const int parameterPosition = parameterIndex < parameterPointCountForBlock
                     ? parameterPoints[parameterIndex].sampleOffset : numSamples + 1;
-                const int position = rootSlot >= 0 ? 0 : juce::jmin (midiPosition, parameterPosition);
+                const int position = root ? 0 : juce::jmin (midiPosition, parameterPosition);
                 if (position > rendered)
                 {
                     renderTo (rendered, position);
@@ -1869,8 +1813,12 @@ namespace ambika_plugin
                 }
 
                 // 2. The untimestamped root selector is anchored at sample zero.
-                if (rootSlot >= 0 && position == 0)
-                    deliverRoot();
+                if (root)
+                {
+                    if (applyPreparedProgram (0, (uint8_t) root->slot, root->epoch))
+                        refreshPreparedRouting();
+                    root.reset();
+                }
 
                 // 3. Timestamped MIDI PROGRAM/MULTI events retain source order.
                 for (auto it = groupBegin; it != groupEnd; ++it)

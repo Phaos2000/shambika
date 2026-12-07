@@ -112,8 +112,12 @@ constexpr float kFourPoleFeedforwardRatio = (220.0f / 22220.0f) / kFourPoleFeedb
 inline float FourPoleLoopGain(float r) {
   return kFourPoleFeedbackDivider * 19.2f * (5.0f / 22000.0f) * 33000.0f * r;
 }
-// SMR4: loop gain = 0.0909 * 19.2/A * (5 V * r / 18k) * 10k.
-inline float Smr4LoopGain(float r) { return 4.84f * r; }
+// SMR4: 1k / (10k + 1k) feedback divider, 18k resonance input, 10k load.
+// Near oscillation, rounding this product changes the resonant peak.
+inline float Smr4LoopGain(float r) {
+  constexpr float fullScale = (1000.0f / 11000.0f) * 19.2f * (5.0f / 18000.0f) * 10000.0f;
+  return fullScale * r;
+}
 
 // SVF VCA: use the actual 256-entry firmware DAC conversion, including
 // its 12-bit rounding. MCP4822 in double-gain mode: 1 mV/code. R30 = 470R,

@@ -107,6 +107,24 @@ int main() {
       ++tunedCases;
     }
   std::printf("4P tuned whistle %d cases: worst %.5fc\n",tunedCases,worstTuned);
+  // Each pair lies halfway between cutoff rows (1 + 6*n) and resonance
+  // columns (211 + 4*n). A regenerated SMR4 table must tune both output taps.
+  struct TunedPoint { int cv, res; };
+  double worstSmrTuned=0;
+  for (const auto& point : {TunedPoint{160,213}, TunedPoint{214,233}, TunedPoint{238,249}}) {
+    for (bool twoPole : {false,true}) {
+      const auto osc=measure(af::CARD_SMR4,twoPole,point.cv,point.res,
+                             ambika::plugin::AnalogVoice::kSolverSteps,true);
+      const double cents=1200*std::log2(osc.hz/af::CutoffToHz(af::CARD_SMR4,point.cv));
+      const bool pass=std::isfinite(cents) && std::abs(cents)<=0.6 &&
+                      std::isfinite(osc.rms) && osc.rms>=0.02;
+      if (!pass) ++failures;
+      worstSmrTuned=std::max(worstSmrTuned,std::abs(cents));
+      std::printf("%s tuned SMR4 LP%d CV%d R%d: %+.5fc %.5fVrms\n",
+                  pass?"ok":"FAIL",twoPole?2:4,point.cv,point.res,cents,osc.rms);
+    }
+  }
+  std::printf("SMR4 off-grid tuned whistle: worst %.5fc\n",worstSmrTuned);
   // Driven response with the same native DAC hold and input as the engine,
   // against a 16x finer solver. Do not compare waveform phase above the
   // oscillation onset: the unlocked oscillator phase is not reproducible.

@@ -256,6 +256,10 @@ endif()
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+	find_package(Threads REQUIRED)
+	add_executable(ambika_root_mailbox_test tests/root_mailbox_test.cpp)
+	target_link_libraries(ambika_root_mailbox_test PRIVATE Threads::Threads)
+	add_test(NAME ambika_root_mailbox COMMAND ambika_root_mailbox_test)
 	add_executable(ambika_multi_snapshot_migration_test tests/multi_snapshot_migration_test.cc)
 	add_test(NAME ambika_multi_snapshot_migration COMMAND ambika_multi_snapshot_migration_test)
 	add_executable(ambika_engine_test tests/engine_test.cc)
@@ -279,6 +283,7 @@ if(BUILD_TESTING)
 	# Check the original SVF DAC table and signed SVF / SMR4 tap responses.
 	add_test(NAME ambika_svf_smr_schematic COMMAND ambika_filter_bench svf-smr-parity)
 	add_test(NAME ambika_svf_smr_reference COMMAND ambika_filter_bench svf-smr-reference)
+	add_test(NAME ambika_smr4_resonance COMMAND ambika_filter_bench smr4-resonance)
 	add_executable(ambika_4p_reference_test tests/ambika_4p_reference_test.cc)
 	target_link_libraries(ambika_4p_reference_test PRIVATE ambika_engine)
 	add_test(NAME ambika_4p_reference COMMAND ambika_4p_reference_test)
@@ -697,6 +702,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PresetManager.cpp)
 		target_include_directories(ambika_preset_test PRIVATE source)
 		target_compile_definitions(ambika_preset_test PRIVATE
+			AMBIKA_TEST_ROOT_MAILBOX=1
 			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
 			AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches")
 		target_compile_definitions(ambika_preset_test PRIVATE

@@ -1539,10 +1539,19 @@ int main (int argc, char** argv)
             {
                 const auto topics = InfoOverlay::parseHelp (InfoOverlay::helpText(), pixel != nullptr);
                 check (topics.size() >= 12, "help has its topics (" + juce::String ((int) topics.size()) + ")");
+                bool hasNative4P = false;
                 for (const auto& t : topics)
                     for (const auto& b : t.blocks)
+                    {
                         if (b.kind == InfoOverlay::Block::Picture)
                             check (InfoOverlay::picture (b.text, pixel != nullptr).isValid(), "picture " + b.text);
+                        if (t.title == "FILTER" && b.kind == InfoOverlay::Block::Bullet && b.text.startsWith ("4P:"))
+                        {
+                            hasNative4P = b.text.containsIgnoreCase ("low-pass");
+                            check (! b.text.containsIgnoreCase ("Mission"), "4P help describes the Ambika card");
+                        }
+                    }
+                check (hasNative4P, "FILTER help includes the four-pole low-pass card");
             }
 
             const auto under = paint();  // the page ABOUT opens over

@@ -1577,10 +1577,9 @@ namespace ambika_plugin
             const juce::ScopedLock infoGuard (infoLock);
             currentMulti = CurrentMulti();
         }
-        // Everything a multi or the voice routing sets, plus the output
-        // gain, each voice's output, and the 4-Pole Mission mode and flavour
-        // (back to the hardware sound, LP4 liquid). Every voice gets the
-        // per-user default card (OPTIONS > CARDS), as a freshly fitted unit.
+        // Everything a multi or the voice routing sets, plus output gain
+        // and each voice's output. Every voice gets the per-user default
+        // card (OPTIONS > CARDS), as a freshly fitted unit.
         juce::StringArray routing { kVoiceModeId, kUnisonId, kTempoId, kGrooveTemplateId, kGrooveAmountId, kClockReleaseId, kOutputGainId };
         for (int voice = 0; voice < kNumVoices; ++voice)
         {

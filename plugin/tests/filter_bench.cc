@@ -8,6 +8,8 @@
 //   ambika_filter_bench fold     (ctest ambika_filter_fold)
 //   ambika_filter_bench whistle
 //   ambika_filter_bench whistle-table > ../engine/ambika_whistle_table.h
+//   ambika_filter_bench whistle-table Smr4  (regenerate just this card's declarations)
+//   ambika_filter_bench smr4-resonance
 //   ambika_filter_bench idle
 //
 // Part 1 times AnalogVoice, the real per-voice path (DAC, filter, VCA, DC
@@ -463,7 +465,7 @@ int SvfSmrReference() {
             expected=input*output*numerator/(s*s+damp*s+1.0)
                       * std::pow(10.0,-double(af::SvfVcaAttenuation(1.0f)));
           } else {
-            const double k=4.84*res/255.0;
+            const double k=(1.0/11.0)*19.2*(5.0/18000.0)*10000.0*res/255.0;
             const auto p=1.0+s;
             const auto ff=j/(j+70.8);
             expected=output*1.185*(input+0.237*k*ff)/(p*p*p*p+k);
@@ -513,6 +515,104 @@ int SvfSmrReference() {
           kind==0?"SVF LP":kind==3?"SMR4 2P":"SMR4 4P",cv,a.first,a.second,b.first,b.second,cents,db);
     }
   return failures?1:0;
+}
+
+// Forced response below the SMR4 oscillation threshold. R0 at the same tap
+// and frequency removes the shared VCA gain, output RCs and decimator delay.
+// The measured quantity is the complex resonant gain relative to that control.
+constexpr double kSmrFeedbackDivider = 1000.0 / 11000.0;
+constexpr double kSmrNominalLoop = kSmrFeedbackDivider * 19.2 * (5.0 / 18000.0) * 10000.0;
+constexpr double kSmrNominalFeedforward = (220.0 / 10220.0) / kSmrFeedbackDivider;
+constexpr int kSmrWindow = 12250;  // 81 cycles at 518.4 Hz, sampling at 78.4 kHz
+
+struct SmrForcedMeasurement {
+  std::complex<double> gain;
+  double amplitudeChange, windowChange;
+};
+
+SmrForcedMeasurement MeasureSmrResonance(int cv, int res, bool twoPole, int bin) {
+  const double rate = 2 * kNative;
+  const double fc = 16.2 * std::exp2(cv / 24.0);
+  // Slowest real pole of (1+s/w)^4 + k. Wait ten time constants, then
+  // compare consecutive coherent windows to verify actual ring-up has ended.
+  const double decay = 2 * af::kPi * fc * (1 - std::pow(kSmrNominalLoop * res / (4 * 255), 0.25));
+  const int warmWindows = std::max(1, static_cast<int>(std::ceil(10 * rate / (decay * kSmrWindow))));
+  constexpr double amplitude = 2e-6;  // stay in the linear region even at the sharpest peak
+  Filter small(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
+  Filter large(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
+  Filter silence(af::CARD_SMR4, 2, AnalogVoice::kSolverSteps, cv, res);
+  for (Filter* f : {&small, &large, &silence}) f->filter.SetTwoPole(twoPole);
+  std::vector<std::complex<double>> detector(kSmrWindow);
+  std::vector<float> held(kSmrWindow);
+  for (int i = 0; i < kSmrWindow; ++i) {
+    const double phase = 2 * af::kPi * bin * i / kSmrWindow;
+    detector[i] = {std::sin(phase), std::cos(phase)};
+    held[i] = static_cast<float>(amplitude * detector[i - i % 2].real());
+  }
+  std::complex<double> previous{}, quiet{}, loud{};
+  for (int window = 0; window < warmWindows + 2; ++window) {
+    previous = quiet;
+    quiet = loud = 0.0;
+    for (int i = 0; i < kSmrWindow; ++i) {
+      // Same reset seed and controls. Subtract the response to excitation
+      // noise at zero external input before normalizing the two drive levels.
+      const double background = silence.Step(0.0f);
+      const double y1 = small.Step(held[i]) - background;
+      const double y2 = large.Step(2 * held[i]) - background;
+      if (window >= warmWindows) {
+        quiet += y1 * detector[i];
+        loud += y2 * detector[i];
+      }
+    }
+  }
+  return {quiet * (2.0 / (amplitude * kSmrWindow)),
+          std::abs(loud / (2.0 * quiet) - 1.0), std::abs(previous / quiet - 1.0)};
+}
+
+int SmrResonanceReference() {
+  using Complex = std::complex<double>;
+  int failures = 0, cases = 0;
+  struct Probe { int cv, bin, firstRes; };
+  // At the pole and on its lower flank. Use frequencies low enough that
+  // converter image leakage into the normalized measurement is negligible.
+  for (const auto& probe : {Probe{120,81,192}, Probe{168,323,208}}) {
+    const double hz = probe.bin * (2 * kNative / kSmrWindow);
+    const double fc = 16.2 * std::exp2(probe.cv / 24.0);
+    const Complex j(0.0, hz), p(1.0, hz / fc);
+    const auto denominator = p * p * p * p;
+    const auto input = j / (j + 1.0 / (2 * af::kPi * 10000 * 4.7e-6));
+    const auto feedforward = j / (j + 1.0 / (2 * af::kPi * 10220 * 220e-9));
+    const auto compensation = kSmrNominalFeedforward * feedforward / input;
+    for (bool twoPole : {false, true}) {
+      const auto control = MeasureSmrResonance(probe.cv, 0, twoPole, probe.bin);
+      for (int res : {192, 208, 210}) {
+        if (res < probe.firstRes) continue;
+        const auto sample = MeasureSmrResonance(probe.cv, res, twoPole, probe.bin);
+        const auto ratio = sample.gain / control.gain;
+        const double k = kSmrNominalLoop * res / 255.0;
+        // At either tap H(k)/H(0) = (1+k*compensation)*p^4/(p^4+k).
+        const auto expected = (1.0 + k * compensation) * denominator / (denominator + k);
+        const auto error = ratio / expected;
+        const double db = 20 * std::log10(std::abs(error));
+        const double degrees = std::arg(error) * (180.0 / af::kPi);
+        const auto inferred = denominator * (1.0 - ratio) / (ratio - denominator * compensation)
+                              * (255.0 / res);
+        const bool valid = control.amplitudeChange < 0.002 && control.windowChange < 0.002 &&
+                           sample.amplitudeChange < 0.002 && sample.windowChange < 0.002;
+        const bool pass = valid && std::abs(db) < 0.2 && std::abs(degrees) < 1.0;
+        std::printf("%s SMR4 LP%d CV%d R%d %.1f Hz: %+.4f dB %+.4f deg, inferred kMax %.6f%+.6fi, "
+                    "drive/window relative %.6g/%.6g (R0 %.6g/%.6g)\n",
+                    pass ? "ok" : "FAIL", twoPole ? 2 : 4, probe.cv, res, hz, db, degrees,
+                    inferred.real(), inferred.imag(), sample.amplitudeChange, sample.windowChange,
+                    control.amplitudeChange, control.windowChange);
+        ++cases;
+        if (!pass) ++failures;
+      }
+    }
+  }
+  std::printf("SMR4 nominal forced response: %d cases, %d failures, component kMax %.6f\n",
+              cases, failures, kSmrNominalLoop);
+  return failures ? 1 : 0;
 }
 
 // Offline nonlinear component study. The Vishay BZX55C3V6 nominal macro
@@ -1103,8 +1203,12 @@ int WhistleCheck() {
   return 0;
 }
 
-int WhistleHeader() {
-  std::printf(
+int WhistleHeader(const char* card = nullptr) {
+  if (card && std::strcmp(card, "4P") && std::strcmp(card, "Smr4")) {
+    std::fprintf(stderr, "Expected whistle-table [4P|Smr4]\n");
+    return 2;
+  }
+  if (!card) std::printf(
       "// Generated by \"ambika_filter_bench whistle-table\" from the filter model in\n"
       "// ambika_filters.h with the in-tune whistle off. Do not edit; generate it\n"
       "// again after any change to the 4P or SMR4 model.\n"
@@ -1123,6 +1227,7 @@ int WhistleHeader() {
       "const float kWhistleRowsPerOctave = %.1ff;\n",
       kWhistleRows, 24.0 / kWhistleCutoffStep);
   for (const WhistleGrid& grid : kWhistleGrids) {
+    if (card && std::strcmp(card, grid.name)) continue;
     const int low_cutoff = grid.top_cutoff - kWhistleCutoffStep * (kWhistleRows - 1);
     const double x0 = 2.0 * af::kPi * af::CutoffToHz(static_cast<af::Card>(grid.card), low_cutoff)
                       / af::VoiceFilter::kCoreRate;
@@ -1157,7 +1262,7 @@ int WhistleHeader() {
     }
     std::printf("};\n");
   }
-  std::printf(
+  if (!card) std::printf(
       "\n"
       "}  // namespace ambika_filters\n"
       "\n"
@@ -1352,12 +1457,14 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "fold") == 0) return FoldCheck();
   if (argc > 1 && std::strcmp(argv[1], "svf-smr-parity") == 0) return SvfSmrParity();
   if (argc > 1 && std::strcmp(argv[1], "svf-smr-reference") == 0) return SvfSmrReference();
+  if (argc > 1 && std::strcmp(argv[1], "smr4-resonance") == 0) return SmrResonanceReference();
   if (argc > 1 && std::strcmp(argv[1], "nonlinear-component-study") == 0) return NonlinearComponentStudy();
   if (argc > 2 && std::strcmp(argv[1], "nonlinear-audition") == 0) return NonlinearAudition(argv[2]);
   if (argc > 1 && std::strcmp(argv[1], "nonlinear-alias-study") == 0) return NonlinearAliasStudy();
   if (argc > 1 && std::strcmp(argv[1], "audit") == 0) return Audit();
   if (argc > 1 && std::strcmp(argv[1], "whistle") == 0) return WhistleCheck();
-  if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0) return WhistleHeader();
+  if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0)
+    return WhistleHeader(argc > 2 ? argv[2] : nullptr);
   if (argc > 1 && std::strcmp(argv[1], "idle") == 0) return IdleBench();
   std::printf("Per voice, whole analog path (AnalogVoice, %d solver steps for 4P and SMR4)\n",
               AnalogVoice::kSolverSteps);

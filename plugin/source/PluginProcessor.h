@@ -11,6 +11,7 @@
 
 #include "Extras.h"
 #include "MidiClock.h"
+#include "MidiRootMailbox.h"
 #include "PageModel.h"
 #include "PluginParameters.h"
 #include "PresetManager.h"
@@ -60,10 +61,24 @@ namespace ambika_plugin
         // VST3 exposes a root-unit program selector, without a MIDI channel.
         // 128 is a no-op "current setup" slot to avoid replacing the initial patch.
         int getNumPrograms() override { return 129; }
-        int getCurrentProgram() override { return (int) ((midiSelection.load (std::memory_order_acquire) >> 8) & 0xff); }
+        int getCurrentProgram() override { return (int) MidiRootMailbox::slot (rootMailbox.snapshot()); }
         void setCurrentProgram (int) override;
         const juce::String getProgramName (int) override;
         void changeProgramName (int, const juce::String&) override {}
+
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+        // In-process test only: pause a producer during routing-mask capture.
+        // Installed/cleared with all test producers stopped.
+        void setProgramMaskHookForTest (void (*hook)(void*), void* context) noexcept
+        {
+            programMaskHook = hook;
+            programMaskContext = context;
+        }
+        void setPreparedRootClaimHookForTest (void (*hook)(AmbikaAudioProcessor&)) noexcept
+        {
+            preparedRootClaimHook = hook;
+        }
+#endif
 
         void getStateInformation (juce::MemoryBlock& destData) override;
         void setStateInformation (const void* data, int sizeInBytes) override;
@@ -270,7 +285,8 @@ namespace ambika_plugin
         bool preparedObserved = false;
         void mergePreparedHostFrame();
         void projectPreparedFrame();
-        bool applyPreparedProgram (uint8_t channel, uint8_t slot);
+        bool applyPreparedProgram (uint8_t channel, uint8_t slot,
+                                   std::optional<MidiRootMailbox::Epoch> claimedRootEpoch = {});
 
 
         void handleMidi (const juce::MidiMessage& message);
@@ -300,21 +316,20 @@ namespace ambika_plugin
         static constexpr int midiQueueCapacity = 65;
         juce::AbstractFifo midiProgramFifo { midiQueueCapacity };
         std::array<MidiProgramRequest, midiQueueCapacity> midiProgramQueue {};
-        // Even generations accept requests; odd generations invalidate
-        // producers during recall. Bank and host selection share that
-        // generation, so a delayed writer cannot modify a restored setup.
-        std::atomic<uint64_t> midiSelection { (uint64_t(2) << 32) | (128u << 8) };
+        // The VST3 root selector can be called by either thread. Its selected
+        // slot and pending payload must commit together; odd generations
+        // still invalidate delayed producers and FIFO requests during recall.
+        MidiRootMailbox rootMailbox;
         juce::CriticalSection programTransaction;
-        static uint32_t generation (uint64_t word) { return (uint32_t) (word >> 32); }
-        bool selectMidiField (uint32_t epoch, uint64_t mask, uint64_t value);
         void advanceMidiGeneration (bool resetSelection);
         void finishMidiGeneration();
-        void publishHostProgram (uint32_t epoch, uint32_t payload);
         void selectMidiBank (uint8_t bank);
         std::atomic<bool> receivePrograms { true }, yamImport { false };
-        // Separate mailbox: the VST3 root selector can be called by either thread.
-        // Bit 24 denotes a pending request; empty mailbox retains generation.
-        std::atomic<uint64_t> pendingHostProgram { uint64_t(2) << 32 };
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+        void (*programMaskHook)(void*) = nullptr;
+        void* programMaskContext = nullptr;
+        void (*preparedRootClaimHook)(AmbikaAudioProcessor&) = nullptr;
+#endif
         void loadPresetFolderSetting (const juce::PropertiesFile& settings);
 
         juce::AudioProcessorValueTreeState state;

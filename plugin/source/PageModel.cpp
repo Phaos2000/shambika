@@ -41,6 +41,7 @@ namespace ambika_plugin::page_model
                            "Every EXTRA. Off: as the hardware" });
             for (int i = 0; i < kNumAdditions; ++i)
             {
+                if (! additionOffered (additionAt (i))) continue;
                 const auto& info = additionInfo (additionAt (i));
                 r.push_back ({ info.id, additionHostId (info.id), info.label, info.description, info.lcdNote });
             }

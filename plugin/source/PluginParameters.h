@@ -38,7 +38,6 @@ namespace ambika_plugin
     // voice): SVF, 4P, SMR4, or SMR4 with its 2-pole jumper set.
     juce::String voiceCardId (int voice);
     inline constexpr int kNumVoiceCards = 4;
-    // Shruthi 4-Pole Mission mode and flavour of a 4P card (additions).
     // Old state IDs, retained only for migration and regression fixtures.
     juce::String voicePoleMixId (int voice);
     juce::String voiceFlavourId (int voice);

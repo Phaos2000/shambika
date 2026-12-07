@@ -1623,7 +1623,15 @@ int main()
         check (! pm::k4PHidden && pm::cardOffered (pm::k4PCard) && pm::kOfferedCards == 3 && pm::offeredCard (1) == pm::k4PCard
                    && pm::stepStoredCard (0, 1, kNumVoiceCards) == pm::k4PCard && pm::stepStoredCard (2, -1, kNumVoiceCards) == pm::k4PCard
                    && ! pm::extraOffered (AdditionId::FourPoleModes),
-               "the card choices offer the 4P card; the Shruthi 4P MODES extra is hidden");
+               "the native card choices offer 4P; the retired extra is not offered");
+        check (pm::extrasRows().size() == (size_t) (1 + kNumOfferedAdditions)
+                   && pm::extrasRowOf (additionHostId (AdditionId::FourPoleModes)) == nullptr,
+               "retired extra is absent from the editor model");
+        bool nativeRows = true;
+        for (const auto& id : extrasHostIds())
+            if (id != kAllVoicesOnPart1Id)
+                nativeRows &= pm::extrasRowOf (id) != nullptr;
+        check (nativeRows, "all surviving native extras are still represented in the editor");
         AmbikaAudioProcessor a;
         for (int v = 0; v < kNumVoices; ++v)
             set (a, voiceCardId (v), (float) pm::k4PCard);
@@ -2841,9 +2849,13 @@ int main()
             check(cx && rx && juce::ValueTree::fromXml(*cx).isEquivalentTo(juce::ValueTree::fromXml(*rx)),
                   "PREPARED COMMIT: serialized project state matches ordinary loader");
 
+            // A root announcement before preparation survives the generation
+            // boundary; the last root wins and sample-zero bank MIDI still
+            // precedes that root at the first prepared block boundary.
+            candidate.setCurrentProgram(11);
+            candidate.setCurrentProgram(7);
             check(candidate.beginPreparedMidiRender(),"PREPARED COMMIT: begin second session");
-            a=render(candidate,512,{{0,juce::MidiMessage::controllerEvent(1,0,0)},
-                {0,juce::MidiMessage::programChange(1,7)}});
+            a=render(candidate,512,{{0,juce::MidiMessage::controllerEvent(1,0,0)}});
             check(reference.presets().loadMidiProgram(0,7,1).wasOk(),"PREPARED COMMIT: reference second session");
             compare(a,0,render(reference,512,{}));
             candidate.setStateInformation(initial.getData(),(int)initial.getSize());
@@ -2869,6 +2881,122 @@ int main()
         }
     }
 
+
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+    // Run the competing control operation immediately after the prepared
+    // consumer claims a root and before it applies the sample-zero event.
+    {
+        AmbikaAudioProcessor p;
+        p.presets().setDirectory (dir.getChildFile ("prepared-root-ordering"));
+        p.setReceivesPrograms (true);
+        set (p, partChannelId (0), 1.f);
+        p.prepareToPlay (48000., 64);
+        check (p.beginPreparedMidiRender(), "PREPARED ROOT: begin session");
+
+        auto checkBlock = [&] (void (*afterClaim)(AmbikaAudioProcessor&), int selected,
+                               const char* preset, const char* message)
+        {
+            p.setPreparedRootClaimHookForTest (afterClaim);
+            juce::AudioBuffer<float> audio (2, 64);
+            audio.clear();
+            juce::MidiBuffer midi;
+            p.processBlock (audio, midi);
+            p.setPreparedRootClaimHookForTest (nullptr);
+
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            const auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+            const auto tree = xml ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+            const auto file = tree.getChildWithName ("Presets").getChildWithProperty ("index", 0)
+                                  .getProperty ("file").toString();
+            check (p.getCurrentProgram() == selected && file.endsWithIgnoreCase (preset), message);
+        };
+
+        p.setCurrentProgram (7);
+        checkBlock ([] (AmbikaAudioProcessor& host) { host.setCurrentProgram (128); }, 128, "007.PRO",
+                    "PREPARED ROOT: current setup after claim keeps its selection");
+        p.setCurrentProgram (11);
+        checkBlock ([] (AmbikaAudioProcessor& host) { host.setCurrentProgram (12); }, 12, "011.PRO",
+                    "PREPARED ROOT: replacement after claim keeps its selection");
+        checkBlock (nullptr, 12, "012.PRO", "PREPARED ROOT: replacement plays on the next block");
+        p.setCurrentProgram (7);
+        checkBlock ([] (AmbikaAudioProcessor& host) {
+            host.setReceivesPrograms (false);
+            host.setReceivesPrograms (true);
+        }, 7, "012.PRO", "PREPARED ROOT: changing receive generation discards a claimed program");
+        p.setCurrentProgram (11);
+        checkBlock (nullptr, 11, "011.PRO", "PREPARED ROOT: new generation receives programs");
+        p.endPreparedMidiRender();
+    }
+#endif
+
+    // Exercise the live policy through both prepared event routes, not just
+    // the numeric bank helper. The cached program contains SMR4 cards;
+    // toggling PRESET CARDS after preparation must decide at application.
+    {
+        for (bool preparationPolicy : {false, true})
+            for (bool rootSelector : {false, true})
+            {
+                AmbikaAudioProcessor p;
+                const auto folder = dir.getChildFile ("prepared-card-policy-live");
+                auto& library = p.presets();
+                library.setDirectory (folder);
+                p.setReceivesPrograms (true);
+                p.setExtrasMaster (false);
+                set (p, partChannelId (0), 1.f);
+                for (int v = 0; v < kNumVoices; ++v)
+                {
+                    set (p, voicePartId (v), 1.f);
+                    set (p, voiceCardId (v), 2.f);
+                }
+                set (p, "filter_cutoff", 33.f);
+                const auto saved = library.save (0, "Live card policy", {}, {}, {}, true);
+                const auto assigned = saved.wasOk()
+                    && library.assignMidiSlot (library.presetFile (0), 1, 42, true).wasOk();
+                check (assigned, "PREPARED CARD POLICY: create stored SMR4 program");
+                if (! assigned) continue;
+                for (int v = 0; v < kNumVoices; ++v)
+                    set (p, voiceCardId (v), 0.f);
+                set (p, "filter_cutoff", 91.f);
+                p.setLoadsPresetCards (preparationPolicy);
+                p.prepareToPlay (48000., 64);
+                const bool prepared = p.beginPreparedMidiRender();
+                check (prepared, "PREPARED CARD POLICY: cache bank before changing policy");
+                if (! prepared) { p.releaseResources(); continue; }
+
+                const bool load = ! preparationPolicy;
+                p.setLoadsPresetCards (load);
+                juce::AudioBuffer<float> audio (2, 64);
+                audio.clear();
+                juce::MidiBuffer midi;
+                if (rootSelector)
+                {
+                    p.setCurrentProgram (42);
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 1), 0);
+                }
+                else
+                {
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 1), 17);
+                    midi.addEvent (juce::MidiMessage::programChange (1, 42), 17);
+                }
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 32);
+                p.processBlock (audio, midi);
+                bool finite = true;
+                for (int c = 0; c < audio.getNumChannels(); ++c)
+                    for (int n = 0; n < audio.getNumSamples(); ++n)
+                        finite &= std::isfinite (audio.getSample (c, n));
+                const auto committed = p.commitPreparedMidiRender();
+                bool cards = true;
+                for (int v = 0; v < kNumVoices; ++v)
+                    cards &= get (p, voiceCardId (v)) == (load ? 2.f : 0.f);
+                check (committed.wasOk() && finite && cards
+                           && get (p, "filter_cutoff") == 33.f
+                           && library.presetName (0) == "Live card policy",
+                       juce::String ("PREPARED CARD POLICY: ") + (rootSelector ? "root " : "MIDI ")
+                         + (load ? "LOAD" : "IGNORE") + " after preparation");
+                p.releaseResources();
+            }
+    }
 
     // VST3 lifecycle bridge: preparation is a control-thread operation,
     // processing uses the prepared session, and stop commits before restart.
@@ -3217,6 +3345,65 @@ int main()
         tick();
         check (library.presetFile (0).getFileName() == "011.PRO" && midiProcessor.getCurrentProgram() == 11,
                "MIDI: host root program changes use channel 1");
+#if defined(AMBIKA_TEST_ROOT_MAILBOX)
+        // Delay root A inside its routing-mask capture while B completes.
+        // The old split selector/mailbox let A publish after B and left B's
+        // selected slot paired with A's loaded preset. With one atomic CAS,
+        // overlapping requests linearize on publication: A wins at the end.
+        auto overlapRoot = [&] (int a, int b, const juce::String& beforeB,
+                                const juce::String& afterA) {
+            struct MaskBarrier
+            {
+                juce::WaitableEvent entered, resume;
+                std::atomic<bool> first { true };
+                void waitIfFirst()
+                {
+                    if (! first.exchange (false)) return;
+                    entered.signal();
+                    resume.wait (5000);
+                }
+            } mask;
+            midiProcessor.setProgramMaskHookForTest ([] (void* raw) {
+                static_cast<MaskBarrier*> (raw)->waitIfFirst();
+            }, &mask);
+            std::thread delayed ([&] { midiProcessor.setCurrentProgram (a); });
+            const bool entered = mask.entered.wait (3000);
+            bool during = false;
+            if (entered)
+            {
+                midiProcessor.setCurrentProgram (b);
+                tick();
+                during = midiProcessor.getCurrentProgram() == b
+                    && library.presetFile (0).getFileName() == beforeB;
+            }
+            mask.resume.signal();
+            delayed.join();
+            midiProcessor.setProgramMaskHookForTest (nullptr, nullptr);
+            tick();
+            return entered && during && midiProcessor.getCurrentProgram() == a
+                && library.presetFile (0).getFileName() == afterA;
+        };
+        check (overlapRoot (7, 11, "011.PRO", "007.PRO"),
+               "MIDI: concurrent root publications keep selected slot and loaded program coherent");
+        check (overlapRoot (11, 128, "007.PRO", "011.PRO"),
+               "MIDI: a delayed overlapping root and current-setup cancellation remain coherent");
+        midiProcessor.setCurrentProgram (7);
+        midiProcessor.setCurrentProgram (128);
+        tick();
+        check (midiProcessor.getCurrentProgram() == 128 && library.presetFile (0).getFileName() == "011.PRO",
+               "MIDI: later non-overlapping current-setup selection cancels an undrained root");
+#endif
+        // Root and raw MIDI remain distinct event sources: the timer drains
+        // the raw FIFO then the captured host root. A later raw selection
+        // updates the selector but cannot rewrite the pending root's bank/slot.
+        midiProcessor.setCurrentProgram (12);
+        send ({ juce::MidiMessage::controllerEvent (1, 0, 1), juce::MidiMessage::programChange (1, 42) });
+        tick();
+        check (midiProcessor.getCurrentProgram() == 42 && library.presetFile (0).getFileName() == "012.PRO",
+               "MIDI: raw FIFO precedes the distinct root with its captured bank");
+        send ({ juce::MidiMessage::controllerEvent (1, 0, 0) });
+        midiProcessor.setCurrentProgram (11);
+        tick();
         juce::MemoryBlock recalled;
         midiProcessor.getStateInformation (recalled);
         send ({ juce::MidiMessage::programChange (1, 12) });

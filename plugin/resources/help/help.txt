@@ -162,11 +162,11 @@ With EXTRAS > YAM on, the MOD page adds YAM VCF: VELO (velocity to cutoff) and K
 Each Ambika voice is a voicecard with its own analog filter. Shambika models the cards from their schematics:
 - SVF: 2-pole state-variable filter, with LP, BP and HP.
 - SMR4: 4-pole low-pass. Its JUMPER selects 24 dB (4-pole) or 12 dB (2-pole), as the jumper on the real card.
-4p| - 4P: a model of the 4-pole card: a 4-pole (24 dB) low-pass, as on the hardware, with no mode of its own. Its response is matched to recordings of a real 4-pole Mission filter core.
+4p| - 4P: the Ambika four-pole low-pass (24 dB per octave). The MODE keys have no effect on this card.
 panel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > ALL CARDS (and OPTIONS > SMR4 JUMPER). Programs and multis play through the cards fitted, as on the hardware, unless OPTIONS > PRESET CARDS is on LOAD.
 pixel| Choose the card per voice on the MULTI page, per part with CARD, or for all six voices at once in OPTIONS > CARDS (and OPTIONS > JUMPER). Programs and multis play through the cards fitted, as on the hardware, unless OPTIONS > PRESET CARDS is on LOAD.
 
-These are models, matched by ear and against recordings of real cards; small differences from a given hardware unit remain. Two EXTRAS change the filters: RESO TUNE tunes the SMR4 and 4P self-oscillation to the cutoff pitch, and LEVEL MATCH evens out the levels of the cards: it tames the SVF low-pass resonance peak, levels the SMR4, and raises the 4P self-oscillation at high resonance. The oversampling option in OPTIONS runs the analog stage at 2x or 4x (4x is smoother at high resonance and costs more CPU).
+The models use nominal component values. Their accuracy against physical voicecards still needs calibrated measurements. RESO TUNE tunes SMR4 and 4P self-oscillation to the cutoff pitch. LEVEL MATCH tames the SVF low-pass resonance peak, levels the SMR4, and raises 4P self-oscillation at high resonance. The oversampling option in OPTIONS runs the analog stage at 2x or 4x (4x is smoother at high resonance and costs more CPU).
 
 @ ENVELOPES AND LFOS
 # Three envelopes, four LFOs

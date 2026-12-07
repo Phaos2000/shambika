@@ -33,9 +33,8 @@ namespace ambika_plugin
                 { AdditionId::OutputGain, "output_gain", "OUT GAIN",
                   "Master volume. Off: 0 dB", false,
                   "Master volume. Off: 0 dB" },
-                { AdditionId::FourPoleModes, "four_pole_modes", "4P MODES",
-                  "4-Pole Mission POLE MIX and FLAVOUR on 4P cards. Off: 4-pole low-pass", false,
-                  "4P Mission modes. Off: 4-pole low-pass" },
+                // Reserved state ID/bit only. It has no user-visible control.
+                { AdditionId::FourPoleModes, "four_pole_modes", "", "", false, "" },
                 { AdditionId::TunedWhistle, "tuned_whistle", "RESO TUNE",
                   "Tunes SMR4 and 4P self-oscillation to the cutoff frequency. Off: original circuit tuning", false,
                   "Tune SMR4/4P resonance to cutoff pitch" },

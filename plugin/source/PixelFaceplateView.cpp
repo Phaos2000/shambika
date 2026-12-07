@@ -2131,8 +2131,8 @@ namespace ambika_plugin
         popupPanel (x0, y, w, h, "EXTRAS", summary);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
-                                                   "rout", "outs", "gain", "4p", "whis", "lvl", "slfo" };
-        static_assert (std::size (shortNames) == 1 + kNumAdditions, "one short name per extras row");
+                                                   "rout", "outs", "gain", "", "whis", "lvl", "slfo" };
+        static_assert (std::size (shortNames) == 1 + kNumAdditions, "one slot per stable extras bit plus master");
         // The master switch is the BYPASS ALL key now, not a line; with no line
         // under focus the help shows what BYPASS ALL does.
         const page_model::ExtrasRow* described = nullptr;
@@ -2153,7 +2153,7 @@ namespace ambika_plugin
             Knob k;
             k.param = p;
             k.label = row.label;
-            k.shortName = shortNames[i];
+            k.shortName = shortNames[(size_t) row.id + 1];
             k.longName = lower ("extras " + row.label);
             k.section = section;
             k.control = Control::Toggle;  // a click flips it; no drag, no wheel

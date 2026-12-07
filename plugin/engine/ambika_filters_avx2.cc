@@ -178,9 +178,208 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
   }
 
 
+#if defined(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT)
+template<int Count>
+bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+#if defined(_M_AVX2) || defined(__AVX2__)
+    for (int j = 0; j < Count; ++j) {
+      if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
+          f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
+          f[j]->core_rate_ != f[0]->core_rate_ || f[j]->in_hp_coeff_ != f[0]->in_hp_coeff_ ||
+          !f[j]->SharedCoefficientsMatch(*f[0]) ||
+          f[j]->pair_inv_4p_.get() != f[0]->pair_inv_4p_.get()) {
+        return false;
+      }
+    }
+    auto pack = [&](auto get) {
+      return _mm256_set_ps(get(*f[1]), get(*f[0]), get(*f[5]), get(*f[4]),
+                           get(*f[3]), get(*f[2]), get(*f[1]), get(*f[0]));
+    };
+    auto b = [] (float x) { return _mm256_set1_ps(x); };
+    auto add = [] (__m256 x, __m256 y) { return _mm256_add_ps(x, y); };
+    auto sub = [] (__m256 x, __m256 y) { return _mm256_sub_ps(x, y); };
+    auto mul = [] (__m256 x, __m256 y) { return _mm256_mul_ps(x, y); };
+    auto div = [] (__m256 x, __m256 y) { return _mm256_div_ps(x, y); };
+    auto select = [] (__m256 mask, __m256 yes, __m256 no) {
+      return _mm256_or_ps(_mm256_and_ps(mask, yes), _mm256_andnot_ps(mask, no));
+    };
+    auto tanh = [&] (__m256 x) {
+      __m256 x2 = mul(x, x);
+      __m256 n = mul(x, add(b(135135.f), mul(x2, add(b(17325.f), mul(x2, add(b(378.f), x2))))));
+      __m256 d = add(b(135135.f), mul(x2, add(b(62370.f), mul(x2, add(b(3150.f), mul(x2, b(28.f)))))));
+      __m256 y = div(n, d);
+      y = select(_mm256_cmp_ps(x, b(4.97f), _CMP_GT_OQ), b(1.f), y);
+      return select(_mm256_cmp_ps(x, b(-4.97f), _CMP_LT_OQ), b(-1.f), y);
+    };
+    const float Sfb = kThermal2 / kFourPoleFeedbackDivider;
+    const __m256 negW = _mm256_xor_ps(pack([](auto& q) { return q.w_; }), b(-0.0f));
+    const __m256 kSfb = mul(pack([](auto& q) { return q.k_; }), b(Sfb));
+    const __m256 step = b(f[0]->step_), half = b(0.5f * f[0]->step_);
+    const __m256 sixth = b(f[0]->step_ / 6.0f);
+    const __m256 ffCoeff = pack([](auto& q) { return q.ff_coeff_; });
+    __m256 ffLow = pack([](auto& q) { return q.ff_low_; });
+    const __m256 vcaScale = pack([](auto& q) { return q.vca_scale_; });
+    const __m256 vcaInv = pack([](auto& q) { return q.vca_inv_scale_; });
+    const __m256 vcaGain = pack([](auto& q) { return q.vca_gain_; });
+    const __m256 lpCoeff = pack([](auto& q) { return q.out_lp_coeff_; });
+    __m256 outLp = pack([](auto& q) { return q.out_lp_; });
+    __m256d hpLo = _mm256_set_pd(f[3]->out_hp_low_, f[2]->out_hp_low_,
+                                  f[1]->out_hp_low_, f[0]->out_hp_low_);
+    __m256d hpHi = _mm256_set_pd(f[1]->out_hp_low_, f[0]->out_hp_low_,
+                                  f[5]->out_hp_low_, f[4]->out_hp_low_);
+    const __m256d hpCoeff = _mm256_set1_pd(f[0]->out_hp_coeff_);
+    __m256 z1[kDecimatorSections], z2[kDecimatorSections];
+    if (f[0]->inner_ != 1) {
+      for (int k = 0; k < kDecimatorSections; ++k) {
+        z1[k] = pack([&](auto& q) { return q.dec_[k].z1; });
+        z2[k] = pack([&](auto& q) { return q.dec_[k].z2; });
+      }
+    }
+    __m256 v[4];
+    for (int i = 0; i < 4; ++i) v[i] = pack([&](auto& q) { return q.v_[i]; });
+    // Keep the LCG and double-precision input coupling in SIMD lanes, as
+    // in the SVF kernel. Inactive lanes never read past the active inputs.
+    __m256i noise = _mm256_set_epi32(f[1]->noise_, f[0]->noise_, f[5]->noise_, f[4]->noise_,
+                                     f[3]->noise_, f[2]->noise_, f[1]->noise_, f[0]->noise_);
+    __m256d inHpLo = _mm256_set_pd(f[3]->in_hp_low_, f[2]->in_hp_low_, f[1]->in_hp_low_, f[0]->in_hp_low_);
+    __m256d inHpHi = _mm256_set_pd(f[1]->in_hp_low_, f[0]->in_hp_low_, f[5]->in_hp_low_, f[4]->in_hp_low_);
+    const __m256d inCoeff = _mm256_set1_pd(f[0]->in_hp_coeff_);
+    for (int sample = 0, held = 0; sample < samples; ++sample) {
+      noise = _mm256_add_epi32(_mm256_mullo_epi32(noise, _mm256_set1_epi32(1664525)), _mm256_set1_epi32(1013904223));
+      const __m256 rawInput = _mm256_add_ps(_mm256_set_ps(
+          input[1], input[0], input[Count > 5 ? 5 : 0], input[Count > 4 ? 4 : 0],
+          input[Count > 3 ? 3 : 0], input[Count > 2 ? 2 : 0], input[1], input[0]),
+          _mm256_mul_ps(_mm256_cvtepi32_ps(noise), b(1e-5f / 2147483648.0f)));
+      const __m256d inLo = _mm256_cvtps_pd(_mm256_castps256_ps128(rawInput));
+      const __m256d inHi = _mm256_cvtps_pd(_mm256_extractf128_ps(rawInput, 1));
+      inHpLo = _mm256_add_pd(inHpLo, _mm256_mul_pd(inCoeff, _mm256_sub_pd(inLo, inHpLo)));
+      inHpHi = _mm256_add_pd(inHpHi, _mm256_mul_pd(inCoeff, _mm256_sub_pd(inHi, inHpHi)));
+      const __m256 in = _mm256_sub_ps(rawInput, _mm256_insertf128_ps(
+          _mm256_castps128_ps256(_mm256_cvtpd_ps(inHpLo)), _mm256_cvtpd_ps(inHpHi), 1));
+      __m256 y = _mm256_setzero_ps();
+      auto derivative = [&](const __m256* state, __m256 ff, __m256* d) {
+        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
+        d[0] = mul(negW, add(x, state[0]));
+        for (int i = 1; i < 4; ++i) d[i] = mul(negW, add(state[i-1], state[i]));
+      };
+      for (int c = 0; c < f[0]->inner_; ++c) {
+        ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
+        const __m256 ff = sub(rawInput, ffLow);
+        for (int s = 0; s < f[0]->substeps_; ++s) {
+          __m256 sum[4], d[4], mid[4];
+          derivative(v, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = d[i];
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(step, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i)
+            v[i] = add(v[i], mul(sixth, add(sum[i], d[i])));
+          // Plain Ambika 4P's paired Zener knee includes one forward junction
+          // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
+          if (f[0]->pair_law_4p_) {
+            v[0] = PairLimitAvx2(f[0]->pair_inv_4p_->data(), v[0]);
+          } else if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_andnot_ps(b(-0.0f), v[0]), b(4.3f), _CMP_GT_OQ))) {
+            const auto absV = _mm256_andnot_ps(b(-0.0f), v[0]);
+            // Preserve the old scalar handling of nonfinite state.
+            if (_mm256_movemask_ps(_mm256_cmp_ps(absV, b(std::numeric_limits<float>::max()), _CMP_LE_OQ)) == 0xff) {
+              const float factor = (2.0f / 3.0f) * (f[0]->step_ * static_cast<float>(kCoreRate));
+              v[0] = Continuous4PClampAvx2(v[0], factor);
+            } else {
+              float lane[8];
+              _mm256_storeu_ps(lane, v[0]);
+              for (int j = 0; j < Count; ++j) lane[j] = Continuous4PClamp(lane[j], f[0]->step_);
+              v[0] = _mm256_loadu_ps(lane);
+            }
+          }
+          for (int i = 1; i < 4; ++i)
+            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), v[i]));
+        }
+        const __m256 filtered = v[3];
+        const __m128 filteredLo = _mm256_castps256_ps128(filtered);
+        const __m128 filteredHi = _mm256_extractf128_ps(filtered, 1);
+        hpLo = _mm256_add_pd(hpLo, _mm256_mul_pd(hpCoeff,
+                    _mm256_sub_pd(_mm256_cvtps_pd(filteredLo), hpLo)));
+        hpHi = _mm256_add_pd(hpHi, _mm256_mul_pd(hpCoeff,
+                    _mm256_sub_pd(_mm256_cvtps_pd(filteredHi), hpHi)));
+        const __m256 hpFloat = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(_mm256_cvtpd_ps(hpLo)), _mm256_cvtpd_ps(hpHi), 1);
+        const __m256 out = sub(filtered, hpFloat);
+        const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
+        outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
+        y = outLp;
+        if (f[0]->inner_ != 1) {
+          for (int k = 0; k < kDecimatorSections; ++k) {
+            const auto& d = f[0]->dec_[k];
+            const __m256 bx = mul(b(d.b0), y);
+            const __m256 next = add(bx, z1[k]);
+            z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
+            z2[k] = sub(bx, mul(b(d.a2), next));
+            y = next;
+          }
+        }
+      }
+      float lane[8]; _mm256_storeu_ps(lane, y);
+      for (int j = 0; j < Count; ++j) output[j] = lane[j] * f[j]->level_gain_;
+    output += 6;
+    if (++held == input_hold) { input += 6; held = 0; }
+    }
+    uint32_t noiseLane[8];
+    double inHpLane[8];
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(noiseLane), noise);
+    _mm256_storeu_pd(inHpLane, inHpLo);
+    _mm256_storeu_pd(inHpLane + 4, inHpHi);
+    for (int j = 0; j < Count; ++j) {
+      f[j]->noise_ = noiseLane[j];
+      f[j]->in_hp_low_ = inHpLane[j];
+    }
+    for (int i = 0; i < 4; ++i) {
+      float lane[8]; _mm256_storeu_ps(lane, v[i]);
+      for (int j = 0; j < Count; ++j) f[j]->v_[i] = lane[j];
+    }
+    auto save = [&] (auto put, __m256 x) {
+      float lane[8]; _mm256_storeu_ps(lane, x);
+      for (int j = 0; j < Count; ++j) put(*f[j], lane[j]);
+    };
+    save([](auto& q, float x) { q.ff_low_ = x; }, ffLow);
+    save([](auto& q, float x) { q.out_lp_ = x; }, outLp);
+    double hp[8] = {};
+    _mm256_storeu_pd(hp, hpLo);
+    _mm256_storeu_pd(hp + 4, hpHi);
+    for (int j = 0; j < Count; ++j) f[j]->out_hp_low_ = hp[j];
+    if (f[0]->inner_ != 1) {
+      for (int k = 0; k < kDecimatorSections; ++k) {
+        save([&](auto& q, float x) { q.dec_[k].z1 = x; }, z1[k]);
+        save([&](auto& q, float x) { q.dec_[k].z2 = x; }, z2[k]);
+      }
+    }
+    return true;
+#else
+    return false;
+#endif
+  }
+
+#endif
 template<int Count>
 bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
+#if defined(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT)
+    // Only use the measured fast path for full settled 16-tick groups.
+    if constexpr (Count >= 4) {
+      if (input_hold > 0 && samples / input_hold == 16 && samples % input_hold == 0)
+        return Process4PSixSettled<Count>(f, input, output, samples, input_hold);
+    }
+#endif
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||

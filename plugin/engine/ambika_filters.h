@@ -704,6 +704,9 @@ class VoiceFilter {
   static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
 
  private:
+  template<int Count>
+  static bool Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+
   // One core sample, volts in, volts out (after the VCA).
   float ProcessCore(float in, float raw) {
     if (card_ == CARD_SVF) {

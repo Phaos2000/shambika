@@ -1,0 +1,84 @@
+name: Shambika settled 4P SIMD qualification
+# Both builds have the shipping SVF and dispatch policy. The candidate
+# enables only the opt-in settled 4P input vectorization.
+on:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/settled-4p-qualification.yml'
+      - 'plugin/tests/perf/settled_4p_matrix.py'
+      - 'plugin/tests/settled_4p_span_test.cc'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: settled-4p-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AMBIKA_PAIR_LAW: '1'
+      AMBIKA_PAIR_LAW_4P: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Matched builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          {
+            git rev-parse HEAD
+            uname -a
+            c++ --version
+            cmake --version
+            lscpu
+            printf 'Same source and Release settings, only AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT differs. All SVF experiments OFF.\n'
+            printf '7 alternating pairs, 1 second rendered audio per trial, normal timing priority, one pinned logical CPU. Compile nice 5, 2 jobs.\n'
+          } > evidence/environment.txt
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          for v in OFF ON; do
+            cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
+              -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DAMBIKA_TEST_TWO_LANE_POLICY=OFF \
+              -DAMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT="$v" 2>&1 | tee "evidence/configure-$v.log"
+            nice -n 5 cmake --build "build-$v" --target realtime_check ambika_settled_4p_span_test ambika_analog_batch_test ambika_filter_bench ambika_engine_test ambika_pair_filter_mixed_env_test --parallel 2 \
+              2>&1 | tee "evidence/build-$v.log"
+          done
+      - name: Exact long spans and native model regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in OFF ON; do
+            for policy in native legacy pair4p; do
+              pair=1; fourp=0
+              if [[ "$policy" == legacy ]]; then pair=0; fi
+              if [[ "$policy" == pair4p ]]; then fourp=1; fi
+              AMBIKA_PAIR_LAW="$pair" AMBIKA_PAIR_LAW_4P="$fourp" \
+                "./build-$v/plugin/ambika_settled_4p_span_test" 2>&1 | tee "evidence/spans-$v-$policy.log"
+            done
+            ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_reference|svf_smr_schematic|pair_filter_mixed_env)$' \
+              --no-tests=error --output-on-failure 2>&1 | tee "evidence/ctest-$v.log"
+          done
+      - name: Paired whole-engine 4P and mixed-card timing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/settled_4p_matrix.py build-OFF/realtime_check build-ON/realtime_check evidence/matrix \
+            2>&1 | tee evidence/matrix.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settled-4p-qualification-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn

@@ -1,0 +1,46 @@
+name: Shambika two-voice dispatch qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [ambika-parity]
+    paths:
+      - '.github/workflows/two-lane-dispatch.yml'
+      - 'plugin/tests/perf/two_lane_matrix.py'
+permissions:
+  contents: read
+concurrency:
+  group: two-lane-dispatch-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/ambika-parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build matched shipping and diagnostic binaries
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/revision.txt
+          lscpu | tee evidence/environment.txt
+          grep -qw avx2 /proc/cpuinfo
+          grep -qw fma /proc/cpuinfo
+          for variant in shipping diagnostic; do
+            flag=OFF
+            if [ "$variant" = diagnostic ]; then flag=ON; fi
+            cmake -S plugin/tests/perf -B build-$variant -G Ninja -DCMAKE_BUILD_TYPE=Release -DSHAMBIKA_SOURCE="$PWD" -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DAMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=OFF -DAMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS=OFF -DAMBIKA_TEST_TWO_LANE_POLICY="$flag" 2>&1 | tee evidence/configure-$variant.log
+            cmake --build build-$variant --target session_capacity --parallel 2 2>&1 | tee evidence/build-$variant.log
+          done
+      - name: Compare all eight policies
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/two_lane_matrix.py build-shipping/session_capacity build-diagnostic/session_capacity evidence 2>&1 | tee evidence/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-lane-dispatch-evidence
+          path: evidence/
+          retention-days: 14

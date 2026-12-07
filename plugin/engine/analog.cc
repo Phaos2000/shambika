@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(AMBIKA_TEST_TWO_LANE_POLICY)
+#include <cstdlib>
+#endif
 
 
 namespace ambika {
@@ -14,6 +17,19 @@ namespace {
 
 const double kPi = 3.14159265358979323846;
 const float kDacVolts = ambika_filters::kDacVolts;
+#if defined(AMBIKA_TEST_TWO_LANE_POLICY)
+int TwoLanePolicy() {
+  // Test-only switch: bits 0/1/2 choose scalar SVF / scalar 4P / SSE SMR4.
+  static const int policy = [] {
+#if defined(_MSC_VER)
+#pragma warning(suppress:4996)
+#endif
+    const char* value = std::getenv("AMBIKA_TEST_TWO_LANE_POLICY");
+    return value ? std::atoi(value) & 7 : 0;
+  }();
+  return policy;
+}
+#endif
 
 
 
@@ -303,6 +319,21 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
 #endif
     voice.RenderPrepared(block, num_samples);
   }
+#if defined(AMBIKA_TEST_TWO_LANE_POLICY)
+  const int policy = TwoLanePolicy();
+  if (fourp_size == 2 && (policy & 2)) {
+    for (int k=0;k<2;++k) fourp_group[k]->RenderPrepared(*fourp_inputs[k], num_samples);
+    fourp_size=0;
+  }
+  if (group_limit == 6 && size == 2 && (policy & 4)) {
+    RenderFour<2>(group, inputs, num_samples);
+    size=0;
+  }
+  if (group_limit == 6 && svf_size == 2 && (policy & 1)) {
+    for (int k=0;k<2;++k) svf_group[k]->RenderPrepared(*svf_inputs[k], num_samples);
+    svf_size=0;
+  }
+#endif
   switch (fourp_size) {
     case 2: RenderSix<true, 2>(fourp_group, fourp_inputs, num_samples); break;
     case 3: RenderSix<true, 3>(fourp_group, fourp_inputs, num_samples); break;

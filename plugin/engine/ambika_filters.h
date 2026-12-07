@@ -20,6 +20,7 @@
 #ifndef AMBIKA_PLUGIN_AMBIKA_FILTERS_H_
 #define AMBIKA_PLUGIN_AMBIKA_FILTERS_H_
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -674,6 +675,9 @@ class VoiceFilter {
   }
 
   // The native 4P loop admits exact independent-voice SIMD.
+  template<bool Moving = false>
+  static bool ProcessMixedLadderPairs(VoiceFilter* const* filters, const float* input,
+                                      float* output, int samples, int input_hold);
   bool Plain4PBatchEligible() const { return card_ == CARD_4P; }
   template<int Count = 6>
   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
@@ -704,6 +708,24 @@ class VoiceFilter {
   static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
 
  private:
+  // The firmware control path produces a nonnegative finite loop gain. Use
+  // the precise positive-zero representation to leave every other value on
+  // the ordinary path, even when a host enables denormals-are-zero.
+  template<int Count>
+  static bool AllLoopGainsZero(VoiceFilter* const* filters) {
+    for (int j = 0; j < Count; ++j)
+      if (std::bit_cast<uint32_t>(filters[j]->k_) != 0u) return false;
+    return true;
+  }
+  template<bool Moving, bool ZeroFeedback>
+  static bool ProcessMixedLadderBatch(VoiceFilter* const* filters, const float* input,
+                                      float* output, int samples, int input_hold);
+  template<int Count, bool ZeroFeedback>
+  static bool Process4PBatch(VoiceFilter* const* filters, const float* input,
+                             float* output, int samples, int input_hold);
+  template<int Count, bool ZeroFeedback>
+  static bool ProcessSmrBatch(VoiceFilter* const* filters, const float* input,
+                              float* output, int samples, int input_hold);
   template<int Count>
   static bool Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
 

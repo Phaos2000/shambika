@@ -50,9 +50,19 @@ int main()
                 }
                 add(g++); // all-voices layout preference
                 if (g != expectedSize || migrateMultiSnapshot(saved, expectedSize,
-                        partParameters, parts, voices, retiredBit) != expected)
+                        partParameters, parts, voices, retiredBit, true) != expected)
                 {
                     std::fprintf(stderr, "layout mismatch p=%zu yam=%d mission=%d\n",
+                                 partParameters, oldYam, oldMission);
+                    return EXIT_FAILURE;
+                }
+                ++checks;
+                // The same legacy images must not be accepted in state v5+.
+                const auto current = migrateMultiSnapshot(saved, expectedSize,
+                    partParameters, parts, voices, retiredBit, false);
+                if (oldYam || oldMission ? ! current.empty() : current != reference)
+                {
+                    std::fprintf(stderr, "current-version layout mismatch p=%zu yam=%d mission=%d\n",
                                  partParameters, oldYam, oldMission);
                     return EXIT_FAILURE;
                 }
@@ -60,9 +70,14 @@ int main()
             }
         for (int delta = -16; delta <= 16; ++delta)
         {
-            if (delta == 0 || delta == -12 || delta == 13 || delta == 1) continue;
+            if (delta == 0) continue;
             if (! migrateMultiSnapshot(std::vector<int>(expectedSize + delta),
-                        expectedSize, partParameters, parts, voices, retiredBit).empty())
+                        expectedSize, partParameters, parts, voices, retiredBit, false).empty())
+                return EXIT_FAILURE;
+            ++checks;
+            if (delta == -12 || delta == 13 || delta == 1) continue;
+            if (! migrateMultiSnapshot(std::vector<int>(expectedSize + delta),
+                        expectedSize, partParameters, parts, voices, retiredBit, true).empty())
                 return EXIT_FAILURE;
             ++checks;
         }

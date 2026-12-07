@@ -6,10 +6,8 @@
 //   ambika_filter_render <out.f32> [key=value ...]
 //
 //   card=0|1|2      SVF, 4P, SMR4 (default 0)
-//   4pm=0|1         enable the distinct Shruthi 4PM circuit (default 0)
 //   twopole=0|1     the SMR4's 2-pole jumper
 //   mode=0..3       filter mode: low-pass, band-pass, high-pass, notch
-//   polemix=0..14 flavour=0..3   4P additions (Shruthi 4-Pole Mission)
 //   note=36 velocity=100 seconds=4 hold=<seconds the key is held>
 //   cutoff=0..127   patch cutoff at the start
 //   cutoff_to=...   patch cutoff at the end (straight sweep over the hold)
@@ -65,6 +63,10 @@ int main(int argc, char** argv) {
     }
     arg[key] = std::atof(equals + 1);
   }
+  if (arg["4pm"] != 0.0 || arg["polemix"] != 0.0 || arg["flavour"] != 0.0) {
+    std::fprintf(stderr, "Shruthi 4PM is no longer supported by this renderer.\n");
+    return 2;
+  }
   const auto byte = [&arg](const char* key) { return static_cast<uint8_t>(arg[key]); };
   const double rate = arg["rate"], seconds = arg["seconds"];
   const double hold = arg["hold"] < 0.0 ? seconds : arg["hold"];
@@ -79,11 +81,6 @@ int main(int argc, char** argv) {
   engine.Init(rate);
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
     engine.SetVoiceCard(v, byte("card"), arg["twopole"] != 0.0);
-    engine.SetVoiceFourPoleExtras(v, byte("polemix"), byte("flavour"));
-  }
-  if (arg["4pm"] != 0.0 || arg["polemix"] != 0.0 || arg["flavour"] != 0.0) {
-    std::fprintf(stderr, "Shruthi 4PM is no longer supported by this renderer.\n");
-    return 2;
   }
   ambika::Patch patch = engine.part(0).patch();
   patch.osc[0].shape = byte("shape");

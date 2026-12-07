@@ -522,6 +522,99 @@ int main (int argc, char** argv)
     }
 
 
+    // Like pluginval's "Fuzz parameters" test, exercise the hosted VST3
+    // parameter value and text callbacks on a worker while the main message
+    // thread dispatches the host's pending controller/timer work. Destroy
+    // each instance on the main thread immediately afterwards, then pump
+    // again to expose stale callbacks. This is a focused lifecycle regression,
+    // not a substitute for the full pluginval validation sequence.
+    if (argc >= 3 && juce::String (argv[2]) == "--parameter-fuzz-teardown")
+    {
+        auto pump = [] {
+           #if JUCE_WINDOWS
+            MSG msg;
+            while (PeekMessage (&msg, nullptr, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage (&msg);
+                DispatchMessage (&msg);
+            }
+            juce::Thread::sleep (1);
+           #else
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (2);
+           #endif
+        };
+        constexpr int repeats = 6;
+        constexpr juce::int64 seed = 0x6492314; // archived Linux pluginval failure
+        for (int repeat = 0; repeat < repeats; ++repeat)
+        {
+            auto p = repeat == 0 ? std::move (plugin)
+                                 : formats.createPluginInstance (description, rate, blockSize, error);
+            if (p == nullptr)
+            {
+                check (false, "fuzz teardown instance " + juce::String (repeat + 1) + " (" + error + ")");
+                break;
+            }
+            if (repeat != 0)
+            {
+                p->setPlayConfigDetails (0, 2, rate, blockSize);
+                p->prepareToPlay (rate, blockSize);
+            }
+
+            // One silent block establishes normal host/processor state;
+            // don't process audio concurrently with the text/parameter fuzz.
+            check (render (*p, 1, blockSize).finite, "fuzz teardown initial block is finite");
+            std::atomic<bool> done { false };
+            int calls = 0, parameters = 0, programCalls = 0;
+            bool finite = true;
+            auto* const bypass = p->getBypassParameter();
+            std::thread fuzz ([&] {
+                for (auto* parameter : p->getParameters())
+                {
+                    if (! parameter->isAutomatable() || parameter == bypass)
+                        continue;
+                    ++parameters;
+                    const bool program = parameter->getName (64) == "Program";
+                    // pluginval obtains a copy of its seeded Random for each
+                    // parameter. Vary the seed across independent instances.
+                    juce::Random random (seed + repeat);
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        const float value = random.nextFloat();
+                        parameter->setValue (value);
+                        const float actual = parameter->getValue();
+                        const auto currentText = parameter->getCurrentValueAsText();
+                        const auto text = parameter->getText (value, 1024);
+                        const float fromText = parameter->getValueForText (text);
+                        juce::ignoreUnused (currentText);
+                        // Discrete text quantisation is allowed; no exact
+                        // float round-trip equality is assumed.
+                        finite &= std::isfinite (actual) && std::isfinite (fromText);
+                        ++calls;
+                        if (program) ++programCalls;
+                    }
+                }
+                done.store (true, std::memory_order_release);
+            });
+            while (! done.load (std::memory_order_acquire))
+                pump();
+            fuzz.join();
+
+            // No more parameter access after joining; release/destroy on
+            // the message thread without first draining all pending updates.
+            p->releaseResources();
+            p.reset();
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds (30);
+            while (std::chrono::steady_clock::now() < until)
+                pump();
+            std::printf ("      fuzz teardown %d/%d: %d parameters, %d value/text sequences, %d Program sequences\n",
+                         repeat + 1, repeats, parameters, calls, programCalls);
+            check (parameters > 100 && calls == 5 * parameters && programCalls == 5 && finite,
+                   "VST3 parameter fuzz and immediate unload " + juce::String (repeat + 1));
+        }
+        std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc >= 3 && juce::String (argv[2]) == "--release-stress")
     {
         // Release stress: every host rate from 44.1 to 192 kHz and every

@@ -23,7 +23,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 - Six voices assignable to six parts, with individual MIDI channels and keyboard ranges.
 - Ambika oscillators and wavetables, three envelopes, four LFOs, a 14-slot modulation matrix and four modulation modifiers.
-- SVF and SMR4 filter models, including the SMR4 two-pole option.
+- SVF, Ambika 4P low-pass and SMR4 filter models (including the SMR4 two-pole option). The 4P card is exposed on the development branch.
 - Arpeggiator, step sequences up to 32 steps, alternate tunings, groove and clock synchronisation.
 - Stereo panning, additional voice allocation modes, unison and separate voice outputs.
 - 128 built-in Ambika factory programs and import of original Ambika files.
@@ -48,7 +48,7 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 The Windows builds are unsigned, so SmartScreen may warn you.
 
-Shambika has a different plug-in ID from eureka! and does not automatically replace it in existing DAW projects. Existing eureka! preset files can be used. Earlier Shambika project states are supported by migration code; automation for renamed waveform and sequence-length parameters needs to be reassigned.
+Shambika has a different plug-in ID from eureka! and does not automatically replace it in existing DAW projects. Existing eureka! preset files can be used. Earlier Shambika project states are supported by migration code; automation for renamed waveform and sequence-length parameters needs to be reassigned. The development branch retains native 4P card assignments but ignores obsolete Shruthi pole-mix, flavour and 4P MODES settings; those controls and their automation parameters are no longer offered.
 
 ## Getting started
 
@@ -123,16 +123,15 @@ Optional features can be disabled individually or together. Turning them off pre
 | VOICE LAYOUT | Allows the ALL ON 1 initialisation option |
 | OWN OUTS | Separate voice outputs in supporting hosts |
 | OUT GAIN | Master output gain |
-| RESO TUNE | Tunes SMR4 self-oscillation |
-| LEVEL MATCH | Balances SVF low-pass and SMR4 filter levels, reducing excessive resonance peaks |
+| RESO TUNE | Tunes SMR4 and 4P self-oscillation to the cutoff frequency |
+| LEVEL MATCH | Balances SVF low-pass, SMR4 and 4P filter levels; an optional gain correction, not hardware calibration |
 
 Disabling EXTRAS favours the original hardware's behaviour, but does not guarantee identical results. The switches are saved with projects and Shambika multis. All individual EXTRAS are off in the factory configuration. **SAVE AS DEFAULT** sets the preferences for new instances.
 
 ## Known limitations
 
 - CPU usage remains high, particularly with several active voices.
-- The filter and VCA models have not been calibrated against physical voicecards.
-- The unfinished 4P filter card is hidden.
+- The filter and VCA models use nominal schematic values and have passed controlled numerical tests. These do not establish physical voicecard accuracy: calibrated hardware measurements are still needed.
 - NRPN receive is not implemented.
 - This fork has been tested on Windows; macOS builds have not been verified.
 

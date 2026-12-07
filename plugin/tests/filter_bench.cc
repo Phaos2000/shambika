@@ -101,15 +101,10 @@ struct Filter {
   af::VoiceFilter filter;
   int oversampling;
   int phase = 0;
-  Filter(int card, int oversampling_, int steps, int cutoff, int resonance,
-         int pole_mix = -1, int flavour = 0) : oversampling(oversampling_) {
+  Filter(int card, int oversampling_, int steps, int cutoff, int resonance) : oversampling(oversampling_) {
     filter.Init(kNative * oversampling, kNative, steps);
     filter.SetCard(static_cast<af::Card>(card));
     filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance), 0, 1.0f);
-    if (pole_mix >= 0) {
-      filter.SetExtras(true, static_cast<af::PoleMixMode>(pole_mix),
-                       static_cast<af::Flavour>(flavour));
-    }
   }
   float Step(float in) {
     if (phase == 0) filter.Tick();
@@ -1174,9 +1169,8 @@ int WhistleHeader() {
 // up to 20 kHz, dB against a full-scale sine. Input: 0 silence, 1 saw, 2
 // square, 110 Hz, through the 8-bit DAC and its hold.
 std::vector<double> FoldSpectrum(int card, bool two_pole, int oversampling, int steps, int input,
-                                 int cutoff, int resonance, int mode,
-                                 int pole_mix = -1, int flavour = 0) {
-  Filter f(card, oversampling, steps, cutoff, resonance, pole_mix, flavour);
+                                 int cutoff, int resonance, int mode) {
+  Filter f(card, oversampling, steps, cutoff, resonance);
   f.filter.SetTwoPole(two_pole);
   f.filter.SetControls(static_cast<uint8_t>(cutoff), static_cast<uint8_t>(resonance),
                        static_cast<uint8_t>(mode), 1.0f);
@@ -1228,7 +1222,6 @@ double LoudestFold(const std::vector<double>& b, const std::vector<double>& ref,
 int FoldCheck() {
   struct Case {
     const char* name; int card; bool two_pole; int input; int cutoff, resonance, mode;
-    int pole_mix = -1; int flavour = 0;
   };
   const Case cases[] = {
     { "SVF HP res 255", af::CARD_SVF, false, 0, 255, 255, 2 },
@@ -1242,18 +1235,13 @@ int FoldCheck() {
     { "SMR4 res 255", af::CARD_SMR4, false, 0, 255, 255, 0 },
     { "SMR4 res 200 square", af::CARD_SMR4, false, 2, 255, 200, 0 },
     { "SMR4 2-pole res 255", af::CARD_SMR4, true, 0, 255, 255, 0 },
-    { "4PM liquid LP4 res 255", af::CARD_4P, false, 0, 255, 255, 0, af::PM_LP4, af::FLAVOUR_LIQUID },
-    { "4PM MS BP4 square", af::CARD_4P, false, 2, 255, 200, 0, af::PM_BP4, af::FLAVOUR_MS },
-    { "4PM wobbly phaser saw", af::CARD_4P, false, 1, 255, 200, 0, af::PM_PHASER, af::FLAVOUR_WOBBLY },
-    { "4PM whacky notch+LP1", af::CARD_4P, false, 2, 255, 255, 0, af::PM_NOTCH_LP1, af::FLAVOUR_WHACKY },
   };
   int failures = 0;
   for (const Case& c : cases) {
-    const auto ref = FoldSpectrum(c.card, c.two_pole, 16, 2, c.input, c.cutoff, c.resonance, c.mode,
-                                  c.pole_mix, c.flavour);
+    const auto ref = FoldSpectrum(c.card, c.two_pole, 16, 2, c.input, c.cutoff, c.resonance, c.mode);
     for (int oversampling : { 2, 4 }) {
       const auto b = FoldSpectrum(c.card, c.two_pole, oversampling, AnalogVoice::kSolverSteps, c.input,
-                                  c.cutoff, c.resonance, c.mode, c.pole_mix, c.flavour);
+                                  c.cutoff, c.resonance, c.mode);
       double at = 0.0;
       const double db = LoudestFold(b, ref, &at);
       const bool ok = db < -50.0;

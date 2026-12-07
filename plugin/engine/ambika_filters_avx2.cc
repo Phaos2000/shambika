@@ -2,9 +2,6 @@
 
 #if defined(_M_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
-#include "dsp_cpu.h"
-#include "mission_decay_pair.h"
-#include "mission_periodic_lut.h"
 #endif
 
 namespace ambika_filters {
@@ -179,7 +176,7 @@ template<int Count>
 bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
-      if ((f[j]->card_ != CARD_4P || f[j]->extras_) || f[j]->inner_ != f[0]->inner_ ||
+      if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
           f[j]->core_rate_ != f[0]->core_rate_) {
         return false;

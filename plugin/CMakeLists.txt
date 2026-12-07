@@ -234,15 +234,10 @@ if(AMBIKA_ENABLE_AVX2_BATCH AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STRE
     target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
 endif()
 
-# Bit-exact CPU optimisations (cpu-rebase-20261205). Each one gives the same
-# output bits as the plain code; turn the option off to build without them.
-#   AMBIKA_OWN_EXP              bundled copy of ucrt expf for the filter decay path
-#   AMBIKA_WIDE_TILES           wider sample-rate-converter tiles (AVX2)
-# PUBLIC so every target that includes ambika_filters.h sees the same inline code.
+# Bit-exact wider sample-rate-converter tiles (AVX2).
 option(AMBIKA_CPU_FAST_PATHS "Enable the bit-exact CPU optimisations" ON)
 if(AMBIKA_CPU_FAST_PATHS)
-	target_compile_definitions(ambika_engine PUBLIC
-		AMBIKA_OWN_EXP AMBIKA_WIDE_TILES)
+	target_compile_definitions(ambika_engine PUBLIC AMBIKA_WIDE_TILES)
 endif()
 
 # --- Tests -------------------------------------------------------------------
@@ -600,6 +595,9 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		add_test(NAME ambika_vst3_program_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --program-check)
 		set_tests_properties(ambika_vst3_program_test PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+		add_test(NAME ambika_vst3_parameter_fuzz_teardown
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --parameter-fuzz-teardown)
+		set_tests_properties(ambika_vst3_parameter_fuzz_teardown PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 		add_test(NAME ambika_vst3_src_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --src-check)
 		set_tests_properties(ambika_vst3_src_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)

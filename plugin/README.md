@@ -48,11 +48,11 @@ Each voice renders 40 eight-bit samples per control period at 20 MHz / 510 (abou
 
 ## Filters and VCA
 
-The SVF, SMR4 and SMR4 two-pole option are exposed in the current interface. A 4P model exists internally but is unfinished and hidden. The models use schematic component values, control-voltage behaviour and circuit approximations; some terms, including SMR4 even-order distortion, were adjusted by ear.
+The development branch exposes all three native Ambika cards: SVF (low-, band- and high-pass; legacy hardware mode byte 3 also selects low-pass), 4P (four-pole low-pass only), and SMR4 (four-pole or two-pole hardware jumper). The models use nominal schematic component values, control-voltage behaviour and circuit approximations; some terms, including SMR4 even-order distortion and the 4P limiter, remain empirical. Shruthi pole-mix and flavour modes are not offered.
 
-The VCA law is card-specific rather than strictly linear. Nonlinear filter processing uses additional solver steps. RESO TUNE corrects the model's SMR4 self-oscillation tuning; LEVEL MATCH applies cutoff- and resonance-dependent gain correction to SVF low-pass and SMR4. These are optional, not physical calibration.
+The VCA law is card-specific rather than strictly linear. Nonlinear filter processing uses additional solver steps. RESO TUNE corrects the model's SMR4 and 4P self-oscillation tuning; LEVEL MATCH adjusts modeled SVF low-pass, SMR4 and 4P levels. These options are not physical calibration.
 
-Silent voices can suspend filter processing after the VCA closes and the filter settles. CPU optimisation remains incomplete. The models have not been measured against physical cards.
+Silent voices can suspend filter processing after the VCA closes and the filter settles. CPU optimisation remains incomplete. Controlled software tests cover nominal schematic response and ladder solver convergence; calibrated measurements against physical cards are still needed to establish quantitative hardware accuracy.
 
 ## Voice allocation, clock and tuning
 
@@ -99,7 +99,7 @@ The library supports separate type and origin filters, name/author/tag search, s
 
 `source/Extras.cpp` defines host boolean parameters for the master switch and individual extras. `AmbikaAudioProcessor::extrasMask()` passes enabled options to the engine. The parameter layout and bus configuration remain independent of the switches; disabled extras preserve stored parameter values.
 
-Voice modes and unison changes release notes to avoid stuck allocations. The routing extra determines the INIT ALL layout; toggling it does not itself release notes. Own outputs require the corresponding host buses to be enabled. All individual EXTRAS default off in the factory configuration; saved personal defaults and project values are preserved. The 4P MODES extra is hidden with the 4P card.
+Voice modes and unison changes release notes to avoid stuck allocations. The routing extra determines the INIT ALL layout; toggling it does not itself release notes. Own outputs require the corresponding host buses to be enabled. All individual EXTRAS default off in the factory configuration; saved personal defaults and project values are preserved. The legacy 4P MODES extra and Shruthi pole-mix/flavour parameters have been removed from the host layout and interface. Migration discards the obsolete values without changing the native voice-card assignments.
 
 The plug-in code is Shb1, distinct from eureka!'s Akv1. DAWs do not automatically substitute Shambika for eureka!. Project migration handles renamed waveform and sequence-length parameter IDs, old routing defaults, EXTRAS and oversampling. Earlier automation using the old IDs needs reassignment. This migration operates on state delivered to Shambika, not on another plug-in's identity.
 
@@ -113,6 +113,6 @@ The legacy Bageo font remains in the source tree, but the current CMake binary-r
 
 ## Limitations and licence
 
-NRPN receive, physical filter calibration, 4P completion, further CPU optimisation and macOS verification remain outstanding.
+NRPN receive, physical filter calibration for all three native voicecards, further CPU optimisation and macOS verification remain outstanding.
 
 Software is licensed under GPLv3; see [LICENSE](../LICENSE). The original Ambika hardware designs and documentation are CC BY-SA 3.0. JUCE is used under its open-source licensing terms; retain the applicable notices in distributions.

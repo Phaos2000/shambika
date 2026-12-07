@@ -155,9 +155,9 @@ class Engine : private PartNoteSink {
   // their own stereo output instead (plug-in extension).
   void SetDirectOutputs(uint8_t mask);
   // Plug-in additions, one ExtraBit each; all clear = hardware behaviour.
-  // The engine reads the pan, pan modulation, YAM, 4-Pole Mission and tuned
-  // whistle bits; voice modes, unison, routing, outputs and gain are the
-  // caller's to force.
+  // The engine reads the pan, pan modulation, YAM, tuned whistle, level match
+  // and LFO smoothing bits; voice modes, unison, routing, outputs and gain are
+  // the caller's to force.
   void SetAdditions(uint32_t mask);
   void SetAdditions(bool) = delete;  // a mask, not a switch
   uint32_t additions() const { return additions_; }
@@ -173,9 +173,6 @@ class Engine : private PartNoteSink {
   bool voice_two_pole(uint8_t voice) const {
     return voice < kNumVoices && voice_two_pole_[voice];
   }
-  // Retired compatibility entry point: legacy state cannot change the
-  // Ambika LP4 circuit. Remove after dropping legacy callers.
-  void SetVoiceFourPoleExtras(uint8_t, uint8_t, uint8_t) {}
   // Self-oscillation of the 4P and SMR4 cards in tune with the cutoff (off
   // by default: the circuits whistle sharp or flat of it). A plug-in
   // addition: the kExtraTunedWhistle bit of the additions mask. Survives Init().

@@ -2221,7 +2221,8 @@ namespace ambika_plugin
                 if (! values.empty())
                     currentMulti.snapshot = migrateMultiSnapshot (values, reference.size(),
                         (size_t) ambika::plugin::NumParameters(), kNumParts, kNumVoices,
-                        (size_t) AdditionId::FourPoleModes);
+                        (size_t) AdditionId::FourPoleModes,
+                        (int) tree.getProperty ("stateVersion", 1) < 5);
             }
             // Old projects did not store a multi baseline; retain their prior
             // behavior by using the restored instrument as the reference.

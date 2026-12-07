@@ -4,8 +4,7 @@
 // shared control front end (PWM smoothing, cutoff scale, resonance law, VCA).
 //
 // This is not Ambika firmware. The constants are worked out from the Mutable
-// Instruments schematics (Ambika-SVF-v05, Ambika-4P-v01, Ambika-SMR-v04,
-// Shruthi-Analog-PoleMixing-v02) and Emilie Gillet's published analysis
+// Instruments schematics (Ambika-SVF-v05, Ambika-4P-v01, Ambika-SMR-v04) and Emilie Gillet's published analysis
 // notes. No hardware was measured.
 //
 // The 4P core follows the structure of Tyler Coy's model of the Mutable
@@ -30,24 +29,13 @@
 #include <algorithm>
 #include <cstdlib>
 #include <mutex>
-#include <vector>
 #include "ambika_whistle_table.h"
 #include "pair_law_iv.h"
-#include "ambika_exp.h"
 #include "voicecard/resources.h"
 
 namespace ambika_filters {
 
 enum Card { CARD_SVF = 0, CARD_4P = 1, CARD_SMR4 = 2, CARD_COUNT };
-
-// Shruthi 4-Pole Mission additions (only heard when extras are enabled).
-enum PoleMixMode {
-  PM_LP4 = 0, PM_LP3, PM_LP2, PM_LP1, PM_HP1, PM_HP2, PM_HP3, PM_BP2, PM_BP4,
-  PM_NOTCH, PM_PHASER, PM_HP2_LP1, PM_HP3_LP1, PM_NOTCH_LP1, PM_PHASER_LP1,
-  PM_COUNT
-};
-enum Flavour { FLAVOUR_LIQUID = 0, FLAVOUR_MS, FLAVOUR_WOBBLY, FLAVOUR_WHACKY,
-               FLAVOUR_COUNT };
 
 const double kPi = 3.14159265358979323846;
 const float kDacVolts = 2.04f;        // oscillator peak, volts
@@ -61,31 +49,6 @@ inline float FastTanh(float x) {
   const float n = x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2)));
   const float d = 135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f));
   return n / d;
-}
-
-// 1/8-octave table with linear interpolation. Maximum relative error is
-// below 0.1%, sufficient for the 4PM cutoff self-modulation path and cheaper
-// than calling the general-purpose exp2 routine at every nonlinear substep.
-inline constexpr float kFastCutoffExp2Table[50] = {
-      0.12500000f,0.13631347f,0.14865089f,0.16210494f,0.17677670f,
-      0.19277635f,0.21022410f,0.22925101f,0.25000000f,0.27262693f,
-      0.29730178f,0.32420989f,0.35355339f,0.38555271f,0.42044821f,
-      0.45850202f,0.50000000f,0.54525387f,0.59460356f,0.64841978f,
-      0.70710678f,0.77110541f,0.84089642f,0.91700404f,1.00000000f,
-      1.09050773f,1.18920712f,1.29683955f,1.41421356f,1.54221083f,
-      1.68179283f,1.83400809f,2.00000000f,2.18101547f,2.37841423f,
-      2.59367911f,2.82842712f,3.08442165f,3.36358566f,3.66801617f,
-      4.00000000f,4.36203093f,4.75682846f,5.18735822f,5.65685425f,
-      6.16884330f,6.72717132f,7.33603235f,8.00000000f,
-      8.00000000f};  // Pad the rounded upper endpoint (position == 48).
-inline float FastCutoffExp2(float x) {
-  const float* table = kFastCutoffExp2Table;
-  if (x <= -3.0f) return table[0];
-  if (x >= 3.0f) return table[48];
-  const float position = (x + 3.0f) * 8.0f;
-  const int index = static_cast<int>(position);
-  const float fraction = position - index;
-  return table[index] + fraction * (table[index + 1] - table[index]);
 }
 
 // ---- Per-card control front end -------------------------------------------
@@ -149,13 +112,6 @@ constexpr float kFourPoleFeedforwardRatio = (220.0f / 22220.0f) / kFourPoleFeedb
 inline float FourPoleLoopGain(float r) {
   return kFourPoleFeedbackDivider * 19.2f * (5.0f / 22000.0f) * 33000.0f * r;
 }
-// Shruthi 4-Pole Mission: R30=10k/R31=1k in the feedback divider,
-// R23=18k in the resonance current source. This is the small-signal loop
-// gain derived from those parts, not a fit to an audio recording.
-inline float FourPoleMissionLoopGain(float r) { return 16.0f * r; }
-inline double FourPoleMissionCutoffToHz(double cutoff_pwm) {
-  return 12.0 * std::pow(2.0, cutoff_pwm / 24.0);
-}
 // SMR4: loop gain = 0.0909 * 19.2/A * (5 V * r / 18k) * 10k.
 inline float Smr4LoopGain(float r) { return 4.84f * r; }
 
@@ -199,222 +155,6 @@ inline bool PairLaw4PEnabled() {
   return enabled;
 }
 constexpr int kPairInvSize = 12 * 256 + 1;   // implicit-step inverse, 0..12 V
-// CANDIDATE filter-4pm-fit-20261205 (study only, default off): AMBIKA_4PM_FIT=1.
-// 1) Shruthi firmware: 4PM Liquid/Wobbly scale the resonance byte by 92/256
-//    before the PWM (U8U8MulShift8(resonance, 92)).
-// 2) 1N5221B pair across C22 as a band-to-band tunnelling law
-//    I = A Vr exp(-B/Vr), anchored at VZ 2.4 V / 20 mA, plus the forward
-//    junction of the partner zener and RS, solved implicitly per step.
-//    Fitted inside part tolerances: B, Vj, loop-gain scale (7805/R23/R30/R31),
-//    and a VZ mismatch between the two zeners (asymmetry, H2).
-inline bool FourPmFitEnabled() {
-  static const bool enabled = [] {
-#if defined(_MSC_VER)
-#pragma warning(suppress: 4996)
-#endif
-    const char* v = std::getenv("AMBIKA_4PM_FIT");
-    return v && v[0] == '1';
-  }();
-  return enabled;
-}
-constexpr double kFit4pmTb = 4.0;       // tunnelling exponent B, volts
-constexpr double kFit4pmTvj = 2.2;      // junction voltage at IZT = 20 mA
-constexpr double kFit4pmDv = 0.02;      // VZ mismatch, negative side, volts
-constexpr float kFit4pmKScale = 0.955f;  // loop gain tolerance (-4.5 %), set by the resonance-47 cessation edge (section 11)
-
-// PROMOTED 2026-12-06 (default ON; AMBIKA_4PM_EXACT=0 restores the old model):
-// exact 4PM, from filter-4pm-exact-20261205. Builds on the fit candidate (firmware 92/256 scale,
-// tunnelling pair law) and adds:
-// 1) the junction capacitance of the 1N5221B pair, which sits across C22
-//    (220 pF) through the 4053: reverse junction in series with the forward
-//    one (depletion Cj0, Vj 0.75 V, M 0.33, FC 0.5, plus TT 50 ns diffusion
-//    charge). It slows cell 1 and, being amplitude-dependent, sets how the
-//    whistle level falls towards the onset. Cj0 is an effective fitted value
-//    (section 12 reports it against the datasheet).
-// 2) the Shruthi oscillator level: the Shruthi digital board drives OSC with
-//    a 0/5 V PWM (about +-2.5 V after coupling), the Ambika with the
-//    MCP4822 at +-2.048 V, so the hardware saw enters 2.5/2.048 hotter.
-//    AMBIKA_4PM_EXACT_OSC=0 keeps the Ambika level.
-// Study overrides: AMBIKA_4PM_EXACT_TB (V), _CJ (pF), _KSCALE.
-//
-// CANDIDATE filter-4pm-exact2-20261205 (section 13) replaces the fitted
-// 1500 pF / kscale 1.5079 with a current law fitted to VOL's recordings:
-// - each 1N5221B conducts, besides the breakdown tunnelling term, a soft
-//   sub-breakdown current I1 (Vr / 1 V)^m (I1 5.4 uA, m 4.465; about 22 uA
-//   in total at 1 V, inside the datasheet IR limit of 100 uA at 1 V). The
-//   negative-going half leaks ASYM = 1.30 times more (part spread),
-//   replacing the 20 mV VZ offset of the fit candidate (_DV, default 0).
-//   (Section 13 used 1.537 with no VCA offset; exact3 moves part of the even
-//   distortion to the output OTA offset, _VOS, see FourPmExactVcaOfs.)
-// - no added capacitance: Cj default 0 (the 388 pF datasheet Cj fits worse,
-//   section 13). With Cj 0 cell 1 is plain C22 and no capacitance bins run.
-// - loop gain 0.960 x 16 code/255 (analytic threshold k = 4 gives 0.9586;
-//   0.960 sets the resonance-47 whistle level): onset between Liquid
-//   codes 66 and 67 (resonance 46/47).
-// - input level: Shruthi PWM +-2.5 V, init-patch oscillator balance 0.5
-//   (mix 32 of 63), and a fitted residual _INFIT 0.931 (-0.62 dB, section 13).
-// - cutoff map from the card's V2164 law (filter-4pm-exact3, section 14):
-//   each cell runs at f = g / (2 pi 33k 220p), unity gain at f_u = 21.92 kHz
-//   (cutoff byte 260 on the shipping map). The V2164 control law is
-//   -33 mV/dB at 25 C and proportional to absolute temperature, so a warmer
-//   die makes every cutoff byte move fewer dB, pivoting on f_u. _VCA_DT
-//   (K above the 25 C calibration, default 2.29) sets that slope (take 1:
-//   0.3815 cents/byte shallower); _VCA_DB (dB, default -1.336, about
-//   -44 mV at the control pins: the card's offset trimmer R3 / IC2B summer)
-//   sets the remaining offset, anchored to take 2. _VCA=0 restores the
-//   shipping map. Moves the 384 Hz anchor.
-// Overrides: _I1 (A), _M, _ASYM, _DV (V), _INFIT, _VCA, _VCA_DT, _VCA_DB.
-//
-// REFIT 2026-12-06 to VOL's second LP4 Liquid session (takes 1-5, one
-// session, docs/filters/SHAMBIKA_4PM_VOL_FIT_20261205.md sections 15-16).
-// Section 16 values (joint fit of level, pitch and H2/H3 against cutoff and
-// resonance, and the resonance 50/49/48 fade): _VCA_DT 3.36 K, _VCA_DB
-// -0.638 dB, _I1 6.16 uA, _M 4.52, _TB 10.58 V, _ASYM 1.50, _VOS +0.033 mV,
-// _KSCALE 0.9451, _INFIT 0.792, plus a linear leak across C22, _GLEAK
-// 25.4 nS (about 39 Mohm; see FourPmExactGLeak). Older figures in the
-// comments above refer to the first session.
-inline double FourPmEnvDouble(const char* name, double fallback) {
-#if defined(_MSC_VER)
-#pragma warning(suppress: 4996)
-#endif
-  const char* v = std::getenv(name);
-  if (!v || !v[0]) return fallback;
-  char* end = nullptr;
-  const double d = std::strtod(v, &end);
-  return end != v ? d : fallback;
-}
-// SLP pole ratio: C22 (220 pF) over C21 (10 pF) plus stray capacitance.
-// 22 is the bare ratio. With 22 the 3-cell-loop modes (LP3, LP1, HP1-3,
-// notch, phaser) never whistled, while MZD's 4PM card whistles in all of
-// them at resonance 63 (1668 Hz at cutoff 80, silent at 59). Fitted with
-// FourPmFastGain to those takes (2026-12-06): pitch within about 20 cents.
-inline float FourPmFastRatio() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_FAST_RATIO", 5.0));
-  return v;
-}
-// DC gain of the switched first cell in the SLP modes (1 = ideal unity
-// cell). Fitted, with FourPmFastRatio; 1.03 brings the loop just over onset.
-inline float FourPmFastGain() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_FAST_GAIN", 1.03));
-  return v;
-}
-inline bool FourPmExactEnabled() {
-  static const bool enabled = FourPmEnvDouble("AMBIKA_4PM_EXACT", 1.0) == 1.0;
-  return enabled;
-}
-inline bool FourPmExactOsc() {
-  static const bool on = FourPmEnvDouble("AMBIKA_4PM_EXACT_OSC", 1.0) != 0.0;
-  return on;
-}
-inline double FourPmExactTb() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_TB", 10.58);
-  return v;
-}
-inline double FourPmExactCj() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_CJ", 0.0) * 1e-12;
-  return v;
-}
-inline float FourPmExactKScale() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_KSCALE", 0.9451));
-  return v;
-}
-inline double FourPmExactI1() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_I1", 6.16e-6);
-  return v;
-}
-inline double FourPmExactM() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_M", 4.52);
-  return v;
-}
-// Soft-branch exponent of the negative half (default: same as positive).
-inline double FourPmExactMNeg() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_MNEG", FourPmExactM());
-  return v;
-}
-inline double FourPmExactAsym() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_ASYM", 1.50);
-  return v;
-}
-// Linear leak across C22 (S), e.g. 4053 off-channel and integrator leakage:
-// a loss that grows as the cell frequency falls, with no added distortion.
-inline double FourPmExactGLeak() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_GLEAK", 25.4) * 1e-9;
-  return v;
-}
-inline double FourPmExactDv() {
-  static const double v = FourPmEnvDouble("AMBIKA_4PM_EXACT_DV", 0.0);
-  return v;
-}
-inline float FourPmExactInFit() {
-  static const float v = static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_INFIT", 0.792));
-  return v;
-}
-inline bool FourPmExactVca() {
-  static const bool on = FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA", 1.0) != 0.0;
-  return on;
-}
-// V2164 cutoff law for exact mode: cutoff byte c -> cell Hz.
-inline float FourPmExactCellHz(float cutoff) {
-  constexpr double kT0 = 298.15;                                  // 25 C calibration
-  constexpr double kUnityHz = 1.0 / (2.0 * 3.14159265358979 * 33e3 * 220e-12);
-  static const double unity_byte = 24.0 * std::log2(kUnityHz / 12.0);
-  static const double slope = kT0 / (kT0 + FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DT", 3.36));
-  static const double offset_oct =
-      FourPmEnvDouble("AMBIKA_4PM_EXACT_VCA_DB", -0.638) / (20.0 * std::log10(2.0));
-  return static_cast<float>(kUnityHz *
-      std::exp2(slope * (cutoff - unity_byte) / 24.0 + offset_oct));
-}
-// Output VCA (LM13700 OTA2) input offset voltage, mV at the OTA pins (after
-// the 10k/1k divider). The VCA is tanh(v / 2VT): an offset makes it even,
-// giving H2 proportional to the level, the only even source that does not
-// vanish near the oscillation threshold. Returned as the tanh-argument
-// offset (offset / 2VT); the DC it adds is removed (FastTanh(offset)).
-// Default -0.35 mV (LM13700 Vos 0.4 mV typical): with ASYM 1.30 it gives
-// resonance 63..47 H2 within 2 dB of take 2 (exact3 report section 14).
-inline float FourPmExactVcaOfs() {
-  static const float v =
-      static_cast<float>(FourPmEnvDouble("AMBIKA_4PM_EXACT_VOS", 0.033) * 1e-3 / 0.052);
-  return v;
-}
-constexpr float kShruthiOscScale = 2.5f / 2.048f;
-constexpr float kShruthiInitMix = 0.5f;   // init patch: oscillator balance 32 of 63
-// Exact-mode input gain (scalar and AVX2 batch use this same expression).
-inline float FourPmExactInputGain() {
-  return kShruthiOscScale * kShruthiInitMix * FourPmExactInFit();
-}
-constexpr int kExactBins = 16;
-
-// CANDIDATE filter-4pm-fit2 (default off): AMBIKA_4PM_FIRMWARE=1. Only what
-// the Shruthi firmware does for the 4-Pole Mission board (shruthi.cc,
-// commit 56bfe78, lines 179-195), nothing fitted:
-// - filter_2_mode_ bit 0 clear (Liquid, Wobbly): resonance =
-//   U8U8MulShift8(resonance, 92) before the resonance PWM;
-// - bit 0 set (MS, Whacky, "resonance overdrive"): resonance unscaled, and
-//   the VCA byte reshaped: gain = ~gain; gain = U8U8MulShift8(gain, gain);
-//   gain = ~gain.
-inline bool FourPmFirmwareEnabled() {
-  static const bool enabled = [] {
-#if defined(_MSC_VER)
-#pragma warning(suppress: 4996)
-#endif
-    const char* v = std::getenv("AMBIKA_4PM_FIRMWARE");
-    return v && v[0] == '1';
-  }();
-  return enabled;
-}
-inline int FourPmFirmwareResonanceCode(float r) {
-  const int byte = static_cast<int>(r * 255.0f + 0.5f);
-  return (byte * 92) >> 8;
-}
-inline float FourPmOverdriveVca(float level) {
-  int g = static_cast<int>(level * 255.0f + 0.5f);
-  g = g < 0 ? 0 : (g > 255 ? 255 : g);
-  g = 255 - g;
-  g = (g * g) >> 8;
-  g = 255 - g;
-  return static_cast<float>(g) * (1.0f / 255.0f);
-}
-
 inline float ZenerClamp(float x, float knee, float headroom) {
   const float a = std::fabs(x);
   if (a <= knee) return x;
@@ -499,11 +239,8 @@ class VoiceFilter {
     requested_substeps_ = substeps < 1 ? 1 : substeps;
     card_ = CARD_SVF;
     two_pole_ = false;
-    extras_ = false;
     tuned_whistle_ = false;
     level_match_ = false;
-    pole_mix_ = PM_LP4;
-    flavour_ = FLAVOUR_LIQUID;
     ConfigureInternalRate();
     UpdateSmoothing();
     Reset();
@@ -524,9 +261,7 @@ class VoiceFilter {
 
   void SetCard(Card card) {
     if (card == card_ || card < 0 || card >= CARD_COUNT) return;
-    const bool mission_was_enabled = Mission4PM();
     card_ = card;
-    if (Mission4PM() != mission_was_enabled) ConfigureInternalRate();
     UpdateSmoothing();
     ClearState();
     // The VCA state is in the card's own unit: start shut, open through the
@@ -546,39 +281,17 @@ class VoiceFilter {
   }
   bool two_pole() const { return two_pole_; }
 
-  // The 4-Pole Mission additions. FourPoleExtrasEnabled() below is the one
-  // place that decides whether they are heard.
-  void SetExtras(bool on, PoleMixMode mix, Flavour flavour) {
-    if (mix < 0 || mix >= PM_COUNT) mix = PM_LP4;
-    if (flavour < 0 || flavour >= FLAVOUR_COUNT) flavour = FLAVOUR_LIQUID;
-    if (on == extras_ && mix == pole_mix_ && flavour == flavour_) return;
-    const bool mission_was_enabled = Mission4PM();
-    extras_ = on;
-    pole_mix_ = mix;
-    flavour_ = flavour;
-    if (firmware_4pm_) vca_target_ = VcaTarget(vca_level_);  // overdrive VCA
-    if (Mission4PM() != mission_was_enabled || CurrentRateFactor() != rate_factor_)
-      ConfigureInternalRate();
-    UpdateSmoothing();
-    UpdateVcaGain();
-    UpdateCoefficients();   // the in-tune whistle depends on the loop
-  }
-
   // Addition: self-oscillation in tune with the cutoff law on the 4P and
   // SMR4 (see WhistleCents). TunedWhistleEnabled() below is the one place
-  // that decides whether it is heard. It acts on the plain loop only: the
-  // 4-Pole Mission flavours other than "liquid" and the pole mixes that
-  // switch cell 1 out whistle elsewhere and stay as they are.
+  // that decides whether it is heard.
   void SetTunedWhistle(bool on) {
     if (on == tuned_whistle_) return;
     tuned_whistle_ = on;
     UpdateCoefficients();
   }
 
-  // Optional post-VCA level matching with bounded gains. The legacy Ambika
-  // 4P and SMR4 settings use their existing empirical listening aid; 4PM is
-  // left at its circuit-derived level until matched hardware measurements
-  // support a separate correction. This addition is not hardware calibration.
+  // Optional post-VCA level matching with bounded gains.
+  // This empirical listening aid is not hardware calibration.
   void SetLevelMatch(bool on) {
     if (on == level_match_) return;
     level_match_ = on;
@@ -922,14 +635,8 @@ class VoiceFilter {
 #endif
   }
 
-  // The plain 4P loop admits exact independent-voice SIMD. Other flavours
-  // and routing modes keep their original scalar circuitry.
-  bool Plain4PBatchEligible() const {
-    // Extras select the distinct Shruthi 4PM circuit (input mixer, feedback,
-    // switched first-cell capacitor and pole-mix resistors), so it must stay
-    // on the scalar path. The Ambika 4P AVX2 path remains sample-exact.
-    return card_ == CARD_4P && !extras_;
-  }
+  // The native 4P loop admits exact independent-voice SIMD.
+  bool Plain4PBatchEligible() const { return card_ == CARD_4P; }
   template<int Count = 6>
   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
   template<int Count = 6>
@@ -970,41 +677,18 @@ class VoiceFilter {
     }
     // The loudness feedforward is AC coupled (220 nF), so it fades out below
     // its corner (its own 220 nF, from the DAC before the input coupling).
-    if (exact_4pm_ && Mission4PM() && FourPmExactOsc()) {
-      // Shruthi OSC: 0/5 V PWM, not the Ambika DAC; init-patch balance and
-      // the fitted residual (section 13).
-      const float g = FourPmExactInputGain();
-      in *= g;
-      raw *= g;
-    }
-    const float mission_input = Mission4PM() ? MissionMixer(in) : in;
-    // On the Ambika the compensation branch is fed from OSC before its input
-    // amplifier. The 4PM schematic takes its branch from MIX, after IC1A.
-    const float ff_source = Mission4PM() ? mission_input : raw;
-    ff_low_ += ff_coeff_ * (ff_source - ff_low_);
-    const float ff = ff_source - ff_low_;
-    const float out = OutputHighPass(card_ == CARD_4P ? Process4P(mission_input, ff)
+    ff_low_ += ff_coeff_ * (raw - ff_low_);
+    const float ff = raw - ff_low_;
+    const float out = OutputHighPass(card_ == CARD_4P ? ProcessAmbika4P(in, ff)
                                                       : ProcessSmr4(in, ff));
     // LM13700 VCA: tanh at its input divider, linear in its bias current.
     // Then the output op-amp's feedback capacitor.
-    float vca_x = out * vca_inv_scale_;
-    float vca_t;
-    if (exact_4pm_ && Mission4PM() && FourPmExactVcaOfs() != 0.0f) {
-      const float d = FourPmExactVcaOfs();
-      vca_t = FastTanh(vca_x + d) - FastTanh(d);
-    } else {
-      vca_t = FastTanh(vca_x);
-    }
+    const float vca_x = out * vca_inv_scale_;
+    const float vca_t = FastTanh(vca_x);
     const float vca_out = vca_scale_ * vca_t * vca_gain_;
-    return OutputLowPass(Mission4PM() ? HardClip(vca_out, 3.5f) : vca_out);
+    return OutputLowPass(vca_out);
   }
 
-  // J4.1 OSC -> C28/R20 100k -> IC1A R19 33k // C16 100p.
-  float MissionMixer(float in) {
-    const float target = -0.33f * in;
-    mission_mix_low_ += out_lp_coeff_ * (target - mission_mix_low_);
-    return HardClip(mission_mix_low_, 3.5f);
-  }
   float OutputHighPass(float x) {
     out_hp_low_ += out_hp_coeff_ * (x - out_hp_low_);
     return x - static_cast<float>(out_hp_low_);
@@ -1019,64 +703,15 @@ class VoiceFilter {
   // at 78.4 kHz). Four direct-form II transposed biquads.
   static constexpr int kDecimatorSections = 4;
   void ConfigureInternalRate() {
-    // The 4PM limiter and its low-threshold diode flavour need 1.5x to 2x
-    // the Ambika core rate (MissionRateFactor) to keep the nonlinear
-    // spectrum within the measured 16x reference. This affects only the
-    // optional 4PM path.
-    rate_factor_ = CurrentRateFactor();
-    const double target_rate = kCoreRate * rate_factor_;
-    inner_ = static_cast<int>(std::ceil(target_rate / sample_rate_ - 1e-9));
+    inner_ = static_cast<int>(std::ceil(kCoreRate / sample_rate_ - 1e-9));
     if (inner_ < 1) inner_ = 1;
     core_rate_ = sample_rate_ * inner_;
     substeps_ = static_cast<int>(
         std::ceil(sample_rate_ * requested_substeps_ / core_rate_ - 1e-9));
     if (substeps_ < 1) substeps_ = 1;
-    if (Mission4PM() && substeps_ < 2) substeps_ = 2;
     step_ = 1.0f / (static_cast<float>(core_rate_) * substeps_);
     DesignDecimator();
     BuildPairLaw();
-  }
-
-  double CurrentRateFactor() const { return Mission4PM() ? MissionRateFactor() : 1.0; }
- public:
-  // Core rate of the 4PM path, in units of kCoreRate. Liquid and Wobbly may
-  // run at 1.5x (cpu-phase6, 2026-12-06, docs/filters/CPU_PHASE6_MISSION_RATE_20261206.md):
-  // against the 2x default the parity sweep (self-oscillation at cutoff
-  // 20-127, saws at notes 36/60, cutoff 30-120, resonance 0/40/63) moves
-  // pitch by at most 1.4 cents and level by at most 0.27 dB, for a quarter
-  // less Mission work per sample. MS and Whacky (overdriven loop: up to 316
-  // cents and new tones at 1.5x), the phaser mixes, and the pure HP2/HP3
-  // mixes (up to 4 dB more fundamental leak at cutoff 120) stay at 2x.
-  // SetMissionRateCut(false) keeps 2x everywhere: the engine does that while
-  // any 4PM card needs 2x, so all Mission voices share one rate and one AVX2
-  // batch. Build with AMBIKA_MISSION_RATE_CUT=0 to never cut.
-  static bool MissionCutEligible(int flavour, int pole_mix) {
-#if defined(AMBIKA_MISSION_RATE_CUT) && AMBIKA_MISSION_RATE_CUT == 0
-    (void)flavour; (void)pole_mix;
-    return false;
-#else
-    if (flavour != FLAVOUR_LIQUID && flavour != FLAVOUR_WOBBLY) return false;
-    return pole_mix != PM_PHASER && pole_mix != PM_PHASER_LP1 &&
-           pole_mix != PM_HP2 && pole_mix != PM_HP3;
-#endif
-  }
-  void SetMissionRateCut(bool on) {
-    if (on == rate_cut_allowed_) return;
-    rate_cut_allowed_ = on;
-    if (CurrentRateFactor() != rate_factor_) ConfigureInternalRate();
-  }
-
- private:
-  double MissionRateFactor() const {
-#if defined(AMBIKA_MISSION_RATE_STUDY)
-    // Study builds only (docs/filters/tools/mission_rate_sweep.py): env
-    // MISSION_RATE sets the factor of every Liquid/MS/Wobbly non-phaser mix.
-    static const char* env = std::getenv("MISSION_RATE");
-    if (flavour_ == FLAVOUR_WHACKY || pole_mix_ == PM_PHASER || pole_mix_ == PM_PHASER_LP1) return 2.0;
-    return env ? std::atof(env) : 2.0;
-#else
-    return rate_cut_allowed_ && MissionCutEligible(flavour_, pole_mix_) ? 1.5 : 2.0;
-#endif
   }
 
   // Backward-Euler step of the pair current on a 220 pF capacitor:
@@ -1111,185 +746,7 @@ class VoiceFilter {
     ++used;
     return s.t;
   }
-  // Implicit step of the fitted pair current on C22: y + kappa I(y) = x,
-  // x = m / 256 V. Built by sweeping the reverse junction voltage.
-  static void BuildFitInverse(float* t, double kappa, double vz_shift, double tb = kFit4pmTb,
-                              double i1 = 0.0, double m_soft = 4.0, double g_leak = 0.0) {
-    const double vt = 0.02585, nf = 1.10, isf = 85.8e-12;
-    const double kFit4pmTb = tb;  // shadows the fit constant (exact candidate)
-    const double a = 0.02 / (kFit4pmTvj * std::exp(-kFit4pmTb / kFit4pmTvj));
-    const double rs = (2.4 - kFit4pmTvj) / 0.02;
-    const int n = 65536;
-    std::vector<double> xs(n + 1), ys(n + 1);
-    for (int j = 0; j <= n; ++j) {
-      const double vr = 4.0 * j / n;
-      const double i = (vr > 1e-3 ? a * vr * std::exp(-kFit4pmTb / vr) : 0.0) +
-                       (i1 > 0.0 && vr > 0.0 ? i1 * std::pow(vr, m_soft) : 0.0);
-      // As loop4pm.cc: the VZ shift adds to the terminal voltage at any
-      // current; below it the pair carries no current (y = x).
-      const double y = vr + (j > 0 ? vz_shift : 0.0) +
-                       rs * i + nf * vt * std::log1p(i / isf);
-      // g_leak: linear conductance in parallel with C22 (exact mode, _GLEAK).
-      ys[j] = y; xs[j] = y + kappa * (i + g_leak * y);
-    }
-    int k = 0;
-    for (int m = 0; m < kPairInvSize; ++m) {
-      const double x = m / 256.0;
-      while (k + 1 < n && xs[k + 1] < x) ++k;
-      double y;
-      if (x <= xs[0]) y = x / (1.0 + kappa * g_leak);
-      else if (x >= xs[k + 1]) y = ys[k + 1];
-      else y = ys[k] + (x - xs[k]) / (xs[k + 1] - xs[k]) * (ys[k + 1] - ys[k]);
-      t[m] = static_cast<float>(y);
-    }
-  }
-  static const float* FitInverse(double kappa, double vz_shift, double tb = kFit4pmTb,
-                                 double i1 = 0.0, double m_soft = 4.0, double g_leak = 0.0) {
-    struct Slot { double kappa, shift, tb, i1, m, g; float t[kPairInvSize]; };
-    static Slot slots[160];
-    static int used = 0;
-    static std::mutex lock;
-    std::lock_guard<std::mutex> guard(lock);
-    for (int i = 0; i < used; ++i)
-      if (slots[i].kappa == kappa && slots[i].shift == vz_shift && slots[i].tb == tb &&
-          slots[i].i1 == i1 && slots[i].m == m_soft && slots[i].g == g_leak) return slots[i].t;
-    if (used == 160) return nullptr;
-    Slot& s = slots[used];
-    s.kappa = kappa; s.shift = vz_shift; s.tb = tb; s.i1 = i1; s.m = m_soft; s.g = g_leak;
-    BuildFitInverse(s.t, kappa, vz_shift, tb, i1, m_soft, g_leak);
-    ++used;
-    return s.t;
-  }
-  // Fitted pair: separate tables for the two polarities (VZ mismatch).
-  // Exact candidate: pair capacitance (F) against the voltage across the
-  // pair, 1/256 V steps over 0..12 V, one table per polarity (VZ mismatch).
-  struct ExactCap { float c[kPairInvSize]; float cmin, cmax; };
-  static ExactCap BuildExactCap(double vz_shift, double i1) {
-    const double vt = 0.02585, nf = 1.10, isf = 85.8e-12, tt = 50.1e-9;
-    const double tb = FourPmExactTb(), cj = FourPmExactCj();
-    const double a = 0.02 / (kFit4pmTvj * std::exp(-tb / kFit4pmTvj));
-    const double rs = (2.4 - kFit4pmTvj) / 0.02;
-    auto jc = [cj](double v) {  // v > 0 reverse, v < 0 forward (SPICE FC 0.5)
-      const double vj = 0.75, m = 0.33;
-      if (v >= 0) return cj * std::pow(1 + v / vj, -m);
-      const double vf = -v, fc = 0.5;
-      if (vf < fc * vj) return cj * std::pow(1 - vf / vj, -m);
-      return cj / std::pow(1 - fc, 1 + m) * (1 - fc * (1 + m) + m * vf / vj);
-    };
-    const int n = 65536;
-    std::vector<double> ys(n + 1), cs(n + 1);
-    for (int j = 0; j <= n; ++j) {
-      const double vr = 4.0 * j / n;
-      const double i = (vr > 1e-3 ? a * vr * std::exp(-tb / vr) : 0.0) +
-                       (i1 > 0.0 ? i1 * std::pow(vr, FourPmExactM()) : 0.0);
-      const double vf = nf * vt * std::log1p(i / isf);
-      ys[j] = vr + (j > 0 ? vz_shift : 0.0) + rs * i + vf;
-      const double cr = jc(vr), cf = jc(-vf) + tt * (i + isf) / (nf * vt);
-      cs[j] = cr * cf / (cr + cf);
-    }
-    ExactCap e; e.cmin = 1e9f; e.cmax = 0.0f;
-    int k = 0;
-    for (int m = 0; m < kPairInvSize; ++m) {
-      const double y = m / 256.0;
-      while (k + 1 < n && ys[k + 1] < y) ++k;
-      double c;
-      if (y <= ys[0]) c = cs[0];
-      else if (y >= ys[k + 1]) c = cs[k + 1];
-      else c = cs[k] + (y - ys[k]) / (ys[k + 1] - ys[k]) * (cs[k + 1] - cs[k]);
-      e.c[m] = static_cast<float>(c);
-      if (y <= 3.5) { e.cmin = std::min(e.cmin, e.c[m]); e.cmax = std::max(e.cmax, e.c[m]); }
-    }
-    return e;
-  }
-  static const ExactCap& ExactCapTable(bool negative) {
-    static const ExactCap pos = BuildExactCap(0.0, FourPmExactI1()),
-                          neg = BuildExactCap(FourPmExactDv(), FourPmExactI1() * FourPmExactAsym());
-    return negative ? neg : pos;
-  }
-  // Total cell-1 capacitance (C22 + pair) at voltage v.
-  static float ExactCTotal(float v) {
-    const ExactCap& e = ExactCapTable(v < 0.0f);
-    float pos = std::fabs(v) * 256.0f;
-    if (pos >= kPairInvSize - 1) return 220e-12f + e.c[kPairInvSize - 1];
-    const int i = static_cast<int>(pos);
-    const float f = pos - static_cast<float>(i);
-    return 220e-12f + e.c[i] + f * (e.c[i + 1] - e.c[i]);
-  }
-  // Implicit pair step with the leakage taken against C22 + Cpair (bins in
-  // total capacitance, linear interpolation between neighbouring tables).
-  float ExactLimit(float x, float c_total) const {
-    float pos = (c_total - exact_c_lo_) * exact_c_inv_step_;
-    pos = pos < 0.0f ? 0.0f : (pos > kExactBins - 1.001f ? kExactBins - 1.001f : pos);
-    const int i = static_cast<int>(pos);
-    const float f = pos - static_cast<float>(i);
-    const float* const* t = x >= 0.0f ? exact_inv_pos_ : exact_inv_neg_;
-    const float y0 = PairLimit(t[i], x), y1 = PairLimit(t[i + 1], x);
-    return y0 + f * (y1 - y0);
-  }
-  float FitLimit(float x) const {
-    return x >= 0.0f ? PairLimit(fit_inv_pos_, x) : PairLimit(fit_inv_neg_, x);
-  }
-  // Loop gain as the Shruthi 4PM firmware drives it (fit candidate only).
-  float LoopGain4P() const {
-    if (!Mission4PM()) return k_;
-    if (exact_4pm_) {
-      const float ks = FourPmExactKScale();
-      if (Overdrive4PM()) return ks * FourPoleMissionLoopGain(reso_);
-      return ks * 16.0f * static_cast<float>(FourPmFirmwareResonanceCode(reso_)) / 255.0f;
-    }
-    if (fit_4pm_) {
-      if (Overdrive4PM()) return kFit4pmKScale * FourPoleMissionLoopGain(reso_);
-      return kFit4pmKScale * 16.0f *
-             static_cast<float>(FourPmFirmwareResonanceCode(reso_)) / 255.0f;
-    }
-    if (firmware_4pm_ && !Overdrive4PM())
-      return 16.0f * static_cast<float>(FourPmFirmwareResonanceCode(reso_)) / 255.0f;
-    return k_;
-  }
-  bool Overdrive4PM() const {
-    return flavour_ == FLAVOUR_MS || flavour_ == FLAVOUR_WHACKY;
-  }
   void BuildPairLaw() {
-    exact_4pm_ = false;
-    exact_cap_ = false;
-    fit_4pm_ = false;
-    // Only direct research callers can select Mission. Ordinary Ambika
-    // voice construction must not build any Shruthi calibration tables.
-    if (Mission4PM()) {
-      if (FourPmExactEnabled() && !(FourPmExactCj() > 0.0)) {
-        // Section 13 default: no pair capacitance, one table per polarity.
-        const double kappa = static_cast<double>(step_) / 220e-12;
-        exact_inv_pos_[0] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
-                                       FourPmExactGLeak());
-        exact_inv_neg_[0] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                       FourPmExactI1() * FourPmExactAsym(), FourPmExactMNeg(),
-                                       FourPmExactGLeak());
-        exact_4pm_ = exact_inv_pos_[0] && exact_inv_neg_[0];
-      } else if (FourPmExactEnabled()) {
-        exact_cap_ = true;
-        const ExactCap& p = ExactCapTable(false);
-        const ExactCap& n = ExactCapTable(true);
-        const float lo = 220e-12f + std::min(p.cmin, n.cmin);
-        const float hi = 220e-12f + std::max(p.cmax, n.cmax);
-        exact_c_lo_ = lo;
-        exact_c_inv_step_ = (kExactBins - 1) / std::max(hi - lo, 1e-15f);
-        bool ok = true;
-        for (int b = 0; b < kExactBins; ++b) {
-          const double c = lo + (hi - lo) * b / (kExactBins - 1);
-          const double kappa = static_cast<double>(step_) / c;
-          exact_inv_pos_[b] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
-                                         FourPmExactGLeak());
-          exact_inv_neg_[b] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                         FourPmExactI1() * FourPmExactAsym(), FourPmExactM(),
-                                         FourPmExactGLeak());
-          ok = ok && exact_inv_pos_[b] && exact_inv_neg_[b];
-        }
-        exact_4pm_ = ok;
-      }
-      fit_inv_pos_ = FitInverse(static_cast<double>(step_) / 220e-12, 0.0);
-      fit_inv_neg_ = FitInverse(static_cast<double>(step_) / 220e-12, kFit4pmDv);
-      fit_4pm_ = FourPmFitEnabled() && fit_inv_pos_ && fit_inv_neg_;
-    }
     pair_inv_svf_ = PairInverse((1.0 / core_rate_) / 220e-12);
     pair_inv_4p_ = PairInverse(static_cast<double>(step_) / 220e-12);
     pair_law_ = PairLawEnabled() && pair_inv_svf_ && pair_inv_4p_;
@@ -1335,38 +792,20 @@ class VoiceFilter {
     return x;
   }
 
-  bool FourPoleExtrasEnabled() const { return extras_; }
-  bool Mission4PM() const { return card_ == CARD_4P && extras_; }
   bool TunedWhistleEnabled() const { return tuned_whistle_; }
-
-  // 4-Pole Mission: whether cell 1 is in the loop for a pole mix.
-  static bool FirstCellInLoop(PoleMixMode pm) {
-    static const bool first_on[PM_COUNT] = {
-      true, false, true, false, false, false, false, true, true,
-      false, false, true, true, true, true };
-    return first_on[pm];
-  }
-  // The loop the whistle table was measured on: every stage in it, and on
-  // the 4P the Zener limiter with no cutoff modulation.
-  bool PlainLoop() const {
-    // The tuning table was measured on the Ambika 4P path. No corresponding
-    // 4PM calibration exists, and its switched cell changes the loop poles.
-    return !Mission4PM();
-  }
 
   void ClearState() {
     for (int i = 0; i < 4; ++i) v_[i] = 0.0f;
     s1_ = s2_ = 0.0f;
-    ff_low_ = sfm_low_ = 0.0f;
+    ff_low_ = 0.0f;
     in_hp_low_ = out_hp_low_ = 0.0;
-    out_lp_ = mission_mix_low_ = 0.0f;
+    out_lp_ = 0.0f;
     for (int i = 0; i < kDecimatorSections; ++i) dec_[i].z1 = dec_[i].z2 = 0.0f;
   }
 
   // The smoothed VCA quantity: decades of attenuation on the SVF card (its
   // RC sits on a decibel-linear control pin), plain level on the others.
   float VcaTarget(float level) const {
-    if (firmware_4pm_ && Mission4PM() && Overdrive4PM()) return FourPmOverdriveVca(level);
     return card_ == CARD_SVF ? SvfVcaAttenuation(level) : level;
   }
   void UpdateVcaGain() {
@@ -1375,9 +814,7 @@ class VoiceFilter {
       // here it is shut, so a silent voice is exactly silent.
       vca_gain_ = vca_ >= kSvfVcaShut ? 0.0f : std::exp(-2.3025851f * vca_);
     } else {
-      // 4PM: R11/R12 = 10k/1k, Iabc = 5V*r/18k - 5V/1M (R9).
-      const float full_gain = Mission4PM() ? 16.0f : ConstantsFor(card_).vca_gain;
-      vca_gain_ = full_gain * (Mission4PM() ? (vca_ > 0.018f ? vca_ - 0.018f : 0.0f) : vca_);
+      vca_gain_ = ConstantsFor(card_).vca_gain * vca_;
     }
   }
 
@@ -1395,14 +832,12 @@ class VoiceFilter {
     cutoff_coeff_ = OnePole(c.cutoff_corner_hz);
     reso_coeff_ = OnePole(c.reso_corner_hz);
     vca_coeff_ = OnePole(c.vca_corner_hz);
-    const float ff_hz = Mission4PM() ? 7.1627f : c.feedforward_hz;
-    const float input_hp_hz = Mission4PM() ? 0.33863f : c.input_hp_hz;
-    const float output_hp_hz = Mission4PM() ? 3.078f : c.output_hp_hz;
-    const float output_vca_scale = Mission4PM() ? 0.572f : c.vca_scale;
+    const float ff_hz = c.feedforward_hz;
+    const float input_hp_hz = c.input_hp_hz;
+    const float output_hp_hz = c.output_hp_hz;
+    const float output_vca_scale = c.vca_scale;
     ff_coeff_ = static_cast<float>(
         1.0 - std::exp(-2.0 * kPi * ff_hz / core_rate_));
-    sfm_step_coeff_ = static_cast<float>(
-        1.0 - std::exp(-2.0 * kPi * 159.0 * step_));
     in_hp_coeff_ = 1.0 - std::exp(-2.0 * kPi * input_hp_hz / sample_rate_);
     out_hp_coeff_ = 1.0 - std::exp(-2.0 * kPi * output_hp_hz / core_rate_);
     out_lp_coeff_ = static_cast<float>(
@@ -1414,35 +849,11 @@ class VoiceFilter {
     return static_cast<float>(1.0 - std::exp(-2.0 * kPi * hz / control_rate_));
   }
 
-  // Level match (see SetLevelMatch): dB at full strength for each card,
-  // pole mix and flavour. Each brings the self-oscillation (mean RMS of notes
-  // 36 to 84, resonance 63) to the SVF's, capped so no note's peak passes
-  // 0.45 of full scale. Where the cap bites (the high-pass, notch and phaser
-  // mixes, several ms and whacky ones) the whistle stays below the SVF.
+  // Level match (see SetLevelMatch): dB at full strength for each card.
+  // Empirical listening aid, not hardware calibration.
   float LevelMatchDb() const {
-    static const float k4P[PM_COUNT][FLAVOUR_COUNT] = {
-      // liquid, ms, wobbly, whacky
-      { 7.3f, 20.2f, 9.8f, 20.2f },   // 0
-      { 17.5f, 17.5f, 17.5f, 17.5f },   // 1
-      { 2.1f, 16.9f, 4.6f, 17.0f },   // 2
-      { 11.5f, 11.5f, 11.5f, 11.5f },   // 3
-      { 8.5f, 8.5f, 8.5f, 8.5f },   // 4
-      { 9.0f, 9.0f, 9.0f, 9.0f },   // 5
-      { 10.1f, 10.1f, 10.1f, 10.1f },   // 6
-      { 2.0f, 18.3f, 4.8f, 18.4f },   // 7
-      { 7.0f, 24.1f, 9.6f, 23.5f },   // 8
-      { 9.5f, 9.5f, 9.5f, 9.5f },   // 9
-      { 10.8f, 10.8f, 10.8f, 10.8f },   // 10
-      { 4.2f, 19.1f, 5.4f, 17.5f },   // 11
-      { 6.4f, 19.1f, 8.5f, 16.2f },   // 12
-      { 16.2f, 19.1f, 17.2f, 19.1f },   // 13
-      { 2.5f, 18.9f, 4.2f, 16.2f },   // 14
-    };
     switch (card_) {
-      case CARD_4P:
-        return Mission4PM() ? 0.0f
-                            : (FourPoleExtrasEnabled() ? k4P[pole_mix_][flavour_]
-                                                       : k4P[PM_LP4][FLAVOUR_LIQUID]);
+      case CARD_4P: return 7.3f;
       case CARD_SMR4: return two_pole_ ? 10.1f : 14.0f;
       default: return 0.0f;
     }
@@ -1524,9 +935,8 @@ class VoiceFilter {
       }
     }
     if (cutoff_changed) {
-      const float f0 = Mission4PM() ? 12.0f : ConstantsFor(card_).f0_hz;
+      const float f0 = ConstantsFor(card_).f0_hz;
       hz_ = f0 * std::exp2(cutoff_ * (1.0f / 24.0f));
-      if (exact_4pm_ && Mission4PM() && FourPmExactVca()) hz_ = FourPmExactCellHz(cutoff_);
     }
     switch (card_) {
       case CARD_SVF: {
@@ -1544,7 +954,7 @@ class VoiceFilter {
       case CARD_4P:
       case CARD_SMR4:
       default: {
-        const bool tuned = TunedWhistleEnabled() && PlainLoop();
+        const bool tuned = TunedWhistleEnabled();
         if (cutoff_changed || (reso_changed && tuned)) {
           w_ = 2.0f * static_cast<float>(kPi) * hz_;
           if (tuned) {
@@ -1562,8 +972,7 @@ class VoiceFilter {
         }
         if (reso_changed) {
           k_ = card_ == CARD_4P
-                   ? (Mission4PM() ? FourPoleMissionLoopGain(reso_)
-                                   : FourPoleLoopGain(reso_))
+                   ? FourPoleLoopGain(reso_)
                    : Smr4LoopGain(reso_);
         }
         break;
@@ -1591,73 +1000,6 @@ class VoiceFilter {
   // dv1/dt = -w (x + v1), dvi/dt = -w (v[i-1] + vi);
   // x = in - k S tanh((v4 - 0.22 ff) / S), S = 2VT / 0.0449; ff is the
   // input after the feedforward's coupling capacitor.
-  struct FourPoleParams {
-    float w;
-    float w_max;
-    float k;
-    float wobble;
-    float feedback_scale;
-    float feedforward_ratio;
-    float first_knee;
-    bool fast_first;
-    float wobble_state;
-    float effective_w;
-    bool rate_locked;
-  };
-
-  static float FourPoleCellRate(const float* v, const FourPoleParams& p) {
-    float w = p.w;
-    if (p.wobble != 0.0f) {
-      w *= FastCutoffExp2(HardClip(1.07f * p.wobble * p.wobble_state, 3.0f));
-      if (w > p.w_max) w = p.w_max;
-    }
-    return w;
-  }
-
-  static float FastFirstCellStep(float state, float x, float w, float dt) {
-    // SLP does not disconnect the first integrator. It switches C22=220pF
-    // to C21=10pF, a fast inverting low-pass (pole ratio FourPmFastRatio).
-    const float decay = ambika_exp::DecayExp(-FourPmFastRatio() * w * dt);
-    x *= FourPmFastGain();
-    return -x + (state + x) * decay;
-  }
-
-  static void Derivative4P(const float* v, float in, float ff,
-                           const FourPoleParams& p, float* d, float* x_out) {
-    const float x = in - p.k * p.feedback_scale *
-        FastTanh((v[3] - p.feedforward_ratio * ff) / p.feedback_scale);
-    *x_out = x;
-    const float w = p.rate_locked ? p.effective_w : FourPoleCellRate(v, p);
-    d[0] = p.fast_first ? 0.0f : -w * (x + v[0]);
-    d[1] = -w * (v[0] + v[1]);
-    d[2] = -w * (v[1] + v[2]);
-    d[3] = -w * (v[2] + v[3]);
-  }
-
-  static const float* MissionPoleMix(PoleMixMode pm) {
-    // The 4PM summing op-amp uses R10=22k and the mode-selected resistor
-    // networks. These are the actual resistor gains (22k/R), including the
-    // lower LP4/LP2 levels; the integer table in the paper is normalized.
-    // LP2, BP2, HP2+LP1 and PHASER+LP1 are trimmed by -4.73 / -5.06 / -1.90 /
-    // -2.71 dB to MZD's 4PM card (2026-12-06; whistle and open saw agree).
-    static const float mix[PM_COUNT][4] = {
-      {0, 0, 0, 0.3235294f}, {0, 0, 0, 0.3235294f},
-      {0, 0.1556356f, 0, 0}, {0, 0.2682927f, 0, 0},
-      {0.2200000f, 0.2200000f, 0, 0},
-      {0.2200000f, 0.4408818f, 0.2200000f, 0},
-      {0.2200000f, 0.6626506f, 0.6626506f, 0.2200000f},
-      {0.1228634f, 0.1228634f, 0, 0},
-      {0, 0.2200000f, 0.4408818f, 0.2200000f},
-      {0.2200000f, 0.4408818f, 0.4408818f, 0},
-      {0.2200000f, 0.6626506f, 1.3333333f, 0.8835341f},
-      {0.1767757f, 0.3542600f, 0.1767757f, 0},
-      {0.2200000f, 0.6626506f, 0.6626506f, 0.2200000f},
-      {0.2200000f, 0.4408818f, 0.4408818f, 0},
-      {0.1610359f, 0.4850479f, 0.9759751f, 0.6467305f},
-    };
-    return mix[pm];
-  }
-
   // Time-continuous empirical paired-Zener limiter. For excess voltage
   // d = |v| - knee > 0, solve d' = -d^3/(3 * headroom^2 * h0) exactly.
   // h0 is the old limiter's nominal core step. Its leading cubic term
@@ -1673,9 +1015,7 @@ class VoiceFilter {
     return std::copysign(4.3f + attenuated, x);
   }
 
-  // The Ambika card has no switchable pole network or SFM. Keep the
-  // fixed circuit out of the experimental Mission integrator, while
-  // preserving the RK4 operation order and the per-step limiter.
+  // Native Ambika 4P: fixed LP4 circuit, RK4 and per-step limiter.
   float ProcessAmbika4P(float in, float ff) {
     const float h = step_;
     const float scale = kThermal2 / kFourPoleFeedbackDivider;
@@ -1711,78 +1051,6 @@ class VoiceFilter {
       for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
     }
     return v_[3];
-  }
-
-  float Process4P(float in, float ff) {
-    if (!Mission4PM()) return ProcessAmbika4P(in, ff);
-    const bool extras = FourPoleExtrasEnabled();
-    const PoleMixMode pm = extras ? pole_mix_ : PM_LP4;
-    const Flavour fl = extras ? flavour_ : FLAVOUR_LIQUID;
-    const bool soft = fl == FLAVOUR_MS || fl == FLAVOUR_WHACKY;
-
-    FourPoleParams p;
-    p.w = w_;
-    const float h = step_;
-    const float sfm_step = sfm_step_coeff_;
-    p.w_max = 0.7f / h;
-    p.k = LoopGain4P();
-    p.wobble = (fl == FLAVOUR_WOBBLY || fl == FLAVOUR_WHACKY) ? 1.0f : 0.0f;
-    p.fast_first = Mission4PM() && !FirstCellInLoop(pm);
-    p.feedback_scale = kThermal2 / (Mission4PM() ? 0.0909091f : kFourPoleFeedbackDivider);
-    p.feedforward_ratio = Mission4PM() ? (0.00990099f / 0.0909091f) : kFourPoleFeedforwardRatio;
-    p.first_knee = Mission4PM() ? 3.1f : 4.3f;
-    p.wobble_state = sfm_low_;
-    p.effective_w = p.w;
-    p.rate_locked = false;
-
-    float x = 0.0f;
-    for (int s = 0; s < substeps_; ++s) {
-      p.rate_locked = false;
-      p.wobble_state = sfm_low_;
-      p.effective_w = FourPoleCellRate(v_, p);
-      p.rate_locked = true;
-      float d1[4], d2[4], mid[4];
-      Derivative4P(v_, in, ff, p, d1, &x);
-      const bool exact = exact_4pm_ && exact_cap_ && Mission4PM() && !soft && !p.fast_first;
-      if (exact) d1[0] *= 220e-12f / ExactCTotal(v_[0]);
-      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
-      if (p.fast_first) {
-        mid[0] = FastFirstCellStep(v_[0], x, p.effective_w, 0.5f * h); if (soft) mid[0] = ZenerClamp(mid[0], 0.65f, 0.20f);
-      }
-      FourPoleParams p_mid = p;
-      p_mid.wobble_state = sfm_low_ +
-          0.5f * sfm_step * (mid[0] - sfm_low_);
-      Derivative4P(mid, in, ff, p_mid, d2, &x);
-      const float c_mid = exact ? ExactCTotal(mid[0]) : 220e-12f;
-      if (exact) d2[0] *= 220e-12f / c_mid;
-      for (int i = 1; i < 4; ++i) v_[i] += h * d2[i];
-      if (p.fast_first) {
-        v_[0] = FastFirstCellStep(v_[0], x, p.effective_w, h);
-      } else {
-        v_[0] += h * d2[0];
-      }
-      // The Ambika uses a back-to-back 3.6V Zener pair (about 4.3V including
-      // one forward junction); 4PM uses 2.4V Zeners (about 3.1V). MS/whacky
-      // replace that limiter with ordinary silicon diodes (about 0.65V).
-      const float first_knee = soft ? 0.65f : p.first_knee;
-      if (exact) v_[0] = ExactLimit(v_[0], c_mid);
-      else if (exact_4pm_ && !exact_cap_ && Mission4PM() && !soft)
-        v_[0] = PairLimit(v_[0] >= 0.0f ? exact_inv_pos_[0] : exact_inv_neg_[0], v_[0]);
-      else if (exact_4pm_ && Mission4PM() && !soft) v_[0] = ExactLimit(v_[0], ExactCTotal(v_[0]));
-      else if (fit_4pm_ && Mission4PM() && !soft) v_[0] = FitLimit(v_[0]);
-      else v_[0] = (pair_law_4p_ && !soft && !Mission4PM())
-          ? PairLimit(pair_inv_4p_, v_[0])
-          : ZenerClamp(v_[0], first_knee, soft ? 0.20f : 0.70f);
-      const float rail = Mission4PM() ? 3.5f : 6.5f;
-      for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], rail);
-      if (Mission4PM()) sfm_low_ += sfm_step * (v_[0] - sfm_low_);
-    }
-    const float* m = MissionPoleMix(pm);
-    if (!extras) return v_[3];
-    // The 4051 pole mux feeds the inverting IC2C summing amplifier. Even LP4
-    // passes through this resistor network on the 4PM board.
-    return HardClip(
-        -(m[0] * v_[0] + m[1] * v_[1] + m[2] * v_[2] + m[3] * v_[3]), 3.5f);
   }
 
   // -- SMR4: four LM13700 stages, each with its own tanh --------------------
@@ -1841,30 +1109,16 @@ class VoiceFilter {
   int inner_;                        // core samples per Process() call
   int substeps_;
   int requested_substeps_;
-  double rate_factor_ = 1.0;   // core rate / kCoreRate, set by ConfigureInternalRate
-  bool rate_cut_allowed_ = true;   // SetMissionRateCut
   float step_;
   bool pair_law_ = false;
   bool pair_law_4p_ = false;
   const float* pair_inv_svf_ = nullptr;
   const float* pair_inv_4p_ = nullptr;
-  bool fit_4pm_ = false;
-  bool firmware_4pm_ = FourPmFirmwareEnabled();
-  const float* fit_inv_pos_ = nullptr;
-  const float* fit_inv_neg_ = nullptr;
-  bool exact_4pm_ = false;
-  bool exact_cap_ = false;   // exact candidate with pair capacitance (Cj > 0)
-  float exact_c_lo_ = 0.0f, exact_c_inv_step_ = 0.0f;
-  const float* exact_inv_pos_[kExactBins] = {};
-  const float* exact_inv_neg_[kExactBins] = {};
   Card card_;
   bool two_pole_;
-  bool extras_;
   bool tuned_whistle_;
   bool level_match_;
   float level_gain_;                 // level match gain (1 when off)
-  PoleMixMode pole_mix_;
-  Flavour flavour_;
   uint8_t mode_;
   bool first_controls_;
   float cutoff_, reso_, vca_;
@@ -1874,11 +1128,10 @@ class VoiceFilter {
   float vca_gain_;                   // gain applied to the signal
   float vca_scale_, vca_inv_scale_;  // LM13700 input scale (4P, SMR4)
   float ff_coeff_, ff_low_;          // feedforward coupling capacitor
-  float sfm_step_coeff_, sfm_low_;   // 4PM cutoff self-modulation RC (159 Hz)
   // Coupling capacitors (high-pass, state in double: corners near 1 Hz) and
   // the output op-amp's feedback capacitor (low-pass, core rate).
   double in_hp_coeff_, in_hp_low_, out_hp_coeff_, out_hp_low_;
-  float out_lp_coeff_, out_lp_, mission_mix_low_;
+  float out_lp_coeff_, out_lp_;
   // Coefficients for the current smoothed controls.
   float hz_, g_, damping_, inv_denom_, w_, k_;
   float v_[4];

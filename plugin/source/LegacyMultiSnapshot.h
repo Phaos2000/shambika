@@ -14,8 +14,14 @@ namespace ambika_plugin
                                                  std::size_t partParameters,
                                                  std::size_t parts,
                                                  std::size_t voices,
-                                                 std::size_t retiredExtraBit)
+                                                 std::size_t retiredExtraBit,
+                                                 bool allowLegacy)
     {
+        // Current-version snapshots never have a historical layout. In
+        // particular, a damaged current snapshot with one extra value has
+        // the same length as the pre-YAM Mission layout. Do not reinterpret it.
+        if (! allowLegacy)
+            return saved.size() == expectedSize ? saved : std::vector<int> {};
         const auto removed = 2 * voices + 1;
         const auto yamFields = 2 * parts;
         const auto count = saved.size();

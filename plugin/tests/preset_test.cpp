@@ -3338,6 +3338,30 @@ int main()
         set (migration, partParameterId (4, "filter_cutoff"), 60);
         check (! library.isMultiModified(), "migrated MULTI baseline is correctly aligned for all six parts");
 
+        // A v5 snapshot with one extra slot has the same length as a
+        // v4 pre-YAM/Mission snapshot; never reinterpret a damaged v5 baseline
+        // as that historical layout. The restored sound becomes the fallback
+        // reference, retaining the MULTI identity but not a corrupted baseline.
+        {
+            auto currentTree = juce::ValueTree::fromXml (*juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize()));
+            auto currentMulti = currentTree.getChildWithName ("Presets").getChildWithName ("Multi");
+            auto malformed = juce::JSON::parse (currentMulti.getProperty ("snapshotV1").toString());
+            auto* slots = malformed.getArray();
+            if (slots != nullptr) slots->add (127);
+            currentMulti.setProperty ("snapshotV1", juce::JSON::toString (malformed, true), nullptr);
+            juce::MemoryBlock corrupt;
+            juce::AudioProcessor::copyXmlToBinary (*currentTree.createXml(), corrupt);
+            migration.setStateInformation (corrupt.getData(), (int) corrupt.getSize());
+            check (slots != nullptr && (int) currentTree.getProperty ("stateVersion", 0) >= 5
+                       && library.multiFile() == native && ! library.isMultiModified()
+                       && get (migration, partParameterId (4, "filter_cutoff")) == 11,
+                   "current MULTI snapshot with an extra slot uses the restored sound as its reference");
+            set (migration, partParameterId (4, "filter_cutoff"), 60);
+            check (library.isMultiModified(), "malformed MULTI fallback still detects edits");
+            set (migration, partParameterId (4, "filter_cutoff"), 11);
+            check (! library.isMultiModified(), "malformed MULTI fallback clears on revert");
+        }
+
         // Native file shape validation, including a future-format version,
         // must run before any mutation of the loaded multi or program.
         auto reject = [&] (const juce::File& file, const juce::String& label)

@@ -1,7 +1,7 @@
 // Modified 2026 by Phaos: new file, part of Shambika.
 
 // Level of one held note across the keyboard, for every filter card, filter
-// mode, 4-Pole Mission pole mix and flavour, with a user's preset
+// mode, with a user's preset
 // (TESTSHIT: resonance at maximum, cutoff 96, envelope 3 on the VCA).
 //
 //   ambika_note_level_test            the test (exit code 0 = pass)
@@ -77,29 +77,24 @@ struct Setting {
   int card;          // 0 SVF, 1 4P, 2 SMR4
   bool two_pole;
   int mode;          // patch filter mode (SVF)
-  int pole_mix;      // 4P
-  int flavour;       // 4P
   int resonance;
   std::string name;
 };
 
 struct Measure { double rms; double peak; bool finite; };
 
-Measure PlayNote(const Setting& s, int note, bool extras, bool match = true) {
+Measure PlayNote(const Setting& s, int note, bool match = true) {
   avrlib::Random::Seed(0x21);
   static Engine engine;   // large; keep it off the stack
   engine.SetOversampling(Oversampling());
   engine.Init(kRate);
   uint32_t additions = ambika::plugin::kLegacyExtras;
-  if (!extras) additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
   // Diagnostics: NLT_NO_LEVEL_MATCH measures the cards at their own levels.
   if (!match || std::getenv("NLT_NO_LEVEL_MATCH"))
     additions &= ~(1u << ambika::plugin::kExtraLevelMatch);
   engine.SetAdditions(additions);
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
     engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
-    engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                  static_cast<uint8_t>(s.flavour));
   }
   ambika::Patch patch = PresetPatch(engine);
   patch.filter[0].mode = static_cast<uint8_t>(s.mode);
@@ -171,8 +166,6 @@ Artefact Inharmonic(const Setting& s, int note, int balance = 0,
   engine.SetAdditions(ambika::plugin::kLegacyExtras);
   for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
     engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
-    engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                  static_cast<uint8_t>(s.flavour));
   }
   ambika::Patch patch = PresetPatch(engine);
   patch.filter[0].mode = static_cast<uint8_t>(s.mode);
@@ -252,10 +245,10 @@ int main(int argc, char** argv) {
   if (diag) resos = { 0, 32, 40, 48, 56, 63 };
   for (int reso : resos) {
     for (int mode = 0; mode < 4; ++mode)
-      settings.push_back({ 0, false, mode, 0, 0, reso, "SVF mode " + std::to_string(mode) });
-    settings.push_back({ 1, false, 0, 0, 0, reso, "4P LP4" });
-    settings.push_back({ 2, false, 0, 0, 0, reso, "SMR4" });
-    settings.push_back({ 2, true, 0, 0, 0, reso, "SMR4 2-pole" });
+      settings.push_back({ 0, false, mode, reso, "SVF mode " + std::to_string(mode) });
+    settings.push_back({ 1, false, 0, reso, "4P LP4" });
+    settings.push_back({ 2, false, 0, reso, "SMR4" });
+    settings.push_back({ 2, true, 0, reso, "SMR4 2-pole" });
   }
   for (Setting& s : settings) s.name += " reso " + std::to_string(s.resonance);
 
@@ -272,8 +265,6 @@ int main(int argc, char** argv) {
         engine.SetAdditions(ambika::plugin::kLegacyExtras);
         for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
           engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
-          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                        static_cast<uint8_t>(s.flavour));
         }
         ambika::Patch patch = PresetPatch(engine);
         patch.filter[0].mode = static_cast<uint8_t>(s.mode);
@@ -313,17 +304,11 @@ int main(int argc, char** argv) {
       static Engine engine;
       engine.SetOversampling(Oversampling());
       engine.Init(kRate);
-      // DUMP_PLAIN_4P=1: the 4-pole additions (pole mix, flavour) off;
       // DUMP_TWO_POLE=1: the card's 2-pole switch on.
-      uint32_t additions = ambika::plugin::kLegacyExtras;
-      if (std::getenv("DUMP_PLAIN_4P"))
-        additions &= ~(1u << ambika::plugin::kExtraFourPoleModes);
-      engine.SetAdditions(additions);
+      engine.SetAdditions(ambika::plugin::kLegacyExtras);
       for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
         engine.SetVoiceCard(v, static_cast<uint8_t>(s.card),
                             s.two_pole || std::getenv("DUMP_TWO_POLE") != nullptr);
-        engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                      static_cast<uint8_t>(s.flavour));
       }
       ambika::Patch patch = PresetPatch(engine);
       patch.filter[0].mode = static_cast<uint8_t>(s.mode);
@@ -367,8 +352,6 @@ int main(int argc, char** argv) {
         engine.SetAdditions(ambika::plugin::kLegacyExtras);
         for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
           engine.SetVoiceCard(v, static_cast<uint8_t>(s.card), s.two_pole);
-          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                        static_cast<uint8_t>(s.flavour));
         }
         ambika::Patch patch = PresetPatch(engine);
         patch.filter[0].mode = static_cast<uint8_t>(s.mode);
@@ -412,8 +395,6 @@ int main(int argc, char** argv) {
       auto set_card = [&](bool svf) {
         for (uint8_t v = 0; v < ambika::plugin::kNumVoices; ++v) {
           engine.SetVoiceCard(v, static_cast<uint8_t>(svf ? 0 : s.card), !svf && s.two_pole);
-          engine.SetVoiceFourPoleExtras(v, static_cast<uint8_t>(s.pole_mix),
-                                        static_cast<uint8_t>(s.flavour));
         }
       };
       set_card(svf_notes > 0);
@@ -487,7 +468,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "osc") == 0) {
     // Oscillators alone through the open SVF: osc 1, osc 2 (one octave
     // down, so the grid is half the note), then both.
-    const Setting open = { 0, false, 0, 0, 0, 0, "open" };
+    const Setting open = { 0, false, 0, 0, "open" };
     const int s2 = argc > 2 ? std::atoi(argv[2]) : 1;
     for (int note = 24; note <= 108; note += s2) {
       const Artefact a = Inharmonic(open, note, 0, 127, 1.0);
@@ -543,12 +524,12 @@ int main(int argc, char** argv) {
   };
 
   // Common LP target at resonance 63 (mean of notes 36..84).
-  // Hidden 4P retains the original independent legacy gain target.
+  // The 4P card retains its independent gain target.
   const double kCardLimit = 3.0;   // dB
   auto card_checked = [](const Setting& s) {
     if (s.resonance != 63) return false;
     if (s.card == 0) return s.mode == 0;
-    if (s.card == 1) return false; // hidden 4P retains independent legacy gains
+    if (s.card == 1) return false; // 4P retains independent gain
     return true;
   };
   double card_lo = 1e9, card_hi = -1e9;
@@ -597,30 +578,30 @@ int main(int argc, char** argv) {
                 card_hi_name.c_str(), card_bad ? "  FAIL" : "");
     if (card_bad) ++failures;
   }
-  // Check signed gains, unchanged modes, legacy Ambika 4P and peak bounds.
+  // Check signed gains, unchanged modes, Ambika 4P and peak bounds.
   if (!only && !std::getenv("NLT_NO_LEVEL_MATCH")) {
-    struct Point { int card; bool two; int mode; int resonance; double lo, hi; bool mission; };
+    struct Point { int card; bool two; int mode; int resonance; double lo, hi; };
     // SVF LP trim at resonance 63: -9 dB with the production clamp (AMBIKA_PAIR_LAW=0),
     // -2.6 dB with the pair law (same matched level).
     const char* pair_env = std::getenv("AMBIKA_PAIR_LAW");
     const double svf63 = (pair_env && pair_env[0] == '0') ? -9.0 : -2.6;
     const Point points[] = {
-      {0,false,0,0,-0.03,0.03,false}, {0,false,0,32,-2.03,-1.97,false},
-      {0,false,0,63,svf63-0.03,svf63+0.03,false}, {0,false,1,63,-0.03,0.03,false},
-      {0,false,2,63,-0.03,0.03,false}, {0,false,3,63,-0.03,0.03,false}, // patch clamps 3 to HP
-      {2,false,0,0,-1.50,-1.10,false}, {2,true,0,0,-1.80,-1.30,false},
-      {2,false,0,63,3.95,4.05,false}, {2,true,0,63,1.40,2.50,false},
-      {1,false,0,63,7.25,7.35,false}
+      {0,false,0,0,-0.03,0.03}, {0,false,0,32,-2.03,-1.97},
+      {0,false,0,63,svf63-0.03,svf63+0.03}, {0,false,1,63,-0.03,0.03},
+      {0,false,2,63,-0.03,0.03}, {0,false,3,63,-0.03,0.03}, // patch clamps 3 to HP
+      {2,false,0,0,-1.50,-1.10}, {2,true,0,0,-1.80,-1.30},
+      {2,false,0,63,3.95,4.05}, {2,true,0,63,1.40,2.50},
+      {1,false,0,63,7.25,7.35}
     };
     for (const auto& point : points) {
-      const Setting card = {point.card, point.two, point.mode, 0, 0, point.resonance, "gain"};
-      const auto dry = PlayNote(card, 60, point.mission, false);
-      const auto wet = PlayNote(card, 60, point.mission, true);
+      const Setting card = {point.card, point.two, point.mode, point.resonance, "gain"};
+      const auto dry = PlayNote(card, 60, false);
+      const auto wet = PlayNote(card, 60, true);
       const double actual = Db(wet.rms) - Db(dry.rms);
       const bool ok = dry.finite && wet.finite && actual >= point.lo &&
                       actual <= point.hi && wet.peak <= 0.5;
-      std::printf("Level match card %d mission %d two %d mode %d reso %2d: %.2f dB (%.2f..%.2f), peak %.3f %s\n",
-                  point.card, point.mission, point.two, point.mode, point.resonance, actual,
+      std::printf("Level match card %d two %d mode %d reso %2d: %.2f dB (%.2f..%.2f), peak %.3f %s\n",
+                  point.card, point.two, point.mode, point.resonance, actual,
                   point.lo, point.hi, wet.peak, ok ? "PASS" : "FAIL");
       if (!ok) ++failures;
     }

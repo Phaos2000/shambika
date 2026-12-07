@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
-#include <complex>
 #include <string>
 #include <vector>
 
@@ -624,296 +623,6 @@ bool Near(double value, double target, double tolerance) {
   return std::fabs(value - target) <= tolerance;
 }
 
-std::complex<double> MissionPoleMixResponse(double frequency_hz, double cutoff_hz,
-                                            int mode, uint8_t resonance = 0) {
-  // Independently transcribed from the 4PM pole-mixing paper and resistor
-  // network: gains are 22k/R10 for each selected LP tap.
-  static const double gains[af::PM_COUNT][4] = {
-      {0,0,0,22.0/68.0}, {0,0,0,22.0/68.0},
-      {0,22.0/82.0*0.5800,0,0}, {0,22.0/82.0,0,0},
-      {0.22,0.22,0,0}, {0.22,22.0/49.9,0.22,0},
-      {0.22,22.0/33.2,22.0/33.2,0.22}, {0.22*0.5585,0.22*0.5585,0,0},
-      {0,0.22,22.0/49.9,0.22},
-      {0.22,22.0/49.9,22.0/49.9,0},
-      {0.22,22.0/33.2,22.0/16.5,22.0/24.9},
-      {0.22*0.8035,22.0/49.9*0.8035,0.22*0.8035,0},
-      {0.22,22.0/33.2,22.0/33.2,0.22},
-      {0.22,22.0/49.9,22.0/49.9,0},
-      {0.22*0.7320,22.0/33.2*0.7320,22.0/16.5*0.7320,22.0/24.9*0.7320},
-  };
-  // LP2, BP2, HP2+LP1, PHASER+LP1 carry the output trims fitted to MZD's
-  // card (-4.73, -5.06, -1.90, -2.71 dB).
-  static const bool first_on[af::PM_COUNT] = {
-      true,false,true,false,false,false,false,true,true,false,false,
-      true,true,true,true};
-  const std::complex<double> s(0.0, 2.0 * af::kPi * frequency_hz);
-  const double w = 2.0 * af::kPi * cutoff_hz;
-  const std::complex<double> input_hp = s / (s + 2.0 * af::kPi * 0.33863);
-  const std::complex<double> input = -0.33 * input_hp / (1.0 + s / (2.0 * af::kPi * 48229.0));
-  const double mission_loop = af::FourPoleMissionLoopGain(resonance / 255.0f);
-  const std::complex<double> hp_ff = s / (s + 2.0 * af::kPi * 7.1627);
-  std::complex<double> poles[4];
-  // SLP: C21 path, pole ratio and cell gain fitted to MZD's card (5, 1.03).
-  const double first_w = first_on[mode] ? w : af::FourPmFastRatio() * w;
-  const double first_g = first_on[mode] ? 1.0 : af::FourPmFastGain();
-  const std::complex<double> first_cell = -first_g * first_w / (s + first_w);
-  const std::complex<double> cell = -w / (s + w);
-  const std::complex<double> loop = first_cell * cell * cell * cell;
-  const std::complex<double> x = input *
-      (1.0 + mission_loop * (0.00990099 / 0.0909091) * hp_ff) /
-      (1.0 + mission_loop * loop);
-  poles[0] = first_cell * x;
-  for (int i = 1; i < 4; ++i) {
-    poles[i] = cell * poles[i - 1];
-  }
-  std::complex<double> output(0.0, 0.0);
-  for (int i = 0; i < 4; ++i) output -= gains[mode][i] * poles[i];
-  output *= s / (s + 2.0 * af::kPi * 3.078);
-  output *= 1.0 / (1.0 + s / (2.0 * af::kPi * 48229.0));
-  output *= 16.0 * (0.3 - 0.018);
-  return output;
-}
-
-double RipplesResonanceCurrent(double resonance) {
-  // Original Eureka/Milkman RipplesEngine::VtoIConverter, source revision
-  // 6329a29. The path is the 47k/22k/62k current converter in that model.
-  constexpr double feedback_r = 47000.0;
-  constexpr double control_r = 22000.0;
-  constexpr double pot_r = 62000.0;
-  const double vp = 12.0 * resonance;
-  const double vnom = -vp * feedback_r / pot_r;
-  const double vout = std::max(vnom, -10.0);
-  const double nrc = pot_r * feedback_r;
-  const double nrp = control_r * feedback_r;
-  const double nrfb = control_r * pot_r;
-  const double vneg = (vp * nrp + vout * nrfb) / (nrc + nrp + nrfb);
-  return std::max((vneg - vout) / feedback_r, 0.0);
-}
-
-std::complex<double> OriginalRipplesLinearResponse(double frequency_hz,
-                                                   double cutoff_hz,
-                                                   double resonance) {
-  // Exact small-signal LP4 formula from ripples_core.h at 6329a29. This is a
-  // source-based response comparison; it excludes the separate lp4vca output.
-  constexpr double cell_r = 33000.0;
-  constexpr double input_gain = 33000.0 / 100000.0;
-  constexpr double feedback_gain = 1000.0 / 23000.0;
-  constexpr double feedforward_gain = 1000.0 / 301000.0;
-  constexpr double feedforward_r = 301000.0;
-  constexpr double feedforward_c = 220e-9;
-  constexpr double vt2 = 2.0 * 8.617333262145e-5 * (40.0 + 273.15);
-  const double ota = cell_r * RipplesResonanceCurrent(resonance) / vt2;
-  const std::complex<double> s(0.0, 2.0 * af::kPi * frequency_hz);
-  const double w = 2.0 * af::kPi * cutoff_hz;
-  const std::complex<double> cell = -w / (s + w);
-  const std::complex<double> hp_ff = s / (s + 1.0 / (feedforward_r * feedforward_c));
-  const std::complex<double> a = input_gain + ota * feedforward_gain * hp_ff;
-  const double b = ota * feedback_gain;
-  const std::complex<double> cell4 = cell * cell * cell * cell;
-  const std::complex<double> u = a / (1.0 + b * cell4);
-  return (-100000.0 / 33000.0) * cell4 * u;
-}
-
-struct MissionRingdownStats {
-  double rms = 0.0;
-  double cutoff_fundamental = 0.0;
-  double crossing_hz = 0.0;
-};
-
-// Exact 4PM (AMBIKA_4PM_EXACT=1, filter-4pm-exact3 section 14): the cells sit
-// at the V2164 cutoff law frequency and the input carries the Shruthi
-// oscillator scale (2.5/2.048 x 0.5 x 0.931 = 0.568); the firmware scales the
-// resonance byte by 92/256, so the onset moves to bytes 184/188 (codes 66/67)
-// and the slower build-up near that onset needs a longer probe. The LP4
-// loop oscillates at the cell frequency.
-bool MissionExact() { return af::FourPmExactEnabled(); }
-double MissionCellHz(double cutoff) {
-  return MissionExact() && af::FourPmExactVca()
-      ? static_cast<double>(af::FourPmExactCellHz(static_cast<float>(cutoff)))
-      : af::FourPoleMissionCutoffToHz(cutoff);
-}
-double MissionInputScale() {
-  return MissionExact() ? static_cast<double>(af::FourPmExactInputGain()) : 1.0;
-}
-MissionRingdownStats MeasureMissionRingdown(uint8_t resonance, double reference_hz = 384.0,
-                                            uint8_t cutoff = 120,
-                                            int total = 72000) {
-  af::VoiceFilter filter;
-  filter.Init(48000.0, 39200.0, 2);
-  filter.SetCard(af::CARD_4P);
-  filter.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
-  filter.SetControls(cutoff, resonance, 0, 1.0f);
-  for (int i = 0; i < 4000; ++i) filter.Tick();
-  const int first = total - 24000;
-  const int count = total - first;
-  double sum_sq = 0.0, si = 0.0, co = 0.0;
-  int crossings = 0;
-  float previous = 0.0f;
-  for (int n = 0; n < total; ++n) {
-    const float y = filter.Process(n == 0 ? 0.005f : 0.0f);
-    if (n < first) continue;
-    sum_sq += static_cast<double>(y) * y;
-    const double phase = 2.0 * af::kPi * reference_hz * n / 48000.0;
-    si += y * std::sin(phase);
-    co += y * std::cos(phase);
-    if ((y < 0.0f && previous >= 0.0f) || (y >= 0.0f && previous < 0.0f)) ++crossings;
-    previous = y;
-  }
-  return {std::sqrt(sum_sq / count), 2.0 * std::hypot(si, co) / count,
-          crossings / (2.0 * (count / 48000.0))};
-}
-void TestMissionPoleMixResponses() {
-  constexpr double sample_rate = 48000.0;
-  constexpr double input_amplitude = 0.001;
-  constexpr uint8_t cutoff = 120;
-  constexpr double cutoff_hz = 12.0 * 32.0;
-  const double cell_hz = MissionCellHz(cutoff);
-  const double input_scale = MissionInputScale();
-  const double frequencies[] = {234.375, 527.34375, 1171.875};
-  bool accurate = af::FourPoleMissionLoopGain(1.0f) == 16.0f &&
-      Near(af::FourPoleMissionCutoffToHz(120.0), cutoff_hz, 1e-9);
-  double worst = 0.0;
-  int measured = 0;
-  for (int mode = 0; mode < af::PM_COUNT; ++mode) {
-    for (int flavour = 0; flavour < af::FLAVOUR_COUNT; ++flavour) {
-      for (double frequency : frequencies) {
-        af::VoiceFilter signal, noise_only;
-        signal.Init(sample_rate, 39200.0, 2);
-        noise_only.Init(sample_rate, 39200.0, 2);
-        signal.SetCard(af::CARD_4P);
-        noise_only.SetCard(af::CARD_4P);
-        signal.SetExtras(true, static_cast<af::PoleMixMode>(mode),
-                         static_cast<af::Flavour>(flavour));
-        noise_only.SetExtras(true, static_cast<af::PoleMixMode>(mode),
-                             static_cast<af::Flavour>(flavour));
-        signal.SetControls(cutoff, 0, 0, 0.3f);
-        noise_only.SetControls(cutoff, 0, 0, 0.3f);
-        for (int i = 0; i < 1200; ++i) {
-          signal.Tick();
-          noise_only.Tick();
-        }
-        double si = 0.0, co = 0.0;
-        const int total = 8192;
-        const int warm = total / 2;
-        for (int n = 0; n < total; ++n) {
-          const double phase = 2.0 * af::kPi * frequency * n / sample_rate;
-          const float input = static_cast<float>(input_amplitude * std::sin(phase));
-          const float y = signal.Process(input);
-          const float baseline = noise_only.Process(0.0f);
-          if (n >= warm) {
-            const double sample = y - baseline;
-            si += sample * std::sin(phase);
-            co += sample * std::cos(phase);
-          }
-        }
-        const double measured_amplitude = 2.0 * std::hypot(si, co) / warm;
-        const double expected_amplitude = input_amplitude * input_scale *
-            std::abs(MissionPoleMixResponse(frequency, cell_hz, mode));
-        const double error = std::fabs(measured_amplitude / expected_amplitude - 1.0);
-        worst = std::max(worst, error);
-        accurate &= std::isfinite(error) && error < 0.10;
-        ++measured;
-      }
-    }
-  }
-  std::printf("Shruthi 4PM transfer response: %d mode/flavour/frequency cases, worst %.2f%% "
-              "(exact %d, cell %.2f Hz, input scale %.4f)\n",
-              measured, worst * 100.0, MissionExact() ? 1 : 0, cell_hz, input_scale);
-  Check(accurate, "filter: 4PM all 15 modes x 4 flavours match published linear responses and 10p switched cell");
-
-  // Directly compare with the historic Eureka Ripples small-signal response.
-  // Match a stable small-signal feedback-loop setting, then level-match LP4 at
-  // fc. A loop gain at or above 4 reaches self-oscillation for this four-cell
-  // denominator and is not a valid linear transfer anchor.
-  constexpr uint8_t mission_resonance_byte = 32;
-  constexpr double mission_resonance = mission_resonance_byte / 255.0;
-  const double mission_loop = af::FourPoleMissionLoopGain(mission_resonance);
-  const double ripples_loop_per_control =
-      33000.0 * RipplesResonanceCurrent(1.0) /
-      (2.0 * 8.617333262145e-5 * (40.0 + 273.15)) * (1000.0 / 23000.0);
-  const double ripples_resonance = mission_loop / ripples_loop_per_control;
-  const auto new_at_fc = MissionPoleMixResponse(cutoff_hz, cutoff_hz, af::PM_LP4, mission_resonance_byte);
-  const auto old_at_fc = OriginalRipplesLinearResponse(cutoff_hz, cutoff_hz,
-                                                        ripples_resonance);
-  const double level_match = std::abs(old_at_fc / new_at_fc);
-  double worst_level_matched_db = 0.0;
-  for (double ratio : {0.25, 0.5, 1.0, 2.0, 4.0}) {
-    const double frequency = cutoff_hz * ratio;
-    const auto mission = MissionPoleMixResponse(frequency, cutoff_hz,
-                                                af::PM_LP4, mission_resonance_byte);
-    const auto ripples = OriginalRipplesLinearResponse(
-        frequency, cutoff_hz, ripples_resonance);
-    const double db = 20.0 * std::log10(
-        std::max(1e-15, level_match * std::abs(mission) / std::abs(ripples)));
-    worst_level_matched_db = std::max(worst_level_matched_db, std::fabs(db));
-  }
-  std::printf("Ripples source-response comparison: loop matched %.4f (Ripples control %.3f); "
-              "LP4 level-matched at %.1f Hz; worst shape delta %.2f dB over 0.25-4x fc\n",
-              mission_loop, ripples_resonance, cutoff_hz, worst_level_matched_db);
-  Check(mission_loop < 4.0 && ripples_resonance < 1.0 && std::isfinite(worst_level_matched_db) && worst_level_matched_db <= 0.05, "filter: stable level-matched 4PM/Ripples LP4 small-signal shape");
-  // The four-cell LP4 loop crosses unity near loop gain 4. Verify that the
-  // nonlinear path decays just below onset and sustains a cutoff-pitched ring
-  // just above it. This is a model stability regression, not a hardware fit.
-  const uint8_t below_byte = MissionExact() ? 188 : 63;
-  const uint8_t above_byte = MissionExact() ? 192 : 65;
-  // Exact mode probes at cutoff byte 160 (cutoff 80 on note 64), where VOL's
-  // second session shows the edge: resonance 48 (byte 192) holds a whistle,
-  // 47 (byte 188) does not (section 16). The low-frequency leak raises the
-  // onset at lower cutoffs, so the edge is cutoff-dependent.
-  const uint8_t probe_cutoff = MissionExact() ? 160 : 120;
-  const double whistle_hz = MissionExact() ? MissionCellHz(160.0) : 384.0;
-  const double whistle_tolerance_hz = MissionExact() ? 0.01 * whistle_hz : 2.0;
-  const int probe_samples = MissionExact() ? 480000 : 72000;
-  const MissionRingdownStats below_onset =
-      MeasureMissionRingdown(below_byte, whistle_hz, probe_cutoff, probe_samples);
-  const MissionRingdownStats above_onset =
-      MeasureMissionRingdown(above_byte, whistle_hz, probe_cutoff, probe_samples);
-  // The fundamental is read at the measured whistle pitch: near the onset the
-  // leak pulls it a few hertz from the cell frequency, which is enough to
-  // cancel a fixed-frequency correlation over the 0.5 s window.
-  const double fundamental = MissionExact()
-      ? MeasureMissionRingdown(above_byte, above_onset.crossing_hz, probe_cutoff, probe_samples)
-            .cutoff_fundamental
-      : above_onset.cutoff_fundamental;
-  std::printf("4PM ringdown onset probe: byte %d tail %.6g V; byte %d tail %.4f V at %.1f Hz (expected %.1f Hz, fundamental %.4f V)\n",
-              below_byte, below_onset.rms, above_byte, above_onset.rms,
-              above_onset.crossing_hz, whistle_hz, fundamental);
-  // Exact mode (refit to VOL's second session, section 15): just above
-  // onset the whistle is weaker (about 0.08 V here), as on the hardware,
-  // where resonance 48 already sits 10 dB under resonance 63.
-  const double above_min_rms = MissionExact() ? 0.03 : 0.1;
-  Check(below_onset.rms < 0.001 && above_onset.rms > above_min_rms &&
-        std::fabs(above_onset.crossing_hz - whistle_hz) < whistle_tolerance_hz &&
-        fundamental > above_onset.rms,
-        "filter: 4PM self-oscillation onset brackets bytes 63-65 near cutoff");
-
-  // The Ambika tuner table is calibrated for the Ambika circuit. Selecting
-  // the distinct 4PM board must not apply that unrelated resonance trim.
-  af::VoiceFilter mission_raw, mission_tuned;
-  mission_raw.Init(48000.0, 39200.0, 2);
-  mission_tuned.Init(48000.0, 39200.0, 2);
-  mission_raw.SetCard(af::CARD_4P);
-  mission_tuned.SetCard(af::CARD_4P);
-  mission_raw.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
-  mission_tuned.SetExtras(true, af::PM_LP4, af::FLAVOUR_LIQUID);
-  mission_raw.SetControls(144, 255, 0, 0.4f);
-  mission_tuned.SetControls(144, 255, 0, 0.4f);
-  mission_tuned.SetTunedWhistle(true);
-  for (int i = 0; i < 1200; ++i) {
-    mission_raw.Tick();
-    mission_tuned.Tick();
-  }
-  bool mission_table_isolated = true;
-  for (int i = 0; i < 12000; ++i) {
-    const float input = 0.4f * static_cast<float>(
-        std::sin(2.0 * af::kPi * 320.0 * i / 48000.0));
-    mission_table_isolated &= mission_raw.Process(input) ==
-                               mission_tuned.Process(input);
-  }
-  Check(mission_table_isolated,
-        "filter: the Ambika whistle table does not retune the distinct 4PM circuit");
-}
-
 void TestFilterCards() {
   using ambika::plugin::AnalogVoice;
   const char* names[] = { "SVF", "4P", "SMR4" };
@@ -938,16 +647,6 @@ void TestFilterCards() {
     worst = std::max(worst, std::fabs(static_cast<double>(af::FastTanh(x)) - std::tanh(static_cast<double>(x))));
   }
   Check(worst < 2e-4, "filter: the fast tanh is within 2e-4 of tanh");
-  double exp2_error = 0.0;
-  for (int i = -3000; i <= 3000; ++i) {
-    const double x = i * 0.001;
-    exp2_error = std::max(exp2_error, std::fabs(
-        static_cast<double>(af::FastCutoffExp2(static_cast<float>(x))) /
-        std::exp2(x) - 1.0));
-  }
-  Check(exp2_error < 1e-3,
-        "filter: the 4PM cutoff-modulation lookup stays within 0.1% of exp2");
-
   // Self-oscillation at full resonance: tracks the cutoff value an octave per
   // 24 steps. The SVF sits on the cutoff law; the 4P and SMR4 are pulled off
   // it by their limiters (by a constant amount, under a semitone).
@@ -1146,17 +845,17 @@ void TestFilterCards() {
     Check(Near(drop, hold + pole + decimator, 0.2), what);  // decimator: 8th-order Butterworth estimate
   }
 
-  // Nothing blows up at the corners, with every 4-Pole Mission mode and
-  // flavour, driven by a full-level square.
+  // Nothing blows up at the corners on any native card, in every SVF
+  // mode, with both SMR4 jumper settings, driven by a full-level square.
   bool bounded = true;
   for (int c = 0; c < af::CARD_COUNT; ++c) {
-    const int mixes = c == af::CARD_4P ? af::PM_COUNT : 1;
-    const int flavours = c == af::CARD_4P ? af::FLAVOUR_COUNT : 1;
-    for (int mix = 0; mix < mixes; ++mix) {
-      for (int flavour = 0; flavour < flavours; ++flavour) {
+    const int modes = c == af::CARD_SVF ? 4 : 1;
+    const int jumpers = c == af::CARD_SMR4 ? 2 : 1;
+    for (int mode = 0; mode < modes; ++mode) {
+      for (int jumper = 0; jumper < jumpers; ++jumper) {
         for (int corner = 0; corner < 4; ++corner) {
-          FilterRun run(static_cast<af::Card>(c), corner & 1 ? 255 : 0, corner & 2 ? 255 : 0, corner);
-          run.filter.SetExtras(true, static_cast<af::PoleMixMode>(mix), static_cast<af::Flavour>(flavour));
+          FilterRun run(static_cast<af::Card>(c), corner & 1 ? 255 : 0, corner & 2 ? 255 : 0, mode);
+          run.filter.SetTwoPole(jumper != 0);
           for (int i = 0; i < 12000; ++i) {
             const float y = run.Step((i / 390) & 1 ? af::kDacVolts : -af::kDacVolts);
             bounded = bounded && std::isfinite(y) && std::fabs(y) < 12.0f;
@@ -1165,7 +864,7 @@ void TestFilterCards() {
       }
     }
   }
-  Check(bounded, "filter: finite and bounded at the corners on every card, mode and flavour");
+  Check(bounded, "filter: finite and bounded at the corners on every native card, mode and jumper setting");
 
   // The whole analog stage: level through an open filter, silence with the
   // VCA closed.
@@ -1250,15 +949,6 @@ void TestVoiceCards() {
       }
     };
   };
-  const auto extras = [voices](int pole_mix, int flavour) {
-    return [=](Engine& engine) {
-      for (int v = 0; v < voices; ++v) {
-        engine.SetVoiceCard(static_cast<uint8_t>(v), af::CARD_4P, false);
-        engine.SetVoiceFourPoleExtras(static_cast<uint8_t>(v), static_cast<uint8_t>(pole_mix),
-                                      static_cast<uint8_t>(flavour));
-      }
-    };
-  };
 
   {
     Engine engine;
@@ -1271,8 +961,6 @@ void TestVoiceCards() {
     Check(svf, "cards: every voice starts with the SVF card");
     engine.SetVoiceCard(2, 9, false);
     engine.SetVoiceCard(9, af::CARD_4P, false);
-    engine.SetVoiceFourPoleExtras(2, 200, 200);
-    engine.SetVoiceFourPoleExtras(9, 1, 1);
     Check(engine.voice_card(2) == af::CARD_SVF && engine.voice_card(9) == af::CARD_SVF,
           "cards: an unknown card or voice number is refused");
   }
@@ -1340,9 +1028,9 @@ void TestVoiceCards() {
   Check(RelativeDifference(smr4_two_pole, reinitialised) < 1e-6,
         "cards: after a change of sample rate the voices still play their card");
 
-  // Retired Shruthi mode/flavour and mask values must not change Ambika LP4.
+  // The reserved legacy extra bit must not change Ambika LP4.
   const std::vector<float> legacy = RenderCards([&](Engine& engine) {
-    extras(6, 2)(engine);
+    all(af::CARD_4P, false)(engine);
     engine.SetAdditions(ambika::plugin::kLegacyExtras | (1u << ambika::plugin::kExtraFourPoleModes));
     Check(!engine.extra(ambika::plugin::kExtraFourPoleModes),
           "cards: retired 4PM extra is removed from the engine mask");
@@ -2524,7 +2212,6 @@ int main() {
   TestPatchEdits();
   TestMultiPart();
   TestRetiredFilterModels();
-  TestMissionPoleMixResponses();
   TestFilterCards();
   TestVoiceCards();
   TestOversampling();

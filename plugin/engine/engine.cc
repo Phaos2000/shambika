@@ -25,9 +25,6 @@ const uint8_t kAllNotesOff = 123;
 }  // namespace
 
 void Engine::Init(double host_sample_rate) {
-  // One-time runtime probe for the guarded Mission decay path; Init is never
-  // called from the render callback.
-  DspPrepareRuntime();
   host_sample_rate_ = host_sample_rate;
   controller_rng_ = 0x21;
   for (uint8_t i = 0; i < kNumVoices; ++i) {

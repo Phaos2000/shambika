@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/partial-hp-qualification.yml'
       - 'plugin/tests/perf/partial_hp_matrix.py'
+      - 'plugin/tests/partial_hp_transition_test.cc'
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,7 +51,7 @@ jobs:
               -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
               -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DAMBIKA_TEST_TWO_LANE_POLICY=OFF \
               -DAMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT=OFF -DAMBIKA_EXPERIMENTAL_PARTIAL_HP="$v" 2>&1 | tee "evidence/configure-$v.log"
-            nice -n 5 cmake --build "build-$v" --target realtime_check ambika_settled_4p_span_test ambika_analog_batch_test ambika_filter_bench ambika_engine_test ambika_pair_filter_mixed_env_test --parallel 2 \
+            nice -n 5 cmake --build "build-$v" --target realtime_check ambika_settled_4p_span_test ambika_partial_hp_transition_test ambika_analog_batch_test ambika_filter_bench ambika_engine_test ambika_pair_filter_mixed_env_test --parallel 2 \
               2>&1 | tee "evidence/build-$v.log"
           done
       - name: Exact long spans and native model regressions
@@ -64,9 +65,18 @@ jobs:
               if [[ "$policy" == pair4p ]]; then fourp=1; fi
               AMBIKA_PAIR_LAW="$pair" AMBIKA_PAIR_LAW_4P="$fourp" \
                 "./build-$v/plugin/ambika_settled_4p_span_test" 2>&1 | tee "evidence/spans-$v-$policy.log"
+              AMBIKA_PAIR_LAW="$pair" AMBIKA_PAIR_LAW_4P="$fourp" \
+                "./build-$v/plugin/ambika_partial_hp_transition_test" 2>&1 | tee "evidence/transitions-$v-$policy.log"
             done
             ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_reference|svf_smr_schematic|pair_filter_mixed_env)$' \
               --no-tests=error --output-on-failure 2>&1 | tee "evidence/ctest-$v.log"
+          done
+      - name: Verify transition hashes across builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for policy in native legacy pair4p; do
+            cmp "evidence/transitions-OFF-$policy.log" "evidence/transitions-ON-$policy.log"
           done
       - name: Paired whole-engine partial-batch timing
         shell: bash

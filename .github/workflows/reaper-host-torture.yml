@@ -129,26 +129,7 @@ jobs:
           log("PASS save")
           local ef=assert(io.open(root.."/expected.txt","w")); ef:write(tostring(expected)); ef:close()
           log("PASS saved parameter")
-          r.SetEditCurPos(0,false,false)
-          r.Main_OnCommand(1007,0)
-          later(1,function()
-            check((r.GetPlayState() & 1)==1,"playback not active")
-            log("PASS playback started")
-            local n=0
-            local function tick()
-              n=n+1
-              r.TrackFX_Show(t,i,3)
-              r.TrackFX_SetParamNormalized(t,i,n%count,(n%17)/16)
-              r.TrackFX_Show(t,i,2)
-              if n<30 then later(0.15,tick) else
-                r.Main_OnCommand(1016,0)
-                log("PASS MIDI plus live editor/automation cycles")
-                log("PASS PHASE1")
-
-              end
-            end
-            tick()
-          end)
+          log("PASS PHASE1")
           '@ | Set-Content -Encoding utf8 $script
           $reopen = Join-Path $root 'reopen.lua'
           @'
@@ -169,16 +150,34 @@ jobs:
           local expected=tonumber(f:read("*a")); f:close()
           check(math.abs(r.TrackFX_GetParamNormalized(t,0,0)-expected)<0.01,"parameter restore")
           log("PASS fresh project reload")
-          r.TrackFX_Show(t,0,3)
-          local start=r.time_precise()
-          local function wait()
-            if r.time_precise()-start<0.5 then r.defer(wait); return end
-            r.TrackFX_Show(t,0,2)
-            check(r.TrackFX_Delete(t,0),"remove restored FX")
-            log("PASS removal")
-            log("PASS COMPLETE")
+          r.SetEditCurPos(0,false,false)
+          r.OnPlayButton()
+          local started=r.time_precise()
+          local function checkplay()
+            if (r.GetPlayState() & 1)==0 and r.time_precise()-started<5 then r.defer(checkplay); return end
+            local playing=(r.GetPlayState() & 1)==1
+            log("TRANSPORT "..tostring(playing).." state="..r.GetPlayState())
+            local n=0
+            local function tick()
+              n=n+1
+              r.TrackFX_Show(t,0,3)
+              r.TrackFX_SetParamNormalized(t,0,n%r.TrackFX_GetNumParams(t,0),(n%17)/16)
+              local at=r.time_precise()
+              local function close()
+                if r.time_precise()-at<0.15 then r.defer(close); return end
+                r.TrackFX_Show(t,0,2)
+                if n<30 then r.defer(tick); return end
+                r.OnStopButton()
+                check(r.TrackFX_Delete(t,0),"remove restored FX")
+                log("PASS removal and 30 timed editor/automation cycles")
+                if not playing then log("FAIL transport did not start"); return end
+                log("PASS COMPLETE")
+              end
+              r.defer(close)
+            end
+            tick()
           end
-          r.defer(wait)
+          r.defer(checkplay)
           '@ | Set-Content -Encoding utf8 $reopen
           $exe = $env:REAPER_TEST_EXE
           $cfg = Join-Path $root 'reaper.ini'
@@ -187,7 +186,7 @@ jobs:
             $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
             $deadline = (Get-Date).AddSeconds(90)
             while (!$p.HasExited -and (Get-Date) -lt $deadline) {
-              if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch $marker -Quiet)) { break }
+              if (Test-Path $log) { if ((Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern "FAIL " -Quiet)) { break } }
               Start-Sleep -Seconds 1
               $p.Refresh()
             }

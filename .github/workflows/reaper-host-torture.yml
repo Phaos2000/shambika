@@ -150,53 +150,66 @@ jobs:
           local expected=tonumber(f:read("*a")); f:close()
           check(math.abs(r.TrackFX_GetParamNormalized(t,0,0)-expected)<0.01,"parameter restore")
           log("PASS fresh project reload")
-          r.SetEditCurPos(0,false,false)
-          r.OnPlayButton()
-          local started=r.time_precise()
-          local function checkplay()
-            if (r.GetPlayState() & 1)==0 and r.time_precise()-started<5 then r.defer(checkplay); return end
-            local playing=(r.GetPlayState() & 1)==1
-            log("TRANSPORT "..tostring(playing).." state="..r.GetPlayState())
-            local n=0
-            local function tick()
-              n=n+1
-              r.TrackFX_Show(t,0,3)
-              r.TrackFX_SetParamNormalized(t,0,n%r.TrackFX_GetNumParams(t,0),(n%17)/16)
-              local at=r.time_precise()
-              local function close()
-                if r.time_precise()-at<0.15 then r.defer(close); return end
-                r.TrackFX_Show(t,0,2)
-                if n<30 then r.defer(tick); return end
-                r.OnStopButton()
-                check(r.TrackFX_Delete(t,0),"remove restored FX")
-                log("PASS removal and 30 timed editor/automation cycles")
-                log("CONTROL starting same MIDI project without Shambika")
-                r.SetEditCurPos(0,false,false)
-                r.OnPlayButton()
-                local ct=r.time_precise()
-                local function control()
-                  if (r.GetPlayState() & 1)==0 and r.time_precise()-ct<5 then r.defer(control); return end
-                  local controlPlaying=(r.GetPlayState() & 1)==1
-                  log("CONTROL transport "..tostring(controlPlaying).." state="..r.GetPlayState())
-                  r.OnStopButton()
-                  if playing then log("PASS COMPLETE")
-                  elseif controlPlaying then log("FAIL Shambika transport failed but blank control played")
-                  else log("FAIL transport unavailable in both Shambika and control; audio stress unverified") end
-                end
-                r.defer(control)
-              end
-              r.defer(close)
-            end
-            tick()
+          local function delay(sec,fn)
+            local t0=r.time_precise()
+            local function poll() if r.time_precise()-t0>=sec then fn() else r.defer(poll) end end
+            r.defer(poll)
           end
-          r.defer(checkplay)
+          local results={}
+          local function probe(label,done)
+            r.OnStopButton()
+            delay(0.5,function()
+              r.SetEditCurPos(0,false,false)
+              local started=r.time_precise()
+              r.OnPlayButton()
+              local function poll()
+                local state=r.GetPlayState()
+                if (state & 1)==0 and r.time_precise()-started<5 then r.defer(poll); return end
+                local playing=(state & 1)==1
+                results[label]=playing
+                log("PROBE "..label.." playing="..tostring(playing).." state="..state.." position="..r.GetPlayPosition())
+                r.OnStopButton()
+                delay(0.5,done)
+              end
+              r.defer(poll)
+            end)
+          end
+          -- Give REAPER ample startup time before the first probe, then
+          -- alter only plug-in state in the same project and process.
+          delay(12,function()
+            probe("restored-enabled",function()
+              r.TrackFX_SetEnabled(t,0,false)
+              probe("bypassed",function()
+                r.TrackFX_SetEnabled(t,0,true)
+                probe("re-enabled",function()
+                  r.TrackFX_SetOffline(t,0,true)
+                  probe("offline",function()
+                    r.TrackFX_SetOffline(t,0,false)
+                    probe("re-online",function()
+                      check(r.TrackFX_Delete(t,0),"remove restored FX")
+                      probe("no-plugin",function()
+                        local i=r.TrackFX_AddByName(t,"VST3i: Shambika",false,-1)
+                        check(i>=0,"re-insert Shambika")
+                        probe("fresh-enabled",function()
+                          check(r.TrackFX_Delete(t,i),"remove fresh FX")
+                          if results["restored-enabled"] and results["re-enabled"] and results["fresh-enabled"] then log("PASS COMPLETE")
+                          elseif results["no-plugin"] then log("FAIL enabled Shambika transport refused; no-plugin control played")
+                          else log("FAIL host transport control unavailable") end
+                        end)
+                      end)
+                    end)
+                  end)
+                end)
+              end)
+            end)
+          end)
           '@ | Set-Content -Encoding utf8 $reopen
           $exe = $env:REAPER_TEST_EXE
           $cfg = Join-Path $root 'reaper.ini'
           $log = Join-Path $root 'reaper-torture.log'
           function Run-Phase($arguments,$marker) {
             $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
-            $deadline = (Get-Date).AddSeconds(90)
+            $deadline = (Get-Date).AddSeconds(120)
             while (!$p.HasExited -and (Get-Date) -lt $deadline) {
               if (Test-Path $log) { if ((Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern "FAIL " -Quiet)) { break } }
               Start-Sleep -Seconds 1

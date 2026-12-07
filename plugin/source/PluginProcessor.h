@@ -41,7 +41,9 @@ namespace ambika_plugin
             return ! offlinePreparationUnavailable.load (std::memory_order_acquire);
         }
         void beginVST3ParameterChanges (bool flush) noexcept override;
-        void addVST3ParameterPoint (juce::AudioProcessorParameter*, float, int) noexcept override;        bool beginPreparedMidiRender();
+        void addVST3ParameterPoint (juce::AudioProcessorParameter*, float, int) noexcept override;
+        void visitRealtimeNrpnOutputs (void*, void (*)(void*, int, int, float)) noexcept override;
+        bool beginPreparedMidiRender();
         void endPreparedMidiRender();
         juce::Result commitPreparedMidiRender();
 
@@ -314,10 +316,13 @@ namespace ambika_plugin
         {
             juce::RangedAudioParameter* parameter = nullptr;
             std::atomic<bool> notify { false };
+            static constexpr int untouched = -1, automated = -2;
+            int outputOffset = untouched;
             bool following = false; // audio-owned, at most one entry in nrpnRenderTargets
         };
         std::unique_ptr<NrpnTarget[]> nrpnTargets;
         std::vector<size_t> nrpnRenderTargets; // preallocated at construction
+        int eventSampleOffset = 0;
         void writeUnpublishedNrpn (juce::ValueTree&) const;
         std::atomic<bool> nrpnPendingAny { false };
         bool handleNrpn (uint8_t channel, int controller, uint8_t value);

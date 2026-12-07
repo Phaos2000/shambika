@@ -4,7 +4,7 @@ name: Shambika builds and stress tests
 # Packages are workflow artifacts only: no release, no tag.
 on:
   push:
-    branches: [ambika-parity]
+    branches: [ambika-parity, qa/launch-20261207]
   workflow_dispatch:
 permissions:
   contents: read

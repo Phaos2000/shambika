@@ -3,7 +3,7 @@ name: Shambika complete realtime engine qualification
 # No experimental filter solver, no release or installer publication.
 on:
   push:
-    branches: [ambika-parity]
+    branches: [ambika-parity, qa/launch-20261207]
     paths:
       - '.github/workflows/realtime-engine-qualification.yml'
       - 'plugin/tests/perf/realtime_check.cc'
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   realtime-linux:
-    if: github.ref == 'refs/heads/ambika-parity'
+    if: github.ref == 'refs/heads/ambika-parity' || github.ref == 'refs/heads/qa/launch-20261207'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:

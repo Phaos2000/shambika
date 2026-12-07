@@ -166,10 +166,15 @@ jobs:
                 local state=r.GetPlayState()
                 if (state & 1)==0 and r.time_precise()-started<5 then r.defer(poll); return end
                 local playing=(state & 1)==1
-                results[label]=playing
-                log("PROBE "..label.." playing="..tostring(playing).." state="..state.." position="..r.GetPlayPosition())
-                r.OnStopButton()
-                delay(0.5,done)
+                local initial=r.GetPlayPosition()
+                delay(0.8,function()
+                  local pos=r.GetPlayPosition()
+                  local advanced=playing and pos>initial+0.2
+                  results[label]=advanced
+                  log("PROBE "..label.." playing="..tostring(playing).." advanced="..tostring(advanced).." position="..pos)
+                  r.OnStopButton()
+                  delay(0.5,done)
+                end)
               end
               r.defer(poll)
             end)
@@ -191,10 +196,40 @@ jobs:
                         local i=r.TrackFX_AddByName(t,"VST3i: Shambika",false,-1)
                         check(i>=0,"re-insert Shambika")
                         probe("fresh-enabled",function()
-                          check(r.TrackFX_Delete(t,i),"remove fresh FX")
-                          if results["restored-enabled"] and results["re-enabled"] and results["fresh-enabled"] then log("PASS COMPLETE")
-                          elseif results["no-plugin"] then log("FAIL enabled Shambika transport refused; no-plugin control played")
-                          else log("FAIL host transport control unavailable") end
+                          check(results["restored-enabled"] and results["re-enabled"] and results["fresh-enabled"],"enabled playback position did not advance")
+                          check(results["no-plugin"],"host transport control unavailable")
+                          r.SetEditCurPos(0,false,false)
+                          r.OnPlayButton()
+                          local start=r.time_precise()
+                          local peak=0
+                          local cycles=0
+                          local nextCycle=0
+                          local shown=false
+                          local function stress()
+                            local elapsed=r.time_precise()-start
+                            local l=r.Track_GetPeakInfo(t,0)
+                            local rr=r.Track_GetPeakInfo(t,1)
+                            peak=math.max(peak,math.abs(l),math.abs(rr))
+                            if elapsed>=nextCycle and cycles<30 then
+                              if shown then r.TrackFX_Show(t,i,2); shown=false; cycles=cycles+1
+                              else
+                                r.TrackFX_Show(t,i,3); shown=true
+                                r.TrackFX_SetParamNormalized(t,i,cycles%r.TrackFX_GetNumParams(t,i),(cycles%17)/16)
+                              end
+                              nextCycle=elapsed+0.12
+                            end
+                            if elapsed<9 then r.defer(stress); return end
+                            local position=r.GetPlayPosition()
+                            r.TrackFX_Show(t,i,2)
+                            r.OnStopButton()
+                            log("STRESS position="..position.." peak="..peak.." editor cycles="..cycles)
+                            check(position>5,"stress transport did not advance")
+                            check(peak>0.00001 and peak<100,"no finite output during MIDI stress")
+                            check(cycles>=25,"insufficient timed editor cycles")
+                            check(r.TrackFX_Delete(t,i),"remove fresh FX")
+                            log("PASS COMPLETE")
+                          end
+                          r.defer(stress)
                         end)
                       end)
                     end)

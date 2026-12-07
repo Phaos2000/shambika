@@ -258,6 +258,13 @@ option(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT "Qualify the coupled SVF midpoint solver
 if(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
     target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_SVF_MIDPOINT=1)
 endif()
+option(AMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP "Qualify gather-free AVX2 midpoint lookup" OFF)
+if(AMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP)
+    if(NOT AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+        message(FATAL_ERROR "Gather-free SVF lookup requires the experimental midpoint solver")
+    endif()
+    target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=1)
+endif()
 
 # --- Tests -------------------------------------------------------------------
 include(CTest)

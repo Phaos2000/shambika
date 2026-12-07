@@ -41,20 +41,24 @@ jobs:
             cmake --version
             lscpu
             printf '7 alternating pairs; 1000 ms audio per trial; 48 kHz; 64 frames; 24 conditions; single pinned CPU; normal benchmark priority\n'
-            printf 'same revision and Release flags; two compile jobs at nice 5\n'
+            printf 'same revision and Release flags; two compile jobs at nice 5; OFF, ON, and LOAD variants\n'
           } > evidence/environment.txt
           if ! command -v ninja >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y ninja-build
           fi
-          for v in OFF ON; do
+          for v in OFF ON LOAD; do
+            midpoint=OFF; loads=OFF
+            if [[ "$v" != OFF ]]; then midpoint=ON; fi
+            if [[ "$v" == LOAD ]]; then loads=ON; fi
             cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
               -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
               -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON \
-              -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT="$v" \
+              -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT="$midpoint" \
+              -DAMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP="$loads" \
               2>&1 | tee "evidence/configure-$v.log"
             targets=(cpu_check ambika_analog_batch_test ambika_filter_bench ambika_engine_test)
-            if [[ "$v" == ON ]]; then targets+=(ambika_svf_midpoint_integration_test ambika_svf_midpoint_study); fi
+            if [[ "$v" != OFF ]]; then targets+=(ambika_svf_midpoint_integration_test ambika_svf_midpoint_study); fi
             nice -n 5 cmake --build "build-$v" --target "${targets[@]}" --parallel 2 \
               2>&1 | tee "evidence/build-$v.log"
           done
@@ -62,7 +66,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for v in OFF ON; do
+          for v in OFF ON LOAD; do
             ctest --test-dir "build-$v" -R '^ambika_(analog_batch_test|engine_test|filter_fold|svf_smr_schematic|svf_smr_reference|svf_midpoint_integration|svf_midpoint_onset)$' \
               --no-tests=error --output-on-failure 2>&1 | tee "evidence/ctest-$v.log"
           done
@@ -77,6 +81,12 @@ jobs:
           taskset -c "$cpu" node plugin/tests/svf_midpoint_compare.cjs \
             build-OFF/cpu_check build-ON/cpu_check evidence/paired.csv \
             2>&1 | tee evidence/summary.txt
+          taskset -c "$cpu" node plugin/tests/svf_midpoint_compare.cjs \
+            build-ON/cpu_check build-LOAD/cpu_check evidence/gather-vs-load.csv --exact \
+            2>&1 | tee evidence/gather-vs-load-summary.txt
+          taskset -c "$cpu" node plugin/tests/svf_midpoint_compare.cjs \
+            build-OFF/cpu_check build-LOAD/cpu_check evidence/split-vs-load.csv \
+            2>&1 | tee evidence/split-vs-load-summary.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

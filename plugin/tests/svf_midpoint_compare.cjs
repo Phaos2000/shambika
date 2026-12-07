@@ -24,11 +24,12 @@ function parse(line, args) {
   assert(/^[0-9a-f]{16}$/.test(r[14]),'invalid hash');
   return r;
 }
-function summarize(groups,path) {
+function summarize(groups,path,requireExact=false) {
   assert.equal(groups.base.length,7); assert.equal(groups.cand.length,7);
   for (const rs of [groups.base,groups.cand])
     assert.equal(new Set(rs.map(r=>r[14])).size,1,'nondeterministic audio within variant');
   const same=groups.base[0][14]===groups.cand[0][14];
+  if(requireExact)assert(same,'exact optimization changed audio');
   if(path>=3)assert(same,'non-SVF audio changed');
   const metrics={};
   for(const [key,rs] of Object.entries(groups)) {
@@ -45,6 +46,8 @@ function selfTest() {
   const group={base:Array(7).fill(r),cand:Array(7).fill(q)};
   assert.equal(summarize(group,0).ratio,.9);
   assert.throws(()=>summarize(group,4),/non-SVF/);
+  assert.throws(()=>summarize(group,0,true),/exact optimization/);
+  assert(summarize({base:Array(7).fill(r),cand:Array(7).fill(r)},0,true).same);
   assert.throws(()=>summarize({base:Array(7).fill(r),cand:[q,...Array(6).fill(r)]},0),/nondeterministic/);
   assert.throws(()=>parse(r.map((v,i)=>i===7?'0':v).join(','),args),/AVX2/);
   assert.throws(()=>parse(r.map((v,i)=>i===10?'1':v).join(','),args),/percentiles/);
@@ -52,7 +55,9 @@ function selfTest() {
 }
 function main() {
   if(process.argv[2]==='--self-test'){selfTest();return;}
-  assert.equal(process.argv.length,5,'usage: node svf_midpoint_compare.cjs BASE ON OUT.csv');
+  const requireExact=process.argv[5]==='--exact';
+  assert(process.argv.length===5 || (process.argv.length===6 && requireExact),
+    'usage: node svf_midpoint_compare.cjs BASE ON OUT.csv [--exact]');
   const [base,cand,out]=process.argv.slice(2);
   const bins={base:fs.realpathSync(base),cand:fs.realpathSync(cand)};
   const fd=fs.openSync(out,'wx');
@@ -74,7 +79,7 @@ function main() {
           fs.writeSync(fd,[conditions,rep,label,...r].join(',')+'\n');
         }
       }
-      const s=summarize(group,path);
+      const s=summarize(group,path,requireExact);
       if(s.same)unchanged++;else changed++;
       (path<=2?svf:others).push(s.ratio);
       misses[0]+=s.metrics.base[4];misses[1]+=s.metrics.cand[4];
@@ -84,7 +89,9 @@ function main() {
       conditions++;
     }
   } finally {fs.closeSync(fd);}
-  assert.equal(conditions,24);assert(changed>0,'experimental SVF never changed audio');
+  assert.equal(conditions,24);
+  if(requireExact)assert.equal(changed,0);
+  else assert(changed>0,'experimental SVF never changed audio');
   const geo=xs=>Math.exp(xs.reduce((a,b)=>a+Math.log(b),0)/xs.length);
   console.log('conditions='+conditions+' renders='+(conditions*14)+' same='+unchanged+' changed='+changed);
   console.log('SVF geometric mean median ratio='+geo(svf).toFixed(6)+' worst='+Math.max(...svf).toFixed(6));

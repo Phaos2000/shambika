@@ -179,7 +179,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
   };
   bool settled = os > 0 && os <= 4;
   for (int k = 0; k < Count; ++k) settled &= filters[k]->ControlsSettled();
-  if (settled) {
+  if (settled || (mixed_ladders && os > 0 && os <= 4)) {
     for (int i = 0; i < num_samples; i += 16) {
       const int ticks = std::min(16, num_samples - i);
       float input[16 * 6] = {}, output[16 * 4 * 6];
@@ -188,10 +188,21 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
           voices[k]->UpdateDac(blocks[k]->samples[i + t], crush[k]);
           input[t * 6 + k] = voices[k]->dac_value_;
         }
-      const bool processed = render(input, output, ticks * os, os);
-      if (!processed)
-        for (int n = 0; n < ticks * os; ++n)
-          for (int k = 0; k < Count; ++k) output[n * 6 + k] = filters[k]->Process(input[(n / os) * 6 + k]);
+      bool processed;
+      if constexpr (mixed_ladders) {
+        processed = settled ? render(input, output, ticks * os, os) :
+            ambika_filters::VoiceFilter::ProcessMixedLadderPairs<true>(filters, input, output, ticks * os, os);
+      } else {
+        processed = render(input, output, ticks * os, os);
+      }
+      if (!processed) {
+        for (int t = 0; t < ticks; ++t) {
+          if (!settled) for (int k = 0; k < Count; ++k) filters[k]->Tick();
+          for (int j = 0; j < os; ++j)
+            for (int k = 0; k < Count; ++k)
+              output[(t * os + j) * 6 + k] = filters[k]->Process(input[t * 6 + k]);
+        }
+      }
       for (int n = 0; n < ticks * os; ++n)
         for (int k = 0; k < Count; ++k) *out[k]++ += output[n * 6 + k] * (1.0f / kDacVolts);
     }

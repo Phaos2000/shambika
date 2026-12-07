@@ -17,7 +17,18 @@ namespace ambika_filters {
 // [stage0A, stage0B, stage1A, stage1B, stage2A, stage2B, stage3A, stage3B].
 // The feedback saturator and VCA use the same rational curve on both cards,
 // so evaluate them once for the four voices, with the card-specific scales.
+template<bool Moving>
 bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* input,
+                                         float* output, int samples, int input_hold) {
+#if defined(_M_AVX2) || defined(__AVX2__)
+  if constexpr (!Moving) if (AllLoopGainsZero<4>(f))
+    return ProcessMixedLadderBatch<false, true>(f, input, output, samples, input_hold);
+#endif
+  return ProcessMixedLadderBatch<Moving, false>(f, input, output, samples, input_hold);
+}
+
+template<bool Moving, bool ZeroFeedback>
+bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* input,
                                          float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
   if (f[0]->card_ != CARD_SMR4 || f[1]->card_ != CARD_SMR4 ||
@@ -27,6 +38,22 @@ bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* in
     if (f[j]->core_rate_ != f[0]->core_rate_ || f[j]->inner_ != f[0]->inner_ ||
         f[j]->step_ != f[0]->step_ || f[j]->substeps_ != f[0]->substeps_ ||
         !(f[j]->decimator_mode_ == f[0]->decimator_mode_)) return false;
+  }
+  struct alignas(16) Controls { float w[4], k[4], vca[4], level[4]; };
+  Controls frames[Moving ? 16 : 1];
+  if constexpr (Moving) {
+    if (input_hold <= 0 || samples <= 0 || (samples - 1) / input_hold >= 16) return false;
+    const int count = 1 + (samples - 1) / input_hold;
+    for (int t = 0; t < count; ++t) {
+      for (int j = 0; j < 4; ++j) {
+        auto& q = *f[j];
+        q.Tick();
+        frames[t].w[j] = q.w_;
+        frames[t].k[j] = q.k_;
+        frames[t].vca[j] = q.vca_gain_;
+        frames[t].level[j] = q.level_gain_;
+      }
+    }
   }
   const auto pack = [&](auto get) {
     return _mm_setr_ps(get(*f[0]), get(*f[1]), get(*f[2]), get(*f[3]));
@@ -58,18 +85,18 @@ bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* in
   const float four_feedback = kThermal2 / kFourPoleFeedbackDivider;
   const __m128 feedback_scale = _mm_setr_ps(smr_feedback, smr_feedback, four_feedback, four_feedback);
   const __m128 feedforward_ratio = _mm_setr_ps(0.237f, 0.237f, kFourPoleFeedforwardRatio, kFourPoleFeedforwardRatio);
-  const __m128 feedback_gain = _mm_mul_ps(pack([](const auto& q){return q.k_;}), feedback_scale);
+  __m128 feedback_gain = _mm_mul_ps(pack([](const auto& q){return q.k_;}), feedback_scale);
   const __m128 w = pack([](const auto& q){return q.w_;});
-  const __m256 smr_w = broadcast_pair(_mm_mul_ps(w, b(kThermal2 / 0.0211f)));
-  const __m256 four_w = broadcast_pair(_mm_xor_ps(_mm_movehl_ps(w, w), b(-0.f)));
+  __m256 smr_w = broadcast_pair(_mm_mul_ps(w, b(kThermal2 / 0.0211f)));
+  __m256 four_w = broadcast_pair(_mm_xor_ps(_mm_movehl_ps(w, w), b(-0.f)));
   const __m256 step = B(f[0]->step_);
   const __m256 half = B(0.5f * f[0]->step_);
   const __m256 sixth = B(f[0]->step_ / 6.f);
   const __m128 ff_coeff = pack([](const auto& q){return q.ff_coeff_;});
   const __m128 vca_scale = pack([](const auto& q){return q.vca_scale_;});
   const __m128 vca_inv = pack([](const auto& q){return q.vca_inv_scale_;});
-  const __m128 vca_gain = pack([](const auto& q){return q.vca_gain_;});
-  const __m128 level_gain = pack([](const auto& q){return q.level_gain_;});
+  __m128 vca_gain = pack([](const auto& q){return q.vca_gain_;});
+  __m128 level_gain = pack([](const auto& q){return q.level_gain_;});
   const __m128 lp_coeff = pack([](const auto& q){return q.out_lp_coeff_;});
   const __m256d hp_coeff = _mm256_setr_pd(f[0]->out_hp_coeff_, f[1]->out_hp_coeff_, f[2]->out_hp_coeff_, f[3]->out_hp_coeff_);
   const __m128 tap_mask = _mm_castsi128_ps(_mm_setr_epi32(f[0]->two_pole_ ? -1 : 0,
@@ -93,7 +120,19 @@ bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* in
             _mm256_add_ps(base.four, _mm256_mul_ps(scale, increment.four))};
   };
   const auto rail = [&](__m256 x) { return _mm256_min_ps(B(6.5f), _mm256_max_ps(B(-6.5f), x)); };
+  int tick = 0;
   for (int sample = 0, held = 0; sample < samples; ++sample) {
+    if constexpr (Moving) {
+      if (held == 0) {
+        const auto& frame = frames[tick++];
+        const __m128 cutoff = _mm_load_ps(frame.w);
+        smr_w = broadcast_pair(_mm_mul_ps(cutoff, b(kThermal2 / 0.0211f)));
+        four_w = broadcast_pair(_mm_xor_ps(_mm_movehl_ps(cutoff, cutoff), b(-0.f)));
+        feedback_gain = _mm_mul_ps(_mm_load_ps(frame.k), feedback_scale);
+        vca_gain = _mm_load_ps(frame.vca);
+        level_gain = _mm_load_ps(frame.level);
+      }
+    }
     float coupled[4], raw[4];
     for (int j = 0; j < 4; ++j) {
       auto& q = *f[j];
@@ -109,8 +148,13 @@ bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* in
       ff_low = _mm_add_ps(ff_low, _mm_mul_ps(ff_coeff, _mm_sub_ps(raw_input, ff_low)));
       const __m128 feedforward = _mm_mul_ps(feedforward_ratio, _mm_sub_ps(raw_input, ff_low));
       const auto derivative = [&](Ladders state) -> Ladders {
-        const __m128 feedback = tanh4(_mm_div_ps(_mm_sub_ps(last_stages(state), feedforward), feedback_scale));
-        const __m128 first = _mm_sub_ps(audio, _mm_mul_ps(feedback_gain, feedback));
+        const __m128 feedback = _mm_sub_ps(last_stages(state), feedforward);
+        __m128 returned;
+        if constexpr (ZeroFeedback)
+          returned = _mm_and_ps(feedback, b(-0.f));  // +0 times the signed saturator
+        else
+          returned = _mm_mul_ps(feedback_gain, tanh4(_mm_div_ps(feedback, feedback_scale)));
+        const __m128 first = _mm_sub_ps(audio, returned);
         const __m256 before_smr = _mm256_blend_ps(_mm256_permutevar8x32_ps(state.smr, predecessors),
                                                   _mm256_castps128_ps256(first), 3);
         const __m256 before_four = _mm256_blend_ps(_mm256_permutevar8x32_ps(state.four, predecessors),
@@ -190,8 +234,25 @@ bool VoiceFilter::ProcessMixedLadderPairs(VoiceFilter* const* f, const float* in
 #endif
 }
 
+template bool VoiceFilter::ProcessMixedLadderPairs<false>(VoiceFilter* const*, const float*, float*, int, int);
+template bool VoiceFilter::ProcessMixedLadderPairs<true>(VoiceFilter* const*, const float*, float*, int, int);
+
 template<int Count>
 bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+#if defined(_M_AVX2) || defined(__AVX2__)
+    if constexpr (Count == 6) {
+      // Tick() runs outside each supplied span. Use the smoothed loop gains,
+      // so a change of resonance keeps the ordinary RK4 path until fully settled.
+      if (AllLoopGainsZero<Count>(f))
+        return ProcessSmrBatch<Count, true>(f, input, output, samples, input_hold);
+    }
+#endif
+    return ProcessSmrBatch<Count, false>(f, input, output, samples, input_hold);
+}
+
+template<int Count, bool ZeroFeedback>
+bool VoiceFilter::ProcessSmrBatch(VoiceFilter* const* f, const float* input,
+                                  float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
@@ -266,7 +327,15 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
       const __m256 rawInput = _mm256_loadu_ps(raw);
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&] (const __m256* state, __m256 ff, __m256* d) {
-        __m256 prev = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(0.237f), ff)), b(Sfb)))));
+        const __m256 feedback = sub(state[3], mul(b(0.237f), ff));
+        __m256 prev;
+        if constexpr (ZeroFeedback) {
+          // For finite filter state, 0 * tanh(feedback / Sfb) is signed zero.
+          // Preserve the sign for the subtraction even when in is itself zero.
+          prev = sub(in, _mm256_and_ps(feedback, b(-0.0f)));
+        } else {
+          prev = sub(in, mul(kSfb, tanh(div(feedback, b(Sfb)))));
+        }
         for (int i = 0; i < 4; ++i) {
           const __m256 e = mul(sub(prev, state[i]), b(invS)), e2 = mul(e, e);
           d[i] = mul(wS, add(tanhWithSquare(e, e2), div(mul(b(0.02f), e2), add(b(1.f), e2))));
@@ -587,6 +656,18 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
         return Process4PSixSettled<Count>(f, input, output, samples, input_hold);
     }
 #endif
+    if constexpr (Count == 6) {
+      if (AllLoopGainsZero<Count>(f))
+        return Process4PBatch<Count, true>(f, input, output, samples, input_hold);
+    }
+#endif
+    return Process4PBatch<Count, false>(f, input, output, samples, input_hold);
+}
+
+template<int Count, bool ZeroFeedback>
+bool VoiceFilter::Process4PBatch(VoiceFilter* const* f, const float* input,
+                                 float* output, int samples, int input_hold) {
+#if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
           f[j]->substeps_ != f[0]->substeps_ || f[j]->step_ != f[0]->step_ ||
@@ -657,7 +738,13 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
       const __m256 rawInput = _mm256_loadu_ps(raw);
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&](const __m256* state, __m256 ff, __m256* d) {
-        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
+        const __m256 feedback = sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff));
+        __m256 returned;
+        if constexpr (ZeroFeedback)
+          returned = _mm256_and_ps(feedback, b(-0.f));
+        else
+          returned = mul(kSfb, tanh(div(feedback, b(Sfb))));
+        const __m256 x = sub(in, returned);
         d[0] = mul(negW, add(x, state[0]));
         for (int i = 1; i < 4; ++i) d[i] = mul(negW, add(state[i-1], state[i]));
       };

@@ -225,72 +225,129 @@ int main (int argc, char** argv)
 
     if (argc >= 3 && juce::String (argv[2]) == "--state-footer")
     {
-        auto* cutoff = findParameter (*plugin, "P1 Cutoff");
-        auto* bypass = plugin->getBypassParameter();
-        check (cutoff != nullptr && bypass != nullptr, "state footer test parameters");
-        if (! cutoff || ! bypass) return 1;
-
-        cutoff->setValueNotifyingHost (0.25f);
-        bypass->setValueNotifyingHost (1.0f);
-        render (*plugin, 1, blockSize);
-        juce::MemoryBlock saved;
-        plugin->getStateInformation (saved);
-        const float savedCutoff = cutoff->getValue();
-
-        auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
-        auto* component = xml ? xml->getChildByName ("IComponent") : nullptr;
-        juce::MemoryBlock original;
-        if (! component || ! original.fromBase64Encoding (component->getAllSubText()))
-            return 1;
+        // The hosted JUCE parameter cache can lag the component after a
+        // state restore. Read the actual serialized component instead.
         constexpr char magic[] = "JUCEPrivateData";
         constexpr size_t footer = sizeof (juce::uint64) + sizeof (magic) - 1;
-        const size_t size = original.getSize();
-        if (size <= footer + sizeof (juce::uint64)
-            || std::memcmp (static_cast<const char*> (original.getData()) + size - sizeof (magic) + 1,
-                            magic, sizeof (magic) - 1) != 0)
-            return 1;
-        const auto privateBytes = juce::ByteOrder::littleEndianInt64 (
-            static_cast<const char*> (original.getData()) + size - footer);
-        if (privateBytes > size - footer - sizeof (juce::uint64))
-            return 1;
+        struct State
+        {
+            juce::MemoryBlock component;
+            juce::ValueTree payload, privateData;
+            size_t payloadBytes = 0;
+        };
+        const auto readComponent = [&] (const juce::MemoryBlock& bytes)
+        {
+            State result;
+            auto xml = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+            auto* node = xml ? xml->getChildByName ("IComponent") : nullptr;
+            if (! node || ! result.component.fromBase64Encoding (node->getAllSubText()))
+                return result;
+            const auto size = result.component.getSize();
+            const auto* raw = static_cast<const char*> (result.component.getData());
+            if (size <= footer + sizeof (juce::uint64)
+                || std::memcmp (raw + size - sizeof (magic) + 1, magic, sizeof (magic) - 1) != 0)
+                return result;
+            const auto length = juce::ByteOrder::littleEndianInt64 (raw + size - footer);
+            if (length == 0 || length > size - footer - sizeof (juce::uint64))
+                return result;
+            result.payloadBytes = size - footer - (size_t) length - sizeof (juce::uint64);
+            if (juce::ByteOrder::littleEndianInt64 (raw + result.payloadBytes) != 0)
+                return result;
+            auto inner = juce::AudioProcessor::getXmlFromBinary (raw, (int) result.payloadBytes);
+            if (inner)
+                result.payload = juce::ValueTree::fromXml (*inner);
+            result.privateData = juce::ValueTree::readFromData (
+                raw + result.payloadBytes + sizeof (juce::uint64), (size_t) length);
+            return result;
+        };
+        const auto capture = [&]
+        {
+            juce::MemoryBlock bytes;
+            plugin->getStateInformation (bytes);
+            return readComponent (bytes);
+        };
+        const auto wrapComponent = [] (const juce::MemoryBlock& component)
+        {
+            juce::XmlElement xml ("VST3PluginState");
+            xml.createNewChildElement ("IComponent")->addTextElement (component.toBase64Encoding());
+            juce::MemoryBlock bytes;
+            juce::AudioProcessor::copyXmlToBinary (xml, bytes);
+            return bytes;
+        };
+        const auto restore = [&] (const juce::MemoryBlock& component)
+        {
+            auto bytes = wrapComponent (component);
+            plugin->setStateInformation (bytes.getData(), (int) bytes.getSize());
+        };
+        const auto initial = capture();
+        const auto valid = [] (const State& state)
+        {
+            return state.payload.getChildWithProperty ("id", "filter_cutoff").hasProperty ("value")
+                && state.privateData.hasType ("JUCEPrivateData")
+                && state.privateData.hasProperty ("Bypass");
+        };
+        check (valid (initial), "state footer: decode actual component parameter and bypass");
+        if (! valid (initial)) return 1;
+        const auto fixture = [&] (int cutoff, bool bypass)
+        {
+            auto payload = initial.payload.createCopy();
+            payload.getChildWithProperty ("id", "filter_cutoff").setProperty ("value", cutoff, nullptr);
+            juce::MemoryBlock pcm;
+            juce::AudioProcessor::copyXmlToBinary (*payload.createXml(), pcm);
+            auto privateData = initial.privateData.createCopy();
+            privateData.setProperty ("Bypass", bypass, nullptr);
+            juce::MemoryOutputStream stream;
+            stream.write (pcm.getData(), pcm.getSize());
+            stream.writeInt64 (0);
+            const auto start = stream.getDataSize();
+            privateData.writeToStream (stream);
+            stream.writeInt64 ((juce::int64) (stream.getDataSize() - start));
+            stream.write (magic, sizeof (magic) - 1);
+            return stream.getMemoryBlock();
+        };
+        const auto expect = [&] (int cutoff, bool bypass, const juce::String& message)
+        {
+            const auto state = capture();
+            const bool readable = valid (state);
+            const auto value = state.payload.getChildWithProperty ("id", "filter_cutoff").getProperty ("value");
+            const int actual = readable ? (int) value : -1;
+            const bool actualBypass = readable && (bool) state.privateData.getProperty ("Bypass");
+            std::printf ("      component cutoff %d (expected %d), bypass %d (expected %d)\n",
+                         actual, cutoff, (int) actualBypass, (int) bypass);
+            check (readable && actual == cutoff && actualBypass == bypass, message);
+            return readable && actual == cutoff && actualBypass == bypass;
+        };
+        const auto saved = fixture (17, true);
+        const auto live = fixture (97, false);
+        // Prove both distinct states are valid through the real VST3 host
+        // wrapper before attempting corruption. No parameter cache oracle.
+        restore (saved);
+        const bool savedOk = expect (17, true, "valid saved component state restores");
+        restore (live);
+        const bool liveOk = expect (97, false, "valid live component state restores");
+        if (! savedOk || ! liveOk) return 1;
 
         for (bool corruptSeparator : { false, true })
         {
-            cutoff->setValueNotifyingHost (0.75f);
-            bypass->setValueNotifyingHost (0.0f);
-            render (*plugin, 1, blockSize);
-            // Flush host edits and capture the actual current value.
-            juce::MemoryBlock current;
-            plugin->getStateInformation (current);
-            const float expected = cutoff->getValue();
-            check (std::abs (expected - savedCutoff) > 0.1f && bypass->getValue() < 0.5f,
-                   "state footer test has distinct current and saved values");
-
-            auto malformed = original;
-            auto* bytes = static_cast<char*> (malformed.getData());
+            restore (live);
+            auto malformed = saved;
+            auto* raw = static_cast<char*> (malformed.getData());
+            const auto size = malformed.getSize();
+            const auto length = juce::ByteOrder::littleEndianInt64 (raw + size - footer);
             if (corruptSeparator)
-                bytes[size - footer - (size_t) privateBytes - sizeof (juce::uint64)] = 1;
+                raw[size - footer - (size_t) length - sizeof (juce::uint64)] = 1;
             else
             {
                 const auto wrongLength = juce::ByteOrder::swapIfBigEndian ((juce::uint64) size);
-                std::memcpy (bytes + size - footer, &wrongLength, sizeof (wrongLength));
+                std::memcpy (raw + size - footer, &wrongLength, sizeof (wrongLength));
             }
-            component->deleteAllChildElements();
-            component->addTextElement (malformed.toBase64Encoding());
-            juce::MemoryBlock badState;
-            juce::AudioProcessor::copyXmlToBinary (*xml, badState);
-            // This is the real hosted VST3 IComponent path, not a direct
-            // call into Shambika's AudioProcessor.
-            plugin->setStateInformation (badState.getData(), (int) badState.getSize());
-            check (std::abs (cutoff->getValue() - expected) < 1e-6f
-                       && bypass->getValue() < 0.5f,
-                   corruptSeparator ? "invalid footer separator leaves state unchanged"
-                                    : "invalid footer length leaves state unchanged");
+            restore (malformed);
+            expect (97, false, corruptSeparator ? "invalid footer separator leaves component unchanged"
+                                               : "invalid footer length leaves component unchanged");
             check (render (*plugin, 2, blockSize).finite, "audio remains finite");
         }
-        plugin->setStateInformation (saved.getData(), (int) saved.getSize());
-        check (std::abs (cutoff->getValue() - savedCutoff) < 1e-6f && bypass->getValue() >= 0.5f,
-               "valid state including bypass restores after rejected state");
+        restore (saved);
+        expect (17, true, "valid component including bypass restores after rejected state");
         plugin->releaseResources();
         return failures ? 1 : 0;
     }

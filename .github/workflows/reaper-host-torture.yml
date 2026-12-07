@@ -1,6 +1,17 @@
 name: REAPER Windows host torture
 on:
   workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful native build workflow run ID
+        required: true
+        default: '47762437004'
+        type: string
+      build_sha:
+        description: Exact 40-character native build commit SHA
+        required: true
+        default: '0cad9fc94614b3dd1ab60027726ed71238ff6770'
+        type: string
   push:
     branches: [ambika-parity]
     paths:
@@ -13,20 +24,37 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Shambika-windows-x64
-          run-id: 47718939243
-          github-token: ${{ github.token }}
-          path: incoming
+      - uses: actions/checkout@v4
+      - name: Verify native revision and fetch exact artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REAPER_BUILD_RUN_ID: ${{ inputs.build_run_id || '47762437004' }}
+          REAPER_BUILD_SHA: ${{ inputs.build_sha || '0cad9fc94614b3dd1ab60027726ed71238ff6770' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verifier = '.github/scripts/verify-reaper-build.ps1'
+          & $verifier -Repository $env:GITHUB_REPOSITORY -RunId $env:REAPER_BUILD_RUN_ID -Commit $env:REAPER_BUILD_SHA -SelfTest
+          $verified = & $verifier -Repository $env:GITHUB_REPOSITORY -RunId $env:REAPER_BUILD_RUN_ID -Commit $env:REAPER_BUILD_SHA | ConvertFrom-Json
+          New-Item -ItemType Directory -Path incoming | Out-Null
+          $archive = Join-Path $PWD 'incoming\artifact.zip'
+          $errors = Join-Path $PWD 'incoming\artifact-download.log'
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($verified.artifact_id)/zip"
+          $download = Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api', $endpoint) -Wait -PassThru -RedirectStandardOutput $archive -RedirectStandardError $errors
+          if ($download.ExitCode -ne 0) { throw "Artifact download failed: $($download.ExitCode)" }
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $verified.artifact_digest) { throw 'Native artifact archive digest mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath incoming\verified
+          $verified | ConvertTo-Json | Set-Content -LiteralPath incoming\native-package-provenance.json -Encoding UTF8
+          Write-Host "Verified native commit $($verified.commit) run $($verified.run_id) artifact $($verified.artifact_id)"
       - name: Prepare isolated REAPER and tested package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $PWD 'reaper-test'
           New-Item -ItemType Directory -Path $root | Out-Null
-          $zip = Get-ChildItem incoming -Recurse -Filter 'Shambika-windows-x64.zip' | Select-Object -First 1
-          if (!$zip) { throw 'Missing tested package' }
+          $zip = Get-ChildItem incoming/verified -Recurse -File -Filter 'Shambika-windows-x64.zip'
+          if (@($zip).Count -ne 1) { throw 'Missing or ambiguous verified package' }
           Expand-Archive $zip.FullName (Join-Path $root 'package')
           $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
           if (!$vst) { throw 'Missing VST3 bundle' }
@@ -254,7 +282,7 @@ jobs:
             $p.Refresh()
             if ($p.HasExited) { Write-Host "REAPER exit code: $($p.ExitCode)" }
             else { Write-Host "REAPER window: $($p.MainWindowTitle)"; Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit() }
-            if (!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet)) {
+            if (!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern "FAIL " -Quiet)) {
               Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Where-Object Message -Match 'reaper.exe|Shambika' | Select-Object -First 3 -ExpandProperty Message | Write-Host
               throw "REAPER phase did not reach $marker"
             }
@@ -273,3 +301,5 @@ jobs:
             reaper-test/*.log
             reaper-test/*.rpp
             reaper-test/reaper.ini
+            incoming/native-package-provenance.json
+            incoming/artifact-download.log

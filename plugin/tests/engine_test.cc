@@ -16,6 +16,10 @@
 #include "analog.h"
 #include "avrlib/random.h"
 #include "engine.h"
+#if defined(AMBIKA_SRC_TEST_HOOK)
+#include <bit>
+#include "dsp_cpu.h"
+#endif
 #include "parameters.h"
 #include "preview.h"
 #include "yam_oscillator.h"
@@ -1153,6 +1157,222 @@ void TestOversampling() {
           "oversampling: the switch keeps the patch, the cards and the outputs");
   }
 }
+
+#if defined(AMBIKA_SRC_TEST_HOOK)
+// Feed a calibrated impulse into the same SRC grouping used by the main and
+// direct buses. The peak index gives a physical sample-delay measurement
+// independent of the value Engine advertises to its host.
+void CheckDirectImpulse(int rate, int oversampling, int pairs, int reportedLatency) {
+  using ambika::plugin::Resampler;
+  constexpr int maxPairs = 7, frames = 128;
+  std::array<std::array<Resampler, 2>, maxPairs> individual, grouped;
+  std::array<std::array<float, frames>, 2 * maxPairs> expected{}, actual{};
+  Resampler* left[maxPairs];
+  Resampler* right[maxPairs];
+  float* outLeft[maxPairs];
+  float* outRight[maxPairs];
+  individual[0][0].Init(Engine::kNativeSampleRate * oversampling, rate);
+  for (int p = 0; p < pairs; ++p) {
+    std::array<float, 640> inLeft{}, inRight{};
+    inLeft[0] = static_cast<float>(p + 1) / 8.0f;
+    inRight[0] = (p % 2 == 0) ? inLeft[0] : -inLeft[0];
+    for (int ch = 0; ch < 2; ++ch) {
+      if (p || ch) individual[p][ch].InitLike(individual[0][0]);
+      grouped[p][ch].InitLike(individual[0][0]);
+    }
+    for (auto* streams : {&individual, &grouped})
+      (*streams)[p][0].PushStereo((*streams)[p][1], inLeft.data(), inRight.data(),
+                                  static_cast<int>(inLeft.size()));
+    left[p] = &grouped[p][0];
+    right[p] = &grouped[p][1];
+    outLeft[p] = actual[2 * p].data();
+    outRight[p] = actual[2 * p + 1].data();
+  }
+  for (int i = 0; i < frames; ++i) {
+    for (int p = 0; p < pairs; ++p)
+      individual[p][0].PopStereo(individual[p][1], &expected[2 * p][i], &expected[2 * p + 1][i]);
+    Resampler::PopStereoGroup(left, right, outLeft, outRight, pairs, i);
+  }
+  bool exact = true;
+  int minPeak = frames, maxPeak = -1;
+  for (int ch = 0; ch < 2 * pairs; ++ch) {
+    exact &= std::memcmp(actual[ch].data(), expected[ch].data(), frames * sizeof(float)) == 0;
+    int peak = 0;
+    for (int i = 0; i < frames; ++i) {
+      exact &= std::isfinite(actual[ch][i]);
+      if (std::abs(actual[ch][i]) > std::abs(actual[ch][peak])) peak = i;
+    }
+    minPeak = std::min(minPeak, peak);
+    maxPeak = std::max(maxPeak, peak);
+    exact &= std::abs(actual[ch][peak]) > 0.0f;
+  }
+  std::printf("Direct impulse: rate=%d os=%d stereo_pairs=%d reported=%d peak_range=%d..%d samples\n",
+              rate, oversampling, pairs, reportedLatency, minPeak, maxPeak);
+  Check(exact && minPeak == reportedLatency && maxPeak == reportedLatency,
+        "main and direct impulse responses have exact PCM and the reported sample delay");
+}
+
+void CheckThreeDirectRouting(int rate, int oversampling) {
+  using namespace ambika::plugin;
+  constexpr int channels = 2 + 2 * kNumVoices, maxFrames = 257;
+  constexpr unsigned connected = (1u << (2 * kNumVoices)) - 1;
+  constexpr float untouched = -19.0f;
+  using Audio = std::array<std::array<float, maxFrames>, channels>;
+  Engine reference, candidate;
+  for (Engine* e : {&reference, &candidate}) {
+    e->Init(rate);
+    e->SetOversampling(oversampling);
+    for (int v = 0; v < kNumVoices; ++v) e->SetVoiceCard(v, v % 3, v == 5);
+  }
+  const bool saved = DspDenseDirectTestEnabled();
+  bool exact = true, stereo = false;
+  uint64_t expectedHash = 14695981039346656037ull, actualHash = expectedHash;
+  size_t samplesCompared = 0;
+  unsigned seenAudible = 0;
+  float blockPeak = 0.0f;
+  // The reference always writes every routed pair. Reconnecting a previously
+  // discarded pair must immediately match that continuously observed stream.
+  auto block = [&](unsigned mask, int frames, unsigned destinations) {
+    Audio expected, actual;
+    auto render = [&](Engine& e, Audio& audio, bool group, unsigned outputs) {
+      std::array<float*, 2 * kNumVoices> buses{};
+      for (auto& channel : audio) channel.fill(untouched);
+      for (int ch = 0; ch < 2 * kNumVoices; ++ch)
+        if (outputs & (1u << ch)) buses[ch] = audio[ch + 2].data();
+      e.SetDirectOutputs(static_cast<uint8_t>(mask));
+      DspDenseDirectTestSet(group);
+      e.Render(audio[0].data(), audio[1].data(), frames, outputs ? buses.data() : nullptr);
+    };
+    render(reference, expected, false, connected);
+    render(candidate, actual, true, destinations);
+    unsigned audible = 0;
+    blockPeak = 0.0f;
+    for (int ch = 0; ch < channels; ++ch) {
+      bool written = ch < 2;
+      if (!written) {
+        const int voice = (ch - 2) / 2;
+        const unsigned pair = 3u << (2 * voice);
+        written = (mask & (1u << voice)) && (destinations & pair) == pair;
+      }
+      bool same = !written || std::memcmp(expected[ch].data(), actual[ch].data(),
+                                           frames * sizeof(float)) == 0;
+      for (int i = 0; i < maxFrames; ++i) {
+        const float value = actual[ch][i];
+        if (written && i < frames) {
+          same &= std::isfinite(value) && value != untouched;
+          expectedHash = (expectedHash ^ std::bit_cast<uint32_t>(expected[ch][i])) * 1099511628211ull;
+          actualHash = (actualHash ^ std::bit_cast<uint32_t>(value)) * 1099511628211ull;
+          ++samplesCompared;
+          blockPeak = std::max(blockPeak, std::abs(value));
+          if (std::abs(value) > 1e-7f) audible |= 1u << ch;
+          if (ch % 2 == 1 && actual[ch - 1][i] != value) stereo = true;
+        } else {
+          same &= value == untouched;
+        }
+      }
+      if (exact && !same)
+        std::printf("Three-direct output mismatch: mask=%02x destinations=%03x channel=%d frames=%d\n",
+                    mask, destinations, ch, frames);
+      exact &= same;
+    }
+    seenAudible |= audible;
+    return audible;
+  };
+
+  const bool coldSilent = block(0x15, 193, connected) == 0;
+  for (Engine* e : {&reference, &candidate})
+    for (int v = 0; v < kNumVoices; ++v) e->NoteOn(0, 48 + v * 4, 97 + v);
+  for (int i = 0; i < 12; ++i) block(0x15, 257, connected);
+  const unsigned held = block(0x15, 193, connected);
+  for (Engine* e : {&reference, &candidate}) {
+    e->SetAdditions(1u << kExtraPan);
+    auto settings = e->part(0).settings();
+    SetPartField(&settings, PART_PAN, -27);
+    e->part(0).SetSettings(settings);
+  }
+  for (unsigned mask = 0; mask < 64; ++mask)
+    if (std::popcount(mask) == 3) block(mask, 113, connected);
+  block(0x3f, 257, connected);
+  block(0x04, 1, connected);
+  block(0x15, 63, connected);
+  // Drop both sides, then each side alone, then the entire bus array. Check
+  // the unwritten mate and the first reconnected sample every time.
+  for (unsigned missing : {3u << 4, 1u << 4, 1u << 5, connected}) {
+    block(0x15, 129, connected & ~missing);
+    block(0x15, 64, connected);
+  }
+  for (Engine* e : {&reference, &candidate}) e->AllNotesOff();
+  block(0x15, 257, connected);
+  const unsigned tail = block(0x15, 193, connected);
+  block(0, 101, connected);
+  block(0x2a, 257, connected);
+  // Follow the complete release into silence with both dense and sparse
+  // destinations active in alternation. Every written sample is compared.
+  for (int frame = 0; frame < rate * 3 / 2; frame += maxFrames)
+    block((frame / maxFrames) % 2 ? 0x3f : 0x15, maxFrames, connected);
+  block(0x3f, maxFrames, connected);
+  const bool released = blockPeak < 1e-3f;
+  DspDenseDirectTestSet(saved);
+  std::printf("Direct routing: rate=%d os=%d reference/candidate latency=%d/%d samples "
+              "finite PCM samples=%zu ref/opt hashes=%016llx/%016llx release_final_block_peak=%.9g "
+              "audible_channels=%04x\n",
+              rate, oversampling, reference.latency_samples(), candidate.latency_samples(),
+              samplesCompared, static_cast<unsigned long long>(expectedHash),
+              static_cast<unsigned long long>(actualHash), static_cast<double>(blockPeak), seenAudible);
+  Check(reference.latency_samples() == candidate.latency_samples(), "reported SRC latency matches reference");
+  for (int pairs : {4, 7}) CheckDirectImpulse(rate, oversampling, pairs, candidate.latency_samples());
+  constexpr unsigned mainAndRouted = 3u | (3u << 2) | (3u << 6) | (3u << 10);
+  Check(exact && expectedHash == actualHash && coldSilent && stereo && released &&
+        seenAudible == (1u << channels) - 1 && held == mainAndRouted && tail == mainAndRouted,
+        "three-direct SRC preserves routed stereo bits, null outputs, reconnections and release tails");
+}
+
+void CheckGroupedFirArithmetic() {
+  using namespace ambika::plugin;
+  if (!DspAvx2Enabled()) return;
+  constexpr int maxTaps = 4096, maxChannels = 14;
+  std::array<float, maxTaps + 1> firstRow, nextRow;
+  std::array<std::array<float, maxTaps + 1>, maxChannels> samples;
+  uint32_t state = 0xe1727a31u;
+  auto next = [&] {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return (static_cast<int>(state & 0xffffu) - 32768) / 32768.0f;
+  };
+  for (float& x : firstRow) x = next();
+  for (float& x : nextRow) x = next();
+  const float* input[maxChannels];
+  for (int ch = 0; ch < maxChannels; ++ch) {
+    for (float& x : samples[ch]) x = next();
+    input[ch] = samples[ch].data() + (ch % 2);
+  }
+  bool exact = true;
+  int checked = 0;
+  for (int taps : {1, 2, 3, 4, 7, 8, 9, 90, 130, 144, 253, 506, 4096})
+    for (float blend : {0.0f, 0.213f, 0.9999f}) {
+      float single[maxChannels], grouped[maxChannels];
+      for (int ch = 0; ch < maxChannels; ++ch)
+        exact &= ConvolveAvx2(firstRow.data() + 1, nextRow.data(), input[ch], nullptr,
+                              taps, blend, &single[ch], nullptr);
+      for (int channels = 3; channels <= maxChannels; ++channels) {
+        if (!ConvolveGroupAvx2(firstRow.data() + 1, nextRow.data(), input, channels, taps, blend, grouped))
+          exact = false;
+        else
+          exact &= std::memcmp(grouped, single, static_cast<size_t>(channels) * sizeof(float)) == 0;
+        ++checked;
+      }
+    }
+  std::printf("Grouped FIR: %d width/phase/tap combinations against independent AVX2 sums\n", checked);
+  Check(exact, "grouped FIR matches one-channel arithmetic for all channel and tap tails");
+}
+
+void TestThreeDirectRouting() {
+  CheckGroupedFirArithmetic();
+  for (int rate : {96000, 48000, 44100})
+    for (int oversampling : {4, 2}) CheckThreeDirectRouting(rate, oversampling);
+}
+#endif
 
 void TestPreparedOversampling() {
   constexpr int voices = ambika::plugin::kNumVoices;
@@ -2328,6 +2548,9 @@ int main() {
   TestVoiceCards();
   TestOversampling();
   TestPreparedOversampling();
+#if defined(AMBIKA_SRC_TEST_HOOK)
+  TestThreeDirectRouting();
+#endif
   TestPan();
   TestVoiceModes();
   TestStuckNotes();

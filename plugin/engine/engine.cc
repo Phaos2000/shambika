@@ -3,6 +3,9 @@
 #include "engine.h"
 #include "dsp_cpu.h"
 
+#if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
+#include <bit>
+#endif
 #include <cmath>
 #include <cstring>
 
@@ -813,6 +816,42 @@ bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voic
   return true;
 }
 
+#if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+bool Engine::RenderThreeDirect(float* left, float* right, int num_samples,
+                               float* const* voice_outputs) {
+  constexpr int kPairs = 4;
+  Resampler* left_resamplers[kPairs] = {&resamplers_->left};
+  Resampler* right_resamplers[kPairs] = {&resamplers_->right};
+  float* left_outputs[kPairs] = {left};
+  float* right_outputs[kPairs] = {right};
+  int pair = 1;
+  for (int voice = 0; voice < kNumVoices; ++voice) {
+    if (!(direct_mask_ & (1u << voice))) continue;
+    float* voice_left = voice_outputs[2 * voice];
+    float* voice_right = voice_outputs[2 * voice + 1];
+    if (!voice_left || !voice_right) return false;
+    left_resamplers[pair] = &resamplers_->voices[voice][0];
+    right_resamplers[pair] = &resamplers_->voices[voice][1];
+    left_outputs[pair] = voice_left;
+    right_outputs[pair] = voice_right;
+    ++pair;
+  }
+
+  // Include silent routes so every routed stream advances with the main mix.
+  for (int frame = 0; frame < num_samples; ++frame) {
+    while (!resamplers_->left.CanPop()) RenderControlBlock();
+    Resampler::PopStereoGroup(left_resamplers, right_resamplers, left_outputs,
+                              right_outputs, kPairs, frame);
+  }
+  return true;
+}
+#endif
+
 void Engine::Render(float* left, float* right, int num_samples,
                     float* const* voice_outputs) {
 #if defined(AMBIKA_SRC_TEST_HOOK)
@@ -822,6 +861,11 @@ void Engine::Render(float* left, float* right, int num_samples,
 #endif
   if (densePermitted && direct_mask_ == ((1u << kNumVoices) - 1u) && voice_outputs &&
       RenderDenseDirect(left,right,num_samples,voice_outputs)) return;
+#if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
+  if (densePermitted && voice_outputs &&
+      std::popcount(static_cast<unsigned>(direct_mask_)) == 3 && DspAvx2Enabled() &&
+      RenderThreeDirect(left, right, num_samples, voice_outputs)) return;
+#endif
   for (int i = 0; i < num_samples; ++i) {
     while (!resamplers_->left.CanPop()) {
       RenderControlBlock();
@@ -836,7 +880,7 @@ void Engine::Render(float* left, float* right, int num_samples,
     for (uint8_t v = 0; v < kNumVoices; ++v) {
       if (!(direct_mask_ & (1 << v))) continue;
       // Popped even without a destination, to stay in step with the mix.
-      if (voice_outputs != nullptr && voice_outputs[2 * v] != nullptr) {
+      if (voice_outputs && voice_outputs[2 * v] && voice_outputs[2 * v + 1]) {
         resamplers_->voices[v][0].PopStereo(resamplers_->voices[v][1],
             &voice_outputs[2 * v][i], &voice_outputs[2 * v + 1][i]);
       } else {

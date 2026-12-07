@@ -326,6 +326,11 @@ class VoiceFilter {
 
   // Advances the RC-smoothed control voltages by one control-rate sample.
   bool ControlsSettled() const { return cutoff_ == cutoff_target_ && reso_ == reso_target_ && vca_ == vca_target_; }
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT) && defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+  bool MidpointRowReadyForTest() const noexcept {
+    return midpoint_table_ && midpoint_lookup_.combinedValid;
+  }
+#endif
 
   void Tick() {
     const bool cutoff_moved = Slew(&cutoff_, cutoff_target_, cutoff_coeff_, 1e-3f);
@@ -963,7 +968,13 @@ class VoiceFilter {
         if (denom < 0.05f) denom = 0.05f;
         inv_denom_ = 1.0f / denom;
 #if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+        // Never rebuild a complete interpolation row on moving CV ticks.
+        midpoint_lookup_.configure(denom, core_rate_,
+            cutoff_ == cutoff_target_ && reso_ == reso_target_ ? midpoint_table_.get() : nullptr);
+#else
         midpoint_lookup_.configure(denom, core_rate_);
+#endif
 #endif
         break;
       }

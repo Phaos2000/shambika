@@ -266,6 +266,15 @@ if(AMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP)
     target_compile_definitions(ambika_engine PRIVATE AMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=1)
 endif()
 
+option(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS "Qualify per-voice settled midpoint rows" OFF)
+if(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+    if(NOT AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+        message(FATAL_ERROR "Settled SVF rows require the experimental midpoint solver")
+    endif()
+    # VoiceFilter layout must agree in every translation unit.
+    target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS=1)
+endif()
+
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)

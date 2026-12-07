@@ -393,6 +393,25 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
     const __m256 midMix = pack([](auto& q) { return q.midpoint_lookup_.mix; });
     const bool midRowsValid = _mm256_movemask_ps(_mm256_castsi256_ps(
         _mm256_cmpgt_epi32(midRows, _mm256_set1_epi32(-1)))) == 0xff;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+    const float* midLower[8]{};
+    const float* midUpper[8]{};
+    int combinedLanes = 0;
+    if (f[0]->midpoint_table_ && midRowsValid) {
+      for (int j = 0; j < 8; ++j) {
+        const auto& q = f[j < 6 ? j : j - 6]->midpoint_lookup_;
+        if (q.combinedValid) {
+          midLower[j] = midUpper[j] = q.combined.data();
+          ++combinedLanes;
+        } else {
+          midLower[j] = f[0]->midpoint_table_->loss.data() + q.rowOffset;
+          midUpper[j] = midLower[j] + kSvfMidColumns;
+        }
+      }
+    }
+    const __m256 pointerMix = pack([](auto& q) {
+      return q.midpoint_lookup_.combinedValid ? 0.f : q.midpoint_lookup_.mix; });
+#endif
 #endif
     const __m256 inv = pack([](auto& q) { return q.inv_denom_; });
     const __m256 vca = pack([](auto& q) { return q.vca_gain_; });
@@ -449,7 +468,12 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
           const __m256 rhs = _mm256_add_ps(s1, increment);
           const auto magnitude = _mm256_andnot_ps(b(-0.f), rhs);
           if (midRowsValid && _mm256_movemask_ps(_mm256_cmp_ps(magnitude, b(12.f), _CMP_LE_OQ)) == 0xff) {
-            bp = SvfMidpointAvx2(*f[0]->midpoint_table_, rhs, midRows, midMix);
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+            if (combinedLanes != 0)
+              bp = SvfMidpointPointerAvx2(midLower, midUpper, rhs, pointerMix, combinedLanes == 8);
+            else
+#endif
+              bp = SvfMidpointAvx2(*f[0]->midpoint_table_, rhs, midRows, midMix);
           } else {
             float lane[8];
             _mm256_storeu_ps(lane, rhs);

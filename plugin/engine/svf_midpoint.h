@@ -66,7 +66,14 @@ struct SvfMidpointLookup {
   int rowOffset = -1;
   float mix = 0;
   double scale = 0;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+  std::array<float, kSvfMidColumns> combined{};
+  bool combinedValid = false;
+  void configure(float d, double rate, const SvfMidpointTable* settled = nullptr) noexcept {
+    combinedValid = false;
+#else
   void configure(float d, double rate) noexcept {
+#endif
     scale = 0.5 / (double(d) * rate * 220e-12);
     rowOffset = -1;
     mix = 0;
@@ -76,6 +83,15 @@ struct SvfMidpointLookup {
     const int row = std::min(static_cast<int>(at), kSvfMidRows - 2);
     rowOffset = row * kSvfMidColumns;
     mix = at - row;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+    if (settled) {
+      const float* lower = settled->loss.data() + rowOffset;
+      const float* upper = lower + kSvfMidColumns;
+      for (int i = 0; i < kSvfMidColumns; ++i)
+        combined[i] = lower[i] + mix * (upper[i] - lower[i]);
+      combinedValid = true;
+    }
+#endif
   }
   // Monotonic inverse of the same piecewise-linear I/V law. Bounded
   // binary search for exceptional normalized RHS / coefficient values.
@@ -98,6 +114,10 @@ struct SvfMidpointLookup {
     if (!table || rowOffset < 0 || !(at <= kSvfMidColumns - 1)) return exact(x);
     const int i = std::min(static_cast<int>(at), kSvfMidColumns - 2);
     const float t = at - i;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+    if (combinedValid)
+      return x - std::copysign(combined[i] + t * (combined[i + 1] - combined[i]), x);
+#endif
     const float* lower = table->loss.data() + rowOffset;
     const float* upper = lower + kSvfMidColumns;
     const float a = lower[i] + t * (lower[i + 1] - lower[i]);

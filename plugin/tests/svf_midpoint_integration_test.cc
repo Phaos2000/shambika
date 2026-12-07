@@ -34,6 +34,9 @@ static double independentInverse(double x, double scale) {
 static bool domain() {
   uint64_t count = 0, fallbackCount = 0;
   double worst = 0, worstFallback = 0;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+  double worstCombined = 0, worstCombinedReference = 0;
+#endif
   for (double rate : {313600.0, 8 * native, 400123.0}) {
     const auto table = af::SharedSvfMidpoint(rate);
     if (!table || table != af::SharedSvfMidpoint(rate)) return false;
@@ -42,6 +45,11 @@ static bool domain() {
       const float d = float(0.996 + (1.549 - 0.996) * row / 35);
       lookup.configure(d, rate);
       if (lookup.rowOffset < 0) return false;
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+      af::SvfMidpointLookup combined;
+      combined.configure(d, rate, table.get());
+      if (!combined.combinedValid) return false;
+#endif
       const double scale = 0.5 / (double(d) * rate * 220e-12);
       for (int i = -3072; i <= 3072; ++i) {
         const float x = i / 256.f;
@@ -49,6 +57,12 @@ static bool domain() {
         const double ref = independentInverse(x, scale);
         if (!std::isfinite(y)) return false;
         worst = std::max(worst, std::abs(y - ref));
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+        const float z = combined.solve(table.get(), x);
+        if (!std::isfinite(z)) return false;
+        worstCombined = std::max(worstCombined, std::abs(double(z) - y));
+        worstCombinedReference = std::max(worstCombinedReference, std::abs(z - ref));
+#endif
         ++count;
       }
     }
@@ -71,12 +85,18 @@ static bool domain() {
   std::printf("DOMAIN %llu probes, max %.9g V; fallback %llu probes, max %.9g V\n",
       static_cast<unsigned long long>(count), worst,
       static_cast<unsigned long long>(fallbackCount), worstFallback);
+#if defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+  std::printf("COMBINED %llu probes, max difference %.9g V; reference error %.9g V\n",
+      static_cast<unsigned long long>(count), worstCombined, worstCombinedReference);
+  if (worstCombined > 0.000002 || worstCombinedReference >= 0.0001) return false;
+#endif
   return worst < 0.0001 && worstFallback < 0.000001;
 }
 #endif
 
 template<int Count>
-bool render(af::Card card, int os, bool useAvx, uint64_t& comparisons) {
+bool render(af::Card card, int os, bool useAvx, uint64_t& comparisons,
+            bool transitions = false) {
   std::array<af::VoiceFilter,6> scalar, sse, avx;
   af::VoiceFilter* a[6], *b[6];
   for (int j = 0; j < 6; ++j) {
@@ -91,10 +111,20 @@ bool render(af::Card card, int os, bool useAvx, uint64_t& comparisons) {
   uint32_t rng = 1234567;
   uint64_t hash = 14695981039346656037ull;
   double energy = 0;
+  unsigned allReady = 0, noneReady = 0, mixedReady = 0;
   for (int n=0; n<4096; ++n) {
     float input[6]={}, vec[6*4]={};
     for (int j=0;j<Count;++j) {
-      if (n % 37 == 0) {
+      if (transitions) {
+        // Independently move voices, then settle, then move the whole group.
+        if (n == 0 || (n == 512 && j % 2 == 0) ||
+            (n == 1024 && j % 2 != 0) || n == 2048 || n == 3072) {
+          const auto cv = uint8_t(n == 0 ? 144 + 8*j : n == 2048 ? 80 + 7*j : 220 - 5*j);
+          const auto r = uint8_t(n == 0 ? 128 + 9*j : n == 2048 ? 245 - 5*j : 180 + 3*j);
+          for (auto* f : {&scalar[j], &sse[j], &avx[j]})
+            f->SetControls(cv, r, uint8_t(j%3), 1.f);
+        }
+      } else if (n % 37 == 0) {
         rng=rng*1664525u+1013904223u;
         const auto cv=uint8_t(64+(rng>>24)%192), r=uint8_t(rng>>16);
         const auto mode=uint8_t((rng>>8)%4);
@@ -105,6 +135,20 @@ bool render(af::Card card, int os, bool useAvx, uint64_t& comparisons) {
       rng=rng*1664525u+1013904223u;
       input[j]=float(std::bit_cast<int32_t>(rng))*(2.04f/2147483648.f);
     }
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT) && defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+    if (transitions) {
+      int ready = 0;
+      for (int j=0;j<Count;++j) {
+        const bool r = scalar[j].MidpointRowReadyForTest();
+        if (r != sse[j].MidpointRowReadyForTest() || r != avx[j].MidpointRowReadyForTest())
+          return false;
+        ready += r;
+      }
+      if (ready == Count) ++allReady;
+      else if (ready == 0) ++noneReady;
+      else ++mixedReady;
+    }
+#endif
     bool ran=false;
     if(useAvx) {
       ran=card==af::CARD_SVF?af::VoiceFilter::ProcessSvfSix<Count>(a,input,vec,os,os,af::ZenerClamp):
@@ -141,7 +185,13 @@ bool render(af::Card card, int os, bool useAvx, uint64_t& comparisons) {
       }
     }
   }
-  std::printf("RENDER card=%d os=%d voices=%d hash=%016llx\n",int(card),os,Count,
+#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT) && defined(AMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS)
+  if (transitions && af::PairLawEnabled()) {
+    std::printf("ROW COVERAGE all=%u none=%u mixed=%u\n",allReady,noneReady,mixedReady);
+    if (!allReady || !noneReady || !mixedReady) return false;
+  }
+#endif
+  std::printf("%s card=%d os=%d voices=%d hash=%016llx\n",transitions?"TRANSITION":"RENDER",int(card),os,Count,
               static_cast<unsigned long long>(hash));
   return energy>0 && std::isfinite(energy);
 }
@@ -156,6 +206,13 @@ int main() {
     if(!render<2>(card,os,avx,comparisons)||!render<3>(card,os,avx,comparisons)||
        !render<4>(card,os,avx,comparisons)||!render<5>(card,os,avx,comparisons)||
        !render<6>(card,os,avx,comparisons))return 1;
+  }
+  for(int os:{2,4}) {
+    if(!render<2>(af::CARD_SVF,os,avx,comparisons,true) ||
+       !render<3>(af::CARD_SVF,os,avx,comparisons,true) ||
+       !render<4>(af::CARD_SVF,os,avx,comparisons,true) ||
+       !render<5>(af::CARD_SVF,os,avx,comparisons,true) ||
+       !render<6>(af::CARD_SVF,os,avx,comparisons,true))return 1;
   }
   std::printf("PASS %llu exact finite scalar/SIMD comparisons\n",static_cast<unsigned long long>(comparisons));
   return 0;

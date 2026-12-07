@@ -2173,12 +2173,15 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::writeUnpublishedNrpn (juce::ValueTree& tree) const
     {
-        if (! nrpnPendingAny.load (std::memory_order_acquire))
+        // A listener may re-enter project save partway through the timer's
+        // pass, after the timer has claimed its per-instance pending flag.
+        const auto* refreshing = VST3ParameterEventSink::nrpnListenerRefresh;
+        if (! refreshing && ! nrpnPendingAny.load (std::memory_order_acquire))
             return;
         for (size_t slot = 0; slot < kNumParts * partParameterCount; ++slot)
         {
             const auto& target = nrpnTargets[slot];
-            if (! target.notify.load (std::memory_order_acquire))
+            if (target.parameter != refreshing && ! target.notify.load (std::memory_order_acquire))
                 continue;
             auto* parameter = target.parameter;
             auto node = tree.getChildWithProperty ("id", parameter->paramID);

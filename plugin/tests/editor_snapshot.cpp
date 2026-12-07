@@ -1497,6 +1497,28 @@ int main (int argc, char** argv)
                 std::printf ("%s: %s%s\n", ok ? "PASS" : "FAIL", prefix.toRawUTF8(), what.toRawUTF8());
                 if (! ok) ++failures;
             };
+            // Check before mouse interaction can replace the bars with the last-touched value.
+            // Both SEQ pages are painted above. Check that step 16 on SEQ 2
+            // actually reaches the final LCD cell even in an optimized build.
+            if (panel != nullptr)
+            {
+                panel->showPage (page_model::kSeq, 0);
+                auto* step = processor.parameters().getParameter (partParameterId (processor.editedPart(), "seq2_step16"));
+                check (step != nullptr, "SEQ 2 step 16 parameter exists");
+                if (step != nullptr)
+                {
+                    const float saved = step->getValue();
+                    // At the 1x scale set above, (758, 87) is the top left dot of
+                    // the last cell on LCD row 2. A full bar lights it; a low bar does not.
+                    step->setValueNotifyingHost (0.0f);
+                    const auto low = panel->renderImage().getPixelAt (758, 87);
+                    step->setValueNotifyingHost (1.0f);
+                    const auto high = panel->renderImage().getPixelAt (758, 87);
+                    check (low != high, "SEQ 2 step 16 changes the last visible LCD bar");
+                    step->setValueNotifyingHost (saved);
+                }
+                show (0, 0);
+            }
             auto overlayOf = [&] { return pixel ? pixel->infoOverlay() : panel->infoOverlay(); };
             // The logo opens ABOUT.
             {

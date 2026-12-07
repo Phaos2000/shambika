@@ -1515,9 +1515,12 @@ namespace ambika_plugin
         // One cell per step, a bar 4 dots wide (the fifth column parts the steps) and
         // 1..8 dots high; a step with no gate is one dot on the floor. The step playing
         // now is drawn inverted, as the Ambika marks it.
-        struct Lane { const char* label; const char* prefix; int sequence; int startCell; };
-        const Lane lanes[2][2] = { { { "note", "pattern_note", 2, 0 }, { "vel", "pattern_velocity", 2, 21 } },
-                                   { { "seq1", "seq1_step", 0, 0 }, { "seq2", "seq2_step", 1, 21 } } };
+        constexpr int stepCount = 16;
+        constexpr int laneWidth = char_lcd::kColumns / 2;
+        static_assert (laneWidth >= stepCount);
+        struct Lane { const char* label; const char* prefix; int sequence; };
+        const Lane lanes[2][2] = { { { "note", "pattern_note", 2 }, { "vel", "pattern_velocity", 2 } },
+                                   { { "seq1", "seq1_step", 0 }, { "seq2", "seq2_step", 1 } } };
         const int part = audioProcessor.editedPart();
         auto raw = [this] (const juce::String& id)
         {
@@ -1529,24 +1532,28 @@ namespace ambika_plugin
             auto* p = partParameter (id);
             return p == nullptr ? 0.0f : p->getValue();
         };
+        int laneEnd = 0;
         for (const auto& lane : lanes[subPage == 1 ? 0 : 1])  // the half shown: 2/2 holds the pattern
         {
-            const juce::String label (lane.label);
+            // The last 16 cells of each half-row hold its steps. Right-align the label before them.
+            laneEnd += laneWidth;
+            const int first = laneEnd - stepCount;
+            const auto label = juce::String (lane.label).substring (0, laneWidth - stepCount);
+            const int labelStart = first - label.length();
             const auto codes = char_lcd::fit (label);
             for (int c = 0; c < label.length(); ++c)
-                cells[(size_t) (lane.startCell + c)] = char_lcd::glyph (codes[(size_t) c]);
+                cells[(size_t) (labelStart + c)] = char_lcd::glyph (codes[(size_t) c]);
             const bool pattern = lane.sequence == 2;
             int lo = 127, hi = 0;  // notes: scaled to the pattern's own range
             if (juce::String (lane.prefix) == "pattern_note")
-                for (int i = 1; i <= 16; ++i)
+                for (int i = 1; i <= stepCount; ++i)
                     if (raw ("pattern_gate" + juce::String (i)) != 0)
                     {
                         lo = juce::jmin (lo, raw ("pattern_note" + juce::String (i)));
                         hi = juce::jmax (hi, raw ("pattern_note" + juce::String (i)));
                     }
             const int playing = audioProcessor.currentStep (part, lane.sequence);
-            const int first = lane.startCell + label.length();
-            for (int i = 0; i < 16; ++i)
+            for (int i = 0; i < stepCount; ++i)
             {
                 const juce::String id = lane.prefix + juce::String (i + 1);
                 const bool gated = ! pattern || raw ("pattern_gate" + juce::String (i + 1)) != 0;
@@ -1641,7 +1648,7 @@ namespace ambika_plugin
             if (page == page_model::kSeq)
             {
                 // Line 1: part and program, the page at the right; line 2: the two
-                // step lanes of this half as bars (4 + 16 + 1 + 3 + 16 = 40 cells).
+                // step lanes, each with a label and 16 bars in its half of the row.
                 lines[0] = lines[0].substring (0, 31).paddedRight (' ', 33) + lines[1];
                 lines[1] = {};
                 seqBars = true;

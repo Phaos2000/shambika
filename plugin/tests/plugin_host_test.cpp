@@ -99,44 +99,52 @@ namespace
     struct HostPoint final : HostInterface<vst::IParamValueQueue>
     {
         vst::ParamID id {};
-        Steinberg::int32 offset {};
-        vst::ParamValue value {};
+        std::vector<std::pair<Steinberg::int32, vst::ParamValue>> values;
         vst::ParamID PLUGIN_API getParameterId() override { return id; }
-        Steinberg::int32 PLUGIN_API getPointCount() override { return 1; }
+        Steinberg::int32 PLUGIN_API getPointCount() override { return (Steinberg::int32) values.size(); }
         Steinberg::tresult PLUGIN_API getPoint (Steinberg::int32 i, Steinberg::int32& at, vst::ParamValue& v) override
         {
-            if (i != 0) return Steinberg::kResultFalse;
-            at = offset;
-            v = value;
+            if (i < 0 || i >= getPointCount()) return Steinberg::kResultFalse;
+            at = values[(size_t) i].first;
+            v = values[(size_t) i].second;
             return Steinberg::kResultTrue;
         }
-        Steinberg::tresult PLUGIN_API addPoint (Steinberg::int32, vst::ParamValue, Steinberg::int32&) override
+        Steinberg::tresult PLUGIN_API addPoint (Steinberg::int32 at, vst::ParamValue v, Steinberg::int32& index) override
         {
-            return Steinberg::kNotImplemented;
+            index = getPointCount();
+            values.emplace_back (at, v);
+            return Steinberg::kResultTrue;
         }
     };
 
     struct HostChanges final : HostInterface<vst::IParameterChanges>
     {
-        HostPoint points[2];
-        Steinberg::int32 PLUGIN_API getParameterCount() override { return 2; }
+        std::vector<std::unique_ptr<HostPoint>> queues;
+        Steinberg::int32 PLUGIN_API getParameterCount() override { return (Steinberg::int32) queues.size(); }
         vst::IParamValueQueue* PLUGIN_API getParameterData (Steinberg::int32 i) override
         {
-            return i >= 0 && i < 2 ? &points[i] : nullptr;
+            return i >= 0 && i < getParameterCount() ? queues[(size_t) i].get() : nullptr;
         }
-        vst::IParamValueQueue* PLUGIN_API addParameterData (const vst::ParamID&, Steinberg::int32&) override
+        vst::IParamValueQueue* PLUGIN_API addParameterData (const vst::ParamID& id, Steinberg::int32& index) override
         {
-            return nullptr;
+            for (index = 0; index < getParameterCount(); ++index)
+                if (queues[(size_t) index]->id == id)
+                    return queues[(size_t) index].get();
+            queues.push_back (std::make_unique<HostPoint>());
+            queues.back()->id = id;
+            return queues.back().get();
         }
     };
 
-    bool renderOrderedCutoff (juce::AudioPluginInstance& instance, int frames, int midiAt, int hostAt)
+    bool renderOrderedCutoff (juce::AudioPluginInstance& instance, int frames, int midiAt, int hostAt,
+                              bool captureOutput)
     {
         auto* client = instance.getVST3Client();
         if (! client) return false;
         Steinberg::FUnknownPtr<vst::IAudioProcessor> processor (client->getIComponentPtr());
         if (! processor) return false;
-        HostChanges changes;
+        HostChanges changes, output;
+        vst::ParamID cutoffId {};
         const char* names[] = { "MIDI CC 0|38", "P1 Cutoff" };
         for (int i = 0; i < 2; ++i)
         {
@@ -144,12 +152,12 @@ namespace
             if (! parameter) return false;
             auto* hosted = instance.getHostedParameter (parameter->getParameterIndex());
             if (! hosted) return false;
-            changes.points[i].id = (vst::ParamID) hosted->getParameterID().getLargeIntValue();
+            const auto id = (vst::ParamID) hosted->getParameterID().getLargeIntValue();
+            if (i == 1) cutoffId = id;
+            Steinberg::int32 queueIndex = -1, pointIndex = -1;
+            changes.addParameterData (id, queueIndex)->addPoint (i == 0 ? midiAt : hostAt,
+                                                                (i == 0 ? 96.0 : 43.0) / 127.0, pointIndex);
         }
-        changes.points[0].offset = midiAt;
-        changes.points[0].value = 96.0 / 127.0;
-        changes.points[1].offset = hostAt;
-        changes.points[1].value = 43.0 / 127.0;
 
         std::vector<vst::AudioBusBuffers> buses ((size_t) instance.getBusCount (false));
         juce::AudioBuffer<float> stereo (2, frames);
@@ -163,9 +171,26 @@ namespace
         data.numOutputs = (Steinberg::int32) buses.size();
         data.outputs = buses.data();
         data.inputParameterChanges = &changes;
+        data.outputParameterChanges = captureOutput ? &output : nullptr;
         Steinberg::tresult result = Steinberg::kResultFalse;
         std::thread audio ([&] { result = processor->process (data); });
         audio.join();
+        if (captureOutput)
+        {
+            const bool midiWins = midiAt > hostAt;
+            const auto found = std::find_if (output.queues.begin(), output.queues.end(),
+                [cutoffId] (const auto& q) { return q->id == cutoffId && ! q->values.empty(); });
+            const bool emitted = found != output.queues.end();
+            const auto last = emitted ? (*found)->values.back() : std::make_pair (-1, 0.0);
+            const int expected = midiWins ? 96 : 43;
+            const bool correctLast = emitted && last.first == (midiWins ? midiAt : hostAt)
+                                     && std::abs (last.second - expected / 127.0) < 1e-6;
+            std::printf ("NRPN output queue target %u: present %d offset %d value %.9g\n",
+                         (unsigned) cutoffId, (int) emitted, (int) last.first, last.second);
+            check (midiWins ? correctLast : (! emitted || correctLast),
+                   midiWins ? "processor reports the winning NRPN at its exact offset on the cutoff output queue"
+                            : "output queue cannot replace later host automation with an earlier NRPN");
+        }
         return result == Steinberg::kResultTrue;
     }
 
@@ -374,6 +399,7 @@ int main (int argc, char** argv)
         const auto liveClosed = render (*plugin, 20, blockSize);
         sendCutoff (*plugin, 127);
         const auto immediate = save (*plugin); // No message dispatch since processBlock.
+        check (cutoff->getValue() == 1.0f, "host receives the new cutoff from the first realtime process call");
         render (*plugin, 10, blockSize);
         const auto liveOpen = render (*plugin, 20, blockSize);
         check (liveOpen.finite && liveClosed.finite && liveOpen.rms > 2 * liveClosed.rms,
@@ -446,7 +472,7 @@ int main (int argc, char** argv)
             cutoff->setValueNotifyingHost (0);
             render (*plugin, 1, blockSize);
             sendCutoff (*plugin, 0);
-            const bool delivered = renderOrderedCutoff (*plugin, blockSize, midiFirst ? 16 : 96, midiFirst ? 96 : 16);
+            const bool delivered = renderOrderedCutoff (*plugin, blockSize, midiFirst ? 16 : 96, midiFirst ? 96 : 16, true);
             const auto beforeTimer = cutoffByte (save (*plugin));
             publish();
             const auto afterTimer = cutoffByte (save (*plugin));
@@ -457,6 +483,12 @@ int main (int argc, char** argv)
                    midiFirst ? "later host point wins inside the realtime block"
                              : "later NRPN wins inside the realtime block");
         }
+
+        cutoff->setValueNotifyingHost (0);
+        render (*plugin, 1, blockSize);
+        sendCutoff (*plugin, 0);
+        check (renderOrderedCutoff (*plugin, blockSize, 96, 16, false)
+               && cutoffByte (save (*plugin)) == 96, "NRPN project save also works when host omits its output queue");
 
         // Even a point equal to the old parameter tree value is a host edit:
         // the JUCE VST3 host adds it to the process parameter-change queue.

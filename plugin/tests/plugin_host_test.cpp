@@ -338,7 +338,7 @@ int main (int argc, char** argv)
             instance.getStateInformation (bytes);
             return bytes;
         };
-        auto cutoffByte = [] (const juce::MemoryBlock& bytes)
+        auto parameterByte = [] (const juce::MemoryBlock& bytes, const char* id = "filter_cutoff")
         {
             // Read the VST3 component, independently of the host controller cache.
             auto outer = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
@@ -347,8 +347,8 @@ int main (int argc, char** argv)
             if (! node || ! component.fromBase64Encoding (node->getAllSubText())) return -1;
             auto inner = juce::AudioProcessor::getXmlFromBinary (component.getData(), (int) component.getSize());
             if (! inner) return -1;
-            auto cutoff = juce::ValueTree::fromXml (*inner).getChildWithProperty ("id", "filter_cutoff");
-            return (int) cutoff.getProperty ("value", -1);
+            auto parameter = juce::ValueTree::fromXml (*inner).getChildWithProperty ("id", id);
+            return (int) parameter.getProperty ("value", -1);
         };
         auto recall = [] (juce::AudioPluginInstance& instance, const juce::MemoryBlock& bytes)
         {
@@ -390,7 +390,7 @@ int main (int argc, char** argv)
         cutoff->setValueNotifyingHost (0);
         render (*plugin, 1, blockSize);
         const auto closed = save (*plugin);
-        check (cutoffByte (closed) == 0 && ! plugin->isNonRealtime(), "closed realtime starting state");
+        check (parameterByte (closed) == 0 && ! plugin->isNonRealtime(), "closed realtime starting state");
 
         juce::MidiBuffer chord;
         for (int note : { 48, 55, 60, 64 })
@@ -420,10 +420,10 @@ int main (int argc, char** argv)
         check (hostEdits.count.load() == 0, "timer publication does not echo a cutoff edit back to the host");
         const auto published = save (*plugin);
         std::printf ("NRPN component before %d immediate %d published %d; live RMS %.9g -> %.9g\n",
-                     cutoffByte (closed), cutoffByte (immediate), cutoffByte (published),
+                     parameterByte (closed), parameterByte (immediate), parameterByte (published),
                      liveClosed.rms, liveOpen.rms);
-        check (cutoffByte (immediate) == 127, "save immediately after realtime NRPN");
-        check (cutoffByte (published) == 127, "save after publication timer");
+        check (parameterByte (immediate) == 127, "save immediately after realtime NRPN");
+        check (parameterByte (published) == 127, "save after publication timer");
 
         auto reopenAudio = [&] (const juce::MemoryBlock& bytes, int expected)
         {
@@ -434,7 +434,7 @@ int main (int argc, char** argv)
             recall (*fresh, bytes);
             fresh->setPlayConfigDetails (0, 2, rate, blockSize);
             fresh->prepareToPlay (rate, blockSize);
-            check (cutoffByte (save (*fresh)) == expected, "fresh instance restores cutoff " + juce::String (expected));
+            check (parameterByte (save (*fresh)) == expected, "fresh instance restores cutoff " + juce::String (expected));
             juce::AudioBuffer<float> audio (2, blockSize);
             for (int block = 0; block < 40; ++block)
             {
@@ -460,8 +460,8 @@ int main (int argc, char** argv)
         publish();
         const auto automatedAfterTimer = save (*plugin);
         std::printf ("NRPN subsequent automation: immediate %d published %d (expected 43)\n",
-                     cutoffByte (automated), cutoffByte (automatedAfterTimer));
-        check (cutoffByte (automated) == 43 && cutoffByte (automatedAfterTimer) == 43,
+                     parameterByte (automated), parameterByte (automatedAfterTimer));
+        check (parameterByte (automated) == 43 && parameterByte (automatedAfterTimer) == 43,
                "newer host automation survives save and timer publication");
 
         // Select the NRPN through ordinary public MIDI first. The two queues
@@ -473,9 +473,9 @@ int main (int argc, char** argv)
             render (*plugin, 1, blockSize);
             sendCutoff (*plugin, 0);
             const bool delivered = renderOrderedCutoff (*plugin, blockSize, midiFirst ? 16 : 96, midiFirst ? 96 : 16, true);
-            const auto beforeTimer = cutoffByte (save (*plugin));
+            const auto beforeTimer = parameterByte (save (*plugin));
             publish();
-            const auto afterTimer = cutoffByte (save (*plugin));
+            const auto afterTimer = parameterByte (save (*plugin));
             const int expected = midiFirst ? 43 : 96;
             std::printf ("NRPN timed VST3 queues: CC38 at %d cutoff at %d saved %d published %d expected %d\n",
                          midiFirst ? 16 : 96, midiFirst ? 96 : 16, beforeTimer, afterTimer, expected);
@@ -488,7 +488,7 @@ int main (int argc, char** argv)
         render (*plugin, 1, blockSize);
         sendCutoff (*plugin, 0);
         check (renderOrderedCutoff (*plugin, blockSize, 96, 16, false)
-               && cutoffByte (save (*plugin)) == 96, "NRPN project save also works when host omits its output queue");
+               && parameterByte (save (*plugin)) == 96, "NRPN project save also works when host omits its output queue");
 
         // Even a point equal to the old parameter tree value is a host edit:
         // the JUCE VST3 host adds it to the process parameter-change queue.
@@ -497,9 +497,9 @@ int main (int argc, char** argv)
         sendCutoff (*plugin, 127);
         cutoff->setValueNotifyingHost (0);
         render (*plugin, 1, blockSize);
-        const int sameValue = cutoffByte (save (*plugin));
+        const int sameValue = parameterByte (save (*plugin));
         publish();
-        const int sameAfterTimer = cutoffByte (save (*plugin));
+        const int sameAfterTimer = parameterByte (save (*plugin));
         std::printf ("NRPN host return to zero: immediate %d published %d\n", sameValue, sameAfterTimer);
         check (sameValue == 0 && sameAfterTimer == 0, "host point returning to underlying value supersedes NRPN");
 
@@ -522,7 +522,7 @@ int main (int argc, char** argv)
         std::printf ("NRPN same-tree restore: before RMS %.9g after %.9g reference closed %.9g\n",
                      beforeRestore.rms, afterRestore.rms, liveClosed.rms);
         check (beforeRestore.finite && afterRestore.finite && afterRestore.rms > 0
-               && beforeRestore.rms > 2 * afterRestore.rms && cutoffByte (save (*plugin)) == 0,
+               && beforeRestore.rms > 2 * afterRestore.rms && parameterByte (save (*plugin)) == 0,
                "older project clears pending NRPN in both engine and saved state when host tree already matches");
 
         // Change the mode of this same VST3 as a host starting a bounce would.
@@ -533,18 +533,44 @@ int main (int argc, char** argv)
         plugin->setPlayConfigDetails (0, 2, rate, blockSize);
         plugin->prepareToPlay (rate, blockSize);
         const auto offlineAudio = audition();
-        const int inherited = cutoffByte (save (*plugin));
+        const int inherited = parameterByte (save (*plugin));
         sendCutoff (*plugin, 101);
-        const int duringBounce = cutoffByte (save (*plugin));
+        const int duringBounce = parameterByte (save (*plugin));
         plugin->releaseResources(); // setProcessing(false) commits the prepared image.
         publish();
-        const int afterBounce = cutoffByte (save (*plugin));
+        const int afterBounce = parameterByte (save (*plugin));
         std::printf ("NRPN prepared offline: inherited %d RMS %.9g edited %d committed %d\n",
                      inherited, offlineAudio.rms, duringBounce, afterBounce);
         check (plugin->isNonRealtime() && inherited == 127 && offlineAudio.finite
                && offlineAudio.rms > 2 * liveClosed.rms, "prepared bounce inherits unpublished realtime cutoff and audio");
         check (duringBounce == 101 && afterBounce == 101,
                "later offline NRPN supersedes live edit both during and after the bounce");
+
+        // An active VST3 with stopped transport still accepts controller-only
+        // edits for other controls. After deactivation the previously exported
+        // cutoff value is also a legitimate controller edit in its own right.
+        plugin->setNonRealtime (false);
+        plugin->prepareToPlay (rate, blockSize);
+        sendCutoff (*plugin, 127);
+        const auto lastMidi = save (*plugin); // flush the host's pending controller sync
+        auto* resonance = findParameter (*plugin, "P1 Reso");
+        check (resonance != nullptr, "unrelated host resonance parameter available");
+        if (! resonance) return 1;
+        const int nextResonance = parameterByte (lastMidi, "filter_resonance") == 63 ? 0 : 63;
+        resonance->setValueNotifyingHost (nextResonance / 63.f);
+        const int activeResonance = parameterByte (save (*plugin), "filter_resonance");
+        check (activeResonance == nextResonance, "active unrelated controller-only edit saves before another callback");
+
+        cutoff->setValueNotifyingHost (43.f / 127);
+        render (*plugin, 1, blockSize);
+        const int activeCutoff = parameterByte (save (*plugin));
+        plugin->releaseResources();  // the hosted VST3 receives setProcessing(false)
+        cutoff->setValueNotifyingHost (1.0f); // return to the last NRPN's 127
+        const int inactiveCutoff = parameterByte (save (*plugin));
+        std::printf ("NRPN controller-only save: active resonance %d/%d inactive cutoff %d -> %d\n",
+                     activeResonance, nextResonance, activeCutoff, inactiveCutoff);
+        check (activeCutoff == 43 && inactiveCutoff == 127,
+               "inactive controller-only edit of previously exported cutoff saves before another callback");
         std::printf ("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
         return failures ? 1 : 0;
     }

@@ -514,9 +514,9 @@ namespace ambika_plugin
                 nrpnParameter[(size_t) (161 + 2 * s)] = find (TARGET_PART, PART_PATTERN_VELOCITY + s);
                 nrpnFlagParameter[(size_t) (161 + 2 * s)] = find (TARGET_PART, PART_PATTERN_LEGATO + s);
             }
-            nrpnPending.reset (new std::atomic<int>[(size_t) (kNumParts * count)]);
-            for (int i = 0; i < kNumParts * count; ++i)
-                nrpnPending[(size_t) i].store (INT_MIN, std::memory_order_relaxed);
+            const auto total = (size_t) (kNumParts * count);
+            nrpnTargets = std::make_unique<NrpnTarget[]> (total);
+            nrpnRenderTargets.reserve (total);
         }
         for (int voice = 0; voice < kNumVoices; ++voice)
         {
@@ -545,8 +545,12 @@ namespace ambika_plugin
             for (int k = 0; k < count; ++k)
             {
                 const auto id = partParameterId (part, ambika::plugin::GetParameter (k));
+                const auto slot = (size_t) part * partParameterCount + (size_t) k;
                 if (auto* parameter = state.getParameter (id))
-                    parameterTargetsByPointer.push_back ({ parameter, (size_t) part * partParameterCount + (size_t) k });
+                {
+                    nrpnTargets[slot].parameter = parameter;
+                    parameterTargetsByPointer.push_back ({ parameter, slot });
+                }
             }
         for (int k = 0; k < globalIds.size(); ++k)
             if (auto* parameter = state.getParameter (globalIds[k]))
@@ -875,6 +879,9 @@ namespace ambika_plugin
         const juce::ScopedLock transaction (programTransaction);
         if (preparedRenderActive.load())
             return false;
+        // This lifecycle entry runs with processing stopped. Seed the prepared
+        // image and its host observation with any preceding live edits.
+        publishNrpnToHost();
         if (! preparePreparedMidiStorageLocked())
             return false;
 
@@ -905,6 +912,9 @@ namespace ambika_plugin
     {
         const juce::ScopedLock transaction(programTransaction);
         if(!preparedRenderActive.load()) return juce::Result::fail("No prepared render session");
+        // The no-allocation offline transition may have inherited a live edit.
+        // Reconcile its host mirror before comparing the final prepared image.
+        publishNrpnToHost();
         if(captureRenderParameters()) mergePreparedHostFrame();
         beginRenderTransaction();
         const juce::ScopeGuard finish{[this]{endRenderTransaction();}};
@@ -1241,6 +1251,26 @@ namespace ambika_plugin
         if (preparedRenderActive.load(std::memory_order_relaxed))
             for (size_t k=0;k<capturedGlobals.size();++k)
                 capturedGlobals[k]=preparedGlobalParams[k]->convertTo0to1(read(preparedGlobalRaw[k]));
+
+        // A live edit updates the parameter itself immediately. Its APVTS raw
+        // mirror catches up when listeners run. Follow only the edited targets
+        // during that interval, including any intervening host parameter write.
+        for (size_t n = nrpnRenderTargets.size(); n > 0; --n)
+        {
+            const auto slot = nrpnRenderTargets[n - 1];
+            auto& target = nrpnTargets[slot];
+            target.outputOffset = NrpnTarget::untouched;
+            auto& raw = f.parts[slot / partParameterCount][slot % partParameterCount];
+            const auto current = target.parameter->convertFrom0to1 (target.parameter->getValue());
+            if (juce::exactlyEqual (raw, current))
+            {
+                target.following = false;
+                nrpnRenderTargets[n - 1] = nrpnRenderTargets.back();
+                nrpnRenderTargets.pop_back();
+            }
+            else
+                raw = current;
+        }
 
         // Pair with the writer's release fence if any sampled atomic value
         // came from an in-flight transaction. The epoch check then rejects
@@ -1585,19 +1615,22 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::applyNrpnValue (int part, int index, int value, bool prepared)
     {
         using namespace ambika::plugin;
+        if (renderParameterEpoch.load (std::memory_order_acquire) != acceptedRenderEpoch)
+            return; // A state replacement superseded this block's MIDI.
         auto& applied = appliedValues[(size_t) part][(size_t) index];
-        if (value == applied)
-            return;
-        applied = value;
         const auto& info = GetParameter (index);
-        auto& enginePart = engine->part ((uint8_t) part);
-        if (info.target == TARGET_PATCH)
-            enginePart.SetPatchValue (info.address, (uint8_t) (int8_t) value);
-        else
+        if (value != applied)
         {
-            auto settings = enginePart.settings();
-            SetPartField (&settings, info.address, value);
-            enginePart.SetSettings (settings);
+            applied = value;
+            auto& enginePart = engine->part ((uint8_t) part);
+            if (info.target == TARGET_PATCH)
+                enginePart.SetPatchValue (info.address, (uint8_t) (int8_t) value);
+            else
+            {
+                auto settings = enginePart.settings();
+                SetPartField (&settings, info.address, value);
+                enginePart.SetSettings (settings);
+            }
         }
         if (prepared)
         {
@@ -1609,34 +1642,78 @@ namespace ambika_plugin
                 = (float) (info.choices != nullptr ? value - info.min_value : value);
             return;
         }
-        nrpnPending[(size_t) (part * ambika::plugin::NumParameters() + index)].store (value, std::memory_order_relaxed);
+        const auto slot = (size_t) part * partParameterCount + (size_t) index;
+        auto& target = nrpnTargets[slot];
+        const auto raw = (float) (info.choices != nullptr ? value - info.min_value : value);
+        // Part controls are JUCE AudioParameterInt/Choice. Their plain setter
+        // writes the atomic value without invoking APVTS or host listeners.
+        target.parameter->setValue (target.parameter->convertTo0to1 (raw));
+        renderFrame.parts[(size_t) part][(size_t) index] = raw;
+        appliedRawValues[(size_t) part][(size_t) index] = raw;
+        if (! target.following)
+        {
+            nrpnRenderTargets.push_back (slot);
+            target.following = true;
+        }
+        target.outputOffset = eventSampleOffset;
+        target.notify.store (true, std::memory_order_release);
         nrpnPendingAny.store (true, std::memory_order_release);
+    }
+
+    void AmbikaAudioProcessor::visitRealtimeNrpnOutputs (void* context,
+        void (*emit) (void*, int, int, float)) noexcept
+    {
+        for (const auto slot : nrpnRenderTargets)
+        {
+            auto& target = nrpnTargets[slot];
+            const auto offset = std::exchange (target.outputOffset, NrpnTarget::untouched);
+            if (emit && offset >= 0 && renderParameterEpoch.load (std::memory_order_acquire) == acceptedRenderEpoch)
+                emit (context, target.parameter->getParameterIndex(), offset, target.parameter->getValue());
+        }
     }
 
     void AmbikaAudioProcessor::publishNrpnToHost()
     {
         if (! nrpnPendingAny.exchange (false, std::memory_order_acq_rel))
             return;
-        const int count = ambika::plugin::NumParameters();
-        for (int p = 0; p < kNumParts; ++p)
-            for (int i = 0; i < count; ++i)
+        for (size_t slot = 0; slot < kNumParts * partParameterCount; ++slot)
+        {
+            auto& target = nrpnTargets[slot];
+            if (! target.notify.exchange (false, std::memory_order_acq_rel))
+                continue;
+            // Notify using the current value. Replaying a cached MIDI value
+            // here would overwrite host automation received since the edit.
+            auto* parameter = target.parameter;
+            const auto current = parameter->getValue();
+            if (! juce::exactlyEqual (parameter->convertFrom0to1 (current),
+                    rawParameters[slot / partParameterCount][slot % partParameterCount]->load()))
             {
-                const int value = nrpnPending[(size_t) (p * count + i)].exchange (INT_MIN, std::memory_order_acq_rel);
-                if (value == INT_MIN)
-                    continue;
-                const auto& info = ambika::plugin::GetParameter (i);
-                if (auto* parameter = state.getParameter (partParameterId (p, info)))
-                    parameter->setValueNotifyingHost (parameter->convertTo0to1 (
-                        (float) (info.choices != nullptr ? value - info.min_value : value)));
+                // The VST3 processor already reported this MIDI via its output
+                // queue. Refresh listeners without generating a new host edit.
+                const juce::ScopedValueSetter<juce::AudioProcessorParameter*> refreshing (
+                    VST3ParameterEventSink::nrpnListenerRefresh, parameter);
+                parameter->sendValueChangedMessageToListeners (current);
             }
+        }
     }
 
     void AmbikaAudioProcessor::clearNrpnPending()
     {
-        nrpnPendingAny.store (false, std::memory_order_release);
-        const int total = kNumParts * ambika::plugin::NumParameters();
-        for (int i = 0; i < total; ++i)
-            nrpnPending[(size_t) i].store (INT_MIN, std::memory_order_relaxed);
+        // The restore epoch is already closed. Wait for a callback that entered
+        // before it closed, then discard its unpublished values. replaceState
+        // skips a setter when its raw mirror already equals the incoming state.
+        const juce::ScopedLock lock (getCallbackLock());
+        if (! nrpnPendingAny.exchange (false, std::memory_order_acq_rel))
+            return;
+        for (size_t slot = 0; slot < kNumParts * partParameterCount; ++slot)
+        {
+            auto& target = nrpnTargets[slot];
+            if (target.notify.exchange (false, std::memory_order_acq_rel))
+            {
+                const auto raw = rawParameters[slot / partParameterCount][slot % partParameterCount]->load();
+                target.parameter->setValue (target.parameter->convertTo0to1 (raw));
+            }
+        }
     }
 
     void AmbikaAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -1682,14 +1759,26 @@ namespace ambika_plugin
             }
         }
 
+        // JUCE applies the final realtime host value before processBlock. Only
+        // interleaved NRPN data needs the original host offsets to resolve a
+        // subsequent automation point on the same control.
+        const auto hasNrpnData = [&]
+        {
+            for (const auto event : midi)
+                if (event.numBytes == 3 && (event.data[0] & 0xf0) == 0xb0
+                    && (event.data[1] == 38 || event.data[1] == 96 || event.data[1] == 97))
+                    return true;
+            return false;
+        };
         size_t parameterPointCountForBlock = 0;
-        if (prepared)
+        if (prepared || (parameterPointCount.load (std::memory_order_relaxed) != 0 && hasNrpnData()))
         {
             const bool parameterEpochCurrent = captured
                 && renderParameterEpoch.load (std::memory_order_acquire) == acceptedRenderEpoch
                 && (acceptedRenderEpoch & 1u) == 0;
             parameterPointCountForBlock = parameterEpochCurrent
-                ? parameterPointCount.load (std::memory_order_acquire) : 0;            if (parameterPointOverflow.load (std::memory_order_acquire))
+                ? parameterPointCount.load (std::memory_order_acquire) : 0;
+            if (prepared && parameterPointOverflow.load (std::memory_order_acquire))
             {
                 offlinePreparationUnavailable.store (true, std::memory_order_release);
                 clearVST3ParameterPoints();
@@ -1697,12 +1786,13 @@ namespace ambika_plugin
                 midi.clear();
                 return;
             }
-            std::fill (preparedParameterTouched.begin(), preparedParameterTouched.end(), (uint8_t) 0);
+            if (prepared)
+                std::fill (preparedParameterTouched.begin(), preparedParameterTouched.end(), (uint8_t) 0);
             for (size_t i = 0; i < parameterPointCountForBlock; ++i)
             {
                 auto& point = parameterPoints[i];
                 point.sampleOffset = juce::jlimit (0, numSamples, point.sampleOffset);
-                if (point.projectEpoch == acceptedRenderEpoch && point.targetIndex < preparedParameterTouched.size())
+                if (prepared && point.projectEpoch == acceptedRenderEpoch && point.targetIndex < preparedParameterTouched.size())
                     preparedParameterTouched[point.targetIndex] = 1;
             }
             std::sort (parameterPoints.begin(), parameterPoints.begin() + parameterPointCountForBlock,
@@ -1711,12 +1801,13 @@ namespace ambika_plugin
                            return a.sampleOffset != b.sampleOffset ? a.sampleOffset < b.sampleOffset
                                                                   : a.sequence < b.sequence;
                        });
-            if (captured)
-                mergePreparedHostFrame();
-            projectPreparedFrame();
+            if (prepared)
+            {
+                if (captured)
+                    mergePreparedHostFrame();
+                projectPreparedFrame();
+            }
         }
-        else
-            clearVST3ParameterPoints();
         applyParameters();
 
         // A voice set to "own output" plays there only while the host has
@@ -1948,12 +2039,35 @@ namespace ambika_plugin
         }
         else
         {
-            // Preserve the established realtime path and its existing event
-            // semantics; timestamped APVTS points are only consumed offline.
+            size_t pointIndex = 0;
+            const auto replayHostThrough = [&] (int end)
+            {
+                while (pointIndex < parameterPointCountForBlock && parameterPoints[pointIndex].sampleOffset <= end)
+                {
+                    const auto& point = parameterPoints[pointIndex++];
+                    if (point.projectEpoch != acceptedRenderEpoch || point.targetIndex >= kNumParts * partParameterCount)
+                        continue;
+                    auto& target = nrpnTargets[point.targetIndex];
+                    if (target.outputOffset == NrpnTarget::untouched)
+                        continue;
+                    if (point.sampleOffset > rendered)
+                    {
+                        renderTo (rendered, point.sampleOffset);
+                        rendered = point.sampleOffset;
+                    }
+                    const auto part = (int) (point.targetIndex / partParameterCount);
+                    const auto index = (int) (point.targetIndex % partParameterCount);
+                    const auto raw = point.parameter->convertFrom0to1 (point.normalizedValue);
+                    applyNrpnValue (part, index, toEngineValue (ambika::plugin::GetParameter (index), raw), false);
+                    target.outputOffset = NrpnTarget::automated;
+                }
+            };
             for (const auto metadata : midi)
             {
                 const int position = juce::jlimit (0, numSamples, metadata.samplePosition);
                 const auto message = metadata.getMessage();
+                replayHostThrough (position);
+                eventSampleOffset = position;
                 if (position > rendered)
                 {
                     renderTo (rendered, position);
@@ -1961,6 +2075,7 @@ namespace ambika_plugin
                 }
                 handleClockOrMidi (message, position);
             }
+            replayHostThrough (numSamples);
         }
 
         if (rendered < numSamples)
@@ -2056,10 +2171,30 @@ namespace ambika_plugin
         return new AmbikaAudioProcessorEditor (*this);
     }
 
+    void AmbikaAudioProcessor::writeUnpublishedNrpn (juce::ValueTree& tree) const
+    {
+        // A listener may re-enter project save partway through the timer's
+        // pass, after the timer has claimed its per-instance pending flag.
+        const auto* refreshing = VST3ParameterEventSink::nrpnListenerRefresh;
+        if (! refreshing && ! nrpnPendingAny.load (std::memory_order_acquire))
+            return;
+        for (size_t slot = 0; slot < kNumParts * partParameterCount; ++slot)
+        {
+            const auto& target = nrpnTargets[slot];
+            if (target.parameter != refreshing && ! target.notify.load (std::memory_order_acquire))
+                continue;
+            auto* parameter = target.parameter;
+            auto node = tree.getChildWithProperty ("id", parameter->paramID);
+            if (node.isValid())
+                node.setProperty ("value", parameter->convertFrom0to1 (parameter->getValue()), nullptr);
+        }
+    }
+
     void AmbikaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         const juce::ScopedLock transaction (programTransaction);
         auto tree = state.copyState();
+        writeUnpublishedNrpn (tree);
         tree.setProperty ("stateVersion", kStateVersion, nullptr);
         tree.setProperty ("editedPart", editedPart(), nullptr);
         tree.setProperty ("oversampling", oversampling(), nullptr);

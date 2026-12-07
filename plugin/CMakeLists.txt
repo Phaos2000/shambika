@@ -507,7 +507,71 @@ if(AMBIKA_BUILD_PLUGIN)
                     return kResultFalse;
         }
 
+        comPluginInstance->nrpnMirrors.setProcessing (state != 0);
         return kResultTrue;]=])
+
+	shambika_patch_wrapper(
+		[=[                if (! owner.vst3IsPlaying)
+                    setValueAndNotifyIfChanged (param, (float) v);]=]
+		[=[                if (! owner.vst3IsPlaying
+                    && ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh != &param
+                    && (owner.audioProcessor == nullptr || ! owner.audioProcessor->nrpnMirrors.controllerOnly (param.getParameterIndex())))
+                    setValueAndNotifyIfChanged (param, (float) v);]=])
+	shambika_patch_wrapper(
+		[=[        if (inParameterChangedCallback || inSetState)
+            return;
+
+        if (MessageManager::getInstance()->isThisTheMessageThread())]=]
+		[=[        if (inParameterChangedCallback || inSetState)
+            return;
+
+        // The audio callback already reported this MIDI edit through its
+        // output parameter queue. Refresh only the controller's display.
+        if (auto* refresh = ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh;
+            refresh != nullptr && refresh == audioProcessor->getParamForVSTParamID (vstParamId))
+        {
+            if (MessageManager::getInstance()->isThisTheMessageThread())
+                EditController::setParamNormalized (vstParamId, refresh->getValue());
+            return;
+        }
+
+        if (MessageManager::getInstance()->isThisTheMessageThread())]=])
+
+	shambika_patch_wrapper(
+		[=[                else
+                    pluginInstance->processBlock (buffer, midiBuffer);]=]
+		[=[                else
+                {
+                    pluginInstance->processBlock (buffer, midiBuffer);
+                    if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (pluginInstance))
+                    {
+                        struct Output { JuceAudioProcessor* processor; Vst::IParameterChanges* changes; };
+                        Output output { comPluginInstance.get(), data.outputParameterChanges };
+                        sink->visitRealtimeNrpnOutputs (&output, [] (void* context, int index, int offset, float value)
+                        {
+                            auto& out = *static_cast<Output*> (context);
+                            if (out.changes == nullptr) return;
+                            Steinberg::int32 queueIndex = 0, pointIndex = 0;
+                            const auto id = out.processor->getVSTParamIDForIndex (index);
+                            if (auto* queue = out.changes->addParameterData (id, queueIndex))
+                                if (queue->addPoint (offset, value, pointIndex) == kResultOk)
+                                    out.processor->nrpnMirrors.markReported (index);
+                        });
+                    }
+                }]=])
+	shambika_patch_wrapper(
+		[=[    explicit JuceAudioProcessor (AudioProcessor* source) noexcept
+        : audioProcessor (source)]=]
+		[=[    ambika_plugin::VST3NrpnControllerMirrors nrpnMirrors;
+
+    explicit JuceAudioProcessor (AudioProcessor* source) noexcept
+        : nrpnMirrors (static_cast<size_t> (source->getParameters().size())), audioProcessor (source)]=])
+	shambika_patch_wrapper(
+		[=[                                                                queue->addPoint (0, value, pointIndex);]=]
+		[=[                                                                // A MIDI output already in this queue came from
+                                                                // this block and supersedes the cached offset-zero value.
+                                                                if (queue->getPointCount() == 0)
+                                                                    queue->addPoint (0, value, pointIndex);]=])
 	# A malformed JUCE private-state footer must not underflow the payload
 	# length or change the bypass state. The pinned writer stores only bypass
 	# metadata, preceded by an eight-byte zero separator.
@@ -738,6 +802,9 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		string(REGEX REPLACE "/[^/]+\\.vst3/Contents/.*$" "" AMBIKA_VST3_DIR "${AMBIKA_VST3_DIR}")
 		add_test(NAME ambika_plugin_host_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3")
+		add_test(NAME ambika_vst3_nrpn_state_test
+			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --nrpn-state)
+		set_tests_properties(ambika_vst3_nrpn_state_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 		add_test(NAME ambika_vst3_state_footer_test
 			COMMAND ambika_plugin_host_test "${AMBIKA_VST3_DIR}/${AMBIKA_PLUGIN_NAME}.vst3" --state-footer)
 		set_tests_properties(ambika_vst3_state_footer_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)

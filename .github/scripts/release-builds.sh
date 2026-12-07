@@ -25,6 +25,11 @@ bin() { # path of a console test binary
 
 if [ "$phase" = build ]; then
   cmake "${cfg[@]}" "${gen[@]}"
+  # Record the actual native package configuration, including the selected
+  # direct-output kernels whose option names are retained for A/B builds.
+  for flag in AMBIKA_ENABLE_AVX2_BATCH AMBIKA_CPU_FAST_PATHS AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC; do
+    grep -Fx "$flag:BOOL=ON" build/CMakeCache.txt | tee -a native-build-flags.log
+  done
   cmake --build build --config Release --parallel 3
   mkdir -p dist
   cp LICENSE dist/

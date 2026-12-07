@@ -38,7 +38,7 @@ jobs:
             c++ --version
             cmake --version
             lscpu
-            printf 'Reference: AVX2 OFF, wide SRC OFF. Optimized: AVX2 ON, wide SRC ON. Same production source, all experiments OFF.\n'
+            printf 'Reference: AVX2 and fast SRC OFF. Optimized: AVX2 and fast SRC ON, including the grouped and fused direct-output paths. Both use the same source.\n'
             printf 'Single pinned logical CPU; normal timing priority; compile nice 5, 2 jobs. Three alternating pairs; 312 one-second and 84 thirty-second six-voice stress conditions.\n'
             printf 'Timers include scheduled control/MIDI events and engine Render; file I/O, hashing and setup excluded. No DAW or physical board claim.\n'
           } > evidence/environment.txt
@@ -53,6 +53,10 @@ jobs:
               -DAMBIKA_CPU_FAST_PATHS="$v" -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF \
               -DAMBIKA_EXPERIMENTAL_SVF_LOAD_LOOKUP=OFF -DAMBIKA_EXPERIMENTAL_SVF_SETTLED_ROWS=OFF \
               2>&1 | tee "evidence/configure-$v.log"
+            cache="build-$v/CMakeCache.txt"
+            for flag in AMBIKA_ENABLE_AVX2_BATCH AMBIKA_CPU_FAST_PATHS AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC; do
+              grep -Fx "$flag:BOOL=$v" "$cache" | tee -a "evidence/configuration-$v.txt"
+            done
             nice -n 5 cmake --build "build-$v" --target realtime_check --parallel 2 \
               2>&1 | tee "evidence/build-$v.log"
           done

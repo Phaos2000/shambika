@@ -1305,72 +1305,6 @@ int IdleBench() {
   return 0;
 }
 
-// Six-voice filter-only timing for the new scalar 4PM path versus the
-// existing AVX2 Ambika 4P path. Run interleaved through AnalogVoice::ProcessBatch
-// so this checks the same dispatch boundary used by the engine.
-int MissionCpuBench() {
-  BENCH_FTZ_DAZ();
-  constexpr int kVoices = 6;
-  constexpr int kInputBlock = 128;
-  constexpr int kRepeats = 5;
-  constexpr int kBlocks = 400;
-  struct Case { const char* name; bool mission; int mode; int flavour; };
-  const Case cases[] = {
-      {"4P Ambika", false, af::PM_LP4, af::FLAVOUR_LIQUID},
-      {"4PM liquid LP4", true, af::PM_LP4, af::FLAVOUR_LIQUID},
-      {"4PM whacky phaser", true, af::PM_PHASER, af::FLAVOUR_WHACKY},
-  };
-  double elapsed_ms[sizeof(cases) / sizeof(cases[0])] = {};
-  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
-    AnalogVoice voices[kVoices];
-    AnalogVoice::Block blocks[kVoices] = {};
-    std::array<std::array<uint8_t, kInputBlock>, kVoices> samples = {};
-    float outputs[kVoices][kInputBlock * 2] = {};
-    bool sounding[kVoices] = {};
-    for (int v = 0; v < kVoices; ++v) {
-      for (int i = 0; i < kInputBlock; ++i) {
-        samples[v][i] = static_cast<uint8_t>((i * 3 + v * 19) & 255);
-      }
-    }
-    for (int v = 0; v < kVoices; ++v) {
-      voices[v].Init(kNative * 2.0, 2);
-      voices[v].SetCard(af::CARD_4P);
-      voices[v].SetFourPoleExtras(cases[c].mission, cases[c].mode,
-                                  cases[c].flavour);
-      blocks[v] = {nullptr, 120, 180, 0, 255, 1, outputs[v]};
-    }
-    std::array<double, kRepeats> timings{};
-    volatile float sink = 0.0f;
-    for (int repeat = -1; repeat < kRepeats; ++repeat) {
-      const auto start = std::chrono::steady_clock::now();
-      for (int b = 0; b < kBlocks; ++b) {
-        for (int v = 0; v < kVoices; ++v) {
-          blocks[v].samples = samples[v].data();
-          blocks[v].cutoff = static_cast<uint8_t>(64 + ((b * 7 + v * 13) & 127));
-          blocks[v].resonance = static_cast<uint8_t>(128 + ((b * 3 + v * 11) & 127));
-          std::fill(outputs[v], outputs[v] + kInputBlock * 2, 0.0f);
-        }
-        AnalogVoice::ProcessBatch(voices, blocks, kVoices, kInputBlock, sounding);
-        sink = sink + outputs[b % kVoices][b % (kInputBlock * 2)];
-      }
-      const auto end = std::chrono::steady_clock::now();
-      if (repeat >= 0) {
-        timings[repeat] = std::chrono::duration<double, std::milli>(end - start).count();
-      }
-    }
-    std::sort(timings.begin(), timings.end());
-    elapsed_ms[c] = timings[kRepeats / 2];
-    if (!std::isfinite(sink)) return 1;
-  }
-  std::printf("6-voice 2x filter path, median of %d x %d blocks of %d samples:\n",
-              kRepeats, kBlocks, kInputBlock);
-  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
-    std::printf("  %-22s %8.2f ms  (%5.2fx Ambika 4P)\n", cases[c].name,
-                elapsed_ms[c], elapsed_ms[c] / elapsed_ms[0]);
-  }
-  return 0;
-}
-
 }  // namespace
 
 int CpuEquivalenceRender(const char* path) {
@@ -1435,7 +1369,6 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "whistle") == 0) return WhistleCheck();
   if (argc > 1 && std::strcmp(argv[1], "whistle-table") == 0) return WhistleHeader();
   if (argc > 1 && std::strcmp(argv[1], "idle") == 0) return IdleBench();
-  if (argc > 1 && std::strcmp(argv[1], "cpu-4pm") == 0) return MissionCpuBench();
   std::printf("Per voice, whole analog path (AnalogVoice, %d solver steps for 4P and SMR4)\n",
               AnalogVoice::kSolverSteps);
   std::printf("%-5s %-5s %14s %12s\n", "card", "rate", "us per second", "% of a core");

@@ -60,11 +60,6 @@ class AnalogVoice {
   void SetTwoPole(bool on) { filter_.SetTwoPole(on); }
   bool two_pole() const { return filter_.two_pole(); }
 
-  // Shruthi 4-Pole Mission modes and flavours on the 4P card (an addition).
-  void SetFourPoleExtras(bool on, int pole_mix, int flavour);
-  // Lets Liquid/Wobbly run the 4PM core at 1.5x (see VoiceFilter).
-  void SetMissionRateCut(bool on) { filter_.SetMissionRateCut(on); }
-
   // Self-oscillation of the 4P and SMR4 in tune with the cutoff (an addition).
   void SetTunedWhistle(bool on) { filter_.SetTunedWhistle(on); }
 
@@ -82,7 +77,7 @@ class AnalogVoice {
   void UpdateDac(uint8_t sample, uint8_t crush);
   void AdvanceDac(uint8_t sample, uint8_t crush);
   void RenderPrepared(const Block& block, int num_samples);
-  template<bool four_pole = false, bool mission = false, int Count = 6>
+  template<bool four_pole = false, int Count = 6>
   static void RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);
   template<int Count = 6>
   static void RenderSvfSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);

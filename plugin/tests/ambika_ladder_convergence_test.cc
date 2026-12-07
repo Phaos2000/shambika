@@ -58,5 +58,39 @@ int main() {
         ++cases;
       }
   std::printf("SMR4 solver convergence %d cases: worst %.5fc %.5fdB, %d failures\n",cases,pitch,level,failures);
+  // The 4P empirical first-cell clamp is applied once per solver step,
+  // rather than modeled as a time-continuous junction current. At maximum
+  // resonance its step-size dependence is a known model limitation, not
+  // evidence of hardware error. Independently gate the unclamped loop much
+  // more tightly, and track the high-resonance limit without hiding it.
+  double pitch4P=0, level4P=0, clampPitch=0, clampLevel=0;
+  int fourPoleCases=0, clampCases=0;
+  for (int cv : {96,144,192,216,240,252})
+    for (int res : {180,220,252}) {
+      const auto a=measure(af::CARD_4P,false,cv,res,ambika::plugin::AnalogVoice::kSolverSteps);
+      const auto b=measure(af::CARD_4P,false,cv,res,32);
+      const double cents=1200*std::log2(a.hz/b.hz);
+      const double db=20*std::log10(a.rms/b.rms);
+      const bool clamped=res==252;
+      if (clamped) {
+        clampPitch=std::max(clampPitch,std::abs(cents));
+        clampLevel=std::max(clampLevel,std::abs(db));
+        ++clampCases;
+      } else {
+        pitch4P=std::max(pitch4P,std::abs(cents));
+        level4P=std::max(level4P,std::abs(db));
+        ++fourPoleCases;
+      }
+      if (!std::isfinite(cents) || !std::isfinite(db) ||
+          std::abs(cents)>(clamped ? 13.0 : 0.6) ||
+          std::abs(db)>(clamped ? 0.5 : 0.02)) {
+        ++failures;
+        std::printf("FAIL 4P CV%d R%d: %.5fc %.5fdB\n",cv,res,cents,db);
+      }
+    }
+  std::printf("4P solver convergence %d non-clamped cases: worst %.5fc %.5fdB\n",
+              fourPoleCases,pitch4P,level4P);
+  std::printf("4P empirical clamp %d extreme-resonance cases: worst %.5fc %.5fdB (known model limitation)\n",
+              clampCases,clampPitch,clampLevel);
   return failures ? 1 : 0;
 }

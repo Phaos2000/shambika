@@ -504,7 +504,6 @@ class VoiceFilter {
     level_match_ = false;
     pole_mix_ = PM_LP4;
     flavour_ = FLAVOUR_LIQUID;
-    PrewarmMissionRates();
     ConfigureInternalRate();
     UpdateSmoothing();
     Reset();
@@ -718,17 +717,26 @@ class VoiceFilter {
       ffLow=add(ffLow,mul(ffCoeff,sub(rawInput,ffLow)));
       const __m128 ff=sub(rawInput,ffLow);
       for(int s=0;s<f[0]->substeps_;++s){
-        __m128 d1[4],d2[4],d3[4],d4[4],mid[4];
-        derivative(v,ff,d1);
-        for(int i=0;i<4;++i) mid[i]=add(v[i],mul(half,d1[i]));
-        derivative(mid,ff,d2);
-        for(int i=0;i<4;++i) mid[i]=add(v[i],mul(half,d2[i]));
-        derivative(mid,ff,d3);
-        for(int i=0;i<4;++i) mid[i]=add(v[i],mul(step,d3[i]));
-        derivative(mid,ff,d4);
+        __m128 sum[4], d[4], mid[4];
+        derivative(v, ff, d);
+        for (int i = 0; i < 4; ++i) {
+          sum[i] = d[i];
+          mid[i] = add(v[i], mul(half, d[i]));
+        }
+        derivative(mid, ff, d);
+        for (int i = 0; i < 4; ++i) {
+          sum[i] = add(sum[i], mul(b(2.f), d[i]));
+          mid[i] = add(v[i], mul(half, d[i]));
+        }
+        derivative(mid, ff, d);
+        for (int i = 0; i < 4; ++i) {
+          sum[i] = add(sum[i], mul(b(2.f), d[i]));
+          mid[i] = add(v[i], mul(step, d[i]));
+        }
+        derivative(mid, ff, d);
         for(int i=0;i<4;++i) {
-          const auto sum=add(add(add(d1[i],mul(b(2.f),d2[i])),mul(b(2.f),d3[i])),d4[i]);
-          v[i]=_mm_min_ps(b(6.5f),_mm_max_ps(b(-6.5f),add(v[i],mul(b(f[0]->step_/6.f),sum))));
+          const auto total = add(sum[i], d[i]);
+          v[i]=_mm_min_ps(b(6.5f),_mm_max_ps(b(-6.5f),add(v[i],mul(b(f[0]->step_/6.f),total))));
         }
       }
       const __m128 filtered=select(poleMask,v[1],v[3]);
@@ -1055,25 +1063,6 @@ class VoiceFilter {
     BuildPairLaw();
   }
 
-  // Builds the cached 4PM solver tables for both Mission core rates here
-  // (Init runs off the audio thread), so switching flavour or pole mix later
-  // finds them ready instead of building them in the audio callback.
-  void PrewarmMissionRates() {
-    const Card card = card_;
-    const bool extras = extras_;
-    const bool cut = rate_cut_allowed_;
-    card_ = CARD_4P;
-    extras_ = true;
-    rate_cut_allowed_ = true;
-    flavour_ = FLAVOUR_MS;      // 2x
-    ConfigureInternalRate();
-    flavour_ = FLAVOUR_LIQUID;  // 1.5x (or 2x when the cut is off)
-    ConfigureInternalRate();
-    card_ = card;
-    extras_ = extras;
-    rate_cut_allowed_ = cut;
-  }
-
   double CurrentRateFactor() const { return Mission4PM() ? MissionRateFactor() : 1.0; }
  public:
   // Core rate of the 4PM path, in units of kCoreRate. Liquid and Wobbly may
@@ -1289,39 +1278,44 @@ class VoiceFilter {
   void BuildPairLaw() {
     exact_4pm_ = false;
     exact_cap_ = false;
-    if (FourPmExactEnabled() && !(FourPmExactCj() > 0.0)) {
-      // Section 13 default: no pair capacitance, one table per polarity.
-      const double kappa = static_cast<double>(step_) / 220e-12;
-      exact_inv_pos_[0] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
-                                     FourPmExactGLeak());
-      exact_inv_neg_[0] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                     FourPmExactI1() * FourPmExactAsym(), FourPmExactMNeg(),
-                                     FourPmExactGLeak());
-      exact_4pm_ = exact_inv_pos_[0] && exact_inv_neg_[0];
-    } else if (FourPmExactEnabled()) {
-      exact_cap_ = true;
-      const ExactCap& p = ExactCapTable(false);
-      const ExactCap& n = ExactCapTable(true);
-      const float lo = 220e-12f + std::min(p.cmin, n.cmin);
-      const float hi = 220e-12f + std::max(p.cmax, n.cmax);
-      exact_c_lo_ = lo;
-      exact_c_inv_step_ = (kExactBins - 1) / std::max(hi - lo, 1e-15f);
-      bool ok = true;
-      for (int b = 0; b < kExactBins; ++b) {
-        const double c = lo + (hi - lo) * b / (kExactBins - 1);
-        const double kappa = static_cast<double>(step_) / c;
-        exact_inv_pos_[b] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
+    fit_4pm_ = false;
+    // Only direct research callers can select Mission. Ordinary Ambika
+    // voice construction must not build any Shruthi calibration tables.
+    if (Mission4PM()) {
+      if (FourPmExactEnabled() && !(FourPmExactCj() > 0.0)) {
+        // Section 13 default: no pair capacitance, one table per polarity.
+        const double kappa = static_cast<double>(step_) / 220e-12;
+        exact_inv_pos_[0] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
                                        FourPmExactGLeak());
-        exact_inv_neg_[b] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
-                                       FourPmExactI1() * FourPmExactAsym(), FourPmExactM(),
+        exact_inv_neg_[0] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
+                                       FourPmExactI1() * FourPmExactAsym(), FourPmExactMNeg(),
                                        FourPmExactGLeak());
-        ok = ok && exact_inv_pos_[b] && exact_inv_neg_[b];
+        exact_4pm_ = exact_inv_pos_[0] && exact_inv_neg_[0];
+      } else if (FourPmExactEnabled()) {
+        exact_cap_ = true;
+        const ExactCap& p = ExactCapTable(false);
+        const ExactCap& n = ExactCapTable(true);
+        const float lo = 220e-12f + std::min(p.cmin, n.cmin);
+        const float hi = 220e-12f + std::max(p.cmax, n.cmax);
+        exact_c_lo_ = lo;
+        exact_c_inv_step_ = (kExactBins - 1) / std::max(hi - lo, 1e-15f);
+        bool ok = true;
+        for (int b = 0; b < kExactBins; ++b) {
+          const double c = lo + (hi - lo) * b / (kExactBins - 1);
+          const double kappa = static_cast<double>(step_) / c;
+          exact_inv_pos_[b] = FitInverse(kappa, 0.0, FourPmExactTb(), FourPmExactI1(), FourPmExactM(),
+                                         FourPmExactGLeak());
+          exact_inv_neg_[b] = FitInverse(kappa, FourPmExactDv(), FourPmExactTb(),
+                                         FourPmExactI1() * FourPmExactAsym(), FourPmExactM(),
+                                         FourPmExactGLeak());
+          ok = ok && exact_inv_pos_[b] && exact_inv_neg_[b];
+        }
+        exact_4pm_ = ok;
       }
-      exact_4pm_ = ok;
+      fit_inv_pos_ = FitInverse(static_cast<double>(step_) / 220e-12, 0.0);
+      fit_inv_neg_ = FitInverse(static_cast<double>(step_) / 220e-12, kFit4pmDv);
+      fit_4pm_ = FourPmFitEnabled() && fit_inv_pos_ && fit_inv_neg_;
     }
-    fit_inv_pos_ = FitInverse(static_cast<double>(step_) / 220e-12, 0.0);
-    fit_inv_neg_ = FitInverse(static_cast<double>(step_) / 220e-12, kFit4pmDv);
-    fit_4pm_ = FourPmFitEnabled() && fit_inv_pos_ && fit_inv_neg_;
     pair_inv_svf_ = PairInverse((1.0 / core_rate_) / 220e-12);
     pair_inv_4p_ = PairInverse(static_cast<double>(step_) / 220e-12);
     pair_law_ = PairLawEnabled() && pair_inv_svf_ && pair_inv_4p_;
@@ -1690,7 +1684,48 @@ class VoiceFilter {
     return mix[pm];
   }
 
+  // The Ambika card has no switchable pole network or SFM. Keep the
+  // fixed circuit out of the experimental Mission integrator, while
+  // preserving the RK4 operation order and the per-step limiter.
+  float ProcessAmbika4P(float in, float ff) {
+    const float h = step_;
+    const float scale = kThermal2 / kFourPoleFeedbackDivider;
+    const float gain = k_ * scale;
+    const float feedforward = kFourPoleFeedforwardRatio * ff;
+    auto derivative = [&](const float* v, float* d) {
+      const float x = in - gain * FastTanh((v[3] - feedforward) / scale);
+      d[0] = -w_ * (x + v[0]);
+      for (int i = 1; i < 4; ++i) d[i] = -w_ * (v[i-1] + v[i]);
+    };
+    for (int s = 0; s < substeps_; ++s) {
+      float sum[4], d[4], mid[4];
+      derivative(v_, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] = d[i];
+        mid[i] = v_[i] + 0.5f * h * d[i];
+      }
+      derivative(mid, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] += 2.0f * d[i];
+        mid[i] = v_[i] + 0.5f * h * d[i];
+      }
+      derivative(mid, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] += 2.0f * d[i];
+        mid[i] = v_[i] + h * d[i];
+      }
+      derivative(mid, d);
+      for (int i = 0; i < 4; ++i)
+        v_[i] += (h / 6.0f) * (sum[i] + d[i]);
+      v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_, v_[0])
+                          : ZenerClamp(v_[0], 4.3f, 0.70f);
+      for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
+    }
+    return v_[3];
+  }
+
   float Process4P(float in, float ff) {
+    if (!Mission4PM()) return ProcessAmbika4P(in, ff);
     const bool extras = FourPoleExtrasEnabled();
     const PoleMixMode pm = extras ? pole_mix_ : PM_LP4;
     const Flavour fl = extras ? flavour_ : FLAVOUR_LIQUID;
@@ -1729,22 +1764,6 @@ class VoiceFilter {
       p_mid.wobble_state = sfm_low_ +
           0.5f * sfm_step * (mid[0] - sfm_low_);
       Derivative4P(mid, in, ff, p_mid, d2, &x);
-      // The Ambika LP4 loop near self-oscillation is sensitive to the
-      // midpoint rule's artificial gain at high cutoff. Use classical RK4
-      // for this circuit, without touching the separate 4PM integrator.
-      if (!Mission4PM()) {
-        float stage[4], d3[4], d4[4];
-        for (int i = 0; i < 4; ++i) stage[i] = v_[i] + 0.5f * h * d2[i];
-        Derivative4P(stage, in, ff, p, d3, &x);
-        for (int i = 0; i < 4; ++i) stage[i] = v_[i] + h * d3[i];
-        Derivative4P(stage, in, ff, p, d4, &x);
-        for (int i = 0; i < 4; ++i)
-          v_[i] += (h / 6.0f) * (d1[i] + 2.0f*d2[i] + 2.0f*d3[i] + d4[i]);
-        v_[0] = pair_law_4p_ ? PairLimit(pair_inv_4p_, v_[0])
-                            : ZenerClamp(v_[0], 4.3f, 0.70f);
-        for (int i = 1; i < 4; ++i) v_[i] = HardClip(v_[i], 6.5f);
-        continue;
-      }
       const float c_mid = exact ? ExactCTotal(mid[0]) : 220e-12f;
       if (exact) d2[0] *= 220e-12f / c_mid;
       for (int i = 1; i < 4; ++i) v_[i] += h * d2[i];
@@ -1802,16 +1821,25 @@ class VoiceFilter {
   float ProcessSmr4(float in, float ff) {
     const float h = step_;
     for (int s = 0; s < substeps_; ++s) {
-      float d1[4], d2[4], d3[4], d4[4], mid[4];
-      DerivativeSmr4(v_, in, ff, w_, k_, d1);
-      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d1[i];
-      DerivativeSmr4(mid, in, ff, w_, k_, d2);
-      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + 0.5f * h * d2[i];
-      DerivativeSmr4(mid, in, ff, w_, k_, d3);
-      for (int i = 0; i < 4; ++i) mid[i] = v_[i] + h * d3[i];
-      DerivativeSmr4(mid, in, ff, w_, k_, d4);
+      float sum[4], d[4], mid[4];
+      DerivativeSmr4(v_, in, ff, w_, k_, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] = d[i];
+        mid[i] = v_[i] + 0.5f * h * d[i];
+      }
+      DerivativeSmr4(mid, in, ff, w_, k_, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] += 2.0f * d[i];
+        mid[i] = v_[i] + 0.5f * h * d[i];
+      }
+      DerivativeSmr4(mid, in, ff, w_, k_, d);
+      for (int i = 0; i < 4; ++i) {
+        sum[i] += 2.0f * d[i];
+        mid[i] = v_[i] + h * d[i];
+      }
+      DerivativeSmr4(mid, in, ff, w_, k_, d);
       for (int i = 0; i < 4; ++i)
-        v_[i] = HardClip(v_[i] + (h / 6.0f) * (d1[i] + 2.0f*d2[i] + 2.0f*d3[i] + d4[i]), 6.5f);
+        v_[i] = HardClip(v_[i] + (h / 6.0f) * (sum[i] + d[i]), 6.5f);
     }
     return two_pole_ ? v_[1] : v_[3];
   }

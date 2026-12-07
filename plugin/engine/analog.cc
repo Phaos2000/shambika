@@ -46,11 +46,6 @@ void AnalogVoice::SetCard(int card) {
   filter_.SetCard(static_cast<ambika_filters::Card>(card));
 }
 
-void AnalogVoice::SetFourPoleExtras(bool on, int pole_mix, int flavour) {
-  filter_.SetExtras(on, static_cast<ambika_filters::PoleMixMode>(pole_mix),
-                    static_cast<ambika_filters::Flavour>(flavour));
-}
-
 double AnalogVoice::CutoffToHz(double cutoff_cv) {
   return ambika_filters::CutoffToHz(ambika_filters::CARD_SVF, cutoff_cv);
 }
@@ -145,7 +140,7 @@ void AnalogVoice::RenderFour(AnalogVoice* const* voices,
   }
 }
 
-template<bool four_pole, bool mission, int Count>
+template<bool four_pole, int Count>
 void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples) {
   ambika_filters::VoiceFilter* filters[6];
   uint8_t crush[6];
@@ -170,9 +165,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
           input[t * 6 + k] = voices[k]->dac_value_;
         }
       bool processed;
-      if constexpr (mission)
-        processed = ambika_filters::VoiceFilter::ProcessMissionSix<Count>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
-      else if constexpr (four_pole)
+      if constexpr (four_pole)
         processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
       else
         processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, ticks * os, os);
@@ -193,9 +186,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
     for (int j = 0; j < voices[0]->oversampling_;) {
       const int span = std::min(4, voices[0]->oversampling_ - j);
       bool processed;
-      if constexpr (mission)
-        processed = ambika_filters::VoiceFilter::ProcessMissionSix<Count>(filters, input, output, span, span, ambika_filters::ZenerClamp);
-      else if constexpr (four_pole)
+      if constexpr (four_pole)
         processed = ambika_filters::VoiceFilter::Process4PSix<Count>(filters, input, output, span, span, ambika_filters::ZenerClamp);
       else
         processed = ambika_filters::VoiceFilter::ProcessSix<Count>(filters, input, output, span, span);
@@ -271,45 +262,12 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
   AnalogVoice* fourp_group[6];
   const Block* fourp_inputs[6];
   int fourp_size = 0;
-  AnalogVoice* mission_group[6][6];
-  const Block* mission_inputs[6][6];
-  int mission_size[6] = {};
-  int mission_group_count = 0;
   for (int i = 0; i < count; ++i) {
     AnalogVoice& voice = voices[i];
     const Block& block = blocks[i];
     sounding[i] = voice.PrepareBlock(block, num_samples);
     if (!sounding[i]) continue;
 #if defined(_M_X64) || defined(__SSE2__)
-    if (group_limit == 6 && voice.filter_.MissionBatchEligible()) {
-      int mode = 0;
-      for (; mode < mission_group_count; ++mode) {
-        if (!mission_size[mode]) break;
-        const auto* first = mission_group[mode][0];
-#if defined(AMBIKA_MIXED_MISSION_BATCH)
-        // One batch for all Mission settings at this oversampling: the kernel
-        // takes pole mix and flavour per lane (ProcessMissionMixedImpl), but
-        // one core rate, so 1.5x and 2x voices go to separate batches.
-        if (voice.oversampling_ == first->oversampling_ &&
-            voice.filter_.MissionCoreRate() == first->filter_.MissionCoreRate()) break;
-#else
-        if (voice.oversampling_ == first->oversampling_ &&
-            voice.filter_.MissionPoleMixMode() == first->filter_.MissionPoleMixMode() &&
-            voice.filter_.MissionFlavour() == first->filter_.MissionFlavour()) break;
-#endif
-      }
-      if (mode < 6) {
-        if (mode == mission_group_count) ++mission_group_count;
-        int& n = mission_size[mode];
-        mission_group[mode][n] = &voice;
-        mission_inputs[mode][n++] = &block;
-        if (n == 6) {
-          RenderSix<false, true>(mission_group[mode], mission_inputs[mode], num_samples);
-          n = 0;
-        }
-        continue;
-      }
-    }
     if (group_limit == 6 && voice.filter_.Plain4PBatchEligible() &&
         (fourp_size == 0 || voice.oversampling_ == fourp_group[0]->oversampling_)) {
       fourp_group[fourp_size] = &voice;
@@ -346,30 +304,19 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
     voice.RenderPrepared(block, num_samples);
   }
   switch (fourp_size) {
-    case 2: RenderSix<true, false, 2>(fourp_group, fourp_inputs, num_samples); break;
-    case 3: RenderSix<true, false, 3>(fourp_group, fourp_inputs, num_samples); break;
-    case 4: RenderSix<true, false, 4>(fourp_group, fourp_inputs, num_samples); break;
-    case 5: RenderSix<true, false, 5>(fourp_group, fourp_inputs, num_samples); break;
+    case 2: RenderSix<true, 2>(fourp_group, fourp_inputs, num_samples); break;
+    case 3: RenderSix<true, 3>(fourp_group, fourp_inputs, num_samples); break;
+    case 4: RenderSix<true, 4>(fourp_group, fourp_inputs, num_samples); break;
+    case 5: RenderSix<true, 5>(fourp_group, fourp_inputs, num_samples); break;
     case 1: fourp_group[0]->RenderPrepared(*fourp_inputs[0], num_samples); break;
     default: break;
   }
-  for (int mode = 0; mode < mission_group_count; ++mode) {
-  switch (mission_size[mode]) {
-    case 2: RenderSix<false, true, 2>(mission_group[mode], mission_inputs[mode], num_samples); break;
-    case 3: RenderSix<false, true, 3>(mission_group[mode], mission_inputs[mode], num_samples); break;
-    case 4: RenderSix<false, true, 4>(mission_group[mode], mission_inputs[mode], num_samples); break;
-    case 5: RenderSix<false, true, 5>(mission_group[mode], mission_inputs[mode], num_samples); break;
-    case 1: if (mission_group[mode][0]->filter_.MissionFlavour() <= ambika_filters::FLAVOUR_MS) RenderSix<false, true, 1>(mission_group[mode], mission_inputs[mode], num_samples); else mission_group[mode][0]->RenderPrepared(*mission_inputs[mode][0], num_samples); break;
-    default: break;
-  }
-
-  }
   if (group_limit == 6 && size >= 2) {
     switch (size) {
-      case 2: RenderSix<false, false, 2>(group, inputs, num_samples); break;
-      case 3: RenderSix<false, false, 3>(group, inputs, num_samples); break;
-      case 4: RenderSix<false, false, 4>(group, inputs, num_samples); break;
-      case 5: RenderSix<false, false, 5>(group, inputs, num_samples); break;
+      case 2: RenderSix<false, 2>(group, inputs, num_samples); break;
+      case 3: RenderSix<false, 3>(group, inputs, num_samples); break;
+      case 4: RenderSix<false, 4>(group, inputs, num_samples); break;
+      case 5: RenderSix<false, 5>(group, inputs, num_samples); break;
     }
   } else if (size >= 4) {
     RenderFour<4>(group, inputs, num_samples);

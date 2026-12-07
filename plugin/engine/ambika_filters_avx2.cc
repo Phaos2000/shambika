@@ -97,17 +97,26 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
         const __m256 ff = sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
-          __m256 d1[4], d2[4], d3[4], d4[4], mid[4];
-          derivative(v, ff, d1);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d1[i]));
-          derivative(mid, ff, d2);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d2[i]));
-          derivative(mid, ff, d3);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(step, d3[i]));
-          derivative(mid, ff, d4);
+          __m256 sum[4], d[4], mid[4];
+          derivative(v, ff, d);
           for (int i = 0; i < 4; ++i) {
-            const auto sum = add(add(add(d1[i], mul(b(2.f), d2[i])), mul(b(2.f), d3[i])), d4[i]);
-            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), add(v[i], mul(b(f[0]->step_/6.f), sum))));
+            sum[i] = d[i];
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(step, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            const auto total = add(sum[i], d[i]);
+            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), add(v[i], mul(b(f[0]->step_/6.f), total))));
           }
         }
         const __m256 filtered = _mm256_blendv_ps(v[3], v[1], poleMask);
@@ -246,17 +255,25 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
         const __m256 ff = sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
-          __m256 d1[4], d2[4], d3[4], d4[4], mid[4];
-          derivative(v, ff, d1);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d1[i]));
-          derivative(mid, ff, d2);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(half, d2[i]));
-          derivative(mid, ff, d3);
-          for (int i = 0; i < 4; ++i) mid[i] = add(v[i], mul(step, d3[i]));
-          derivative(mid, ff, d4);
+          __m256 sum[4], d[4], mid[4];
+          derivative(v, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = d[i];
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(half, d[i]));
+          }
+          derivative(mid, ff, d);
+          for (int i = 0; i < 4; ++i) {
+            sum[i] = add(sum[i], mul(b(2.f), d[i]));
+            mid[i] = add(v[i], mul(step, d[i]));
+          }
+          derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i)
-            v[i] = add(v[i], mul(sixth, add(add(add(d1[i], mul(b(2.0f), d2[i])),
-                                               mul(b(2.0f), d3[i])), d4[i])));
+            v[i] = add(v[i], mul(sixth, add(sum[i], d[i])));
           // Plain Ambika 4P's paired Zener knee includes one forward junction
           // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
           if (f[0]->pair_law_4p_) {

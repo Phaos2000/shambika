@@ -1186,8 +1186,7 @@ namespace ambika_plugin
             engine->SetVoiceAssignment (voiceParts);
 
         // Filter cards. Choice index: SVF, 4P, SMR4, SMR4 with the 2-pole
-        // jumper. The engine mutes the 4P mode and flavour while the
-        // 4P MODES extra is off.
+        // jumper. Legacy mode/flavour values are not sent to the engine.
         for (int v = 0; v < kNumVoices; ++v)
         {
             const auto& values = renderFrame.cards[(size_t) v];
@@ -1195,8 +1194,6 @@ namespace ambika_plugin
             const int card = values[0], mix = values[1], flavour = values[2];
             if (card != applied[0])
                 engine->SetVoiceCard ((uint8_t) v, (uint8_t) juce::jmin (card, 2), card == 3);
-            if (mix != applied[1] || flavour != applied[2])
-                engine->SetVoiceFourPoleExtras ((uint8_t) v, (uint8_t) mix, (uint8_t) flavour);
             applied = { card, mix, flavour };
         }
 

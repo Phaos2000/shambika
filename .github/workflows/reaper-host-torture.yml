@@ -75,7 +75,7 @@ jobs:
           $script = Join-Path $root 'torture.lua'
           @'
           local r = reaper
-          local root = r.GetResourcePath()
+          local root = assert(os.getenv("REAPER_TEST_ROOT"))
           local logfile = root .. "/reaper-torture.log"
           local function log(s)
             local f=assert(io.open(logfile,"a")); f:write(os.date("!%H:%M:%S")," ",s,"\n"); f:close()
@@ -99,6 +99,7 @@ jobs:
           log("START REAPER "..r.GetAppVersion())
           local ok,mode=r.GetAudioDeviceInfo("MODE")
           log("audio mode "..tostring(ok).." "..tostring(mode))
+          check(ok and mode:find("Dummy",1,true),"dummy audio required")
           check(r.CountTracks(0)==0,"not a fresh project")
           r.InsertTrackAtIndex(0,true)
           local t=r.GetTrack(0,0)
@@ -126,12 +127,8 @@ jobs:
           local expected=r.TrackFX_GetParamNormalized(t,i,0)
           r.Main_SaveProjectEx(0,path,0)
           log("PASS save")
-          r.Main_openProject(path)
-          t=r.GetTrack(0,0)
-          check(t and r.TrackFX_GetCount(t)>0,"project restore FX")
-          i=0
-          check(math.abs(r.TrackFX_GetParamNormalized(t,i,0)-expected)<0.01,"parameter restore")
-          log("PASS project reload")
+          local ef=assert(io.open(root.."/expected.txt","w")); ef:write(tostring(expected)); ef:close()
+          log("PASS saved parameter")
           r.SetEditCurPos(0,false,false)
           r.Main_OnCommand(1007,0)
           later(1,function()
@@ -146,29 +143,68 @@ jobs:
               if n<30 then later(0.15,tick) else
                 r.Main_OnCommand(1016,0)
                 log("PASS MIDI plus live editor/automation cycles")
-                r.TrackFX_Delete(t,i)
-                r.Main_SaveProjectEx(0,path,0)
-                log("PASS removal")
-                log("PASS COMPLETE")
-                r.Main_OnCommand(40004,0)
+                log("PASS PHASE1")
+
               end
             end
             tick()
           end)
           '@ | Set-Content -Encoding utf8 $script
+          $reopen = Join-Path $root 'reopen.lua'
+          @'
+          local r=reaper
+          local root=assert(os.getenv("REAPER_TEST_ROOT"))
+          local function log(s)
+            local f=assert(io.open(root.."/reaper-torture.log","a")); f:write(os.date("!%H:%M:%S")," ",s,"\n"); f:close()
+          end
+          local function check(b,msg) if not b then log("FAIL "..msg); error(msg) end end
+          log("START fresh project restore")
+          local ok,mode=r.GetAudioDeviceInfo("MODE")
+          check(ok and mode:find("Dummy",1,true),"dummy audio required")
+          local t=r.GetTrack(0,0)
+          check(t and r.TrackFX_GetCount(t)>0,"project restore FX")
+          local ok,name=r.TrackFX_GetFXName(t,0,"")
+          check(ok and name:find("Shambika",1,true),"restored FX name")
+          local f=assert(io.open(root.."/expected.txt","r"))
+          local expected=tonumber(f:read("*a")); f:close()
+          check(math.abs(r.TrackFX_GetParamNormalized(t,0,0)-expected)<0.01,"parameter restore")
+          log("PASS fresh project reload")
+          r.TrackFX_Show(t,0,3)
+          local start=r.time_precise()
+          local function wait()
+            if r.time_precise()-start<0.5 then r.defer(wait); return end
+            r.TrackFX_Show(t,0,2)
+            check(r.TrackFX_Delete(t,0),"remove restored FX")
+            log("PASS removal")
+            log("PASS COMPLETE")
+          end
+          r.defer(wait)
+          '@ | Set-Content -Encoding utf8 $reopen
           $exe = $env:REAPER_TEST_EXE
           $cfg = Join-Path $root 'reaper.ini'
           $log = Join-Path $root 'reaper-torture.log'
-          $p = Start-Process -FilePath $exe -ArgumentList @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"",' -new'.Trim(),"`"$script`"") -PassThru
-          $deadline = (Get-Date).AddMinutes(4)
-          while (!$p.HasExited -and (Get-Date) -lt $deadline) {
-            if (Test-Path $log) { if (Select-String -Path $log -Pattern 'PASS COMPLETE' -Quiet) { break } }
-            Start-Sleep -Seconds 2
+          function Run-Phase($arguments,$marker) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            $deadline = (Get-Date).AddSeconds(90)
+            while (!$p.HasExited -and (Get-Date) -lt $deadline) {
+              if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch $marker -Quiet)) { break }
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+            }
+            if (Test-Path $log) { Get-Content $log }
             $p.Refresh()
+            if ($p.HasExited) { Write-Host "REAPER exit code: $($p.ExitCode)" }
+            else { Write-Host "REAPER window: $($p.MainWindowTitle)"; Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit() }
+            if (!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet)) {
+              Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Where-Object Message -Match 'reaper.exe|Shambika' | Select-Object -First 3 -ExpandProperty Message | Write-Host
+              throw "REAPER phase did not reach $marker"
+            }
           }
-          if (Test-Path $log) { Get-Content $log } else { Write-Host 'No script log; REAPER setup or startup failed' }
-          if (!$p.HasExited) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue }
-          if (!(Test-Path $log) -or !(Select-String -Path $log -Pattern 'PASS COMPLETE' -Quiet)) { throw 'REAPER test failed or timed out' }
+          $common = @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"")
+          Run-Phase ($common + @('-new',"`"$script`"")) 'PASS PHASE1'
+          $project=Join-Path $root 'reaper-torture.rpp'
+          if (!(Test-Path $project)) { throw 'Missing saved project' }
+          Run-Phase ($common + @("`"$project`"","`"$reopen`"")) 'PASS COMPLETE'
       - name: Save logs
         if: always()
         uses: actions/upload-artifact@v4

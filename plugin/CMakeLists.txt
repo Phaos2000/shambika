@@ -508,6 +508,54 @@ if(AMBIKA_BUILD_PLUGIN)
         }
 
         return kResultTrue;]=])
+
+	shambika_patch_wrapper(
+		[=[                if (! owner.vst3IsPlaying)
+                    setValueAndNotifyIfChanged (param, (float) v);]=]
+		[=[                if (! owner.vst3IsPlaying
+                    && ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh != &param)
+                    setValueAndNotifyIfChanged (param, (float) v);]=])
+	shambika_patch_wrapper(
+		[=[        if (inParameterChangedCallback || inSetState)
+            return;
+
+        if (MessageManager::getInstance()->isThisTheMessageThread())]=]
+		[=[        if (inParameterChangedCallback || inSetState)
+            return;
+
+        // The audio callback already reported this MIDI edit through its
+        // output parameter queue. Refresh only the controller's display.
+        if (auto* refresh = ambika_plugin::VST3ParameterEventSink::nrpnListenerRefresh;
+            refresh != nullptr && refresh == audioProcessor->getParamForVSTParamID (vstParamId))
+        {
+            if (MessageManager::getInstance()->isThisTheMessageThread())
+                EditController::setParamNormalized (vstParamId, refresh->getValue());
+            return;
+        }
+
+        if (MessageManager::getInstance()->isThisTheMessageThread())]=])
+
+	shambika_patch_wrapper(
+		[=[                else
+                    pluginInstance->processBlock (buffer, midiBuffer);]=]
+		[=[                else
+                {
+                    pluginInstance->processBlock (buffer, midiBuffer);
+                    if (auto* sink = dynamic_cast<ambika_plugin::VST3ParameterEventSink*> (pluginInstance))
+                    {
+                        struct Output { JuceAudioProcessor* processor; Vst::IParameterChanges* changes; };
+                        Output output { comPluginInstance.get(), data.outputParameterChanges };
+                        sink->visitRealtimeNrpnOutputs (&output, [] (void* context, int index, int offset, float value)
+                        {
+                            auto& out = *static_cast<Output*> (context);
+                            if (out.changes == nullptr) return;
+                            Steinberg::int32 queueIndex = 0, pointIndex = 0;
+                            const auto id = out.processor->getVSTParamIDForIndex (index);
+                            if (auto* queue = out.changes->addParameterData (id, queueIndex))
+                                queue->addPoint (offset, value, pointIndex);
+                        });
+                    }
+                }]=])
 	# A malformed JUCE private-state footer must not underflow the payload
 	# length or change the bypass state. The pinned writer stores only bypass
 	# metadata, preceded by an eight-byte zero separator.

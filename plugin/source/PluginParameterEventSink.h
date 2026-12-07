@@ -27,5 +27,13 @@ namespace ambika_plugin
         virtual void addVST3ParameterPoint (juce::AudioProcessorParameter*,
                                             float normalizedValue,
                                             int sampleOffset) noexcept = 0;
+
+        // Called after processBlock, including when the host omits its output queue.
+        virtual void visitRealtimeNrpnOutputs (void* context,
+            void (*report) (void*, int parameterIndex, int sampleOffset, float normalizedValue)) noexcept = 0;
+
+        // Marks a deferred listener refresh of this exact parameter on this thread.
+        inline static thread_local juce::AudioProcessorParameter* nrpnListenerRefresh = nullptr;
+
     };
 }

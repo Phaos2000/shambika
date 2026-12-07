@@ -1,5 +1,5 @@
 #include "dsp_cpu.h"
-#if defined(AMBIKA_HAVE_AVX2_BATCH)
+#if defined(AMBIKA_HAVE_AVX2_BATCH) && defined(_MSC_VER)
 #include <intrin.h>
 #include <immintrin.h>
 #endif
@@ -8,7 +8,7 @@ namespace plugin {
 namespace {
 
 bool DetectAvx2() {
-#if defined(AMBIKA_HAVE_AVX2_BATCH)
+#if defined(AMBIKA_HAVE_AVX2_BATCH) && defined(_MSC_VER)
   int regs[4];
   __cpuid(regs, 0);
   if (regs[0] < 7) return false;
@@ -19,6 +19,11 @@ bool DetectAvx2() {
     return false;
   __cpuidex(regs, 7, 0);
   return (regs[1] & (1 << 5)) != 0;
+#elif defined(AMBIKA_HAVE_AVX2_BATCH) && defined(__x86_64__)
+  // The compiler runtime includes OS support for saving YMM state in its
+  // AVX feature bits. This query uses the baseline x86-64 instruction set.
+  __builtin_cpu_init();
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 #else
   return false;
 #endif

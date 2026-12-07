@@ -472,21 +472,17 @@ void VoiceCard::RenderOscillators() {
       pitch = kHighestNote;
     }
     // Extract the pitch increment from the pitch table.
-    int16_t ref_pitch = pitch - kPitchTableStart;
-    uint8_t num_shifts = 0;
-    while (ref_pitch < 0) {
-      ref_pitch += kOctave;
-      ++num_shifts;
-    }
+    const int16_t ref_pitch = pitch - kPitchTableStart;
+    const int octaves = ref_pitch < 0 ? (kOctave - 1 - ref_pitch) / kOctave : 0;
+    const int table_pitch = ref_pitch + octaves * kOctave;
+    const uint32_t table_step = ResourcesManager::Lookup<uint16_t, uint16_t>(
+        lut_res_oscillator_increments, table_pitch >> 1);
+    // The table stores the upper 16 bits of a 24-bit increment. Each octave
+    // halves that whole increment, including its eight fractional bits.
+    const uint32_t step = (table_step << 8) >> octaves;
     uint24_t increment;
-    increment.integral = ResourcesManager::Lookup<uint16_t, uint16_t>(
-        lut_res_oscillator_increments, ref_pitch >> 1);
-    increment.fractional = 0;
-    // Divide the pitch increment by the number of octaves we had to transpose
-    // to get a value in the lookup table.
-    while (num_shifts--) {
-      increment = U24ShiftRight(increment);
-    }
+    increment.integral = static_cast<uint16_t>(step >> 8);
+    increment.fractional = static_cast<uint8_t>(step);
 
     // Now the oscillators can recompute all their internal variables!
     int8_t midi_note = U15ShiftRight7(pitch) - 12;

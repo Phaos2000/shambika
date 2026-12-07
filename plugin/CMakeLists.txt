@@ -211,7 +211,7 @@ if(MSVC)
 		COMPILE_OPTIONS "/w")
 else()
 	set_source_files_properties(${AMBIKA_UPSTREAM_SOURCES} PROPERTIES
-		COMPILE_OPTIONS "-w;-Wno-c++11-narrowing")
+		COMPILE_OPTIONS "-w;$<IF:$<CXX_COMPILER_ID:GNU>,-Wno-narrowing,-Wno-c++11-narrowing>")
 endif()
 # common/patch.h uses PROGMEM without including <avr/pgmspace.h> (on the AVR it
 # always arrives through an earlier include). Make it available everywhere.
@@ -225,13 +225,26 @@ else()
 		"SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/engine/shim/avr/pgmspace.h\"")
 endif()
 
-# AVX2 is confined to dedicated translation units; the normal engine remains portable.
-# On platforms not using the MSVC x64 target the existing SSE/scalar path stays
-# in use. Windows x64 also checks OSXSAVE, XCR0 and AVX2 before dispatch.
+# Compile only the filter and SRC kernels for AVX2. The dispatcher and the
+# rest of the engine must still run on machines without AVX2.
 option(AMBIKA_ENABLE_AVX2_BATCH "Enable runtime-dispatched AVX2 filters and SRC" ON)
-if(AMBIKA_ENABLE_AVX2_BATCH AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    set_source_files_properties(engine/ambika_filters_avx2.cc engine/resampler_avx2.cc PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
-    target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
+if(AMBIKA_ENABLE_AVX2_BATCH)
+    set(_ambika_avx2_options "")
+    if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        set(_ambika_avx2_options /arch:AVX2 /fp:precise)
+    elseif(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"
+           AND CMAKE_SIZEOF_VOID_P EQUAL 8
+           AND ((NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+                OR (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")))
+        # Keep the scalar rounding at each multiply/add in the reference DSP.
+        # A universal Apple build also compiles an arm64 slice of these files.
+        set(_ambika_avx2_options -mavx2 -ffp-contract=off)
+    endif()
+    if(_ambika_avx2_options)
+        set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc
+                     APPEND PROPERTY COMPILE_OPTIONS ${_ambika_avx2_options})
+        target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
+    endif()
 endif()
 
 # Bit-exact wider sample-rate-converter tiles (AVX2).

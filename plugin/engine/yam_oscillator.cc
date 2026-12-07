@@ -58,6 +58,30 @@ inline uint8_t Blep(uint16_t index) {
   return kBlepTable[index & 127];
 }
 
+uint32_t LeftAlignedPhase(uint24_t phase) {
+  return (static_cast<uint32_t>(phase.integral) << 16) |
+         (static_cast<uint32_t>(phase.fractional) << 8);
+}
+
+// Keeping the 24 firmware bits in the high bits of an unsigned word makes a
+// phase wrap an ordinary unsigned addition overflow. The sync flag records
+// the wrap of the increment immediately following any hard reset.
+template <typename Sample>
+void RenderPhaseBlock(uint24_t& phase, uint24_t increment, const uint8_t* sync_input,
+                      uint8_t* sync_output, uint8_t* buffer, Sample sample) {
+  uint32_t position = LeftAlignedPhase(phase);
+  const uint32_t step = LeftAlignedPhase(increment);
+  for (int i = 0; i < kAudioBlockSize; ++i) {
+    if (sync_input[i]) position = 0;
+    position += step;
+    const bool wrapped = position < step;
+    sync_output[i] = static_cast<uint8_t>(wrapped);
+    buffer[i] = sample(static_cast<uint16_t>(position >> 16), wrapped);
+  }
+  phase.integral = static_cast<uint16_t>(position >> 16);
+  phase.fractional = static_cast<uint8_t>(position >> 8);
+}
+
 }  // namespace
 
 // The sample loop macros of voicecard/oscillator.cc.
@@ -155,30 +179,30 @@ void YamOscillator::RenderPolyBlepPwm(uint8_t* buffer) {
   uint8_t high = phase_.integral >= pwm_phase;
 
   uint8_t next_sample = data_.output_sample;
-  BEGIN_SAMPLE_LOOP
-    UPDATE_PHASE
+  RenderPhaseBlock(phase_, phase_increment_, sync_input_, sync_output_, buffer,
+                   [&](uint16_t phase_word, bool wrapped) -> uint8_t {
     uint8_t this_sample = next_sample;
 
     // Compute naive waveform
     next_sample = revert_to_saw ?
-      (phase.integral >> 8) : (phase.integral < pwm_phase ? 0 : 255);
+      (phase_word >> 8) : (phase_word < pwm_phase ? 0 : 255);
 
-    if (phase.carry) {
+    if (wrapped) {
       high = false;
-      CALCULATE_BLEP_INDEX(phase.integral, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word, quotient, quotient_shifts, blep_index)
       this_sample -= Blep(blep_index);
       next_sample += Blep(127 - blep_index);
     }
     else if (!revert_to_saw && /* no positive edge for pure saw */
-      phase.integral >= pwm_phase && !high) {
+      phase_word >= pwm_phase && !high) {
       high = true;
-      CALCULATE_BLEP_INDEX(phase.integral - pwm_phase, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word - pwm_phase, quotient, quotient_shifts, blep_index)
       this_sample += Blep(blep_index);
       next_sample -= Blep(127 - blep_index);
     }
 
-    *buffer++ = this_sample;
-  END_SAMPLE_LOOP
+    return this_sample;
+  });
 
   data_.output_sample = next_sample;
 }
@@ -192,34 +216,34 @@ void YamOscillator::RenderPolyBlepSaw(uint8_t* buffer) {
   uint8_t high = phase_.integral >= 0x8000;
 
   uint8_t next_sample = data_.output_sample;
-  BEGIN_SAMPLE_LOOP
-    UPDATE_PHASE
+  RenderPhaseBlock(phase_, phase_increment_, sync_input_, sync_output_, buffer,
+                   [&](uint16_t phase_word, bool wrapped) -> uint8_t {
     uint8_t this_sample = next_sample;
 
     // Compute naive waveform
-    next_sample = (phase.integral < 0x8000) ?
-      (phase.integral >> 8) :
-      (phase.integral >> 8) - mod_parameter;
+    next_sample = (phase_word < 0x8000) ?
+      (phase_word >> 8) :
+      (phase_word >> 8) - mod_parameter;
 
-    if (phase.carry) {
+    if (wrapped) {
       high = false;
-      CALCULATE_BLEP_INDEX(phase.integral, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word, quotient, quotient_shifts, blep_index)
       this_sample -= U8U8MulShift8(Blep(blep_index),
         255 - mod_parameter /* scale blep to size of edge */);
       next_sample += U8U8MulShift8(Blep(127 - blep_index),
         255 - mod_parameter /* scale blep to size of edge */);
     }
-    else if (mod_parameter && !high && phase.integral >= 0x8000) {
+    else if (mod_parameter && !high && phase_word >= 0x8000) {
       high = true;
-      CALCULATE_BLEP_INDEX(phase.integral - 0x8000, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word - 0x8000, quotient, quotient_shifts, blep_index)
       this_sample -= U8U8MulShift8(Blep(blep_index),
         mod_parameter /* scale blep to size of edge */);
       next_sample += U8U8MulShift8(Blep(127 - blep_index),
         mod_parameter /* scale blep to size of edge */);
     }
 
-    *buffer++ = this_sample;
-  END_SAMPLE_LOOP
+    return this_sample;
+  });
 
   data_.output_sample = next_sample;
 }
@@ -240,47 +264,47 @@ void YamOscillator::RenderPolyBlepCSaw(uint8_t* buffer) {
   uint8_t high = phase_.integral >= pwm_phase;
 
   uint8_t next_sample = data_.output_sample;
-  BEGIN_SAMPLE_LOOP
-    UPDATE_PHASE
+  RenderPhaseBlock(phase_, phase_increment_, sync_input_, sync_output_, buffer,
+                   [&](uint16_t phase_word, bool wrapped) -> uint8_t {
     uint8_t this_sample = next_sample;
 
     // Compute naive waveform
-    next_sample = (revert_to_saw || phase.integral >= pwm_phase) ?
-      (phase.integral >> 8) : 0;
+    next_sample = (revert_to_saw || phase_word >= pwm_phase) ?
+      (phase_word >> 8) : 0;
 
-    if (phase.carry) {
+    if (wrapped) {
       high = false;
-      CALCULATE_BLEP_INDEX(phase.integral, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word, quotient, quotient_shifts, blep_index)
       this_sample -= Blep(blep_index);
       next_sample += Blep(127 - blep_index);
     }
     else if (!revert_to_saw && /* no positive edge for pure saw */
-      phase.integral >= pwm_phase && !high) {
+      phase_word >= pwm_phase && !high) {
       high = true;
-      CALCULATE_BLEP_INDEX(phase.integral - pwm_phase, quotient, quotient_shifts, blep_index)
+      CALCULATE_BLEP_INDEX(phase_word - pwm_phase, quotient, quotient_shifts, blep_index)
       this_sample += U8U8MulShift8(Blep(blep_index),
         parameter_ /* scale blep to size of edge */);
       next_sample -= U8U8MulShift8(Blep(127 - blep_index),
         parameter_ /* scale blep to size of edge */);
     }
 
-    *buffer++ = this_sample;
-  END_SAMPLE_LOOP
+    return this_sample;
+  });
 
   data_.output_sample = next_sample;
 }
 
 // ------- New Triangle (Non-band-limited and with different waveshaping) ----
 void YamOscillator::RenderNewTriangle(uint8_t* buffer) {
-  BEGIN_SAMPLE_LOOP
-    UPDATE_PHASE
-    uint8_t tri = phase.integral >> 7;
-    uint8_t v = phase.integral & 0x8000 ? tri : ~tri;
+  RenderPhaseBlock(phase_, phase_increment_, sync_input_, sync_output_, buffer,
+                   [&](uint16_t phase_word, bool) -> uint8_t {
+    uint8_t tri = phase_word >> 7;
+    uint8_t v = phase_word & 0x8000 ? tri : ~tri;
     if (v < parameter_) { // fold triangle
       v = (parameter_ << 1) - v;
     }
-    *buffer++ = v;
-  END_SAMPLE_LOOP
+    return v;
+  });
 }
 
 // ------- Quad pwm (mit aliasing) -------------------------------------------

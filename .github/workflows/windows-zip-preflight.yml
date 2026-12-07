@@ -1,0 +1,102 @@
+name: Exact Windows ZIP preflight
+on:
+  push:
+    branches: [qa/windows-zip-preflight-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  packaged-windows:
+    runs-on: windows-2022
+    timeout-minutes: 24
+    env:
+      BUILD_SHA: 728ca74f3f321aa51552d4ec737f56bd53fe9f0f
+      NATIVE_RUN: '47792926899'
+      PRODUCER_ATTEMPT: '1'
+      WINDOWS_JOB: '146552431467'
+      ARTIFACT_ID: '16051565141'
+      ARCHIVE_SHA: 61138b2509b10a3ec66bd9f82766d5aa4ef1292ef2824bc869c66755b4db5b1b
+      PACKAGE_SHA: 83e5f4ca8fa86c94d152e7261e383326077c2df8d481776e9674a37a7b28d32a
+      MODULE_SHA: cc62862aacfa62d37e4bc9e8060b2cd23f72d7469766730f0ac22c67847e0305
+      STANDALONE_SHA: c9a5c72897495f43be2d21fe98bf6dce4155aeebfe6890520d3ca001ad158544
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned Windows producer and exact distribution bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $endpoint="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$endpoint/artifacts/$env:ARTIFACT_ID" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API error'}
+          $job=gh api "$endpoint/jobs/$env:WINDOWS_JOB" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Job API error'}
+          $run=gh api "$endpoint/runs/$env:NATIVE_RUN/attempts/$env:PRODUCER_ATTEMPT" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Run attempt API error'}
+          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_branch -cne 'ambika-parity'){throw 'Incorrect producing run'}
+          if($job.id -ne $env:WINDOWS_JOB -or $job.run_attempt -ne $env:PRODUCER_ATTEMPT -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA -or $job.name -cne 'windows-x64' -or $job.conclusion -cne 'success'){throw 'Incorrect Windows producer'}
+          if($art.expired -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.name -cne 'Shambika-windows-x64' -or $art.digest -cne "sha256:$env:ARCHIVE_SHA"){throw 'Incorrect artifact'}
+          $published=[DateTimeOffset]$art.created_at
+          if($published -lt [DateTimeOffset]$job.started_at -or $published -gt [DateTimeOffset]$job.completed_at){throw 'Artifact outside Windows job interval'}
+          New-Item -ItemType Directory evidence | Out-Null
+          $out=(New-Item -ItemType Directory incoming).FullName
+          $wrapper=Join-Path $out 'actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$endpoint/artifacts/$env:ARTIFACT_ID/zip") -PassThru -Wait -RedirectStandardOutput $wrapper -RedirectStandardError (Join-Path $out 'download.log')
+          if($p.ExitCode -ne 0 -or (Get-FileHash $wrapper).Hash -ne $env:ARCHIVE_SHA){throw 'Actions wrapper mismatch'}
+          Expand-Archive -LiteralPath $wrapper -DestinationPath (Join-Path $out 'verified')
+          $zip=Get-Item (Join-Path $out 'verified/Shambika-windows-x64.zip')
+          if((Get-FileHash $zip.FullName).Hash -ne $env:PACKAGE_SHA){throw 'Inner distribution ZIP mismatch'}
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath (Join-Path $out 'package')
+          $dll=Get-Item (Join-Path $out 'package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3')
+          if((Get-FileHash $dll.FullName).Hash -ne $env:MODULE_SHA){throw 'PE mismatch'}
+          [ordered]@{scope='preliminary Windows package';build=$env:BUILD_SHA;run=$env:NATIVE_RUN;producer_attempt=$env:PRODUCER_ATTEMPT;windows_job=$job.id;artifact=$art.id;archive_sha256=$env:ARCHIVE_SHA;zip_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA} | ConvertTo-Json | Tee-Object evidence/provenance.json
+      - name: Start and normally close the extracted standalone twice
+        shell: powershell
+        run: |
+          .github/scripts/check-packaged-standalone.ps1 -PackageDir (Resolve-Path incoming/package) -ExpectedExeHash $env:STANDALONE_SHA -Evidence (Resolve-Path evidence)
+      - name: Prepare signed REAPER 7.86
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installer=Join-Path $env:RUNNER_TEMP 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $signature=Get-AuthenticodeSignature $installer
+          if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Cockos'){throw "REAPER signature: $($signature.Status) $($signature.SignerCertificate.Subject)"}
+          $install=Join-Path $env:RUNNER_TEMP 'reaper-app'
+          & 7z x -y "-o$install" $installer | Out-Null
+          $exe=Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if(!$exe){
+            $p=Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            if($p.ExitCode -ne 0){throw 'REAPER installation failed'}
+            $exe=Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe'
+          }
+          "PREFLIGHT_REAPER=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Run factory, single-instance playback and fresh-process recall
+        if: (success() || failure()) && env.PREFLIGHT_REAPER != ''
+        shell: powershell
+        run: |
+          .github/scripts/preflight/run-release-reaper.ps1 -Zip (Resolve-Path incoming/verified/Shambika-windows-x64.zip) -ExpectedZipSha256 $env:PACKAGE_SHA -Bundle (Resolve-Path incoming/package/Shambika.vst3) -BuildSha $env:BUILD_SHA -NativeRun $env:NATIVE_RUN -ReaperExe $env:PREFLIGHT_REAPER -Instances 1
+      - name: Run eight-instance playback and fresh-process independent recall
+        if: (success() || failure()) && env.PREFLIGHT_REAPER != ''
+        shell: powershell
+        run: |
+          .github/scripts/preflight/run-release-reaper.ps1 -Zip (Resolve-Path incoming/verified/Shambika-windows-x64.zip) -ExpectedZipSha256 $env:PACKAGE_SHA -Bundle (Resolve-Path incoming/package/Shambika.vst3) -BuildSha $env:BUILD_SHA -NativeRun $env:NATIVE_RUN -ReaperExe $env:PREFLIGHT_REAPER -Instances 8
+      - name: Preserve receipts
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path evidence -Force | Out-Null
+          Get-ChildItem .github/scripts/preflight -Filter 'run-*' -Directory | ForEach-Object {
+            $dest=New-Item -ItemType Directory -Path (Join-Path 'evidence' $_.Name)
+            Get-ChildItem -LiteralPath $_.FullName -File | Copy-Item -Destination $dest.FullName
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-exact-package-evidence
+          path: evidence/
+          if-no-files-found: error

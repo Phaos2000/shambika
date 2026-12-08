@@ -5,8 +5,24 @@
 #elif defined(AMBIKA_HAVE_AVX2_BATCH) && defined(__APPLE__) && defined(__x86_64__)
 #include <cpuid.h>
 #endif
+#if defined(__linux__) && defined(__aarch64__) && defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#endif
 namespace ambika {
 namespace plugin {
+#if defined(__linux__) && defined(__aarch64__)
+// Initialized at module load, never by the render thread. Selects the shared
+// SMR4 kernel only; this is not a claim that the entire AArch64 binary can
+// execute on a machine lacking the toolchain's baseline SIMD instructions.
+const bool kArm64Smr4NeonEnabled =
+#if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON)
+    (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+#else
+    false;
+#endif
+bool DspArm64Smr4NeonEnabled() { return kArm64Smr4NeonEnabled; }
+#endif
 namespace {
 
 bool DetectAvx2() {

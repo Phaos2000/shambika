@@ -37,3 +37,10 @@ if(APPLE OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   target_compile_features(ambika_macos_arm64_transition_probe PRIVATE cxx_std_20)
   target_link_libraries(ambika_macos_arm64_transition_probe PRIVATE ambika_engine)
 endif()
+
+# Linux-only runtime dispatch witness, using the same production dispatcher.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  add_executable(linux_arm64_dispatch_probe linux_arm64_dispatch_probe.cc)
+  target_compile_features(linux_arm64_dispatch_probe PRIVATE cxx_std_20)
+  target_link_libraries(linux_arm64_dispatch_probe PRIVATE ambika_engine)
+endif()

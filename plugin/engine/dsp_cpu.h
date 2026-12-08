@@ -5,6 +5,10 @@ namespace plugin {
 
 // The shared AVX2 dispatcher is evaluated once at module initialization (CPUID only).
 bool DspAvx2Enabled();
+#if defined(__linux__) && defined(__aarch64__)
+extern const bool kArm64Smr4NeonEnabled;
+bool DspArm64Smr4NeonEnabled();
+#endif
 #if defined(AMBIKA_SRC_TEST_HOOK)
 bool DspDenseDirectTestEnabled();
 void DspDenseDirectTestSet(bool enabled);

@@ -28,6 +28,9 @@
 #endif
 #if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) && (defined(__aarch64__) || defined(__arm64__))
 #include <arm_neon.h>
+#if defined(__linux__) && defined(__aarch64__)
+#include "dsp_cpu.h"
+#endif
 #endif
 
 #include <algorithm>
@@ -1215,8 +1218,14 @@ class VoiceFilter {
   // from the midpoint solver when the ladder is near self-oscillation.
   float ProcessSmr4(float in, float ff) {
 #if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) && (defined(__aarch64__) || defined(__arm64__))
+    #if defined(__linux__) && defined(__aarch64__)
+    if (ambika::plugin::kArm64Smr4NeonEnabled)
+      return ProcessSmr4Neon(in, ff);
+    #else
     return ProcessSmr4Neon(in, ff);
-#else
+    #endif
+#endif
+#if !defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) || !(defined(__aarch64__) || defined(__arm64__)) || (defined(__linux__) && defined(__aarch64__))
     const float h = step_;
     for (int s = 0; s < substeps_; ++s) {
       float sum[4], d[4], mid[4];

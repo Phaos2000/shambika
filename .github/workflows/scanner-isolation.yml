@@ -1,0 +1,73 @@
+name: Isolated REAPER VST3 scanner preflight
+on:
+  push:
+    branches: [qa/scanner-isolation-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scanner:
+    runs-on: windows-2022
+    timeout-minutes: 14
+    env:
+      BUILD_SHA: 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+      NATIVE_RUN: '47945738266'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT_ID: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original successful Windows producer and exact ZIP bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $api="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$api/artifacts/$env:ARTIFACT_ID"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API failed'}
+          $job=gh api "$api/jobs/$env:WINDOWS_JOB"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Job API failed'}
+          if($art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.digest -cne "sha256:$env:ARCHIVE_SHA" -or $job.conclusion -cne 'success' -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA){throw 'Incorrect producer'}
+          New-Item -ItemType Directory -Path incoming,evidence | Out-Null
+          $archive=Join-Path $PWD 'incoming/actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$env:ARTIFACT_ID/zip") -Wait -PassThru -RedirectStandardOutput $archive -RedirectStandardError incoming/download.log
+          if($p.ExitCode -ne 0 -or (Get-FileHash $archive).Hash -ne $env:ARCHIVE_SHA){throw 'Archive wrapper digest failed'}
+          Expand-Archive -LiteralPath $archive -DestinationPath incoming/verified
+          $zip=Get-Item incoming/verified/Shambika-windows-x64.zip
+          if((Get-FileHash $zip.FullName).Hash -ne $env:PACKAGE_SHA){throw 'Distribution digest mismatch'}
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath incoming/package
+          if((Get-FileHash incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Hash -ne $env:MODULE_SHA){throw 'Module digest mismatch'}
+          [ordered]@{source=$env:BUILD_SHA;native_run=$env:NATIVE_RUN;windows_job=$job.id;zip_sha256=$env:PACKAGE_SHA;vst3_sha256=$env:MODULE_SHA}|ConvertTo-Json|Set-Content evidence/provenance.json
+      - name: Prepare signed REAPER 7.86 on disposable Windows VM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installer=Join-Path $env:RUNNER_TEMP 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $signature=Get-AuthenticodeSignature $installer
+          if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Cockos'){throw 'REAPER signature mismatch'}
+          $dir=Join-Path $env:RUNNER_TEMP 'reaper-app'
+          & 7z x -y "-o$dir" $installer | Out-Null
+          $exe=Get-ChildItem -LiteralPath $dir -Recurse -File -Filter reaper.exe|Select-Object -First 1
+          if(!$exe){
+            $p=Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            if($p.ExitCode -ne 0){throw 'REAPER install failed'}
+            $exe=Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe'
+          }
+          "QA_REAPER_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Verify private single-entry scan cache and exact loaded module
+        shell: powershell
+        run: |
+          .github/scripts/preflight/test-isolated-scanner.ps1 -Package (Resolve-Path incoming/package) -ReaperExe $env:QA_REAPER_EXE -Evidence (Resolve-Path evidence)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-reaper-scanner-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

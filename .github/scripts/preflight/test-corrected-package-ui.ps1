@@ -6,6 +6,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'PackageGui.cs') -ReferencedAssemblies S
 Add-Type -Path (Join-Path $PSScriptRoot 'UiProbe.cs') -ReferencedAssemblies System.Drawing
 Add-Type -Path (Join-Path $PSScriptRoot 'PackageGuiExtra.cs') -ReferencedAssemblies System.Drawing
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 [void][PackageGui]::SetProcessDPIAware()
 $package=(Get-Item -LiteralPath $Package).FullName
 $reaper=(Get-Item -LiteralPath $Reaper).FullName
@@ -302,11 +303,11 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   PixelClick $uiHost 300 170
   Start-Sleep -Milliseconds 100
   for($i=0;$i -lt 48;$i++){[PackageGuiExtra]::PressKey($uiHost.hwnd,8)}
-  # Pixel's custom editor supports Ctrl+V; use clipboard paste instead of the
-  # Unicode SendInput path that corrupted the leading AQA characters.
-  Set-Clipboard -Value $name
-  if((Get-Clipboard -Raw) -cne $name){throw "Clipboard readback mismatch for $name"}
-  [PackageGuiExtra]::PasteClipboard($uiHost.hwnd)
+  # The custom Pixel text field consumes printable key characters. SendKeys
+  # uses the active Windows keyboard layout; the prior Unicode/clipboard paths
+  # produced a different visible name in this editor.
+  [System.Windows.Forms.SendKeys]::SendWait($name)
+  [System.Windows.Forms.SendKeys]::Flush()
   Start-Sleep -Milliseconds 180
   Capture $uiHost ($name+'-save-dialog.png') | Out-Null
   # SAVE AS is the lower-right confirmation key in the actual modal.
@@ -314,22 +315,28 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   PixelClick $uiHost 460 321
   Start-Sleep -Milliseconds 600
   Capture $uiHost ($name+'-after-save.png') | Out-Null
-  # Locate the exact file written by the plugin; JUCE's Documents special folder may
-  # differ from the .NET MyDocuments alias on a hosted Windows runner.
-  $found=@()
+  # Discover all newly-written native preset files, not only the requested name.
+  # This distinguishes a text-entry mismatch from an unexpected save directory.
   $searchRoots=@($script:presetDir,$docs,$env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP,$env:APPDATA,$env:LOCALAPPDATA,'D:\a')
+  $recentFiles=@();$seenPaths=@{}
   foreach($searchRoot in $searchRoots){
     if(Test-Path -LiteralPath $searchRoot){
-      $found=@(Get-ChildItem -LiteralPath $searchRoot -Filter ($name+'.eurekapreset') -File -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
-      if($found.Count -gt 0){break}
+      foreach($candidate in Get-ChildItem -LiteralPath $searchRoot -Filter '*.eurekapreset' -File -Recurse -Force -ErrorAction SilentlyContinue){
+        if($candidate.LastWriteTimeUtc -ge $saveStarted.AddSeconds(-3) -and !$seenPaths.ContainsKey($candidate.FullName)){
+          $seenPaths[$candidate.FullName]=$true;$recentFiles+=,$candidate
+        }
+      }
     }
   }
-  @($found.FullName) | Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-preset-search.txt'))
+  $recentFiles=@($recentFiles|Sort-Object FullName)
+  $found=@($recentFiles|Where-Object Name -CEQ ($name+'.eurekapreset'))
+  [ordered]@{expected_filename=($name+'.eurekapreset');recent_files=@($recentFiles|ForEach-Object { [ordered]@{path=$_.FullName;name=$_.Name;bytes=$_.Length;last_write_utc=$_.LastWriteTimeUtc.ToString('o')} })}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-preset-search.json'))
   if($found.Count -lt 1){
     $debug=[ordered]@{userProfile=$env:USERPROFILE;myDocuments=[Environment]::GetFolderPath('MyDocuments');docs=$docs;settingsPath=$settings;settings=(Get-Content -LiteralPath $settings -Raw -ErrorAction SilentlyContinue);docsTree=@(Get-ChildItem -LiteralPath $docs -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName,Length,Attributes)}
     $debug|ConvertTo-Json -Depth 6|Set-Content (Join-Path $uiHost.stage ($name+'-save-debug.json'))
     DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'))
-    throw "Actual Pixel SAVE AS reported success but no matching preset file was found in known writable roots"
+    $actual=if($recentFiles.Count){($recentFiles|ForEach-Object FullName)-join '; '}else{'no newly-written .eurekapreset file in known roots'}
+    throw "Pixel SAVE AS filename/path readback mismatch. Expected $name.eurekapreset; actual: $actual"
   }
   $file=$found[0].FullName
   $script:presetDir=$found[0].DirectoryName

@@ -88,27 +88,6 @@ public static class PackageGuiExtra
         }
         finally { if(joined) AttachThreadInput(here,targetThread,false); }
     }
-    public static void PasteClipboard(IntPtr target)
-    {
-        uint pid;
-        uint targetThread=GetWindowThreadProcessId(target,out pid), here=GetCurrentThreadId();
-        bool joined=targetThread!=here && AttachThreadInput(here,targetThread,true);
-        try
-        {
-            SetForegroundWindow(GetAncestor(target,2));
-            SetFocus(target);
-            var inputs=new Input[] {
-                new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x11, wScan=0, dwFlags=0 } } },
-                new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x56, wScan=0, dwFlags=0 } } },
-                new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x56, wScan=0, dwFlags=KEYEVENTF_KEYUP } } },
-                new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x11, wScan=0, dwFlags=KEYEVENTF_KEYUP } } }
-            };
-            if(SendInput((uint)inputs.Length,inputs,Marshal.SizeOf(typeof(Input)))!=inputs.Length)
-                throw new Exception("SendInput Ctrl+V failed: "+Marshal.GetLastWin32Error());
-        }
-        finally { if(joined) AttachThreadInput(here,targetThread,false); }
-    }
-
     public static void DoubleClick(IntPtr target,double fx,double fy)
     {
         Click(target,fx,fy);Thread.Sleep(85);Click(target,fx,fy);

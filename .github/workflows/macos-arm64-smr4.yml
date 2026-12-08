@@ -55,7 +55,7 @@ jobs:
               -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
               "${extra[@]}" 2>&1 | tee "evidence/configure-$v.log"
             nice -n 5 cmake --build "build-$v" --target realtime_check ambika_macos_smr4_probe \
-              ambika_ladder_convergence_test --parallel 2 2>&1 | tee "evidence/build-$v.log"
+              ambika_macos_arm64_transition_probe ambika_ladder_convergence_test --parallel 2 2>&1 | tee "evidence/build-$v.log"
             lipo "build-$v/ambika_macos_smr4_probe" -verify_arch arm64 x86_64
             cp "build-$v/compile_commands.json" "evidence/compile-$v.json"
             otool -arch arm64 -tvV "build-$v/ambika_macos_smr4_probe" > "evidence/disassembly-$v.txt"
@@ -78,6 +78,17 @@ jobs:
           set -euo pipefail
           python3 plugin/tests/perf/macos_engine_pair.py \
             build-ref/realtime_check build-opt/realtime_check evidence/pairs 0
+      - name: Byte-exact engine release and live oversampling transitions
+        id: transitions
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          for v in ref opt; do
+            "build-$v/ambika_macos_arm64_transition_probe" "evidence/transitions-$v.raw" | tee "evidence/transitions-$v.txt"
+          done
+          shasum -a 256 evidence/transitions-*.raw | tee evidence/transitions-sha256.txt
+          cmp evidence/transitions-ref.txt evidence/transitions-opt.txt
+          cmp evidence/transitions-ref.raw evidence/transitions-opt.raw
       - name: Nonlinear solver convergence
         id: convergence
         continue-on-error: true
@@ -95,5 +106,6 @@ jobs:
         env:
           FILTER: ${{ steps.filter.outcome }}
           ENGINE: ${{ steps.engine.outcome }}
+          TRANSITIONS: ${{ steps.transitions.outcome }}
           CONVERGENCE: ${{ steps.convergence.outcome }}
-        run: test "$FILTER" = success && test "$ENGINE" = success && test "$CONVERGENCE" = success
+        run: test "$FILTER" = success && test "$ENGINE" = success && test "$CONVERGENCE" = success && test "$TRANSITIONS" = success

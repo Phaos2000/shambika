@@ -1,7 +1,7 @@
 name: Shambika 0.2.5 exact-path P0 host gate
 on:
   push:
-    branches: [qa/025-explicit-host-p0-20261207]
+    branches: [qa/025-explicit-host-state-correctness-20261207]
 permissions:
   contents: read
   actions: read

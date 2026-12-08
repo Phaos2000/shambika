@@ -119,22 +119,49 @@ int main() {
             p->prepareToPlay(rate,frames);
             return p;
         };
+        auto pumpHostMessages=[] {
+            // JUCE/VST3 controller-to-component publication can require the
+            // normal host message thread. No sleeping or pumping in callbacks.
+            for (int tick=0;tick<14;++tick) {
+                MSG m{};
+                while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) {
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                juce::Timer::callPendingTimersSynchronously();
+                juce::Thread::sleep(10);
+            }
+        };
         auto p=open();
         cutoff(*p)->setValueNotifyingHost(0.731f);
-        auto val=cutoff(*p)->getValue();
-        juce::MemoryBlock state;
-        p->getStateInformation(state);
-        need(state.getSize()>0,"empty state");
+        const auto requested=cutoff(*p)->getValue();
+        juce::MemoryBlock immediateState;
+        p->getStateInformation(immediateState); // retained negative/control witness
+        need(immediateState.getSize()>0,"empty immediate state");
         auto first=render(*p,120,1);
         auto release=render(*p,500,2);
         auto tail=render(*p,32,0);
+        pumpHostMessages();
+        const auto val=cutoff(*p)->getValue();
+        need(std::abs(requested-val)<0.0001,"source cutoff changed after host message publication");
+        juce::MemoryBlock state;
+        p->getStateInformation(state);
+        need(state.getSize()>0,"empty post-publication state");
+        std::cout << "STATE_IMMEDIATE_BYTES=" << immediateState.getSize()
+                  << "\nSTATE_PUBLISHED_BYTES=" << state.getSize()
+                  << "\nCUTOFF_REQUESTED=" << requested
+                  << "\nCUTOFF_SOURCE_AFTER_PUMP=" << val << "\n" << std::flush;
         need(first.peak>1e-5,"silent note");
         need(tail.peak < first.peak*0.01,"release did not decay");
         p->releaseResources(); p.reset();
         auto q=open();
         q->setStateInformation(state.getData(),static_cast<int>(state.getSize()));
-        auto recalled=cutoff(*q)->getValue();
-        need(std::abs(recalled-val)<0.0001,"state cutoff recall mismatch");
+        const auto immediateRecalled=cutoff(*q)->getValue();
+        pumpHostMessages();
+        const auto recalled=cutoff(*q)->getValue();
+        std::cout << "CUTOFF_RECALLED_IMMEDIATE=" << immediateRecalled
+                  << "\nCUTOFF_RECALLED_AFTER_PUMP=" << recalled << "\n" << std::flush;
+        need(std::abs(recalled-val)<0.0001,"state cutoff recall mismatch after host message delivery");
         auto second=render(*q,120,1);
         need(second.peak>1e-5,"reopened silent note");
         render(*q,500,2);

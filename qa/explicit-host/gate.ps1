@@ -61,15 +61,19 @@ try {
   $events | Export-Csv (Join-Path $evidence 'host-events.csv') -NoTypeInformation
   $touch=@($events|Where-Object { $path=$_.Path; @($roots|Where-Object { $path -eq $_ -or $path.StartsWith($_+'\',[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 })
   $child=@($events|Where-Object Operation -eq 'Process Create')
+  # Windows may create its own conhost.exe for a console executable: not a
+  # plugin scanner or test-owned subprocess. Preserve full trace and count it.
+  $expectedConhost=@($child|Where-Object {$_.Path -ieq (Join-Path $env:SystemRoot 'System32\conhost.exe')})
+  $unexpectedChildren=@($child|Where-Object {$_.Path -ine (Join-Path $env:SystemRoot 'System32\conhost.exe')})
   $mapped=@($events|Where-Object { $_.Operation -eq 'Load Image' -and $_.Path -like '*.vst3' })
   $settingsWrites=@($events|Where-Object { $_.Operation -in @('WriteFile','RegSetValue','RegCreateKey','SetRenameInformationFile','SetDispositionInformationFile') -and ($_.Path -like "$env:USERPROFILE\*" -or $_.Path -like 'HKCU\*' -or $_.Path -like 'HKU\*') })
-  $result.audit=@{events=$events.Count;default_root_accesses=$touch.Count;child_creates=$child.Count;vst3_image_loads=@($mapped|Select-Object Operation,Path,Result);profile_write_events=@($settingsWrites|Select-Object Operation,Path,Result)}
+  $result.audit=@{events=$events.Count;default_root_accesses=$touch.Count;child_creates=$child.Count;expected_windows_conhost_creates=$expectedConhost.Count;unexpected_child_creates=$unexpectedChildren.Count;unexpected_children=@($unexpectedChildren|Select-Object Operation,Path,Result,Detail);vst3_image_loads=@($mapped|Select-Object Operation,Path,Result);profile_write_events=@($settingsWrites|Select-Object Operation,Path,Result)}
   $stdout=Get-Content $out -Raw
   $stderr=Get-Content $err -Raw
   Write-Host $stdout
   Write-Host $stderr
   if($result.exit_code -ne 0 -or $stdout -notmatch 'DUMMY_GATE=PASS' -or $stdout -notmatch ('MAPPED_PATH='+[regex]::Escape($pe)+'\r?\n') -or $stdout -notmatch ('MAPPED_SHA='+$env:MODULE_SHA) -or $stdout -notmatch 'ASIO_COMPILED=1'){throw 'Host did not qualify'}
-  if($touch.Count -or $child.Count -or !$mapped.Count -or @($mapped|Where-Object Path -ne $pe).Count){throw 'Isolation trace failed'}
+  if($touch.Count -or $unexpectedChildren.Count -or !$mapped.Count -or @($mapped|Where-Object Path -ne $pe).Count){throw 'Isolation trace failed'}
   if($settingsWrites.Count){throw 'Profile write events observed; inspect audit before acceptance'}
   if((Get-FileHash $pe).Hash -ne $env:MODULE_SHA){throw 'Frozen PE changed'}
   # Negative control for relative input: must fail before any discovery.

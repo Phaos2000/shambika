@@ -92,7 +92,7 @@ jobs:
           "QA_REAPER_EXE=$exe" >> $env:GITHUB_ENV
 
       - name: Parse UI harness and compile test-only helpers
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $script=(Resolve-Path '.github/scripts/preflight/test-corrected-package-ui.ps1').Path
@@ -106,7 +106,7 @@ jobs:
           Write-Output 'PowerShell parser and helper compilation PASS'
 
       - name: Run focused actual-package UI interactions at the runner's native scale
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $evidence=Join-Path $env:GITHUB_WORKSPACE 'ui-evidence'

@@ -12,6 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   linux-x64:
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[arm64-only]') }}
     name: Build and qualify exact Linux x86-64 distribution
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -303,6 +304,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
   linux-arm64:
+    if: ${{ always() && (needs.linux-x64.result == 'success' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[arm64-only]'))) }}
     name: Build and qualify exact Linux ARM64 distribution
     needs: linux-x64
     runs-on: ubuntu-24.04-arm
@@ -380,6 +382,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$tree" = "$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")"
           root=source/build/AmbikaPlugin_artefacts/Release
           test -d "$root/VST3/Shambika.vst3" && test -d "$root/LV2/Shambika.lv2" && test -x "$root/Standalone/Shambika"
           mkdir -p source/dist

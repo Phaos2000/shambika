@@ -1,0 +1,53 @@
+name: Shambika corrected preset macOS deployment portability
+on:
+  push:
+    branches: [qa/025-corrected-macos-portability-20261208]
+permissions:
+  contents: read
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+jobs:
+  portable-safety:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        runner: [macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Compile and test portable no-replace and both-theme paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          nice -n 5 cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/build.log
+          BIN=$(find build -type f -name ambika_preset_test | head -1)
+          test -n "$BIN"
+          if [ "$RUNNER_OS" = Linux ]; then
+            env SHAMBIKA_QA_RENAME_DELETE=1 xvfb-run -a -s "-screen 0 1920x1200x24" "$BIN" 2>&1 | tee evidence/preset-portable.log
+          else
+            env SHAMBIKA_QA_RENAME_DELETE=1 "$BIN" 2>&1 | tee evidence/preset-portable.log
+          fi
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/preset-portable.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' evidence/preset-portable.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-corrected-preset-portable-${{ matrix.runner }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 30

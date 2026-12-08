@@ -16,6 +16,7 @@
  #include <windows.h>
 #elif JUCE_MAC
  #include <stdio.h>
+ #include <unistd.h>
 #elif JUCE_LINUX
  #include <fcntl.h>
  #include <sys/syscall.h>
@@ -50,9 +51,15 @@ namespace ambika_plugin
                          AT_FDCWD, to.toRawUTF8(), 1u) == 0)
                 return true;
  #endif
+ #if JUCE_MAC
+            // link(2) is available on the existing macOS 10.13 deployment target.
+            // It atomically fails if the destination exists; never replace it.
+            return ::link (from.toRawUTF8(), to.toRawUTF8()) == 0;
+ #else
             std::error_code error;
             std::filesystem::create_hard_link (from.toRawUTF8(), to.toRawUTF8(), error);
             return ! error;
+ #endif
 #endif
         }
 

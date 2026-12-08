@@ -72,6 +72,22 @@ public static class PackageGuiExtra
         try { Mouse(target,fx,fy,false); }
         finally { SendShift(false); }
     }
+    public static void PressKey(IntPtr target, ushort virtualKey)
+    {
+        uint pid;
+        uint targetThread=GetWindowThreadProcessId(target,out pid), here=GetCurrentThreadId();
+        bool joined=targetThread!=here && AttachThreadInput(here,targetThread,true);
+        try
+        {
+            SetForegroundWindow(GetAncestor(target,2));
+            SetFocus(target);
+            var down=new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=virtualKey, wScan=0, dwFlags=0 } } };
+            var up=new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=virtualKey, wScan=0, dwFlags=KEYEVENTF_KEYUP } } };
+            if(SendInput(1,new[]{down},Marshal.SizeOf(typeof(Input)))!=1) throw new Exception("SendInput key down failed: "+Marshal.GetLastWin32Error());
+            if(SendInput(1,new[]{up},Marshal.SizeOf(typeof(Input)))!=1) throw new Exception("SendInput key up failed: "+Marshal.GetLastWin32Error());
+        }
+        finally { if(joined) AttachThreadInput(here,targetThread,false); }
+    }
     public static void DoubleClick(IntPtr target,double fx,double fy)
     {
         Click(target,fx,fy);Thread.Sleep(85);Click(target,fx,fy);

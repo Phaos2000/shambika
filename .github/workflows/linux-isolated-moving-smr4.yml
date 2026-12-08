@@ -1,0 +1,135 @@
+name: Linux isolated moving SMR4 specialization qualification
+on:
+  push:
+    branches: [qa/linux-isolated-moving-smr4-20261207]
+    paths: ['.github/workflows/linux-isolated-moving-smr4.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-isolated-moving-smr4
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6cbe101b70e695562a8277ba0ae1e6d2bfa5af73
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          path: frozen
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-smr4-engine-pairs-1bbfeb7
+          run-id: 47967621470
+          github-token: ${{ github.token }}
+          path: retained
+      - name: Verify source and existing exact PCM reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD)" = 6cbe101b70e695562a8277ba0ae1e6d2bfa5af73
+          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          cmp plugin/engine/ambika_filters_avx2.cc frozen/plugin/engine/ambika_filters_avx2.cc
+          test "$(git hash-object plugin/engine/ambika_filters_avx2.cc)" = a9713100bf69b0c03059d7ada77084f8ea8c2a09
+          echo '7178f390c60a602f9f0fbf9518c14a7de12a3469a2e25b927066bf031ebf785d  retained/reference-pcm.bin' | sha256sum -c
+          {
+            git rev-parse HEAD
+            git -C frozen rev-parse HEAD
+            lscpu
+            g++ --version
+            echo 'Serial builds, nice +5, max two jobs; no global FP flag changes. Frozen AVX2 source exact. New source has the existing AVX2-specific flags.'
+          } | tee evidence/environment.log
+      - name: Linux native dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev
+      - name: Build optimized candidate, exact state witnesses and VST3
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --target AmbikaPlugin_VST3 smr_resonance_release realtime_check ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test --parallel 2 2>&1 | tee evidence/build.log
+          cp build/compile_commands.json evidence/compile-candidate.json
+          cp build/CMakeCache.txt evidence/cache-candidate.txt
+          for name in ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test; do
+            path=$(find "$PWD/build" -type f -name "$name" -executable)
+            test -x "$path"
+            taskset -c 2 "$path" 2>&1 | tee "evidence/$name.log"
+          done
+          taskset -c 2 build/smr_resonance_release verify retained/reference-pcm.bin | tee evidence/candidate-release.csv
+          cmp evidence/candidate-release.csv retained/reference-release.csv
+          # Reuse the previously qualified runner protocol and prove active AVX2.
+          taskset -c 2 build/realtime_check 3 4 6 96000 64 2 1 1000 evidence/dispatch-timing.bin evidence/dispatch-pcm.bin | tee evidence/dispatch.log
+          python3 -c 'import csv; r=next(csv.reader(open("evidence/dispatch.log"))); assert r[8]=="1" and r[10:12]==["0","0"] and r[15]=="44",r'
+      - name: Compile frozen AVX2 object only; compare code and relocation identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S frozen/plugin -B frozen-object -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAMBIKA_BUILD_PLUGIN=OFF -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee evidence/configure-frozen.log
+          nice -n 5 ninja -C frozen-object -j2 CMakeFiles/ambika_engine.dir/engine/ambika_filters_avx2.cc.o
+          cp frozen-object/compile_commands.json evidence/compile-frozen.json
+          ref=$(find frozen-object -name ambika_filters_avx2.cc.o)
+          cand=$(find build -name ambika_filters_avx2.cc.o)
+          moving=$(find build -name ambika_filters_moving_smr_avx2.cc.o)
+          test -f "$ref" && test -f "$cand" && test -f "$moving"
+          cp "$ref" evidence/frozen-avx2.o
+          cp "$cand" evidence/candidate-avx2.o
+          cp "$moving" evidence/moving-avx2.o
+          for v in frozen candidate moving; do
+            objdump -drwC "evidence/$v-avx2.o" > "evidence/$v-avx2.disassembly.txt"
+            readelf -Wr "evidence/$v-avx2.o" > "evidence/$v-avx2.relocations.txt"
+            nm -S --defined-only -C "evidence/$v-avx2.o" > "evidence/$v-avx2.symbols.txt"
+          done
+          sha256sum evidence/*-avx2.o | tee evidence/object-hashes.txt
+          if cmp -s "$ref" "$cand"; then echo 'PASS entire AVX2 object byte-identical'; else echo 'OPEN entire object differs; examine exact symbol and relocation evidence'; fi | tee evidence/object-identity.log
+          # No unrelated filter kernels may be instantiated by the moving TU.
+          if grep -E 'VoiceFilter::ProcessMixedLadder|VoiceFilter::ProcessSmrBatch<|VoiceFilter::Process4PBatch<|VoiceFilter::ProcessSvfSix<' evidence/moving-avx2.symbols.txt; then exit 1; fi
+      - name: Compile portable fallback and verify exact reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin/tests/perf -B fallback -G Ninja -DSHAMBIKA_SOURCE="$PWD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAMBIKA_BUILD_PLUGIN=OFF -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DAMBIKA_ENABLE_AVX2_BATCH=OFF -DAMBIKA_CPU_FAST_PATHS=OFF -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=OFF -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee evidence/configure-fallback.log
+          nice -n 5 cmake --build fallback --target smr_resonance_release realtime_check --parallel 2 2>&1 | tee evidence/build-fallback.log
+          taskset -c 2 fallback/smr_resonance_release verify retained/reference-pcm.bin | tee evidence/fallback-release.csv
+          cmp evidence/fallback-release.csv retained/reference-release.csv
+          taskset -c 2 fallback/realtime_check 3 4 6 96000 64 2 1 1000 evidence/fallback-timing.bin evidence/fallback-pcm.bin | tee evidence/fallback-dispatch.log
+          python3 -c 'import csv; r=next(csv.reader(open("evidence/fallback-dispatch.log"))); assert r[8]=="0" and r[10:12]==["0","0"] and r[15]=="44",r'
+          cmp evidence/dispatch-pcm.bin evidence/fallback-pcm.bin
+          sha256sum evidence/*pcm.bin | tee evidence/dispatch-pcm.sha256
+      - name: Package exact native VST3 and receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package
+          vst=$(find build -type d -name Shambika.vst3 -path '*/Release/*')
+          test -d "$vst"
+          cp -a "$vst" package/
+          tar -C package -czf Shambika-linux-isolated-moving-smr4.tar.gz .
+          sha256sum Shambika-linux-isolated-moving-smr4.tar.gz package/Shambika.vst3/Contents/x86_64-linux/Shambika.so | tee evidence/package-hashes.txt
+          git rev-parse HEAD > evidence/package-source.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: linux-isolated-smr4-vst3-6cbe101
+          path: |
+            Shambika-linux-isolated-moving-smr4.tar.gz
+            evidence/package-hashes.txt
+            evidence/package-source.txt
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-isolated-smr4-qualification-evidence
+          path: evidence/
+          retention-days: 14

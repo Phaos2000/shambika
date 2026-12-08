@@ -71,16 +71,33 @@ $p=$null
 try{
   $env:QA_SCANNER_ROOT=$dir
   $argsList=@('-newinst','-nosplash','-ignoreerrors','-cfgfile',('"{0}"' -f $ini),'-new',('"{0}"' -f $script))
-  # Keep genuine Windows default roots visible to this disposable runner.
-  # Redirecting CommonProgramFiles/LOCALAPPDATA would mask an implicit path.
-  $result.system_common_files=$env:CommonProgramFiles
-  $result.system_local_appdata=$env:LOCALAPPDATA
-  $p=Start-Process -FilePath $reaper -ArgumentList $argsList -WorkingDirectory $hostDir -PassThru
+  # REAPER appends default VST3 macros at runtime even with explicit package-only
+  # paths. Contain those expansions inside EMPTY disposable directories, for this
+  # REAPER child and its scan subprocesses only. Preserve real OS defaults/decoys.
+  $result.original_system_common=$env:CommonProgramFiles
+  $result.original_system_local=$env:LOCALAPPDATA
+  $privateCommon=(New-Item -ItemType Directory -Force -Path (Join-Path $hostDir 'private-common')).FullName
+  $privateLocal=(New-Item -ItemType Directory -Force -Path (Join-Path $hostDir 'private-local')).FullName
+  [void](New-Item -ItemType Directory -Force -Path (Join-Path $privateCommon 'VST3'))
+  [void](New-Item -ItemType Directory -Force -Path (Join-Path $privateLocal 'Programs\Common\VST3'))
+  $savedCommon=$env:CommonProgramFiles
+  $savedLocal=$env:LOCALAPPDATA
+  try{
+    $env:CommonProgramFiles=$privateCommon
+    $env:LOCALAPPDATA=$privateLocal
+    $p=Start-Process -FilePath $reaper -ArgumentList $argsList -WorkingDirectory $hostDir -PassThru
+  }finally{
+    $env:CommonProgramFiles=$savedCommon
+    $env:LOCALAPPDATA=$savedLocal
+  }
+  $result.child_private_common=$privateCommon
+  $result.child_private_local=$privateLocal
   $result.pid=$p.Id
   $report=Join-Path $dir 'fixture-status.txt'
   $seenScan=@{}
   $t=[Diagnostics.Stopwatch]::StartNew()
   while($t.Elapsed.TotalSeconds -lt 65 -and !(Test-Path $report)){
+    $runtimePaths=Assert-ContainedScannerRuntimeIni -IniPath $ini -VstDirectory $only -PrivateCommon $privateCommon -PrivateLocal $privateLocal
     foreach($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" -ErrorAction SilentlyContinue)){
       if($c.CommandLine -and $c.CommandLine -match '-__vst_scan__'){
         $seenScan[[string]$c.CommandLine]=$true
@@ -102,7 +119,8 @@ try{
   if(!$message.StartsWith('PASS:')){throw "REAPER fixture: $message"}
   $result.fx=$message
   $result.observed_child_scan_commands=@($seenScan.Keys)
-  $result.actual_profile_postflight=Assert-ExactScannerReaperIni -IniPath $ini -VstDirectory $only
+  $result.actual_profile_postflight=Assert-ContainedScannerRuntimeIni -IniPath $ini -VstDirectory $only -PrivateCommon $privateCommon -PrivateLocal $privateLocal
+  $result.reaper_auto_default_macros_contained=$result.actual_profile_postflight.reaper_reintroduced_default_macros
   $loaded=@((Get-Process -Id $p.Id).Modules|Where-Object {$_.ModuleName -ieq 'Shambika.vst3'})
   if($loaded.Count -ne 1 -or $loaded[0].FileName -ine $dll){throw "Wrong mapped module: $($loaded|ForEach-Object FileName)"}
   if((Get-FileHash -LiteralPath $loaded[0].FileName).Hash -ine $env:MODULE_SHA){throw 'Mapped module checksum mismatch'}

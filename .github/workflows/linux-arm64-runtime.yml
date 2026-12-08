@@ -1,0 +1,189 @@
+name: Native Linux ARM64 runtime and compiler qualification
+on:
+  push:
+    branches: [qa/linux-arm64-runtime-20261207]
+    paths: ['.github/workflows/linux-arm64-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-arm64-runtime-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          path: frozen
+          submodules: recursive
+          persist-credentials: false
+      - name: Native source, compiler and runtime identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          git diff --exit-code be6c5eda29db0efd9c1bca847dfd117fc873973d HEAD -- plugin/engine plugin/source plugin/CMakeLists.txt
+          mkdir -p evidence
+          if ! command -v ninja || ! command -v '${{ matrix.cxx }}'; then sudo apt-get update && sudo apt-get install -y ninja-build clang g++; fi
+          {
+            uname -a
+            lscpu
+            '${{ matrix.cxx }}' --version
+            git rev-parse HEAD
+            git -C frozen rev-parse HEAD
+            cat /proc/self/status | grep Cpus_allowed_list
+            echo 'Same compiler and release FP flags within each pair. Original wall clock; separate executing-thread clock. SCHED_OTHER, pinned CPU, serial benchmark execution.'
+          } | tee evidence/environment.log
+          '${{ matrix.cc }}' -shared -fPIC -O2 plugin/tests/perf/linux_arm64_mask_asimd.c -ldl -o "$PWD/evidence/mask-asimd.so"
+      - name: Build matched ARM64 engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in ref opt; do
+            src="$PWD"; neon=ON
+            if [ "$v" = ref ]; then src="$PWD/frozen"; neon=OFF; fi
+            cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$src" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
+              -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON \
+              -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON="$neon" \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER='${{ matrix.cc }}' -DCMAKE_CXX_COMPILER='${{ matrix.cxx }}' \
+              2>&1 | tee "evidence/configure-$v.log"
+            targets=(realtime_check realtime_check_thread ambika_macos_smr4_probe ambika_macos_arm64_transition_probe ambika_ladder_convergence_test)
+            if [ "$v" = opt ]; then targets+=(linux_arm64_dispatch_probe); fi
+            nice -n 5 cmake --build "build-$v" --target "${targets[@]}" --parallel 2 2>&1 | tee "evidence/build-$v.log"
+            cp "build-$v/compile_commands.json" "evidence/compile-$v.json"
+            cp "build-$v/CMakeCache.txt" "evidence/cache-$v.txt"
+            readelf -h "build-$v/realtime_check" | tee -a evidence/binary-arch.txt
+            readelf -h "build-$v/realtime_check" | grep -q 'AArch64'
+            if grep -E -- ' -mavx2( |")| -ffast-math( |")| -Ofast( |")' "evidence/compile-$v.json"; then exit 1; fi
+          done
+          grep -q 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=1' evidence/compile-opt.json
+          if grep -q 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=1' evidence/compile-ref.json; then exit 1; fi
+          objdump -d build-opt/ambika_macos_smr4_probe > evidence/opt-disassembly.txt
+          nm -C build-opt/ambika_macos_smr4_probe | grep -E 'kArm64Smr4NeonEnabled|DspArm64Smr4NeonEnabled' | tee evidence/dispatch-symbols.log
+          build-opt/linux_arm64_dispatch_probe 1 | tee evidence/dispatch-on.log
+          LD_PRELOAD="$PWD/evidence/mask-asimd.so" build-opt/linux_arm64_dispatch_probe 0 | tee evidence/dispatch-off.log
+          sha256sum build-{ref,opt}/realtime_check build-{ref,opt}/realtime_check_thread build-opt/linux_arm64_dispatch_probe evidence/mask-asimd.so | tee evidence/binaries.sha256
+      - name: Exact shared kernel, transitions and same-binary runtime fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in ref opt; do
+            "build-$v/ambika_macos_smr4_probe" "evidence/$v.raw" | tee "evidence/filter-$v.log"
+            "build-$v/ambika_macos_arm64_transition_probe" "evidence/transitions-$v.raw" | tee "evidence/transitions-$v.log"
+          done
+          LD_PRELOAD="$PWD/evidence/mask-asimd.so" build-opt/ambika_macos_smr4_probe evidence/off.raw | tee evidence/filter-off.log
+          LD_PRELOAD="$PWD/evidence/mask-asimd.so" build-opt/ambika_macos_arm64_transition_probe evidence/transitions-off.raw | tee evidence/transitions-off.log
+          sha256sum evidence/*.raw | tee evidence/pcm.sha256
+          cmp evidence/ref.raw evidence/opt.raw
+          cmp evidence/ref.raw evidence/off.raw
+          cmp evidence/transitions-ref.raw evidence/transitions-opt.raw
+          cmp evidence/transitions-ref.raw evidence/transitions-off.raw
+          cmp evidence/transitions-ref.log evidence/transitions-opt.log
+          cmp evidence/transitions-ref.log evidence/transitions-off.log
+          build-opt/plugin/ambika_ladder_convergence_test | tee evidence/convergence.log
+      - name: Native whole-engine CPU and callback pairs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpu=$(python3 -c 'import os; cpus=os.sched_getaffinity(0); print(2 if 2 in cpus else min(cpus))')
+          echo "pinned_cpu=$cpu" | tee -a evidence/environment.log
+          python3 plugin/tests/perf/linux_arm64_pairs.py "$PWD/build-ref/realtime_check" "$PWD/build-opt/realtime_check" evidence/wall "$cpu" wall | tee evidence/wall.log
+          python3 plugin/tests/perf/linux_arm64_pairs.py "$PWD/build-ref/realtime_check_thread" "$PWD/build-opt/realtime_check_thread" evidence/thread "$cpu" thread | tee evidence/thread.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-arm64-runtime-${{ matrix.compiler }}-evidence
+          path: evidence/
+          retention-days: 14
+      - name: ARM64 package dependencies
+        if: matrix.compiler == 'clang'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils
+      - name: Build native ARM64 candidate and exact package
+        if: matrix.compiler == 'clang'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin -B native-package-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=ON -DAMBIKA_CPU_FAST_PATHS=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          nice -n 5 cmake --build native-package-build --target AmbikaPlugin_VST3 AmbikaPlugin_LV2 AmbikaPlugin_Standalone ambika_plugin_host_test --parallel 2
+          mkdir -p package
+          root=native-package-build/AmbikaPlugin_artefacts/Release
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" package/
+          cp LICENSE package/
+          tar -C package -czf Shambika-linux-arm64-neon.tar.gz .
+          sha256sum Shambika-linux-arm64-neon.tar.gz > package.sha256
+          find package -type f \( -name '*.so' -o -name Shambika \) -print0 | xargs -0 sha256sum >> package.sha256
+          cat package.sha256
+          git rev-parse HEAD > package-source.txt
+      - uses: actions/upload-artifact@v4
+        if: matrix.compiler == 'clang'
+        with:
+          name: Shambika-linux-arm64-neon-postfreeze
+          path: |
+            Shambika-linux-arm64-neon.tar.gz
+            package.sha256
+            package-source.txt
+      - name: Extracted native modules and runtime selector
+        if: matrix.compiler == 'clang'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted package-evidence
+          tar -xzf Shambika-linux-arm64-neon.tar.gz -C extracted
+          vst=$(find "$PWD/extracted/Shambika.vst3" -name Shambika.so -type f)
+          lv2="$PWD/extracted/Shambika.lv2/libShambika.so"
+          for module in "$vst" "$lv2"; do
+            readelf -h "$module" | tee -a package-evidence/architecture.log
+            readelf -h "$module" | grep -q AArch64
+            sha256sum "$module" | tee -a package-evidence/module-hashes.txt
+            for expect in 1 0; do
+              envs=()
+              if [ "$expect" = 0 ]; then envs=(LD_PRELOAD="$PWD/evidence/mask-asimd.so"); fi
+              env "${envs[@]}" python3 - "$module" "$expect" <<'PY' | tee -a package-evidence/runtime-dispatch.log
+          import ctypes,sys
+          mod=ctypes.CDLL(sys.argv[1])
+          name="DspArm64Smr4NeonEnabled"
+          probe=getattr(mod,"_ZN6ambika6plugin"+str(len(name))+name+"Ev")
+          probe.restype=ctypes.c_bool
+          selected=probe()
+          print(sys.argv[1],"SMR4_NEON",int(selected))
+          assert int(selected)==int(sys.argv[2])
+          PY
+            done
+          done
+          host="$PWD/native-package-build/ambika_plugin_host_test"
+          xvfb-run -a "$host" "$PWD/extracted/Shambika.vst3" --program-check 2>&1 | tee package-evidence/vst3-program.log
+          xvfb-run -a "$host" "$PWD/extracted/Shambika.vst3" --nrpn-state 2>&1 | tee package-evidence/vst3-nrpn.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' package-evidence/vst3-nrpn.log
+          env LV2_PATH="$PWD/extracted" lv2info https://github.com/phaos2000/shambika | tee package-evidence/lv2-info.log
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.compiler == 'clang'
+        with:
+          name: linux-arm64-native-package-evidence
+          path: package-evidence/
+          if-no-files-found: ignore

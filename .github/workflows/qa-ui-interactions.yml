@@ -1,0 +1,79 @@
+name: Shambika 0.2.5 frozen VST3 final UI interaction acceptance
+on:
+  push:
+    branches: [qa/025-ui-focused-package-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  focused-ui:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      BUILD_SHA: 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+      NATIVE_RUN: '47945738266'
+      PRODUCER_ATTEMPT: '1'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT_ID: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+      STANDALONE_SHA: '1d619517c9d40f6efa5d443b48470ee239fe036b0b69cdade947faef5a1e4f3c'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact immutable Windows producer and inner ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $api="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$api/artifacts/$env:ARTIFACT_ID" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact request failed'}
+          $job=gh api "$api/jobs/$env:WINDOWS_JOB" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Windows job request failed'}
+          $run=gh api "$api/runs/$env:NATIVE_RUN/attempts/$env:PRODUCER_ATTEMPT" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Native attempt request failed'}
+          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY){throw 'Incorrect source run'}
+          if($job.id -ne $env:WINDOWS_JOB -or $job.run_attempt -ne 1 -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA -or $job.conclusion -cne 'success'){throw 'Incorrect producer'}
+          if($art.expired -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.name -cne 'Shambika-windows-x64' -or $art.digest -cne "sha256:$env:ARCHIVE_SHA"){throw 'Incorrect archive'}
+          $created=[DateTimeOffset]$art.created_at
+          if($created -lt [DateTimeOffset]$job.started_at -or $created -gt [DateTimeOffset]$job.completed_at){throw 'Wrong Windows producer time'}
+          New-Item -ItemType Directory evidence,incoming | Out-Null
+          $wrap=Join-Path $PWD 'incoming/actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$env:ARTIFACT_ID/zip") -Wait -PassThru -RedirectStandardOutput $wrap -RedirectStandardError 'incoming/download.log'
+          if($p.ExitCode -ne 0 -or (Get-FileHash $wrap).Hash -ne $env:ARCHIVE_SHA){throw 'Actions wrapper corrupted'}
+          Expand-Archive -LiteralPath $wrap -DestinationPath incoming/verified
+          $zip=Get-Item incoming/verified/Shambika-windows-x64.zip
+          if((Get-FileHash $zip.FullName).Hash -ne $env:PACKAGE_SHA){throw 'Distribution ZIP mismatch'}
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath incoming/package
+          if((Get-FileHash incoming/package/Shambika.exe).Hash -ne $env:STANDALONE_SHA){throw 'Standalone digest mismatch'}
+          if((Get-FileHash incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Hash -ne $env:MODULE_SHA){throw 'VST3 digest mismatch'}
+          [ordered]@{source=$env:BUILD_SHA;native_run=$env:NATIVE_RUN;producer_attempt=1;windows_job=$job.id;artifact=$art.id;archive_sha256=$env:ARCHIVE_SHA;zip_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA}|ConvertTo-Json|Set-Content evidence/provenance.json
+      - name: Prepare signed REAPER 7.86 on disposable Windows VM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installer=Join-Path $env:RUNNER_TEMP 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $signature=Get-AuthenticodeSignature $installer
+          if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Cockos'){throw 'REAPER signature mismatch'}
+          $app=Join-Path $env:RUNNER_TEMP 'reaper-ui-app'
+          & 7z x -y "-o$app" $installer | Out-Null
+          $exe=Get-ChildItem -LiteralPath $app -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if(!$exe){throw 'No signed REAPER executable found'}
+          "QA_REAPER_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Exercise exact packaged VST3 200 percent UI popup and parameter isolation
+        shell: powershell
+        run: |
+          .github/scripts/preflight/test-focused-ui.ps1 -Package (Resolve-Path incoming/package) -Reaper $env:QA_REAPER_EXE -Evidence (Resolve-Path evidence)
+      - name: Preserve before and after images and outcome
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-vst3-final-ui-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

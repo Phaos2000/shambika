@@ -87,14 +87,31 @@ jobs:
           if(!(Test-Path $exe)){throw "REAPER executable not found: $exe"}
           "QA_REAPER_EXE=$exe" >> $env:GITHUB_ENV
 
+      - name: Parse UI harness and compile test-only helpers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=(Resolve-Path '.github/scripts/preflight/test-corrected-package-ui.ps1').Path
+          $tokens=$null;$parseErrors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$parseErrors) | Out-Null
+          if($parseErrors.Count){$parseErrors | Format-List | Out-String | Write-Error}
+          Add-Type -Path '.github/scripts/preflight/PackageGui.cs' -ReferencedAssemblies System.Drawing
+          Add-Type -Path '.github/scripts/preflight/UiProbe.cs' -ReferencedAssemblies System.Drawing
+          Add-Type -Path '.github/scripts/preflight/PackageGuiExtra.cs'
+          Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
+          Write-Output 'PowerShell parser and helper compilation PASS'
+
       - name: Run focused actual-package UI interactions at the runner's native scale
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $evidence=Join-Path $env:GITHUB_WORKSPACE 'ui-evidence'
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
-          & .github/scripts/preflight/test-corrected-package-ui.ps1 -Package $env:PACKAGE_DIR -Reaper $env:QA_REAPER_EXE -Evidence $evidence
-          if($LASTEXITCODE -ne 0){throw "Focused package UI script failed: $LASTEXITCODE"}
+          Start-Transcript -Path (Join-Path $evidence 'run-transcript.txt') -Force
+          try {
+            & .github/scripts/preflight/test-corrected-package-ui.ps1 -Package $env:PACKAGE_DIR -Reaper $env:QA_REAPER_EXE -Evidence $evidence
+            if(-not $?){throw 'Focused package UI script returned failure'}
+          } finally { Stop-Transcript }
 
       - name: Upload focused package UI evidence
         if: always()

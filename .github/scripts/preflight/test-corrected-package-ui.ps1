@@ -120,9 +120,9 @@ function Snap($uiHost,[string]$tag,[string]$action='SNAP'){
 }
 function Delta($before,$after){$changed=@();foreach($k in $before.Keys){if($after.ContainsKey($k) -and [math]::Abs($before[$k]-$after[$k]) -gt .00001){$changed+=$k}};return @($changed|Sort-Object)}
 function Capture($uiHost,[string]$name){$p=Join-Path $uiHost.stage $name;[PackageGui]::Capture($uiHost.hwnd,$p);return $p}
-function PixelClick($uiHost,[int]$x,[int]$y){[PackageGui]::Click($uiHost.hwnd,$x/640.0,$y/400.0)}
+function PixelClick($uiHost,[int]$x,[int]$y){[PackageGuiExtra]::Click($uiHost.hwnd,$x/640.0,$y/400.0)}
 function PixelWheel($uiHost,[int]$x,[int]$y,[int]$delta=120){[UiProbe]::Wheel($uiHost.hwnd,$x/640.0,$y/400.0,$delta)}
-function PixelEscape($uiHost){[PackageGui]::Key($uiHost.hwnd,27);Start-Sleep -Milliseconds 250}
+function PixelEscape($uiHost){[PackageGuiExtra]::PressKey($uiHost.hwnd,27);Start-Sleep -Milliseconds 250}
 function PixelOutside($uiHost){PixelClick $uiHost 5 5;Start-Sleep -Milliseconds 350}
 function Record([string]$case,[string]$theme,[string]$scale,[string]$action,[string]$expected,[string[]]$changed,[string]$shot,[string]$status,[string]$detail){
   [void]$cases.Add([pscustomobject]@{case=$case;theme=$theme;actual_scale=$scale;format='VST3';module_sha256=$env:MODULE_SHA;action=$action;expected=$expected;observed_mutations=@($changed);screenshot=$shot;status=$status;detail=$detail})
@@ -146,13 +146,13 @@ function PanelClick($uiHost,[string]$name){
   $e=FindPanelElement $uiHost (([regex]::Escape($name))+'$') $true
   if(!$e){return $false}
   $r=$e.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-  [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220;return $true
+  [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220;return $true
 }
 function PanelClickRegex($uiHost,[string]$pattern){
   $e=FindPanelElement $uiHost $pattern $true
   if(!$e){return $false}
   $r=$e.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-  [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220;return $true
+  [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220;return $true
 }
 function PanelWheelRegex($uiHost,[string]$pattern,[int]$delta=120){
   $e=FindPanelElement $uiHost $pattern $true
@@ -292,15 +292,16 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   # The name field is at x=156..572, y=160..180 in the 640x400 faceplate.
   PixelClick $uiHost 300 170
   Start-Sleep -Milliseconds 100
-  for($i=0;$i -lt 48;$i++){[PackageGui]::Key($uiHost.hwnd,8)}
+  for($i=0;$i -lt 48;$i++){[PackageGuiExtra]::PressKey($uiHost.hwnd,8)}
   [PackageGuiExtra]::TypeText($uiHost.hwnd,$name)
   Start-Sleep -Milliseconds 180
   Capture $uiHost ($name+'-save-dialog.png') | Out-Null
   # SAVE AS is the lower-right confirmation key in the actual modal.
   PixelClick $uiHost 460 321
-  Start-Sleep -Milliseconds 500
+  Start-Sleep -Milliseconds 600
+  Capture $uiHost ($name+'-after-save.png') | Out-Null
   $file=Join-Path $docs ('Presets\'+$name+'.eurekapreset')
-  if(!(Test-Path $file)){throw "Actual Pixel SAVE AS did not create $file"}
+  if(!(Test-Path $file)){DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'));throw "Actual Pixel SAVE AS did not create $file"}
   [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Disposable native user preset created';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-save-dialog.png'));status='PASS';detail=$file})
 }
 function TestPixelPanels($uiHost){
@@ -415,7 +416,7 @@ function TestPanelControls($uiHost){
   }else{
     $r=$own.Current.BoundingRectangle
     $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
+    [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
     $after=Snap $uiHost 'panel-own-after'
     $changed=Delta $before $after
     $pass=$changed.Count -eq 0
@@ -439,7 +440,7 @@ function TestPanelControls($uiHost){
   if($mode){
     $r=$mode.Current.BoundingRectangle
     $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1])
+    [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1])
     [UiProbe]::Wheel($uiHost.hwnd,$xy[0],$xy[1],120)
     [PackageGuiExtra]::DoubleClick($uiHost.hwnd,$xy[0],$xy[1])
   }

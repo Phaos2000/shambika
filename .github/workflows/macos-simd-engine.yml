@@ -1,0 +1,107 @@
+name: Post-freeze macOS SIMD engine correctness
+on:
+  push:
+    branches: [perf/macos-simd-postfreeze-20261207]
+    paths:
+      - '.github/workflows/macos-simd-engine.yml'
+      - 'plugin/engine/**'
+      - 'plugin/tests/perf/macos_engine_pair.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            avx2: 1
+          - runner: macos-15
+            arch: arm64
+            avx2: 0
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          path: frozen
+          submodules: recursive
+          persist-credentials: false
+      - name: Build actual universal engine slices
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          {
+            echo "hosted CI - functional evidence only"
+            uname -a
+            sw_vers
+            sysctl -n machdep.cpu.brand_string || true
+            c++ --version
+            git rev-parse HEAD
+            git -C frozen rev-parse HEAD
+          } | tee evidence/environment.txt
+          command -v ninja >/dev/null || brew install ninja
+          for v in ref opt; do
+            source="$PWD"
+            if [ "$v" = ref ]; then source="$PWD/frozen"; fi
+            cmake -S "$source/plugin/tests/perf" -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$source" -DCMAKE_BUILD_TYPE=Release \
+              '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+              -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF \
+              -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
+              -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON \
+              -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              2>&1 | tee "evidence/configure-$v.log"
+            for flag in AMBIKA_ENABLE_AVX2_BATCH AMBIKA_CPU_FAST_PATHS AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC; do
+              grep -Fx "$flag:BOOL=ON" "build-$v/CMakeCache.txt" | tee -a "evidence/flags-$v.txt"
+            done
+            nice -n 5 cmake --build "build-$v" --target realtime_check ambika_pair_inverse_test --parallel 2 \
+              2>&1 | tee "evidence/build-$v.log"
+            cp "build-$v/compile_commands.json" "evidence/compile-$v.json"
+            lipo "build-$v/realtime_check" -verify_arch arm64 x86_64
+            lipo "build-$v/plugin/ambika_pair_inverse_test" -verify_arch arm64 x86_64
+            "build-$v/plugin/ambika_pair_inverse_test" | tee "evidence/pair-$v.log"
+            "build-$v/realtime_check" --self-test
+          done
+      - name: Confirm specialized kernel instructions and baseline dispatch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for v in ('ref', 'opt'):
+              cmds = json.loads(Path(f'evidence/compile-{v}.json').read_text())
+              for name in ('ambika_filters_avx2.cc', 'resampler_avx2.cc', 'dsp_cpu.cc'):
+                  cmd = next(x['command'] for x in cmds if x['file'].endswith('/' + name))
+                  print(v, name, cmd)
+                  if name == 'dsp_cpu.cc' or v == 'ref':
+                      assert '-mavx2' not in cmd
+                  else:
+                      assert '-Xarch_x86_64 -mavx2' in cmd and '-ffp-contract=off' in cmd
+          PY
+          otool -arch x86_64 -tvV build-opt/realtime_check > evidence/intel-disassembly.txt
+          grep -m 10 -E '%ymm[0-9]+' evidence/intel-disassembly.txt > evidence/intel-ymm.txt
+          cat evidence/intel-ymm.txt
+      - name: Native same-architecture audio and latency pairs
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/macos_engine_pair.py \
+            build-ref/realtime_check build-opt/realtime_check evidence/pairs '${{ matrix.avx2 }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-engine-${{ matrix.arch }}-hosted
+          path: evidence/
+          if-no-files-found: error

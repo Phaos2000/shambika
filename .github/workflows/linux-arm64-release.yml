@@ -1,0 +1,133 @@
+name: Shambika 0.2.5 corrected Linux ARM64 distribution
+
+on:
+  push:
+    branches: [qa/025-linux-arm64-corrected-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-arm64-corrected-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install native build and host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils
+
+      - name: Verify corrected release ancestry and portable ARM64 configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          git merge-base --is-ancestor c763d402de61a3b70ac7d1c45b679ca31f0b5f8e HEAD
+          git merge-base --is-ancestor bac82ab6283c735016622cd680f7d607bca29b55 HEAD
+          git diff --check
+          if grep -R -n 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON' plugin/CMakeLists.txt plugin/engine plugin/source; then
+            echo 'Unexpected rejected ARM64 SMR4 NEON prototype in release source'
+            exit 1
+          fi
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/source-sha.txt
+          printf '%s\n' 'architecture=aarch64' 'experimental_arm64_smr4_neon=absent' 'compile_jobs=2' 'priority=nice-5' > evidence/build-policy.txt
+
+      - name: Build exact ARM64 VST3, LV2, standalone and focused QA hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON -DAMBIKA_CPU_FAST_PATHS=ON
+          grep -Fx 'AMBIKA_CPU_FAST_PATHS:BOOL=ON' build/CMakeCache.txt | tee evidence/native-build-flags.txt
+          nice -n 5 cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_LV2 AmbikaPlugin_Standalone ambika_preset_test ambika_plugin_host_test 2>&1 | tee evidence/build.log
+          test "$(find build -type f -name ambika_preset_test | wc -l)" -eq 1
+          test "$(find build -type f -name ambika_plugin_host_test | wc -l)" -eq 1
+
+      - name: Assemble and identify the exact ARM64 distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=build/AmbikaPlugin_artefacts/Release
+          test -d "$root/VST3/Shambika.vst3"
+          test -d "$root/LV2/Shambika.lv2"
+          test -x "$root/Standalone/Shambika"
+          mkdir -p dist evidence
+          cp LICENSE dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" dist/
+          vst=dist/Shambika.vst3/Contents/aarch64-linux/Shambika.so
+          lv2=dist/Shambika.lv2/libShambika.so
+          standalone=dist/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/standalone-elf.txt
+          tar -C dist -czf Shambika-linux-arm64.tar.gz .
+          sha256sum Shambika-linux-arm64.tar.gz "$vst" "$lv2" "$standalone" | tee evidence/package-sha256.txt
+          {
+            echo "source=$(cat evidence/source-sha.txt)"
+            echo "archive=$(sha256sum Shambika-linux-arm64.tar.gz | cut -d' ' -f1)"
+            echo "vst3=$(sha256sum "$vst" | cut -d' ' -f1)"
+            echo "lv2=$(sha256sum "$lv2" | cut -d' ' -f1)"
+            echo "standalone=$(sha256sum "$standalone" | cut -d' ' -f1)"
+          } | tee evidence/package-manifest.txt
+
+      - name: Qualify rename navigation and existing preset safety in both themes
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset=$(find build -type f -name ambika_preset_test -print -quit)
+          test -n "$preset"
+          env SHAMBIKA_QA_RENAME_DELETE=1 xvfb-run -a "$preset" 2>&1 | tee evidence/preset-safety-and-navigation.log
+          grep -F 'A-to-Y rename follows the same file' evidence/preset-safety-and-navigation.log
+          grep -F 'Z-to-B rename scrolls upward' evidence/preset-safety-and-navigation.log
+          grep -F 'nearby rename keeps the existing viewport' evidence/preset-safety-and-navigation.log
+          grep -F 'preserved matching search filter' evidence/preset-safety-and-navigation.log
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/preset-safety-and-navigation.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' evidence/preset-safety-and-navigation.log
+
+      - name: Qualify exact packaged VST3 load and immediate state recall
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$PWD/dist/Shambika.vst3"
+          host=$(find build -type f -name ambika_plugin_host_test -print -quit)
+          test -n "$host"
+          "$host" "$bundle" 2>&1 | tee evidence/vst3-package-smoke.log
+          "$host" "$bundle" --nrpn-state 2>&1 | tee evidence/vst3-immediate-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-recall.log
+          LV2_PATH="$PWD/dist" lv2info https://github.com/phaos2000/shambika 2>&1 | tee evidence/lv2-metadata.log
+
+      - name: Qualify packaged standalone startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=0
+          timeout 20s xvfb-run -a "$PWD/dist/Shambika" > evidence/standalone-startup.log 2>&1 || result=$?
+          if [ "$result" -ne 124 ]; then
+            cat evidence/standalone-startup.log
+            echo "Standalone did not remain alive for the startup witness (exit $result)"
+            exit 1
+          fi
+          echo 'PASS standalone remained alive for 20 seconds' | tee -a evidence/standalone-startup.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-0.2.5-corrected-linux-arm64
+          path: |
+            Shambika-linux-arm64.tar.gz
+            evidence/
+          if-no-files-found: error
+          retention-days: 30

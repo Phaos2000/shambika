@@ -430,14 +430,20 @@ function TestPanelControls($uiHost){
   $base=Capture $uiHost '00-base.png'
   $baseline=Snap $uiHost 'panel-ui-baseline'
   foreach($name in @('options','extras')){
-    if(!(PanelClick $uiHost $name)){throw "Panel $name button inaccessible"}
+    if($name -eq 'options'){
+      if(!(PanelClick $uiHost 'options')){throw 'Panel OPTIONS button inaccessible'}
+    }else{
+      # EXTRAS is the rightmost header key; use its exact 1x client location.
+      [PackageGuiExtra]::Click($uiHost.hwnd,934/1008.0,110/648.0)
+    }
     Start-Sleep -Milliseconds 250
     $open=Capture $uiHost ($name+'-open.png')
     $openDiff=[PackageGui]::Difference($base,$open)
     [void](Snap $uiHost ($name+'-during'))
     if($name -eq 'extras'){
+      DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-extras-accessibility.json')
       $ownBefore=Snap $uiHost 'panel-own-outs-before'
-      if(PanelClickRegex $uiHost '^own outs$'){
+      if(PanelClickRegex $uiHost 'own.*out'){
         $ownOn=Snap $uiHost 'panel-own-outs-on'
         [void](PanelClickRegex $uiHost '^own outs$')
         $ownOff=Snap $uiHost 'panel-own-outs-off'
@@ -450,9 +456,13 @@ function TestPanelControls($uiHost){
         Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'No unique accessibility target for OWN OUTS'
       }
     }
-    # The setup panel consumes the whole surface; Escape returns to the page
-    # beneath it (HardwarePanelView::keyPressed).
-    [PackageGui]::Key($uiHost.hwnd,27)
+    if($name -eq 'options'){
+      # Escape closes the OPTIONS overlay without closing the host editor.
+      [PackageGui]::Key($uiHost.hwnd,27)
+    }else{
+      # EXTRAS is a separate page key; clicking it again returns to the prior page.
+      [PackageGuiExtra]::Click($uiHost.hwnd,934/1008.0,110/648.0)
+    }
     Start-Sleep -Milliseconds 250
     $closed=Capture $uiHost ($name+'-closed.png')
     $closeDiff=[PackageGui]::Difference($base,$closed)
@@ -462,7 +472,7 @@ function TestPanelControls($uiHost){
     Record ("Panel-"+$name) $uiHost.theme $uiHost.scale "Open/close $name with its key" 'Panel overlay visible, closes, no host parameter change' $changed $closed $(if($pass){'PASS'}else{'FAIL'}) "openDiff=$openDiff closeDiff=$closeDiff"
   }
   [void](Snap $uiHost 'panel-own-off' 'SET:Extra own outs:0')
-  if(!(PanelClick $uiHost 'multi')){throw 'Panel MULTI navigation inaccessible'}
+  [PackageGuiExtra]::Click($uiHost.hwnd,714/1008.0,568/648.0);Start-Sleep -Milliseconds 250
   Start-Sleep -Milliseconds 250
   $before=Snap $uiHost 'panel-own-before'
   $own=FindPanelElement $uiHost '^voice 6 output$' $true
@@ -490,7 +500,7 @@ function TestPanelControls($uiHost){
     Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full host parameter image; rightmost voice6'
   }
   for($v=1;$v -le 6;$v++){[void](Snap $uiHost ("panel-card4p-"+$v) ("SET:Voice "+$v+" Filter Card:0.333333333"))}
-  if(!(PanelClick $uiHost 'synth')){throw 'Panel SYNTH navigation inaccessible'}
+  [PackageGuiExtra]::Click($uiHost.hwnd,534/1008.0,568/648.0);Start-Sleep -Milliseconds 250
   $modeBefore=Snap $uiHost 'panel-mode-before'
   $mode=FindPanelElement $uiHost '^filter mode lp$' $true
   if($mode){

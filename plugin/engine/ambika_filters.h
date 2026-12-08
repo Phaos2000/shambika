@@ -678,6 +678,8 @@ class VoiceFilter {
   template<bool Moving = false>
   static bool ProcessMixedLadderPairs(VoiceFilter* const* filters, const float* input,
                                       float* output, int samples, int input_hold);
+  static bool ProcessMovingSmr6(VoiceFilter* const* filters, const float* input,
+                                float* output, int samples, int input_hold);
   bool Plain4PBatchEligible() const { return card_ == CARD_4P; }
   template<int Count = 6>
   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
@@ -723,7 +725,7 @@ class VoiceFilter {
   template<int Count, bool ZeroFeedback>
   static bool Process4PBatch(VoiceFilter* const* filters, const float* input,
                              float* output, int samples, int input_hold);
-  template<int Count, bool ZeroFeedback>
+  template<int Count, bool ZeroFeedback, bool Moving = false, int FixedInner = 0>
   static bool ProcessSmrBatch(VoiceFilter* const* filters, const float* input,
                               float* output, int samples, int input_hold);
   template<int Count>

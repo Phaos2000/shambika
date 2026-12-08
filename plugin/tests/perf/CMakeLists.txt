@@ -20,6 +20,10 @@ add_executable(realtime_check realtime_check.cc)
 target_compile_features(realtime_check PRIVATE cxx_std_20)
 target_link_libraries(realtime_check PRIVATE ambika_engine)
 
+add_executable(smr_resonance_release smr_resonance_release.cc)
+target_compile_features(smr_resonance_release PRIVATE cxx_std_20)
+target_link_libraries(smr_resonance_release PRIVATE ambika_engine)
+
 # Test-only dispatch switch; ordinary production builds do not define it.
 option(AMBIKA_TEST_TWO_LANE_POLICY "Compare partially occupied filter batches" OFF)
 if(AMBIKA_TEST_TWO_LANE_POLICY)

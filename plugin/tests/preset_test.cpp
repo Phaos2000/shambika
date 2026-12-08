@@ -2497,6 +2497,95 @@ int main()
         check (presetMatches (all[2], "BOB") && ! presetMatches (all[0], "bob"), "search matches authors");
         check (presetMatches (all[1], "ann 10") && ! presetMatches (all[1], "ann 2"), "every word of a search must match");
 
+        // A successful rename keeps file identity but changes its sorted row.
+        // Both editor themes use the same minimal viewport-follow calculation.
+        std::vector<PresetInfo> navigation;
+        navigation.push_back (make ("Amber Pad", "Pad", "author", "Amber Pad.eurekapreset", false, false));
+        for (int i = 0; i < 30; ++i)
+        {
+            const auto middle = juce::String ("Middle ") + juce::String (i).paddedLeft ('0', 2);
+            navigation.push_back (make (middle, "Pad", "author", middle + ".eurekapreset", false, false));
+        }
+        navigation.push_back (make ("Zulu Pad", "Pad", "author", "Zulu Pad.eurekapreset", false, false));
+        sortPresets (navigation, Order::NameAZ);
+
+        const auto amberFile = dir.getChildFile ("Amber Pad.eurekapreset");
+        const auto yellowFile = dir.getChildFile ("Yellow Pad.eurekapreset");
+        auto selectedFile = amberFile;
+        int firstVisible = 4;
+        const auto oldAmberRow = indexOfFile (navigation, amberFile);
+        check (followRename (navigation, false, yellowFile, selectedFile, 14, firstVisible) == oldAmberRow
+                   && selectedFile == amberFile && firstVisible == 4,
+               "cancelled rename preserves selected file identity and Panel/Pixel viewport");
+        check (followRename (navigation, false, yellowFile, selectedFile, 14, firstVisible) == oldAmberRow
+                   && selectedFile == amberFile && firstVisible == 4,
+               "failed rename preserves selected file identity and Panel/Pixel viewport");
+
+        auto renamedRows = navigation;
+        const auto amberIndex = indexOfFile (renamedRows, amberFile);
+        check (amberIndex >= 0, "A-to-Y rename fixture starts with Amber Pad");
+        if (amberIndex >= 0)
+        {
+            renamedRows[(size_t) amberIndex].name = "Yellow Pad";
+            renamedRows[(size_t) amberIndex].file = yellowFile;
+        }
+        sortPresets (renamedRows, Order::NameAZ);
+        selectedFile = amberFile;
+        firstVisible = 0;
+        const auto yellowRow = followRename (renamedRows, true, yellowFile, selectedFile, 14, firstVisible);
+        check (selectedFile == yellowFile && yellowRow == indexOfFile (renamedRows, yellowFile)
+                   && yellowRow > 13 && yellowRow >= firstVisible && yellowRow < firstVisible + 14
+                   && firstVisible == yellowRow - 13,
+               "A-to-Y rename follows the same file to its new sorted row and scrolls it into view");
+
+        auto movedUpRows = navigation;
+        const auto zuluFile = dir.getChildFile ("Zulu Pad.eurekapreset");
+        const auto betaFile = dir.getChildFile ("Beta Pad.eurekapreset");
+        const auto zuluIndex = indexOfFile (movedUpRows, zuluFile);
+        check (zuluIndex >= 0, "Z-to-B rename fixture starts with Zulu Pad");
+        if (zuluIndex >= 0)
+        {
+            movedUpRows[(size_t) zuluIndex].name = "Beta Pad";
+            movedUpRows[(size_t) zuluIndex].file = betaFile;
+        }
+        sortPresets (movedUpRows, Order::NameAZ);
+        selectedFile = zuluFile;
+        firstVisible = 18;
+        const auto betaRow = followRename (movedUpRows, true, betaFile, selectedFile, 14, firstVisible);
+        check (selectedFile == betaFile && betaRow == 0 && firstVisible == 0
+                   && betaRow >= firstVisible && betaRow < firstVisible + 14,
+               "Z-to-B rename scrolls upward to the new sorted row");
+
+        auto nearbyRows = navigation;
+        const auto nearbyOld = dir.getChildFile ("Middle 10.eurekapreset");
+        const auto nearbyNew = dir.getChildFile ("Middle 10a.eurekapreset");
+        const auto nearbyIndex = indexOfFile (nearbyRows, nearbyOld);
+        if (nearbyIndex >= 0)
+        {
+            nearbyRows[(size_t) nearbyIndex].name = "Middle 10a";
+            nearbyRows[(size_t) nearbyIndex].file = nearbyNew;
+        }
+        sortPresets (nearbyRows, Order::NameAZ);
+        selectedFile = nearbyOld;
+        firstVisible = 5;
+        const auto nearbyRow = followRename (nearbyRows, true, nearbyNew, selectedFile, 14, firstVisible);
+        check (nearbyRow >= firstVisible && nearbyRow < firstVisible + 14 && firstVisible == 5,
+               "nearby rename keeps the existing viewport when the new row is already visible");
+
+        std::vector<PresetInfo> filteredRows;
+        for (const auto& info : renamedRows)
+            if (presetMatches (info, "Pad"))
+                filteredRows.push_back (info);
+        sortPresets (filteredRows, Order::NameAZ);
+        selectedFile = amberFile;
+        firstVisible = 0;
+        const auto filteredYellowRow = followRename (filteredRows, true, yellowFile, selectedFile, 16, firstVisible);
+        check (filteredYellowRow >= 0
+                   && presetMatches (filteredRows[(size_t) filteredYellowRow], "Pad")
+                   && filteredYellowRow >= firstVisible && filteredYellowRow < firstVisible + 16
+                   && selectedFile == yellowFile,
+               "rename follows the selected file within the preserved matching search filter");
+
         // The chosen order is a per-user setting.
         check (processor.presetSortOrder() == 0, "the sort starts at NAME A-Z");
         processor.setPresetSortOrder (2);

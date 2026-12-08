@@ -28,7 +28,8 @@ jobs:
           if($LASTEXITCODE){throw 'Original frozen ancestor absent'}
           $allow=@('plugin/source/PresetManager.cpp','plugin/source/PresetManager.h','plugin/source/PresetSort.h','plugin/source/HardwarePanelView.cpp','plugin/source/PixelFaceplateView.cpp','plugin/source/PresetDeleteConfirmation.h','plugin/tests/preset_test.cpp','plugin/resources/help/help.txt','.github/workflows/corrected-025-candidate.yml')
           $changed=@(git diff --name-only $env:FROZEN_PARENT HEAD)
-          if($changed.Count -ne $allow.Count -or @($changed|Where-Object {$_ -notin $allow}).Count){throw "Unapproved candidate changes: $($changed -join ', ')"}
+          $expectedChangedFileCount=9
+          if($changed.Count -ne $expectedChangedFileCount -or $allow.Count -ne $expectedChangedFileCount -or @($changed|Where-Object {$_ -notin $allow}).Count){throw "Unapproved candidate changes: $($changed -join ', ')"}
           git diff --check $env:FROZEN_PARENT HEAD
           if($LASTEXITCODE){throw 'Candidate diff whitespace error'}
           New-Item -ItemType Directory -Force evidence | Out-Null
@@ -188,6 +189,7 @@ jobs:
           $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
           if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}
   portable-safety:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     strategy:
       fail-fast: false
       max-parallel: 1

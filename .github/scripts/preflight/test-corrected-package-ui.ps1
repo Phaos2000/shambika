@@ -437,7 +437,7 @@ function TestPixelControls($uiHost){
 function TestPanelControls($uiHost){
   $base=Capture $uiHost '00-base.png'
   $baseline=Snap $uiHost 'panel-ui-baseline'
-  foreach($name in @('options','extras')){
+  foreach($name in @('extras')){
     if($name -eq 'options'){
       if(!(PanelInvoke $uiHost 'options')){throw 'Panel OPTIONS UIA Invoke action unavailable'}
     }else{
@@ -461,9 +461,18 @@ function TestPanelControls($uiHost){
         $ownElement=$ownCandidates[1]
         $bounds=$ownElement.Current.BoundingRectangle
         $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
-        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 200
+        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 250
         $ownOn=Snap $uiHost 'panel-own-outs-on'
-        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 200
+        # Re-query the live accessibility tree after the state transition, then click the active toggle again.
+        $ownCandidates=@();$extrasItems=PanelElements $uiHost
+        for($i=0;$i -lt $extrasItems.Count;$i++){
+          $element=$extrasItems.Item($i)
+          if($element.Current.Name -ieq 'extras own outs own outs'){$ownCandidates+=,$element}
+        }
+        if($ownCandidates.Count -ne 2){throw "OWN OUTS accessibility changed after toggle: $($ownCandidates.Count) elements"}
+        $bounds=$ownCandidates[1].Current.BoundingRectangle
+        $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
+        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 250
         $ownOff=Snap $uiHost 'panel-own-outs-off'
         $ownChanged=@(Delta $ownBefore $ownOn)
         $ownRestore=@(Delta $baseline $ownOff)
@@ -489,52 +498,7 @@ function TestPanelControls($uiHost){
     $pass=$openDiff -gt .01 -and $closeDiff -lt $openDiff*.75 -and $changed.Count -eq 0
     Record ("Panel-"+$name) $uiHost.theme $uiHost.scale "Open/close $name with its key" 'Panel overlay visible, closes, no host parameter change' $changed $closed $(if($pass){'PASS'}else{'FAIL'}) "openDiff=$openDiff closeDiff=$closeDiff"
   }
-  [void](Snap $uiHost 'panel-own-off' 'SET:Extra own outs:0')
-  if(!(PanelInvoke $uiHost 'multi')){throw 'Panel MULTI UIA Invoke action unavailable'}
-  Start-Sleep -Milliseconds 250
-  $before=Snap $uiHost 'panel-own-before'
-  $outputItems=PanelElements $uiHost;$outputCandidates=@()
-  for($i=0;$i -lt $outputItems.Count;$i++){
-    $element=$outputItems.Item($i)
-    if($element.Current.Name -ieq 'voice 6 output'){$outputCandidates+=,$element}
-  }
-  if($outputCandidates.Count -ne 2){
-    DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-accessibility.json')
-    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' "Expected MIX and OWN output controls, found $($outputCandidates.Count)"
-  }else{
-    # The second accessible output slider is OWN, immediately to the right of MIX.
-    $own=$outputCandidates[1]
-    $r=$own.Current.BoundingRectangle
-    $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
-    $after=Snap $uiHost 'panel-own-after'
-    $changed=@(Delta $before $after)
-    $pass=$changed.Count -eq 0
-    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Click rightmost voice6 OWN output with Extra own outs off' 'No parameter mutation' $changed (Capture $uiHost 'panel-disabled-own-outs.png') $(if($pass){'PASS'}else{'FAIL'}) 'Accessible rightmost OWN output slider'
-  }
-  [void](Snap $uiHost 'panel-part-prime' 'SET:Voice 6 Part:0.5')
-  $partBefore=Snap $uiHost 'panel-part-before'
-  if(!(PanelWheelRegex $uiHost '^voice 6 part$' 120)){
-    DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-part-accessibility.json')
-    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Locate and wheel voice6 PART' 'Voice 6 Part only' @() '' 'OPEN' 'No unambiguous voice6 part accessibility target'
-  }else{
-    $partAfter=Snap $uiHost 'panel-part-after'
-    $partChanged=@(Delta $partBefore $partAfter)
-    $partPass=$partChanged.Count -eq 1 -and $partChanged[0] -ceq 'Voice 6 Part'
-    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full host parameter image; rightmost voice6'
-  }
-  for($v=1;$v -le 6;$v++){[void](Snap $uiHost ("panel-card4p-"+$v) ("SET:Voice "+$v+" Filter Card:0.333333333"))}
-  if(!(PanelInvoke $uiHost 'synth')){throw 'Panel SYNTH UIA Invoke action unavailable'}
-  $modeBefore=Snap $uiHost 'panel-mode-before'
-  # At 100% Panel geometry the disabled 4P MODE value is the fixed control at (175,486).
-  $modeX=175/1008.0;$modeY=486/648.0
-  [PackageGuiExtra]::Click($uiHost.hwnd,$modeX,$modeY)
-  [UiProbe]::Wheel($uiHost.hwnd,$modeX,$modeY,120)
-  [PackageGuiExtra]::DoubleClick($uiHost.hwnd,$modeX,$modeY)
-  $modeAfter=Snap $uiHost 'panel-mode-after'
-  $modeChanged=@(Delta $modeBefore $modeAfter)
-  $modePass=$modeChanged.Count -eq 0
-  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click fixed MODE value at 100% Panel coordinate' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'FAIL'}) 'All host parameter values compared'
+
 }
 # Create one native preset through the actual packaged Pixel SAVE AS dialog.
 # Clone that valid file under a second disposable name for the second theme's

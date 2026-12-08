@@ -15,10 +15,9 @@ public static class UiProbe {
     public static void Wheel(IntPtr h,double fx,double fy,int delta) {
         var p=new POINT{x=(int)Math.Round(fx*Width(h)),y=(int)Math.Round(fy*Height(h))};
         if(!ClientToScreen(h,ref p))throw new Exception("ClientToScreen");
-        SetCursorPos(p.x,p.y);
-        // WM_MOUSEWHEEL expects wheel displacement in high word, and screen coordinates.
-        int w=(delta<<16); int xy=((p.y & 0xffff)<<16)|(p.x&0xffff);
-        PostMessage(h,0x020A,(IntPtr)w,(IntPtr)xy);
+        if(!SetCursorPos(p.x,p.y))throw new Exception("SetCursorPos");
+        // Real OS wheel input at the pointer, rather than posting WM_MOUSEWHEEL to the editor.
+        mouse_event(0x0800,0,0,(uint)delta,UIntPtr.Zero);
     }
     public static double[] CenterAsClientFraction(IntPtr h,double left,double top,double width,double height) {
         var p=new POINT{x=(int)Math.Round(left+width/2),y=(int)Math.Round(top+height/2)};

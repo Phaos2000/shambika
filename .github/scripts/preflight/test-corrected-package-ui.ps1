@@ -194,10 +194,23 @@ function ModalButton($modal,[string]$name){
   }
   throw "Modal button not found: $name"
 }
-function InvokeModalButton($modal,[string]$name){
+function ModalWindowHandle($uiHost,$modal){
+  $hwnd=[IntPtr]$modal.Current.NativeWindowHandle
+  if($hwnd -eq [IntPtr]::Zero){$hwnd=$uiHost.hwnd}
+  return $hwnd
+}
+function CancelModal($uiHost,$modal){
+  $hwnd=ModalWindowHandle $uiHost $modal
+  [PackageGuiExtra]::PressKey($hwnd,27)
+  Start-Sleep -Milliseconds 350
+}
+function ClickModalButton($uiHost,$modal,[string]$name){
   $b=ModalButton $modal $name
-  $p=$b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-  $p.Invoke()
+  $hwnd=ModalWindowHandle $uiHost $modal
+  $r=$b.Current.BoundingRectangle
+  $xy=[UiProbe]::CenterAsClientFraction($hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
+  [PackageGuiExtra]::Click($hwnd,$xy[0],$xy[1])
+  Start-Sleep -Milliseconds 350
 }
 function ModalEvidence($modal,[string]$path){
   $hwnd=[IntPtr]$modal.Current.NativeWindowHandle
@@ -255,17 +268,17 @@ function TestPresetDialogs($uiHost,[string]$presetName){
   try{
     $one=WaitPresetModal $uiHost $file 'delete-cancel'
     $modalNames=$one.names
-    InvokeModalButton $one.modal 'Cancel';Start-Sleep -Milliseconds 300
+    CancelModal $uiHost $one.modal;Start-Sleep -Milliseconds 300
     if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) cancel altered the file"}
     [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-cancel-feedback.png'))
     $two=WaitPresetModal $uiHost $file 'delete-failure'
-    InvokeModalButton $two.modal 'Delete permanently'
+    ClickModalButton $uiHost $two.modal 'Delete permanently'
     Start-Sleep -Milliseconds 400
     if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) denied permanent deletion altered file"}
     [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-failure-feedback.png'))
     $three=WaitPresetModal $uiHost $file 'delete-success'
     UnprotectPreset $file $lock;$lock=$null
-    InvokeModalButton $three.modal 'Delete permanently'
+    ClickModalButton $uiHost $three.modal 'Delete permanently'
     Start-Sleep -Milliseconds 450
     if(Test-Path $file){throw "$($uiHost.theme) permanent confirmation did not delete disposable fixture"}
     [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-success-feedback.png'))
@@ -359,27 +372,35 @@ function TestPixelControls($uiHost){
   Record 'Pixel-SEQ2-step16' $uiHost.theme $uiHost.scale 'Wheel SEQ2 step16 x611 y288' 'P1 Seq 2 Step 16 only' $seqChanged (Capture $uiHost 'pixel-seq-step16.png') $(if($seqPass){'PASS'}else{'FAIL'}) 'Full 1334-parameter image; rightmost step16'
 }
 function TestPanelControls($uiHost){
-  $base=Capture $uiHost '00-base.png';$baseline=Snap $uiHost 'panel-ui-baseline'
+  $base=Capture $uiHost '00-base.png'
+  $baseline=Snap $uiHost 'panel-ui-baseline'
   foreach($name in @('options','extras')){
     if(!(PanelClick $uiHost $name)){throw "Panel $name button inaccessible"}
     Start-Sleep -Milliseconds 250
-    $open=Capture $uiHost ($name+'-open.png');$openDiff=[PackageGui]::Difference($base,$open)
+    $open=Capture $uiHost ($name+'-open.png')
+    $openDiff=[PackageGui]::Difference($base,$open)
     [void](Snap $uiHost ($name+'-during'))
     if($name -eq 'extras'){
       $ownBefore=Snap $uiHost 'panel-own-outs-before'
-      if(PanelClickRegex $uiHost '^extras own outs
+      if(PanelClickRegex $uiHost '^extras own outs$'){
         $ownOn=Snap $uiHost 'panel-own-outs-on'
         [void](PanelClickRegex $uiHost '^extras own outs$')
         $ownOff=Snap $uiHost 'panel-own-outs-off'
-        $ownChanged=Delta $ownBefore $ownOn;$ownRestore=Delta $baseline $ownOff
+        $ownChanged=Delta $ownBefore $ownOn
+        $ownRestore=Delta $baseline $ownOff
         $ownPass=$ownChanged.Count -eq 1 -and $ownChanged[0] -ceq 'Extra own outs' -and $ownRestore.Count -eq 0
         Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Toggle EXTRAS OWN OUTS on/off' 'Only Extra own outs changes and restores' $ownChanged (Capture $uiHost 'panel-own-outs-toggle.png') $(if($ownPass){'PASS'}else{'FAIL'}) "restored=$($ownRestore.Count)"
-      }else{Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'Accessibility target not unique'}
+      }else{
+        DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-extras-accessibility.json')
+        Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'No unique accessibility target for OWN OUTS'
+      }
     }
     if(!(PanelClick $uiHost $name)){throw "Panel $name close button inaccessible"}
     Start-Sleep -Milliseconds 250
-    $closed=Capture $uiHost ($name+'-closed.png');$closeDiff=[PackageGui]::Difference($base,$closed)
-    $after=Snap $uiHost ($name+'-after');$changed=Delta $baseline $after
+    $closed=Capture $uiHost ($name+'-closed.png')
+    $closeDiff=[PackageGui]::Difference($base,$closed)
+    $after=Snap $uiHost ($name+'-after')
+    $changed=Delta $baseline $after
     $pass=$openDiff -gt .01 -and $closeDiff -lt $openDiff*.75 -and $changed.Count -eq 0
     Record ("Panel-"+$name) $uiHost.theme $uiHost.scale "Open/close $name with its key" 'Panel overlay visible, closes, no host parameter change' $changed $closed $(if($pass){'PASS'}else{'FAIL'}) "openDiff=$openDiff closeDiff=$closeDiff"
   }
@@ -388,171 +409,44 @@ function TestPanelControls($uiHost){
   Start-Sleep -Milliseconds 250
   $before=Snap $uiHost 'panel-own-before'
   $own=FindPanelElement $uiHost 'voice 6.*output own' $true
-  if(!$own){DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-accessibility.json');Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' 'No unambiguous voice6 OWN accessibility target'}
-  else{
-    $r=$own.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
+  if(!$own){
+    DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-accessibility.json')
+    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' 'No unambiguous voice6 OWN accessibility target'
+  }else{
+    $r=$own.Current.BoundingRectangle
+    $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
     [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
-    $after=Snap $uiHost 'panel-own-after';$changed=Delta $before $after
+    $after=Snap $uiHost 'panel-own-after'
+    $changed=Delta $before $after
     $pass=$changed.Count -eq 0
     Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Click rightmost voice6 OWN output with Extra own outs off' 'No parameter mutation' $changed (Capture $uiHost 'panel-disabled-own-outs.png') $(if($pass){'PASS'}else{'FAIL'}) 'Accessible voice6 output control'
   }
   [void](Snap $uiHost 'panel-part-prime' 'SET:Voice 6 Part:0.5')
   $partBefore=Snap $uiHost 'panel-part-before'
-  if(!(PanelWheelRegex $uiHost '^voice 6 part$' 120)){DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-part-accessibility.json');Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Locate and wheel voice6 PART' 'Voice 6 Part only' @() '' 'OPEN' 'No unambiguous voice6 part accessibility target'}
-  else{
-    $partAfter=Snap $uiHost 'panel-part-after';$partChanged=Delta $partBefore $partAfter
+  if(!(PanelWheelRegex $uiHost '^voice 6 part$' 120)){
+    DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-part-accessibility.json')
+    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Locate and wheel voice6 PART' 'Voice 6 Part only' @() '' 'OPEN' 'No unambiguous voice6 part accessibility target'
+  }else{
+    $partAfter=Snap $uiHost 'panel-part-after'
+    $partChanged=Delta $partBefore $partAfter
     $partPass=$partChanged.Count -eq 1 -and $partChanged[0] -ceq 'Voice 6 Part'
-    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full 1334-parameter image'
+    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full host parameter image; rightmost voice6'
   }
   for($v=1;$v -le 6;$v++){[void](Snap $uiHost ("panel-card4p-"+$v) ("SET:Voice "+$v+" Filter Card:0.333333333"))}
   if(!(PanelClick $uiHost 'synth')){throw 'Panel SYNTH navigation inaccessible'}
   $modeBefore=Snap $uiHost 'panel-mode-before'
   $mode=FindPanelElement $uiHost '^filter mode lp$' $true
   if($mode){
-    $r=$mode.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);[UiProbe]::Wheel($uiHost.hwnd,$xy[0],$xy[1],120);[PackageGuiExtra]::DoubleClick($uiHost.hwnd,$xy[0],$xy[1])
+    $r=$mode.Current.BoundingRectangle
+    $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
+    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1])
+    [UiProbe]::Wheel($uiHost.hwnd,$xy[0],$xy[1],120)
+    [PackageGuiExtra]::DoubleClick($uiHost.hwnd,$xy[0],$xy[1])
   }
-  $modeAfter=Snap $uiHost 'panel-mode-after';$modeChanged=Delta $modeBefore $modeAfter
+  $modeAfter=Snap $uiHost 'panel-mode-after'
+  $modeChanged=Delta $modeBefore $modeAfter
   $modePass=$mode -and $modeChanged.Count -eq 0
-  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click FILTER MODE LP' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'OPEN'}) 'Requires accessible filter-mode chip; all 1334 host values compared'
-}
-function TestPresetDialogs($uiHost,[string]$presetName){
-  $file=Join-Path $docs ('Presets\'+$presetName+'.eurekapreset')
-  if(!(Test-Path $file)){throw "Expected disposable fixture missing: $file"}
-  if($uiHost.theme -eq 'pixel'){
-    PixelClick $uiHost 294 69
-    PixelClick $uiHost 585 118
-    PixelClick $uiHost 200 186
-  }else{
-    if(!(PanelClick $uiHost 'library')){throw 'Panel LIBRARY page not accessible'}
-    if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage 'library-selection-debug.json');throw "Panel preset row not accessible: $presetName"}
-  }
-  $original=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-  $lock=ProtectPreset $file
-  try{
-    $one=WaitPresetModal $uiHost $file 'delete-cancel';$modalNames=$one.names
-    InvokeModalButton $one.modal 'Cancel';Start-Sleep -Milliseconds 300
-    if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) cancel altered the file"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-cancel-feedback.png'))
-    $two=WaitPresetModal $uiHost $file 'delete-failure'
-    InvokeModalButton $two.modal 'Delete permanently';Start-Sleep -Milliseconds 400
-    if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) denied permanent deletion altered file"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-failure-feedback.png'))
-    $three=WaitPresetModal $uiHost $file 'delete-success'
-    UnprotectPreset $file $lock;$lock=$null
-    InvokeModalButton $three.modal 'Delete permanently';Start-Sleep -Milliseconds 450
-    if(Test-Path $file){throw "$($uiHost.theme) permanent confirmation did not delete disposable fixture"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-success-feedback.png'))
-    return [pscustomobject]@{theme=$uiHost.theme;actual_scale=$uiHost.scale;fixture=$file;original_sha256=$original;modal_text_and_buttons=$modalNames;cancel='PASS file/hash preserved';permanent_failure='PASS denied delete retained original and error path returned';permanent_confirmation='PASS explicit irreversible action removed only disposable fixture'}
-  }finally{if($lock){UnprotectPreset $file $lock}}
-}
-# Create two valid user presets with the actual packaged Pixel SAVE AS dialog.
-$fixtureHost=$null
-try{
-  $fixtureHost=Start-Host 'pixel' 3 (Join-Path $root 'fixture-maker')
-  foreach($name in @('AQAUPANEL','AQAUPIXEL')){TestPixelFixtureSave $fixtureHost $name}
-}finally{Stop-Host $fixtureHost}
-$panelHost=$null;$pixelHost=$null
-try{
-  $panelHost=Start-Host 'hardware' 4 (Join-Path $root 'panel')
-  [void](Capture $panelHost '00-base.png');[void](Snap $panelHost 'panel-baseline')
-  TestPanelControls $panelHost
-  $panelDelete=TestPresetDialogs $panelHost 'AQAUPANEL'
-  Record 'Panel-preset-delete-modal' $panelHost.theme $panelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $panelHost.stage 'delete-success-feedback.png') 'PASS' ($panelDelete|ConvertTo-Json -Compress)
-}finally{Stop-Host $panelHost}
-try{
-  $pixelHost=Start-Host 'pixel' 3 (Join-Path $root 'pixel')
-  [void](Capture $pixelHost '00-base.png');[void](Snap $pixelHost 'pixel-baseline')
-  TestPixelPanels $pixelHost
-  TestPixelControls $pixelHost
-  $pixelDelete=TestPresetDialogs $pixelHost 'AQAUPIXEL'
-  Record 'Pixel-preset-delete-modal' $pixelHost.theme $pixelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $pixelHost.stage 'delete-success-feedback.png') 'PASS' ($pixelDelete|ConvertTo-Json -Compress)
-}finally{Stop-Host $pixelHost}
-$remaining=@()
-if(Test-Path $docs){$remaining=@(Get-ChildItem -LiteralPath $docs -Recurse -File -ErrorAction SilentlyContinue | Where-Object BaseName -in @('AQAUPANEL','AQAUPIXEL'))}
-if($remaining.Count){throw 'Disposable preset cleanup incomplete: '+($remaining.FullName -join '; ')}
-$cases|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $root 'cases.json') -Encoding UTF8
-$summary=[ordered]@{status='COMPLETE_TARGETED_UI';producer_run='48130665890';source='9ddc0594c111944836fcd97b673a679c7a64f39f';package_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA;screen=$screen;package_preserved=$true;production_build_performed=$false;pass_count=@($cases|Where-Object status -eq 'PASS').Count;fail_count=@($cases|Where-Object status -eq 'FAIL').Count;open_count=@($cases|Where-Object status -eq 'OPEN').Count;cases=@($cases);ui_200_percent='BLOCKED; no display-resolution change attempted; actual editor scales recorded per theme';preset_fixtures='Created by actual Pixel SAVE AS; deleted only through actual Panel/Pixel dialogs; zero remaining'}
-$summary|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $root 'result.json') -Encoding UTF8
-Write-Output "FINAL_CORRECTED_PACKAGE_UI pass=$($summary.pass_count) fail=$($summary.fail_count) open=$($summary.open_count) screen=$($screen.width)x$($screen.height)"
-){
-        $ownOn=Snap $uiHost 'panel-own-outs-on'
-        [void](PanelClickRegex $uiHost '^extras own outs$')
-        $ownOff=Snap $uiHost 'panel-own-outs-off'
-        $ownChanged=Delta $ownBefore $ownOn;$ownRestore=Delta $baseline $ownOff
-        $ownPass=$ownChanged.Count -eq 1 -and $ownChanged[0] -ceq 'Extra own outs' -and $ownRestore.Count -eq 0
-        Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Toggle EXTRAS OWN OUTS on/off' 'Only Extra own outs changes and restores' $ownChanged (Capture $uiHost 'panel-own-outs-toggle.png') $(if($ownPass){'PASS'}else{'FAIL'}) "restored=$($ownRestore.Count)"
-      }else{Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'Accessibility target not unique'}
-    }
-    if(!(PanelClick $uiHost $name)){throw "Panel $name close button inaccessible"}
-    Start-Sleep -Milliseconds 250
-    $closed=Capture $uiHost ($name+'-closed.png');$closeDiff=[PackageGui]::Difference($base,$closed)
-    $after=Snap $uiHost ($name+'-after');$changed=Delta $baseline $after
-    $pass=$openDiff -gt .01 -and $closeDiff -lt $openDiff*.75 -and $changed.Count -eq 0
-    Record ("Panel-"+$name) $uiHost.theme $uiHost.scale "Open/close $name with its key" 'Panel overlay visible, closes, no host parameter change' $changed $closed $(if($pass){'PASS'}else{'FAIL'}) "openDiff=$openDiff closeDiff=$closeDiff"
-  }
-  [void](Snap $uiHost 'panel-own-off' 'SET:Extra own outs:0')
-  if(!(PanelClick $uiHost 'multi')){throw 'Panel MULTI navigation inaccessible'}
-  Start-Sleep -Milliseconds 250
-  $before=Snap $uiHost 'panel-own-before'
-  $own=FindPanelElement $uiHost 'voice 6.*output own' $true
-  if(!$own){DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-accessibility.json');Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' 'No unambiguous voice6 OWN accessibility target'}
-  else{
-    $r=$own.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
-    $after=Snap $uiHost 'panel-own-after';$changed=Delta $before $after
-    $pass=$changed.Count -eq 0
-    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Click rightmost voice6 OWN output with Extra own outs off' 'No parameter mutation' $changed (Capture $uiHost 'panel-disabled-own-outs.png') $(if($pass){'PASS'}else{'FAIL'}) 'Accessible voice6 output control'
-  }
-  [void](Snap $uiHost 'panel-part-prime' 'SET:Voice 6 Part:0.5')
-  $partBefore=Snap $uiHost 'panel-part-before'
-  if(!(PanelWheelRegex $uiHost '^voice 6 part$' 120)){DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-part-accessibility.json');Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Locate and wheel voice6 PART' 'Voice 6 Part only' @() '' 'OPEN' 'No unambiguous voice6 part accessibility target'}
-  else{
-    $partAfter=Snap $uiHost 'panel-part-after';$partChanged=Delta $partBefore $partAfter
-    $partPass=$partChanged.Count -eq 1 -and $partChanged[0] -ceq 'Voice 6 Part'
-    Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full 1334-parameter image'
-  }
-  for($v=1;$v -le 6;$v++){[void](Snap $uiHost ("panel-card4p-"+$v) ("SET:Voice "+$v+" Filter Card:0.333333333"))}
-  if(!(PanelClick $uiHost 'synth')){throw 'Panel SYNTH navigation inaccessible'}
-  $modeBefore=Snap $uiHost 'panel-mode-before'
-  $mode=FindPanelElement $uiHost '^filter mode lp$' $true
-  if($mode){
-    $r=$mode.Current.BoundingRectangle;$xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGui]::Click($uiHost.hwnd,$xy[0],$xy[1]);[UiProbe]::Wheel($uiHost.hwnd,$xy[0],$xy[1],120);[PackageGuiExtra]::DoubleClick($uiHost.hwnd,$xy[0],$xy[1])
-  }
-  $modeAfter=Snap $uiHost 'panel-mode-after';$modeChanged=Delta $modeBefore $modeAfter
-  $modePass=$mode -and $modeChanged.Count -eq 0
-  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click FILTER MODE LP' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'OPEN'}) 'Requires accessible filter-mode chip; all 1334 host values compared'
-}
-function TestPresetDialogs($uiHost,[string]$presetName){
-  $file=Join-Path $docs ('Presets\'+$presetName+'.eurekapreset')
-  if(!(Test-Path $file)){throw "Expected disposable fixture missing: $file"}
-  if($uiHost.theme -eq 'pixel'){
-    PixelClick $uiHost 294 69
-    PixelClick $uiHost 585 118
-    PixelClick $uiHost 200 186
-  }else{
-    if(!(PanelClick $uiHost 'library')){throw 'Panel LIBRARY page not accessible'}
-    if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage 'library-selection-debug.json');throw "Panel preset row not accessible: $presetName"}
-  }
-  $original=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-  $lock=ProtectPreset $file
-  try{
-    $one=WaitPresetModal $uiHost $file 'delete-cancel';$modalNames=$one.names
-    InvokeModalButton $one.modal 'Cancel';Start-Sleep -Milliseconds 300
-    if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) cancel altered the file"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-cancel-feedback.png'))
-    $two=WaitPresetModal $uiHost $file 'delete-failure'
-    InvokeModalButton $two.modal 'Delete permanently';Start-Sleep -Milliseconds 400
-    if(!(Test-Path $file) -or (Get-FileHash $file).Hash -ne $original){throw "$($uiHost.theme) denied permanent deletion altered file"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-failure-feedback.png'))
-    $three=WaitPresetModal $uiHost $file 'delete-success'
-    UnprotectPreset $file $lock;$lock=$null
-    InvokeModalButton $three.modal 'Delete permanently';Start-Sleep -Milliseconds 450
-    if(Test-Path $file){throw "$($uiHost.theme) permanent confirmation did not delete disposable fixture"}
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage 'delete-success-feedback.png'))
-    return [pscustomobject]@{theme=$uiHost.theme;actual_scale=$uiHost.scale;fixture=$file;original_sha256=$original;modal_text_and_buttons=$modalNames;cancel='PASS file/hash preserved';permanent_failure='PASS denied delete retained original and error path returned';permanent_confirmation='PASS explicit irreversible action removed only disposable fixture'}
-  }finally{if($lock){UnprotectPreset $file $lock}}
+  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click FILTER MODE LP' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'OPEN'}) 'All host parameter values compared; accessible FILTER MODE target required'
 }
 # Create two valid user presets with the actual packaged Pixel SAVE AS dialog.
 $fixtureHost=$null

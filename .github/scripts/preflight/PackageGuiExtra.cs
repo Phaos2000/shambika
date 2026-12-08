@@ -48,17 +48,11 @@ public static class PackageGuiExtra
             if(!ClientToScreen(target,ref p)) throw new Exception("ClientToScreen failed");
             uint down=right?0x0008u:0x0002u, up=right?0x0010u:0x0004u;
             uint msgDown=right?0x0204u:0x0201u, msgUp=right?0x0205u:0x0202u;
-            if(WindowFromPoint(p)==target && SetCursorPos(p.x,p.y))
-            {
-                mouse_event(down,0,0,0,UIntPtr.Zero);
-                mouse_event(up,0,0,0,UIntPtr.Zero);
-            }
-            else
-            {
-                IntPtr where=(IntPtr)((y<<16)|(x&0xffff));
-                PostMessage(target,msgDown,IntPtr.Zero,where);
-                PostMessage(target,msgUp,IntPtr.Zero,where);
-            }
+            // Use actual system mouse input. WindowFromPoint may identify a modal
+            // child over the editor; the cursor event must reach that topmost window.
+            if(!SetCursorPos(p.x,p.y)) throw new Exception("SetCursorPos failed");
+            mouse_event(down,0,0,0,UIntPtr.Zero);
+            mouse_event(up,0,0,0,UIntPtr.Zero);
         }
         finally { if(joined) AttachThreadInput(here,thread,false); }
     }

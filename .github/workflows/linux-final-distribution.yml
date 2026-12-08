@@ -238,10 +238,8 @@ jobs:
           dummy_blocksize=512
           EOF
           cp .github/scripts/linux_final_reaper_session.lua "$root/session.lua"
-          printf '%s
-' 'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/create.lua"
-          printf '%s
-' 'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/reopen.lua"
+          printf '%s\n' 'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/create.lua"
+          printf '%s\n' 'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/reopen.lua"
           Xvfb :97 -screen 0 1920x1200x24 -nolisten tcp > "$root/xvfb.log" 2>&1 &
           xpid=$!
           jackpid=

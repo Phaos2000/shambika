@@ -83,7 +83,7 @@ jobs:
           $sig=Get-AuthenticodeSignature -FilePath $installer
           if($sig.Status -ne 'Valid'){throw "REAPER installer signature is not valid: $($sig.Status)"}
           Start-Process -FilePath $installer -ArgumentList '/S' -Wait
-          $exe=Join-Path \${env:ProgramFiles} 'REAPER (x64)\reaper.exe'
+          $exe=Join-Path ${env:ProgramFiles} 'REAPER (x64)\reaper.exe'
           if(!(Test-Path $exe)){throw "REAPER executable not found: $exe"}
           "QA_REAPER_EXE=$exe" >> $env:GITHUB_ENV
 

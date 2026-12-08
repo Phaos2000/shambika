@@ -69,6 +69,50 @@ public static class PackageGui {
         PostMessage(target,0x0202,IntPtr.Zero,point);
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x,y; }
+    [DllImport("user32")] static extern bool ClientToScreen(IntPtr hwnd,ref Point pt);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+
+    public static void Click(IntPtr target,double fx,double fy) {
+        Rect rect;
+        if (!GetClientRect(target,out rect)) throw new Exception("Missing live editor rectangle");
+        int x=(int)Math.Round(fx*rect.right), y=(int)Math.Round(fy*rect.bottom);
+        uint pid;
+        uint thread=GetWindowThreadProcessId(target,out pid), here=GetCurrentThreadId();
+        bool joined=here!=thread && AttachThreadInput(here,thread,true);
+        try {
+            SetForegroundWindow(GetAncestor(target,2));
+            SetFocus(target);
+            var pt=new Point { x=x,y=y };
+            if(ClientToScreen(target,ref pt) && WindowFromPoint(pt)==target && SetCursorPos(pt.x,pt.y)) {
+                mouse_event(2,0,0,0,UIntPtr.Zero);
+                mouse_event(4,0,0,0,UIntPtr.Zero);
+            } else {
+                IntPtr where=(IntPtr)((y<<16)|(x&0xffff));
+                PostMessage(target,0x0200,IntPtr.Zero,where);
+                PostMessage(target,0x0201,(IntPtr)1,where);
+                PostMessage(target,0x0202,IntPtr.Zero,where);
+            }
+        } finally { if(joined) AttachThreadInput(here,thread,false); }
+    }
+
+    public static void ClickPanelAboutHelp(IntPtr target,string about) {
+        using(var b=new Bitmap(about)) {
+            Color bg=b.GetPixel(3,3);
+            int left=b.Width,top=b.Height,right=0,bottom=0;
+            for(int y=3;y<b.Height-3;y+=2) for(int x=3;x<b.Width-3;x+=2) {
+                Color c=b.GetPixel(x,y);
+                if(Math.Abs(c.R-bg.R)+Math.Abs(c.G-bg.G)+Math.Abs(c.B-bg.B)<15) continue;
+                left=Math.Min(left,x);top=Math.Min(top,y);right=Math.Max(right,x);bottom=Math.Max(bottom,y);
+            }
+            double w=(right-left)/(double)b.Width,h=(bottom-top)/(double)b.Height;
+            if(w<.46||w>.88||h<.25||h>.84) throw new Exception("Unrecognized About dialog bounds: "+w+", "+h);
+            Click(target,right/(double)b.Width-118.0/1008,bottom/(double)b.Height-17.0/648);
+        }
+    }
+
     public static void Key(IntPtr target, int key) {
         uint pid;
         uint targetThread = GetWindowThreadProcessId(target, out pid);

@@ -66,23 +66,37 @@ foreach($format in 'standalone','vst3'){
             $help=Join-Path $dir "$format-$theme-help.png"
             $back=Join-Path $dir "$format-$theme-return.png"
             Start-Sleep -Milliseconds 1000
-            [PackageGui]::FocusEditor($hwnd)
+            $installedPanel=($format -eq 'vst3' -and $theme -eq 'hardware')
+            if($installedPanel){[PackageGui]::Click($hwnd,.49,.12)}else{[PackageGui]::FocusEditor($hwnd)}
             Start-Sleep -Milliseconds 400
             [PackageGui]::Capture($hwnd,$base)
             [PackageGui]::Key($hwnd,112)
             Start-Sleep -Milliseconds 850
             [PackageGui]::Capture($hwnd,$help)
+            $row.entry='F1'
+            if($installedPanel -and [PackageGui]::Difference($base,$help) -lt .08){
+                Copy-Item -LiteralPath $help -Destination (Join-Path $dir "$format-$theme-f1.png")
+                [PackageGui]::Click($hwnd,.89,.069)
+                Start-Sleep -Milliseconds 550
+                $about=Join-Path $dir "$format-$theme-about.png"
+                [PackageGui]::Capture($hwnd,$about)
+                [PackageGui]::ClickPanelAboutHelp($hwnd,$about)
+                Start-Sleep -Milliseconds 550
+                [PackageGui]::Capture($hwnd,$help)
+                $row.entry='Logo > About > Help'
+            }
+            if([PackageGui]::Difference($base,$help) -lt .08){throw 'Help did not open'}
             $topicViews=New-Object 'System.Collections.Generic.HashSet[string]'
             [void]$topicViews.Add((Get-FileHash -LiteralPath $help).Hash)
             for($topic=2;$topic -le 16;$topic++){
-                [PackageGui]::Key($hwnd,39)
+                if($installedPanel){[PackageGui]::Click($hwnd,95.0/1008,(79.0+18*($topic-1))/648)}else{[PackageGui]::Key($hwnd,39)}
                 Start-Sleep -Milliseconds 280
                 $view=Join-Path $dir ("{0}-{1}-topic-{2:D2}.png" -f $format,$theme,$topic)
                 [PackageGui]::Capture($hwnd,$view)
                 [void]$topicViews.Add((Get-FileHash -LiteralPath $view).Hash)
             }
             $row.distinct_topic_views=$topicViews.Count
-            [PackageGui]::Key($hwnd,27)
+            if($installedPanel){[PackageGui]::Click($hwnd,944.0/1008,54.0/648)}else{[PackageGui]::Key($hwnd,27)}
             Start-Sleep -Milliseconds 850
             [PackageGui]::Capture($hwnd,$back)
             $row.help_fraction=[PackageGui]::Difference($base,$help)

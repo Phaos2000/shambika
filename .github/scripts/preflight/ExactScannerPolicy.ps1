@@ -50,3 +50,67 @@ function Assert-ExactScannerReaperIni {
         scan_new_plugins_on_startup=$false
     }
 }
+
+# REAPER 7.86 may append default VST3 macros after it starts. The initial
+# INI remains package-only. Runtime macros are allowed ONLY when the child
+# inherited private, empty replacements for those environment roots.
+function Assert-ContainedScannerRuntimeIni {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$IniPath,
+        [Parameter(Mandatory)][string]$VstDirectory,
+        [Parameter(Mandatory)][string]$PrivateCommon,
+        [Parameter(Mandatory)][string]$PrivateLocal
+    )
+    $expected=([IO.Path]::GetFullPath($VstDirectory)).TrimEnd([char]'\',[char]'/')
+    $common=([IO.Path]::GetFullPath($PrivateCommon)).TrimEnd([char]'\',[char]'/')
+    $local=([IO.Path]::GetFullPath($PrivateLocal)).TrimEnd([char]'\',[char]'/')
+    $safeCommon=(Join-Path $common 'VST3')
+    $safeLocal=(Join-Path $local 'Programs\Common\VST3')
+    foreach($safe in @($safeCommon,$safeLocal)){
+        if(!(Test-Path -LiteralPath $safe -PathType Container) -or
+           @(Get-ChildItem -LiteralPath $safe -Force).Count -ne 0){
+            throw "Runtime default VST3 redirect is absent or not empty: $safe"
+        }
+    }
+    $lines=@(Get-Content -LiteralPath $IniPath)
+    if(@($lines|Where-Object {$_ -ceq '[REAPER]'}).Count -ne 1){throw 'Runtime INI has an unexpected REAPER section'}
+    $scan=@($lines|Where-Object {$_ -match '(?i)^\s*vst_scan\s*='})
+    if($scan.Count -ne 1 -or $scan[0] -notmatch '^vst_scan=0\s*$'){throw 'Runtime REAPER enabled VST startup scan'}
+    $seenSystemMacro=$false; $seenLocalMacro=$false
+    $observed=[ordered]@{}
+    foreach($key in @('vstpath64','vstpath')){
+        $settings=@($lines|Where-Object {$_ -match ("(?i)^\s*"+[regex]::Escape($key)+"\s*=")})
+        if($settings.Count -ne 1){throw "Runtime $key count invalid"}
+        $entries=@((($settings[0] -split '=',2)[1]) -split ';')
+        $paths=@()
+        $packageCount=0
+        foreach($entry in $entries){
+            $value=$entry.Trim()
+            if($value -ieq $expected){$packageCount++;$paths+=($expected);continue}
+            if($value -ieq '%COMMONPROGRAMFILES%\VST3'){
+                $seenSystemMacro=$true;$paths+=($safeCommon);continue
+            }
+            if($value -ieq '%LOCALAPPDATA%\Programs\Common\VST3'){
+                $seenLocalMacro=$true;$paths+=($safeLocal);continue
+            }
+            throw "REAPER reintroduced uncontained VST discovery in $key : $value"
+        }
+        if($packageCount -ne 1 -or @($paths|Select-Object -Unique).Count -ne $paths.Count){
+            throw "Runtime $key must contain the extracted package exactly once with no duplicate roots"
+        }
+        $observed[$key]=[ordered]@{raw_entries=$entries;effective_directories=$paths}
+    }
+    [pscustomobject]@{
+        status='pass'; ini=(Get-Item -LiteralPath $IniPath).FullName
+        ini_sha256=(Get-FileHash -LiteralPath $IniPath).Hash
+        package_only_prelaunch=$true
+        reaper_reintroduced_default_macros=($seenSystemMacro -or $seenLocalMacro)
+        default_system_macro_seen=$seenSystemMacro
+        default_local_macro_seen=$seenLocalMacro
+        effective_system_vst3_roots_exposed=$false
+        private_common_files_redirect=$common
+        private_local_appdata_redirect=$local
+        runtime_paths=$observed
+    }
+}

@@ -30,7 +30,7 @@ if [ "$phase" = build ]; then
   for flag in AMBIKA_ENABLE_AVX2_BATCH AMBIKA_CPU_FAST_PATHS AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC; do
     grep -Fx "$flag:BOOL=ON" build/CMakeCache.txt | tee -a native-build-flags.log
   done
-  cmake --build build --config Release --parallel 3
+  cmake --build build --config Release --parallel 2
   mkdir -p dist
   cp LICENSE dist/
   case "$target" in

@@ -4,7 +4,7 @@ name: Shambika builds and stress tests
 # Packages are workflow artifacts only: no release, no tag.
 on:
   push:
-    branches: [ambika-parity, qa/launch-20261207]
+    branches: [qa/025-mac-linux-20261208-110829]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,8 +20,6 @@ jobs:
         include:
           - target: linux-x64
             runner: ubuntu-24.04
-          - target: windows-x64
-            runner: windows-2022
           - target: mac-universal
             runner: macos-15
     runs-on: ${{ matrix.runner }}

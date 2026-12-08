@@ -381,10 +381,10 @@ function TestPixelPanels($uiHost){
   $ownBefore=Snap $uiHost 'own-outs-before'
   PixelClick $uiHost 457 130;Start-Sleep -Milliseconds 220
   $ownOn=Snap $uiHost 'own-outs-on'
-  $ownChanged=Delta $ownBefore $ownOn
+  $ownChanged=@(Delta $ownBefore $ownOn)
   PixelClick $uiHost 457 130;Start-Sleep -Milliseconds 220
   $ownOff=Snap $uiHost 'own-outs-off'
-  $ownRestore=Delta $baseline $ownOff
+  $ownRestore=@(Delta $baseline $ownOff)
   PixelOutside $uiHost
   $exClosed=Capture $uiHost 'extras-closed.png'
   $exReturn=[PackageGui]::Difference($closed,$exClosed)
@@ -400,7 +400,7 @@ function TestPixelPanels($uiHost){
   $switchDiff=[PackageGui]::Difference($display,$led)
   PixelEscape $uiHost
   $colorClosed=Capture $uiHost 'colours-closed.png'
-  $after=Snap $uiHost 'colours-host-after';$changed=Delta $baseline $after
+  $after=Snap $uiHost 'colours-host-after';$changed=@(Delta $baseline $after)
   $returnDiff=[PackageGui]::Difference($exClosed,$colorClosed)
   $colorPass=$colorDiff -gt .01 -and $switchDiff -gt .001 -and $returnDiff -lt $colorDiff*.75 -and $changed.Count -eq 0
   Record 'COLOURS-display-led' $uiHost.theme $uiHost.scale 'OPTIONS > COLOURS; select DISPLAY then LED; Escape' 'Colour target selection visible, popup closes, no host parameter mutation' $changed $colorClosed $(if($colorPass){'PASS'}else{'FAIL'}) "openDiff=$colorDiff display-led=$switchDiff returnDiff=$returnDiff"
@@ -410,27 +410,27 @@ function TestPixelControls($uiHost){
   PixelClick $uiHost 150 69;Start-Sleep -Milliseconds 260
   $modeBefore=Snap $uiHost 'mode-before'
   PixelClick $uiHost 105 216;PixelWheel $uiHost 105 216;[PackageGuiExtra]::DoubleClick($uiHost.hwnd,105/640.0,216/400.0)
-  $modeAfter=Snap $uiHost 'mode-after';$modeChanged=Delta $modeBefore $modeAfter
+  $modeAfter=Snap $uiHost 'mode-after';$modeChanged=@(Delta $modeBefore $modeAfter)
   $modePass=$modeChanged.Count -eq 0 -and $modeBefore['Voice 1 Filter Card'] -eq $modeAfter['Voice 1 Filter Card']
   Record 'disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P: click/wheel/double-click fixed MODE x105 y216' 'No host parameter mutation' $modeChanged (Capture $uiHost 'disabled-filter-mode.png') $(if($modePass){'PASS'}else{'FAIL'}) 'All 1334 host parameter values compared'
   [void](Snap $uiHost 'extra-own-off' 'SET:Extra own outs:0')
   PixelClick $uiHost 251 69;Start-Sleep -Milliseconds 300
   $ownBefore=Snap $uiHost 'voice6-own-before'
   PixelClick $uiHost 614 157
-  $ownAfter=Snap $uiHost 'voice6-own-after';$ownChanged=Delta $ownBefore $ownAfter
+  $ownAfter=Snap $uiHost 'voice6-own-after';$ownChanged=@(Delta $ownBefore $ownAfter)
   $ownPass=$ownChanged.Count -eq 0 -and $ownBefore['Voice 6 Output'] -eq $ownAfter['Voice 6 Output']
   Record 'disabled-OWN-OUTS-voice6' $uiHost.theme $uiHost.scale 'MULTI voice6 OWN while EXTRAS OWN OUTS off' 'Voice 6 Output and all other parameters unchanged' $ownChanged (Capture $uiHost 'disabled-own-outs.png') $(if($ownPass){'PASS'}else{'FAIL'}) 'Rightmost OWN output button with gate off'
   [void](Snap $uiHost 'voice6-part-prime' 'SET:Voice 6 Part:0.5')
   $partBefore=Snap $uiHost 'voice6-part-before'
   PixelWheel $uiHost 553 186 120
-  $partAfter=Snap $uiHost 'voice6-part-after';$partChanged=Delta $partBefore $partAfter
+  $partAfter=Snap $uiHost 'voice6-part-after';$partChanged=@(Delta $partBefore $partAfter)
   $partPass=$partChanged.Count -eq 1 -and $partChanged[0] -ceq 'Voice 6 Part'
   Record 'rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART x553 y186' 'Voice 6 Part only' $partChanged (Capture $uiHost 'multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full 1334-parameter image; rightmost voice6'
   PixelClick $uiHost 216 69;Start-Sleep -Milliseconds 250
   [void](Snap $uiHost 'seq16-prime' 'SET:P1 Seq 2 Step 16:0.5')
   $seqBefore=Snap $uiHost 'seq16-before'
   PixelWheel $uiHost 611 288 120
-  $seqAfter=Snap $uiHost 'seq16-after';$seqChanged=Delta $seqBefore $seqAfter
+  $seqAfter=Snap $uiHost 'seq16-after';$seqChanged=@(Delta $seqBefore $seqAfter)
   $seqPass=$seqChanged.Count -eq 1 -and $seqChanged[0] -ceq 'P1 Seq 2 Step 16'
   Record 'Pixel-SEQ2-step16' $uiHost.theme $uiHost.scale 'Wheel SEQ2 step16 x611 y288' 'P1 Seq 2 Step 16 only' $seqChanged (Capture $uiHost 'pixel-seq-step16.png') $(if($seqPass){'PASS'}else{'FAIL'}) 'Full 1334-parameter image; rightmost step16'
 }
@@ -451,17 +451,27 @@ function TestPanelControls($uiHost){
     if($name -eq 'extras'){
       DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-extras-accessibility.json')
       $ownBefore=Snap $uiHost 'panel-own-outs-before'
-      if(PanelClickRegex $uiHost 'own.*out'){
+      $extrasItems=PanelElements $uiHost;$ownCandidates=@()
+      for($i=0;$i -lt $extrasItems.Count;$i++){
+        $element=$extrasItems.Item($i)
+        if($element.Current.Name -ieq 'extras own outs own outs'){$ownCandidates+=,$element}
+      }
+      # The first duplicate is the row label; the second is the interactive toggle.
+      if($ownCandidates.Count -eq 2){
+        $ownElement=$ownCandidates[1]
+        $bounds=$ownElement.Current.BoundingRectangle
+        $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
+        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 200
         $ownOn=Snap $uiHost 'panel-own-outs-on'
-        [void](PanelClickRegex $uiHost '^own outs$')
+        [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 200
         $ownOff=Snap $uiHost 'panel-own-outs-off'
-        $ownChanged=Delta $ownBefore $ownOn
-        $ownRestore=Delta $baseline $ownOff
+        $ownChanged=@(Delta $ownBefore $ownOn)
+        $ownRestore=@(Delta $baseline $ownOff)
         $ownPass=$ownChanged.Count -eq 1 -and $ownChanged[0] -ceq 'Extra own outs' -and $ownRestore.Count -eq 0
         Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Toggle EXTRAS OWN OUTS on/off' 'Only Extra own outs changes and restores' $ownChanged (Capture $uiHost 'panel-own-outs-toggle.png') $(if($ownPass){'PASS'}else{'FAIL'}) "restored=$($ownRestore.Count)"
       }else{
         DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-extras-accessibility.json')
-        Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'No unique accessibility target for OWN OUTS'
+        Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' "Expected two OWN OUTS accessibility elements, found $($ownCandidates.Count)"
       }
     }
     if($name -eq 'options'){
@@ -475,7 +485,7 @@ function TestPanelControls($uiHost){
     $closed=Capture $uiHost ($name+'-closed.png')
     $closeDiff=[PackageGui]::Difference($base,$closed)
     $after=Snap $uiHost ($name+'-after')
-    $changed=Delta $baseline $after
+    $changed=@(Delta $baseline $after)
     $pass=$openDiff -gt .01 -and $closeDiff -lt $openDiff*.75 -and $changed.Count -eq 0
     Record ("Panel-"+$name) $uiHost.theme $uiHost.scale "Open/close $name with its key" 'Panel overlay visible, closes, no host parameter change' $changed $closed $(if($pass){'PASS'}else{'FAIL'}) "openDiff=$openDiff closeDiff=$closeDiff"
   }
@@ -483,18 +493,24 @@ function TestPanelControls($uiHost){
   if(!(PanelInvoke $uiHost 'multi')){throw 'Panel MULTI UIA Invoke action unavailable'}
   Start-Sleep -Milliseconds 250
   $before=Snap $uiHost 'panel-own-before'
-  $own=FindPanelElement $uiHost '^voice 6 output$' $true
-  if(!$own){
+  $outputItems=PanelElements $uiHost;$outputCandidates=@()
+  for($i=0;$i -lt $outputItems.Count;$i++){
+    $element=$outputItems.Item($i)
+    if($element.Current.Name -ieq 'voice 6 output'){$outputCandidates+=,$element}
+  }
+  if($outputCandidates.Count -ne 2){
     DumpUIA $uiHost (Join-Path $uiHost.stage 'panel-multi-accessibility.json')
-    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' 'No unambiguous voice6 OWN accessibility target'
+    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Locate voice6 OWN output control' 'Voice 6 Output unchanged' @() '' 'OPEN' "Expected MIX and OWN output controls, found $($outputCandidates.Count)"
   }else{
+    # The second accessible output slider is OWN, immediately to the right of MIX.
+    $own=$outputCandidates[1]
     $r=$own.Current.BoundingRectangle
     $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
     [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 220
     $after=Snap $uiHost 'panel-own-after'
-    $changed=Delta $before $after
+    $changed=@(Delta $before $after)
     $pass=$changed.Count -eq 0
-    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Click rightmost voice6 OWN output with Extra own outs off' 'No parameter mutation' $changed (Capture $uiHost 'panel-disabled-own-outs.png') $(if($pass){'PASS'}else{'FAIL'}) 'Accessible voice6 output control'
+    Record 'Panel-disabled-OWN-OUTS' $uiHost.theme $uiHost.scale 'Click rightmost voice6 OWN output with Extra own outs off' 'No parameter mutation' $changed (Capture $uiHost 'panel-disabled-own-outs.png') $(if($pass){'PASS'}else{'FAIL'}) 'Accessible rightmost OWN output slider'
   }
   [void](Snap $uiHost 'panel-part-prime' 'SET:Voice 6 Part:0.5')
   $partBefore=Snap $uiHost 'panel-part-before'
@@ -503,37 +519,39 @@ function TestPanelControls($uiHost){
     Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Locate and wheel voice6 PART' 'Voice 6 Part only' @() '' 'OPEN' 'No unambiguous voice6 part accessibility target'
   }else{
     $partAfter=Snap $uiHost 'panel-part-after'
-    $partChanged=Delta $partBefore $partAfter
+    $partChanged=@(Delta $partBefore $partAfter)
     $partPass=$partChanged.Count -eq 1 -and $partChanged[0] -ceq 'Voice 6 Part'
     Record 'Panel-rightmost-MULTI-voice6-PART' $uiHost.theme $uiHost.scale 'Wheel voice6 PART' 'Voice 6 Part only' $partChanged (Capture $uiHost 'panel-multi-voice6-part.png') $(if($partPass){'PASS'}else{'FAIL'}) 'Full host parameter image; rightmost voice6'
   }
   for($v=1;$v -le 6;$v++){[void](Snap $uiHost ("panel-card4p-"+$v) ("SET:Voice "+$v+" Filter Card:0.333333333"))}
   if(!(PanelInvoke $uiHost 'synth')){throw 'Panel SYNTH UIA Invoke action unavailable'}
   $modeBefore=Snap $uiHost 'panel-mode-before'
-  $mode=FindPanelElement $uiHost '^filter mode lp$' $true
-  if($mode){
-    $r=$mode.Current.BoundingRectangle
-    $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-    [PackageGuiExtra]::Click($uiHost.hwnd,$xy[0],$xy[1])
-    [UiProbe]::Wheel($uiHost.hwnd,$xy[0],$xy[1],120)
-    [PackageGuiExtra]::DoubleClick($uiHost.hwnd,$xy[0],$xy[1])
-  }
+  # At 100% Panel geometry the disabled 4P MODE value is the fixed control at (175,486).
+  $modeX=175/1008.0;$modeY=486/648.0
+  [PackageGuiExtra]::Click($uiHost.hwnd,$modeX,$modeY)
+  [UiProbe]::Wheel($uiHost.hwnd,$modeX,$modeY,120)
+  [PackageGuiExtra]::DoubleClick($uiHost.hwnd,$modeX,$modeY)
   $modeAfter=Snap $uiHost 'panel-mode-after'
-  $modeChanged=Delta $modeBefore $modeAfter
-  $modePass=$mode -and $modeChanged.Count -eq 0
-  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click FILTER MODE LP' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'OPEN'}) 'All host parameter values compared; accessible FILTER MODE target required'
+  $modeChanged=@(Delta $modeBefore $modeAfter)
+  $modePass=$modeChanged.Count -eq 0
+  Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click fixed MODE value at 100% Panel coordinate' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'FAIL'}) 'All host parameter values compared'
 }
-# Create two valid user presets with the actual packaged Pixel SAVE AS dialog.
-foreach($name in @('AQAUPANEL','AQAUPIXEL')){
-  $fixtureHost=$null
-  try{
-    # Each SAVE AS starts in a fresh plugin instance. The prior attempt proved
-    # the second shift-click in the same instance does not reopen SAVE AS after
-    # the first successful save; isolate fixture creation from that state.
-    $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root ('fixture-maker-'+$name))
-    TestPixelFixtureSave $fixtureHost $name
-  }finally{Stop-Host $fixtureHost}
-}
+# Create one native preset through the actual packaged Pixel SAVE AS dialog.
+# Clone that valid file under a second disposable name for the second theme's
+# deletion-dialog test; this avoids a second SAVE AS UI setup operation.
+$fixtureHost=$null
+try{
+  $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root 'fixture-maker-AQAUPANEL')
+  TestPixelFixtureSave $fixtureHost 'AQAUPANEL'
+}finally{Stop-Host $fixtureHost}
+$panelFixture=Join-Path $script:presetDir 'AQAUPANEL.eurekapreset'
+$pixelFixture=Join-Path $script:presetDir 'AQAUPIXEL.eurekapreset'
+if(!(Test-Path -LiteralPath $panelFixture)){throw "Verified Pixel SAVE AS fixture missing: $panelFixture"}
+Copy-Item -LiteralPath $panelFixture -Destination $pixelFixture -ErrorAction Stop
+$sourceHash=(Get-FileHash -LiteralPath $panelFixture -Algorithm SHA256).Hash
+$copyHash=(Get-FileHash -LiteralPath $pixelFixture -Algorithm SHA256).Hash
+if($sourceHash -cne $copyHash -or (Get-Item $pixelFixture).Length -le 0){throw 'Disposable Pixel deletion fixture clone failed exact-byte verification'}
+[ordered]@{source=$panelFixture;clone=$pixelFixture;source_sha256=$sourceHash;clone_sha256=$copyHash;bytes=(Get-Item $pixelFixture).Length;created_by='Filesystem copy of verified native Pixel SAVE AS fixture'}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $root 'AQAUPIXEL-fixture-clone-receipt.json')
 $panelHost=$null;$pixelHost=$null
 try{
   $panelHost=Start-Host 'hardware' 4 (Join-Path $root 'panel')

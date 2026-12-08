@@ -72,6 +72,12 @@ public static class PackageGuiExtra
         try { Mouse(target,fx,fy,false); }
         finally { SendShift(false); }
     }
+    public static void ShiftPressKey(IntPtr target, ushort virtualKey)
+    {
+        SendShift(true);
+        try { PressKey(target, virtualKey); }
+        finally { SendShift(false); }
+    }
     public static void PressKey(IntPtr target, ushort virtualKey)
     {
         uint pid;

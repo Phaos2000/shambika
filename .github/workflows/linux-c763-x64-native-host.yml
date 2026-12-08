@@ -1,0 +1,203 @@
+name: Corrected c763-lineage Linux x64 native host acceptance
+on:
+  push:
+    branches: [qa/025-linux-x64-native-host-c763-20261208]
+    paths: ['.github/workflows/linux-c763-x64-native-host.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: corrected-c763-linux-x64-native-host
+  cancel-in-progress: false
+jobs:
+  native-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify completed c763-lineage Linux package job
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gh api repos/$GITHUB_REPOSITORY/actions/jobs/147627561671 > evidence/package-job.json
+          python3 - <<'PY'
+          import json
+          j=json.load(open("evidence/package-job.json"))
+          assert j["status"]=="completed" and j["conclusion"]=="success",j
+          print("PASS recovered Linux x64 package job",j["id"],j["conclusion"])
+          PY
+      - name: Verify and extract exact corrected x64 artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/artifact-zip evidence/package
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/48102327472/artifacts > evidence/artifacts.json
+          python3 - evidence/artifacts.json <<'PY'
+          import json,sys
+          j=json.load(open(sys.argv[1]))
+          a=[x for x in j["artifacts"] if x["name"]=="Shambika-linux-x64" and not x["expired"]]
+          assert len(a)==1,a
+          assert a[0]["workflow_run"]["head_sha"]=="cba6f0e194fed0db1d9d9497cc9f798820b57371",a[0]
+          assert a[0]["digest"]=="sha256:8ef94c26050fdb5c8128ea229d7d57bdbbaf51e97f7f1f789ac063c56ce5f1b7",a[0]
+          open("evidence/artifact-id.txt","w").write(str(a[0]["id"])+"\n")
+          open("evidence/artifact-digest.txt","w").write(a[0]["digest"]+"\n")
+          PY
+          id=$(cat evidence/artifact-id.txt)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > evidence/artifact-zip/package.zip
+          echo '8ef94c26050fdb5c8128ea229d7d57bdbbaf51e97f7f1f789ac063c56ce5f1b7  evidence/artifact-zip/package.zip' | sha256sum -c
+          unzip -q evidence/artifact-zip/package.zip -d evidence/artifact-zip/extracted
+          tarball=$(find evidence/artifact-zip/extracted -type f -name 'Shambika-linux-x64.tar.gz' -print -quit)
+          test -n "$tarball"
+          echo '8d079d6cbb2a45c903945c06cc49f8ab9d20f95499a6b679eec9e2e99be5993f  '"$tarball" | sha256sum -c
+          tar -xzf "$tarball" -C evidence/package
+          vst=evidence/package/Shambika.vst3/Contents/x86_64-linux/Shambika.so
+          lv2=evidence/package/Shambika.lv2/libShambika.so
+          standalone=evidence/package/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          printf '%s\n' 'fab34f579eefdad754285386c8008d15a0b38894f12c3b2ce721c3c6ba0df204  evidence/package/Shambika.vst3/Contents/x86_64-linux/Shambika.so' '625ac06505edde5472ee178700baf32cf05165e736cdfada48df8625c9ee59bf  evidence/package/Shambika.lv2/libShambika.so' '0df6113453294a643d992d1d686999e86d4de63efb33344f2c69f13f168c729b  evidence/package/Shambika' | sha256sum -c | tee evidence/module-identity.log
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee evidence/standalone-elf.txt
+          printf '%s\n' "$PWD/$vst" > evidence/vst3-module.path
+          sha256sum "$vst" "$lv2" "$standalone" > evidence/module-sha256.txt
+      - name: Install native REAPER, JACK and LV2 GUI host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq jackd2 jack-tools jalv lilv-utils libgtk-3-0t64 libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcursor1 libxcomposite1 libxinerama1 libxrandr2 libxrender1 libcurl4t64 libgl1 xvfb xauth x11-utils
+          mkdir -p host
+          curl -fsSL --retry 2 https://www.reaper.fm/files/7.x/reaper786_linux_x86_64.tar.xz -o host/reaper786_linux_x86_64.tar.xz
+          echo 'c2f9d8616bd1dc6175993b82451e1c6e352c6761e7ae6d72400a3f3dfb03bedb  host/reaper786_linux_x86_64.tar.xz' | sha256sum -c
+          tar -xJf host/reaper786_linux_x86_64.tar.xz -C host
+          app=$(find "$PWD/host" -type f -name reaper -print -quit)
+          test -x "$app"
+          echo "REAPER_EXE=$app" >> "$GITHUB_ENV"
+      - name: Native REAPER playback, editor lifecycle and fresh-project reopening
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD/evidence/reaper"
+          mkdir -p "$root/home" "$root/config"
+          expected=$(cat evidence/vst3-module.path)
+          cat > "$root/config/reaper.ini" <<EOF
+          [REAPER]
+          vstpath64=$PWD/evidence/package
+          vstpath=$PWD/evidence/package
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          audiodev=jack
+          mode=0
+          dummy_srate=48000
+          dummy_blocksize=512
+          EOF
+          cp .github/scripts/linux_reaper_session.lua "$root/session.lua"
+          printf '%s\n' 'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/create.lua"
+          printf '%s\n' 'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/reopen.lua"
+          Xvfb :97 -screen 0 1920x1200x24 -nolisten tcp > "$root/xvfb.log" 2>&1 &
+          xpid=$!
+          jackpid=
+          pid=
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "${jackpid:-}" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:97 REAPER_TEST_ROOT="$root" HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" JACK_DEFAULT_SERVER=shambikaqa
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          xdpyinfo >/dev/null
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > "$root/jack-dummy.log" 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > "$root/jack-ports.log" 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          grep -q 'system:playback_1' "$root/jack-ports.log"
+          common=(-newinst -nosplash -ignoreerrors -cfgfile "$root/config/reaper.ini")
+          for phase in create reopen; do
+            if [ "$phase" = create ]; then args=(-new "$root/create.lua"); marker='PASS PHASE1'; else args=("$root/reaper-session.rpp" "$root/reopen.lua"); marker='PASS COMPLETE'; fi
+            "$REAPER_EXE" "${common[@]}" "${args[@]}" > "$root/$phase.stdout.log" 2>&1 &
+            pid=$!
+            loaded=0; doneflag=0
+            for i in {1..180}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if grep -Fq "$expected" "/proc/$pid/maps"; then
+                grep -F "$expected" "/proc/$pid/maps" > "$root/$phase.mapped-module.log"
+                loaded=1
+              fi
+              if [ -f "$root/reaper-session.log" ]; then
+                if grep -q 'FAIL ' "$root/reaper-session.log"; then break; fi
+                if grep -Fq "$marker" "$root/reaper-session.log"; then doneflag=1; break; fi
+              fi
+              sleep 1
+            done
+            xwininfo -root -tree > "$root/$phase.windows.log" 2>&1 || true
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            pid=
+            cat "$root/reaper-session.log" 2>/dev/null || true
+            test "$loaded" = 1
+            test "$doneflag" = 1
+            ! grep -q 'FAIL ' "$root/reaper-session.log"
+            sha256sum -c evidence/module-sha256.txt
+            test -s "$root/reaper-session.rpp"
+          done
+          cp "$root/reaper-session.rpp" evidence/reaper-session.rpp
+          cp "$root/reaper-session.log" evidence/reaper-session.log
+      - name: Native LV2 instantiate and open editor three times
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JACK_DEFAULT_SERVER=shambikaqa LV2_PATH="$PWD/evidence/package"
+          jackpid=
+          pid=
+          Xvfb :98 -screen 0 1920x1200x24 -nolisten tcp > evidence/lv2-xvfb.log 2>&1 &
+          xpid=$!
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "${jackpid:-}" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:98
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/lv2-jack.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > evidence/lv2-jack-ports.log 2>&1 && break; sleep .25; done
+          for n in 1 2 3; do
+            name="ShambikaQA$n"
+            jalv.gtk3 -x -n "$name" -b 2048 https://github.com/phaos2000/shambika > "evidence/jalv-$n.log" 2>&1 &
+            pid=$!
+            visible=0; registered=0
+            for i in {1..30}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              xwininfo -root -tree > "evidence/jalv-$n-windows.log" 2>&1 || true
+              if grep -Eqi 'Shambika|Jalv' "evidence/jalv-$n-windows.log"; then visible=1; fi
+              jack_lsp > "evidence/jalv-$n-ports.log" 2>&1 || true
+              if grep -q "$name:" "evidence/jalv-$n-ports.log"; then registered=1; fi
+              if [ "$visible" = 1 ] && [ "$registered" = 1 ]; then break; fi
+              sleep 1
+            done
+            kill -0 "$pid"
+            test "$visible" = 1 && test "$registered" = 1
+            python3 - "$name" <<'PY'
+          import subprocess,sys
+          name=sys.argv[1]
+          ports=subprocess.check_output(["jack_lsp"],text=True).splitlines()
+          outputs=[p for p in ports if p.startswith(name+":") and "audio_out_" in p]
+          assert len(outputs)>=2,outputs
+          subprocess.run(["jack_connect",outputs[0],"system:playback_1"],check=True)
+          subprocess.run(["jack_connect",outputs[1],"system:playback_2"],check=True)
+          PY
+            jack_lsp -c > "evidence/jalv-$n-connections.log"
+            sleep 2
+            kill "$pid"
+            wait "$pid" || true
+            pid=
+          done
+          echo 'PASS native LV2 instantiate, audio routing and three editor lifecycles' | tee evidence/lv2-native-host-verdict.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corrected-c763-linux-x64-native-host-evidence
+          path: evidence/
+          retention-days: 30

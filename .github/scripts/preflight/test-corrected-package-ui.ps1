@@ -101,7 +101,15 @@ function Start-Host([string]$theme,[int]$zoom,[string]$stage){
   $modules=@((Get-Process -Id $proc.Id).Modules|Where-Object ModuleName -ieq 'Shambika.vst3')
   if($modules.Count -ne 1 -or $modules[0].FileName -ine $mappedDll -or (Get-FileHash $modules[0].FileName).Hash -ine $env:MODULE_SHA){throw 'OS-mapped module is not exact corrected VST3'}
   $clientW=[UiProbe]::Width($hwnd);$clientH=[UiProbe]::Height($hwnd)
-  $actualScale=if($theme -eq 'hardware'){if($clientW -ge 2016 -and $clientH -ge 1296){'200%'}else{'100%'}}else{if($clientW -ge 1280 -and $clientH -ge 800){'200%'}else{'150%'}}
+  if($theme -eq 'hardware' -and $zoom -eq 4){
+    if($clientW -ne 1008 -or $clientH -ne 648){throw "Panel 100% client mismatch: ${clientW}x${clientH}, expected 1008x648"}
+    $actualScale='100%'
+  }elseif($theme -eq 'pixel' -and $zoom -eq 2){
+    if($clientW -ne 640 -or $clientH -ne 400){throw "Pixel 100% client mismatch: ${clientW}x${clientH}, expected 640x400"}
+    $actualScale='100%'
+  }else{
+    $actualScale=if($theme -eq 'hardware'){if($clientW -ge 2016 -and $clientH -ge 1296){'200%'}else{'100%'}}else{if($clientW -ge 1280 -and $clientH -ge 800){'200%'}else{"$($zoom*50)%"} }
+  }
   $module=[ordered]@{theme=$theme;requested_zoom=$zoom;client_width=$clientW;client_height=$clientH;scale_observed=$actualScale;screen=$screen;module_sha256=(Get-FileHash $mappedDll).Hash;module_path=$mappedDll;process_id=$proc.Id}
   $module|ConvertTo-Json -Depth 5|Set-Content (Join-Path $stage 'module-and-scale.json')
   [PackageGui]::FocusEditor($hwnd);Start-Sleep -Milliseconds 300
@@ -294,10 +302,15 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   PixelClick $uiHost 300 170
   Start-Sleep -Milliseconds 100
   for($i=0;$i -lt 48;$i++){[PackageGuiExtra]::PressKey($uiHost.hwnd,8)}
-  [PackageGuiExtra]::TypeText($uiHost.hwnd,$name)
+  # Pixel's custom editor supports Ctrl+V; use clipboard paste instead of the
+  # Unicode SendInput path that corrupted the leading AQA characters.
+  Set-Clipboard -Value $name
+  if((Get-Clipboard -Raw) -cne $name){throw "Clipboard readback mismatch for $name"}
+  [PackageGuiExtra]::PasteClipboard($uiHost.hwnd)
   Start-Sleep -Milliseconds 180
   Capture $uiHost ($name+'-save-dialog.png') | Out-Null
   # SAVE AS is the lower-right confirmation key in the actual modal.
+  $saveStarted=[DateTime]::UtcNow
   PixelClick $uiHost 460 321
   Start-Sleep -Milliseconds 600
   Capture $uiHost ($name+'-after-save.png') | Out-Null
@@ -320,7 +333,11 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   }
   $file=$found[0].FullName
   $script:presetDir=$found[0].DirectoryName
-  [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Disposable native user preset created';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-after-save.png'));status='PASS';detail=$file})
+  $item=Get-Item -LiteralPath $file
+  if($item.Name -cne ($name+'.eurekapreset') -or $item.Length -le 0 -or $item.LastWriteTimeUtc -lt $saveStarted){throw "SAVE AS readback mismatch: expected $name.eurekapreset, found $($item.FullName) length=$($item.Length)"}
+  $saveReceipt=[ordered]@{expected_name=$name;actual_filename=$item.Name;actual_path=$item.FullName;bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash;last_write_utc=$item.LastWriteTimeUtc.ToString('o');dialog_screenshot=(Join-Path $uiHost.stage ($name+'-save-dialog.png'));after_save_screenshot=(Join-Path $uiHost.stage ($name+'-after-save.png'))}
+  $saveReceipt|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-save-readback.json'))
+  [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Exact disposable native user preset filename created and read back';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-after-save.png'));status='PASS';detail=($saveReceipt|ConvertTo-Json -Compress)})
 }
 function TestPixelPanels($uiHost){
   $base=Capture $uiHost '00-base.png';$baseline=Snap $uiHost 'ui-baseline'
@@ -470,7 +487,7 @@ function TestPanelControls($uiHost){
 # Create two valid user presets with the actual packaged Pixel SAVE AS dialog.
 $fixtureHost=$null
 try{
-  $fixtureHost=Start-Host 'pixel' 3 (Join-Path $root 'fixture-maker')
+  $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root 'fixture-maker')
   foreach($name in @('AQAUPANEL','AQAUPIXEL')){TestPixelFixtureSave $fixtureHost $name}
 }finally{Stop-Host $fixtureHost}
 $panelHost=$null;$pixelHost=$null
@@ -482,7 +499,7 @@ try{
   Record 'Panel-preset-delete-modal' $panelHost.theme $panelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $panelHost.stage 'delete-success-feedback.png') 'PASS' ($panelDelete|ConvertTo-Json -Compress)
 }finally{Stop-Host $panelHost}
 try{
-  $pixelHost=Start-Host 'pixel' 3 (Join-Path $root 'pixel')
+  $pixelHost=Start-Host 'pixel' 2 (Join-Path $root 'pixel')
   [void](Capture $pixelHost '00-base.png');[void](Snap $pixelHost 'pixel-baseline')
   TestPixelPanels $pixelHost
   TestPixelControls $pixelHost

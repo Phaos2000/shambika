@@ -1,0 +1,99 @@
+name: Post-freeze ARM64 SMR4 NEON experiment
+on:
+  push:
+    branches: [perf/macos-arm64-smr4-postfreeze-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    runs-on: macos-15
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          path: frozen
+          submodules: recursive
+          persist-credentials: false
+      - name: Build matched universal engines and filter probes
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = arm64
+          {
+            echo 'Hosted correctness and exploratory filter timing only'
+            uname -a
+            sw_vers
+            c++ --version
+            git rev-parse HEAD
+            git -C frozen rev-parse HEAD
+          } | tee evidence/environment.txt
+          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          command -v ninja >/dev/null || brew install ninja
+          for v in ref opt; do
+            source="$PWD"
+            extra=()
+            if [ "$v" = ref ]; then
+              source="$PWD/frozen"
+            else
+              extra=(-DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=ON)
+            fi
+            cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
+              -DSHAMBIKA_SOURCE="$source" -DCMAKE_BUILD_TYPE=Release \
+              '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+              -DAMBIKA_BUILD_PLUGIN=OFF -DBUILD_TESTING=ON \
+              -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
+              -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON \
+              -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              "${extra[@]}" 2>&1 | tee "evidence/configure-$v.log"
+            nice -n 5 cmake --build "build-$v" --target realtime_check ambika_macos_smr4_probe \
+              ambika_ladder_convergence_test --parallel 2 2>&1 | tee "evidence/build-$v.log"
+            lipo "build-$v/ambika_macos_smr4_probe" -verify_arch arm64 x86_64
+            cp "build-$v/compile_commands.json" "evidence/compile-$v.json"
+            otool -arch arm64 -tvV "build-$v/ambika_macos_smr4_probe" > "evidence/disassembly-$v.txt"
+          done
+          grep -Fx 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON:BOOL=ON' build-opt/CMakeCache.txt
+      - name: Exact filter PCM, self-oscillation and transitions
+        id: filter
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          for v in ref opt; do
+            "build-$v/ambika_macos_smr4_probe" "evidence/$v.raw" | tee "evidence/probe-$v.log"
+          done
+          shasum -a 256 evidence/*.raw | tee evidence/pcm-sha256.txt
+          cmp evidence/ref.raw evidence/opt.raw
+      - name: Native engine PCM and latency
+        id: engine
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/macos_engine_pair.py \
+            build-ref/realtime_check build-opt/realtime_check evidence/pairs 0
+      - name: Nonlinear solver convergence
+        id: convergence
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          build-opt/plugin/ambika_ladder_convergence_test | tee evidence/convergence.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-smr4-neon-hosted
+          path: evidence/
+          if-no-files-found: error
+      - name: Correctness gate
+        if: always()
+        env:
+          FILTER: ${{ steps.filter.outcome }}
+          ENGINE: ${{ steps.engine.outcome }}
+          CONVERGENCE: ${{ steps.convergence.outcome }}
+        run: test "$FILTER" = success && test "$ENGINE" = success && test "$CONVERGENCE" = success

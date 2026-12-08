@@ -25,3 +25,9 @@ option(AMBIKA_TEST_TWO_LANE_POLICY "Compare partially occupied filter batches" O
 if(AMBIKA_TEST_TWO_LANE_POLICY)
   target_compile_definitions(ambika_engine PRIVATE AMBIKA_TEST_TWO_LANE_POLICY=1)
 endif()
+
+if(APPLE)
+  add_executable(ambika_macos_smr4_probe macos_smr4_probe.cc)
+  target_compile_features(ambika_macos_smr4_probe PRIVATE cxx_std_20)
+  target_link_libraries(ambika_macos_smr4_probe PRIVATE ambika_engine)
+endif()

@@ -1,0 +1,17 @@
+name: Linux final qualification workflow parser probe
+on:
+  push:
+    branches: [qa/025-linux-final-b67a646-20261208]
+    paths: ['.github/workflows/linux-final-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm workflow execution
+        run: |
+          set -euo pipefail
+          echo "workflow parser and runner PASS"
+          uname -a

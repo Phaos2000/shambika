@@ -803,6 +803,17 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 
 	# Host-side test: loads the built VST3 bundle like a DAW would.
 	if(BUILD_TESTING)
+		if(APPLE)
+			option(AMBIKA_BUILD_MAC_CPU_HOST "Build the independent macOS whole-plugin timing host" OFF)
+			if(AMBIKA_BUILD_MAC_CPU_HOST)
+				juce_add_console_app(ambika_macos_cpu_host PRODUCT_NAME "ambika_macos_cpu_host")
+				target_sources(ambika_macos_cpu_host PRIVATE tests/perf/macos_plugin_host.cpp)
+				target_compile_definitions(ambika_macos_cpu_host PRIVATE
+					JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+				target_link_libraries(ambika_macos_cpu_host PRIVATE
+					juce::juce_audio_processors juce::juce_gui_basics juce::juce_recommended_config_flags)
+			endif()
+		endif()
 		juce_add_console_app(ambika_plugin_host_test PRODUCT_NAME "ambika_plugin_host_test")
 		target_sources(ambika_plugin_host_test PRIVATE tests/plugin_host_test.cpp)
 		target_compile_definitions(ambika_plugin_host_test PRIVATE

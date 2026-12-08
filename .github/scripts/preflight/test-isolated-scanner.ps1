@@ -17,7 +17,8 @@ $ini=Join-Path $hostDir 'reaper.ini'
 $row='Shambika.vst3=0022093D3182DD01,35863164{ABCDEF019182FAEB416B767353686231,Shambika (Phaos)!!!VSTi'
 [IO.File]::WriteAllText($cache,("[vstcache]"+[Environment]::NewLine+$row+[Environment]::NewLine),[Text.Encoding]::GetEncoding(28591))
 $only=(Get-Item -LiteralPath $bundle).Parent.FullName
-@('[REAPER]',"vstpath64=$only","vstpath=$only",'vst_scan=0','vstpath_root=0','audiocfgopen=0','audiocloseinactive=0','audioclosestop=0','numrecent=0','newprojdo=0','verchk=0','[audioconfig]','mode=4','dummy_srate=48000','dummy_blocksize=512')|Set-Content -LiteralPath $ini -Encoding ASCII
+$orderedVst64='%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;'+$only
+@('[REAPER]',"vstpath64=$orderedVst64","vstpath=$only",'vst_scan=0','vstpath_root=0','audiocfgopen=0','audiocloseinactive=0','audioclosestop=0','numrecent=0','newprojdo=0','verchk=0','[audioconfig]','mode=4','dummy_srate=48000','dummy_blocksize=512')|Set-Content -LiteralPath $ini -Encoding ASCII
 # Negative-control decoy: if REAPER scans the system VST3 folder despite
 # isolated startup scanning being disabled, its name will pollute the index.
 $systemVst=Join-Path $env:CommonProgramFiles 'VST3'

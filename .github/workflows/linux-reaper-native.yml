@@ -23,7 +23,7 @@ jobs:
       - name: Isolated Linux host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcursor1 libxcomposite1 libxinerama1 libxrandr2 libxrender1 libcurl4t64 libgl1 xvfb xauth x11-utils
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y jackd2 jack-tools libgtk-3-0t64 libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcursor1 libxcomposite1 libxinerama1 libxrandr2 libxrender1 libcurl4t64 libgl1 xvfb xauth x11-utils
       - name: Verified native REAPER and exact two Linux packages
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
           newprojdo=0
           verchk=0
           [audioconfig]
-          audiodev=dummy
+          audiodev=jack
           mode=0
           dummy_srate=48000
           dummy_blocksize=512
@@ -96,10 +96,18 @@ jobs:
           Xvfb :97 -screen 0 1920x1200x24 -nolisten tcp > evidence/xvfb.log 2>&1 &
           xpid=$!
           pid=
-          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          jackpid=
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "${jackpid:-}" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
           export DISPLAY=:97
           for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
           xdpyinfo >/dev/null
+          export JACK_DEFAULT_SERVER=shambikaqa
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/jack-dummy.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > evidence/jack-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          jack_lsp | tee evidence/jack-ports.log
+          grep -q 'system:playback_1' evidence/jack-ports.log
           for arm in frozen candidate; do
             root="$PWD/evidence/$arm"
             export REAPER_TEST_ROOT="$root" HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config"

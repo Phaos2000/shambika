@@ -40,6 +40,10 @@ endif()
 
 # Linux-only runtime dispatch witness, using the same production dispatcher.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  add_executable(realtime_check_thread realtime_check.cc)
+  target_compile_features(realtime_check_thread PRIVATE cxx_std_20)
+  target_compile_definitions(realtime_check_thread PRIVATE AMBIKA_THREAD_CLOCK=1)
+  target_link_libraries(realtime_check_thread PRIVATE ambika_engine)
   add_executable(linux_arm64_dispatch_probe linux_arm64_dispatch_probe.cc)
   target_compile_features(linux_arm64_dispatch_probe PRIVATE cxx_std_20)
   target_link_libraries(linux_arm64_dispatch_probe PRIVATE ambika_engine)

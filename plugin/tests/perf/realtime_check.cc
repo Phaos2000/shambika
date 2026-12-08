@@ -7,6 +7,9 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#if defined(AMBIKA_THREAD_CLOCK) && defined(__linux__)
+#include <time.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -95,7 +98,17 @@ void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept 
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { allocation::freeAligned(p); }
 
 using ambika::plugin::Engine;
+#if defined(AMBIKA_THREAD_CLOCK) && defined(__linux__)
+struct Clock {
+  static std::chrono::nanoseconds now() {
+    timespec t{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) std::abort();
+    return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+  }
+};
+#else
 using Clock = std::chrono::steady_clock;
+#endif
 
 static bool allocationSelfTest() {
   allocation::allocations = allocation::frees = 0;

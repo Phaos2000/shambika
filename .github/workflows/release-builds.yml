@@ -1,10 +1,10 @@
-name: Shambika builds and stress tests
+name: Shambika 0.2.5 macOS universal build on Intel
 # Builds and packages Windows, macOS (universal) and Linux, then runs the
 # whole test suite, a release stress test and pluginval/auval on each.
 # Packages are workflow artifacts only: no release, no tag.
 on:
   push:
-    branches: [qa/025-mac-linux-20261208-110829]
+    branches: [qa/025-mac-intel-20261208]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,10 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: linux-x64
-            runner: ubuntu-24.04
           - target: mac-universal
-            runner: macos-15
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     defaults:

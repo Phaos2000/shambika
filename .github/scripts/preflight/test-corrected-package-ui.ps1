@@ -243,20 +243,6 @@ function UnprotectPreset([string]$file,$protection){
   if($protection -and $protection.stream){$protection.stream.Dispose()}
   if($protection -and $protection.originalAcl){Set-Acl -LiteralPath $file -AclObject $protection.originalAcl}
 }
-function PanelDeleteContext($uiHost,[string]$presetName,[string]$tag){
-  if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'));throw "Panel preset row not selectable: $presetName"}
-  # HardwarePanelView opens its custom context menu on Shift+F10. The menu
-  # deliberately clears accessibility proxies; use its documented keyboard
-  # navigation (LOAD -> EDIT -> DELETE, then CANCEL -> CONFIRM DELETE).
-  [System.Windows.Forms.SendKeys]::SendWait("+{F10}")
-  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 180
-  [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-context-menu.png')))
-  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{DOWN}{ENTER}")
-  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 180
-  [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-confirm-menu.png')))
-  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
-  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 250
-}
 function WaitPresetModal($uiHost,[string]$file,[string]$tag){
   if($uiHost.theme -eq 'pixel'){
     # Native right-click on the selected user-preset row opens the packaged context menu.
@@ -268,7 +254,17 @@ function WaitPresetModal($uiHost,[string]$file,[string]$tag){
     PixelClick $uiHost 256 212
   }else{
     $presetName=[IO.Path]::GetFileNameWithoutExtension($file)
-    PanelDeleteContext $uiHost $presetName $tag
+    if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'));throw "Panel preset row not selectable: $presetName"}
+    # Native Panel context menu opens on Shift+F10; its keyboard order is
+    # LOAD, EDIT, DELETE, then CANCEL, CONFIRM DELETE.
+    [PackageGuiExtra]::ShiftPressKey($uiHost.hwnd,0x79);Start-Sleep -Milliseconds 180
+    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-context-menu.png')))
+    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
+    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
+    [PackageGui]::Key($uiHost.hwnd,13);Start-Sleep -Milliseconds 180
+    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-confirm-menu.png')))
+    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
+    [PackageGui]::Key($uiHost.hwnd,13);Start-Sleep -Milliseconds 250
   }
   $modal=WaitModal 'Trash unavailable'
   $names=ModalEvidence $modal (Join-Path $uiHost.stage ($tag+'-modal.png'))
@@ -456,8 +452,7 @@ function TestPanelControls($uiHost){
     }
     # The setup panel consumes the whole surface; Escape returns to the page
     # beneath it (HardwarePanelView::keyPressed).
-    [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
-    [System.Windows.Forms.SendKeys]::Flush()
+    [PackageGui]::Key($uiHost.hwnd,27)
     Start-Sleep -Milliseconds 250
     $closed=Capture $uiHost ($name+'-closed.png')
     $closeDiff=[PackageGui]::Difference($base,$closed)

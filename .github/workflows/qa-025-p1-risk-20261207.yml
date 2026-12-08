@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0  # the exact frozen ef9f6a0 must be available for proof
           persist-credentials: false
       - name: Freeze source proof; QA tests only
         shell: pwsh

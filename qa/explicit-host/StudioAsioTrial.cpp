@@ -230,8 +230,39 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     const auto error=device->open(inputs,outputs,48000.0,256);
     require(error.isEmpty() && device->isOpen(),"Studio ASIO failed to open");
     struct ScopeClose {
-        juce::AudioIODevice* device;
-        ~ScopeClose(){if(device){device->stop();device->close();}}
+        juce::AudioIODevice* device = nullptr;
+        bool startAttempted = false;
+        bool stopped = false;
+        bool closed = false;
+        int stopCalls = 0;
+        int closeCalls = 0;
+        juce::String closeError;
+
+        void start(juce::AudioIODeviceCallback* callback) {
+            require(device != nullptr && !closed, "Invalid ASIO device lifecycle start");
+            startAttempted = true;
+            device->start(callback);
+        }
+        void stopOnce() {
+            if (device != nullptr && startAttempted && !stopped) {
+                device->stop();
+                stopped = true;
+                ++stopCalls;
+            }
+        }
+        juce::String closeOnce() {
+            if (device != nullptr && !closed) {
+                stopOnce();
+                closeError = device->close();
+                closed = true;
+                ++closeCalls;
+            }
+            return closeError;
+        }
+        ~ScopeClose() noexcept {
+            try { (void) closeOnce(); }
+            catch (...) {}
+        }
     } autoClose{device.get()};
     require(device->getName().equalsIgnoreCase(name),"Wrong activated ASIO device name");
     const auto driverMappedPath=mappedStudioDriverPath();
@@ -270,7 +301,7 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     plugin.prepareToPlay(negotiatedRate,negotiatedFrames);
     Callback callback(plugin,negotiatedRate);
     const auto nativePreStart=device->getXRunCount();
-    device->start(&callback);
+    autoClose.start(&callback);
     const auto nativeBefore=device->getXRunCount(); // raw driver counter while active
     for(int elapsed=0;elapsed<5600;elapsed+=25){
         juce::Thread::sleep(25);
@@ -284,7 +315,7 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     const auto nativeAfter=device->getXRunCount(); // sample before stop/reset
     const auto activeRate=device->getCurrentSampleRate();
     const auto activeFrames=device->getCurrentBufferSizeSamples();
-    device->stop();
+    autoClose.stopOnce();
     plugin.releaseResources();
     drainMessageThread();
     juce::MemoryBlock saved;
@@ -302,10 +333,20 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     }
     const auto actualRate=device->getCurrentSampleRate();
     const auto actualFrames=device->getCurrentBufferSizeSamples();
+    const auto deviceName=device->getName();
+    const auto deviceType=device->getTypeName();
+    const auto inputLatency=device->getInputLatencyInSamples();
+    const auto outputLatency=device->getOutputLatencyInSamples();
     const auto activeRms=std::sqrt(callback.activeSum.load()/(double)std::max<juce::uint64>(1,callback.activeSamples.load()));
     const auto tailRms=std::sqrt(callback.tailSum.load()/(double)std::max<juce::uint64>(1,callback.tailSamples.load()));
     const auto inputRms=std::sqrt(callback.inputSum.load()/(double)std::max<juce::uint64>(1,callback.inputSamples.load()));
-    const bool validSoftware=playingDuringMeasurement && activeRate==negotiatedRate
+
+    // Close is explicitly completed and checked before writing a PASS receipt.
+    // The scope destructor is only a fallback and becomes a no-op after this.
+    const auto closeError=autoClose.closeOnce();
+    const bool lifecyclePass=autoClose.closed && autoClose.stopCalls==1
+        && autoClose.closeCalls==1 && closeError.isEmpty();
+    const bool validCallback=playingDuringMeasurement && activeRate==negotiatedRate
         && activeFrames==negotiatedFrames
         && (!freshProcessRestore || restoredParameterImage)
         && callback.callbacks.load()>100
@@ -322,6 +363,7 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
         && callback.overruns.load()==0
         && actualRate==negotiatedRate && actualFrames==negotiatedFrames
         && (nativeBefore<0 || nativeAfter<0 || nativeAfter==nativeBefore);
+    const bool validSoftware=validCallback && lifecyclePass;
     auto report=juce::var(new juce::DynamicObject());
     auto* data=report.getDynamicObject();
     data->setProperty("source",correctedCandidateSource);
@@ -329,8 +371,8 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     data->setProperty("phase",freshProcessRestore?"reopen":"create");
     data->setProperty("driver","Studio USB ASIO Driver");
     data->setProperty("driver_clsid","{AA574D50-0956-4E63-9079-9592460984E0}");
-    data->setProperty("device_name",device->getName());
-    data->setProperty("device_type",device->getTypeName());
+    data->setProperty("device_name",deviceName);
+    data->setProperty("device_type",deviceType);
     data->setProperty("mapped_driver_path",driverMappedPath);
     data->setProperty("mapped_driver_sha256",driverMappedSha);
     data->setProperty("actual_driver_playing",playingDuringMeasurement);
@@ -338,8 +380,13 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     data->setProperty("input_capture_enabled",false);
     data->setProperty("sample_rate_hz",negotiatedRate);
     data->setProperty("buffer_frames",negotiatedFrames);
-    data->setProperty("input_latency_samples",device->getInputLatencyInSamples());
-    data->setProperty("output_latency_samples",device->getOutputLatencyInSamples());
+    data->setProperty("input_latency_samples",inputLatency);
+    data->setProperty("output_latency_samples",outputLatency);
+    data->setProperty("device_stop_calls",autoClose.stopCalls);
+    data->setProperty("device_close_calls",autoClose.closeCalls);
+    data->setProperty("device_closed",autoClose.closed);
+    data->setProperty("device_close_error",closeError);
+    data->setProperty("device_lifecycle_gate",lifecyclePass?"PASS":"FAIL");
     data->setProperty("callbacks",(juce::int64)callback.callbacks.load());
     data->setProperty("frames_delivered",(juce::int64)callback.frames.load());
     data->setProperty("callback_over_budget",(juce::int64)callback.overruns.load());

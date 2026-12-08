@@ -11,6 +11,9 @@
 #include <vector>
 #if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2)
 #include "../engine/dsp_cpu.h"
+#endif
+#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2) && (defined(__x86_64__) || defined(_M_X64))
+#define AMBIKA_PAIR_TEST_RUNTIME_AVX2_X86 1
 void PairLimitVectorTest(const float* table, const float* input, float* output);
 void Continuous4PVectorTest(const float* input, float factor, float* output);
 #elif defined(__AVX2__) || defined(_M_AVX2)
@@ -114,8 +117,12 @@ int main() {
     std::printf("Pair inverse rounding environments: %u modes, %u cells\n", modes, roundingChecks);
   }
 
-#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2) || defined(__AVX2__) || defined(_M_AVX2)
-#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2)
+#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2) && !defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2_X86)
+  check(!ambika::plugin::DspAvx2Enabled(), "non-x86 slice must not enable AVX2");
+  std::printf("AVX2 pair/clamp tests skipped: non-x86 slice\n");
+#endif
+#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2_X86) || defined(__AVX2__) || defined(_M_AVX2)
+#if defined(AMBIKA_PAIR_TEST_RUNTIME_AVX2_X86)
   // The caller remains baseline ISA; only the vector wrappers use AVX2.
   if (!ambika::plugin::DspAvx2Enabled()) {
     std::printf("AVX2 pair/clamp tests skipped: CPU/OS dispatch not supported\n");

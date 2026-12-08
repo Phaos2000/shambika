@@ -1,90 +1,150 @@
-name: Shambika 0.2.5 exact-path P0 host gate
+name: Shambika corrected 0.2.5 exact-path host qualification
 on:
   push:
-    branches: [qa/025-explicit-host-physical-ready-20261207]
+    branches: [qa/025-corrected-explicit-host-20261208]
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: corrected-025-exact-host
+  cancel-in-progress: false
 jobs:
-  explicit-host:
+  corrected-host:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 100
     env:
-      FROZEN: ef9f6a074fba51aff074c41d670cf6af96b2eab5
-      PRODUCER: '47945738266'
-      WINDOWS_JOB: '147071570538'
-      ARTIFACT: '16116644155'
-      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
-      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
-      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+      ORIGINAL_SOURCE: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+      FROZEN: c763d402de61a3b70ac7d1c45b679ca31f0b5f8e
+      PRODUCER: '47994170234'
+      WINDOWS_JOB: '147233346098'
+      QUALIFIED_HOST_BASE: 70c5ca4f63f80bec0499aa72528e2410e16defed
+      JUCE_PIN: 91ad83ae34a81e0833b1a2b0866f54846370ae53
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: false
-          fetch-depth: 0  # the exact frozen ef9f6a0 must be available for proof
+          fetch-depth: 0
           persist-credentials: false
-      - name: Freeze source proof; QA tests only
+      - name: Confirm separate QA-only host revision
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          git cat-file -e "$env:FROZEN^{commit}"
-          if($LASTEXITCODE){throw 'Frozen source missing'}
-          $diff=@(git diff --name-only $env:FROZEN)
-          $allow=@('.github/workflows/qa-025-explicit-host.yml','qa/explicit-host/CMakeLists.txt','qa/explicit-host/main.cpp','qa/explicit-host/gate.ps1','qa/explicit-host/StudioAsioTrial.cpp','qa/explicit-host/StudioAsioTrial.h')
-          if($diff.Count -ne 6 -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unapproved edits: $($diff -join ', ')"}
-          New-Item -ItemType Directory -Path evidence -Force|Out-Null
-          [ordered]@{source=$env:FROZEN;qa_head=$env:GITHUB_SHA;edited_files=$diff;production_source_unmodified=$true}|ConvertTo-Json | Set-Content evidence/source.json
-      - name: Download original successful Windows producer (no shipped rebuild)
+          git merge-base --is-ancestor $env:QUALIFIED_HOST_BASE HEAD
+          if($LASTEXITCODE){throw 'Original independently qualified host ancestor absent'}
+          $allow=@('.github/workflows/qa-025-explicit-host.yml','qa/explicit-host/main.cpp','qa/explicit-host/StudioAsioTrial.cpp')
+          $diff=@(git diff --name-only $env:QUALIFIED_HOST_BASE HEAD)
+          if($diff.Count -ne $allow.Count -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unexpected QA edits: $($diff -join ', ')"}
+          git diff --exit-code $env:ORIGINAL_SOURCE HEAD -- plugin
+          if($LASTEXITCODE){throw 'Host branch contains production changes'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{candidate_source=$env:FROZEN;original_host=$env:QUALIFIED_HOST_BASE;qa_head=$env:GITHUB_SHA;host_only_diff=$diff}|ConvertTo-Json -Depth 5|Set-Content evidence/source.json
+      - name: Wait for exact corrected Windows producer and verify its package
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
           $api="repos/$env:GITHUB_REPOSITORY/actions"
-          $art=gh api "$api/artifacts/$env:ARTIFACT"|ConvertFrom-Json
-          if($LASTEXITCODE){throw 'Artifact API failed'}
-          $job=gh api "$api/jobs/$env:WINDOWS_JOB"|ConvertFrom-Json
-          if($LASTEXITCODE){throw 'Windows producer job API failed'}
-          if($art.workflow_run.head_sha -cne $env:FROZEN -or $art.workflow_run.id -ne $env:PRODUCER -or $art.digest -cne "sha256:$env:ARCHIVE_SHA" -or $job.conclusion -cne 'success' -or $job.run_id -ne $env:PRODUCER -or $job.head_sha -cne $env:FROZEN){throw 'Producer provenance mismatch'}
-          New-Item -ItemType Directory -Path incoming -Force|Out-Null
-          $archive=Join-Path $PWD 'incoming/actions.zip'
-          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$env:ARTIFACT/zip") -PassThru -Wait -RedirectStandardOutput $archive -RedirectStandardError evidence/download.stderr
-          if($p.ExitCode -ne 0 -or (Get-FileHash $archive).Hash -ne $env:ARCHIVE_SHA){throw 'Producer archive mismatch'}
-          Expand-Archive $archive incoming/verified
-          $zip=(Resolve-Path incoming/verified/Shambika-windows-x64.zip).Path
-          if((Get-FileHash $zip).Hash -ne $env:PACKAGE_SHA){throw 'Release ZIP digest mismatch'}
-          Expand-Archive $zip incoming/package
-          $dll=(Resolve-Path incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
-          if((Get-FileHash $dll).Hash -ne $env:MODULE_SHA){throw 'Frozen VST3 digest mismatch'}
-          [ordered]@{zip=$zip;zip_sha256=$env:PACKAGE_SHA;module=$dll;module_sha256=$env:MODULE_SHA}|ConvertTo-Json | Set-Content evidence/package.json
-      - name: Build independent ASIO-capable QA host only
+          $deadline=[DateTimeOffset]::UtcNow.AddMinutes(65)
+          do {
+            $job=gh api "$api/jobs/$env:WINDOWS_JOB"|ConvertFrom-Json
+            if($LASTEXITCODE){throw 'Native candidate job lookup failed'}
+            if($job.head_sha -cne $env:FROZEN -or $job.run_id -ne [long]$env:PRODUCER){throw 'Candidate producer identity mismatch'}
+            if($job.status -eq 'completed'){break}
+            if([DateTimeOffset]::UtcNow -ge $deadline){throw 'Candidate producer did not reach a terminal result'}
+            Write-Output "Awaiting existing native Windows candidate job $env:WINDOWS_JOB (no compilation yet)"
+            Start-Sleep -Seconds 30
+          } while($true)
+          if($job.conclusion -ne 'success'){throw "Corrected candidate native Windows gate failed: $($job.conclusion). No host build."}
+          $listing=gh api "$api/runs/$env:PRODUCER/artifacts?name=Shambika-025-corrected-windows-x64"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Candidate artifact lookup failed'}
+          $art=@($listing.artifacts|Where-Object {$_.name -eq 'Shambika-025-corrected-windows-x64' -and !$_.expired})
+          if($art.Count -ne 1 -or $art[0].digest -notmatch '^sha256:[0-9a-f]{64}$' -or $art[0].workflow_run.head_sha -ne $env:FROZEN -or $art[0].workflow_run.id -ne [long]$env:PRODUCER){throw 'Ambiguous or unverified candidate artifact'}
+          New-Item -ItemType Directory -Force incoming|Out-Null
+          $archive=Join-Path $PWD 'incoming/candidate-actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$($art[0].id)/zip") -Wait -PassThru -RedirectStandardOutput $archive -RedirectStandardError evidence/download.stderr
+          if($p.ExitCode -ne 0 -or ('sha256:'+(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()) -cne $art[0].digest){throw 'Candidate Actions archive SHA mismatch'}
+          Expand-Archive -LiteralPath $archive -DestinationPath incoming/verified
+          $receipts=@(Get-ChildItem incoming/verified -Recurse -File -Filter package-receipt.json)
+          if($receipts.Count -ne 1){throw 'No unique corrected producer receipt'}
+          $receipt=Get-Content $receipts[0].FullName -Raw|ConvertFrom-Json
+          if($receipt.source -cne $env:FROZEN -or $receipt.original_source -cne $env:ORIGINAL_SOURCE -or $receipt.producer_run -ne $env:PRODUCER -or !$receipt.production_package_built -or $receipt.package_name -cne 'Shambika-0.2.5-alpha-windows-x64-corrected.zip'){throw 'Corrected producer receipt not bound to this candidate'}
+          foreach($h in @($receipt.package_sha256,$receipt.module_sha256,$receipt.standalone_sha256)){if($h -notmatch '^[0-9a-f]{64}$'){throw 'Malformed producer digest'}}
+          $zips=@(Get-ChildItem incoming/verified -Recurse -File -Filter $receipt.package_name)
+          if($zips.Count -ne 1 -or (Get-FileHash $zips[0].FullName).Hash -ine $receipt.package_sha256){throw 'Corrected package ZIP digest mismatch'}
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath incoming/package
+          $pe=(Resolve-Path incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
+          $standalone=(Resolve-Path incoming/package/Shambika.exe).Path
+          if((Get-FileHash $pe).Hash -ine $receipt.module_sha256 -or (Get-FileHash $standalone).Hash -ine $receipt.standalone_sha256){throw 'Corrected extracted product binary mismatch'}
+          if($receipt.module_sha256 -ieq 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'){throw 'Old frozen VST3 cannot be substituted'}
+          "MODULE_SHA=$($receipt.module_sha256)" >> $env:GITHUB_ENV
+          "PACKAGE_SHA=$($receipt.package_sha256)" >> $env:GITHUB_ENV
+          @(
+             '#pragma once',
+             ('inline constexpr const char* correctedCandidateSource = "' + $receipt.source + '";'),
+             ('inline constexpr const char* correctedCandidateModuleSha = "' + $receipt.module_sha256 + '";')
+          ) | Set-Content qa/explicit-host/CandidateIdentity.h -Encoding ASCII
+          Copy-Item -LiteralPath $receipts[0].FullName -Destination evidence/candidate-producer-receipt.json
+          [ordered]@{source=$env:FROZEN;producer=$env:PRODUCER;producer_job=$env:WINDOWS_JOB;artifact_id=$art[0].id;artifact_sha256=$art[0].digest;package_sha256=$receipt.package_sha256;module_sha256=$receipt.module_sha256;standalone_sha256=$receipt.standalone_sha256;extracted_module=$pe}|ConvertTo-Json|Set-Content evidence/corrected-package-identity.json
+      - name: Build exact-candidate QA host with ASIO support
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           git submodule update --init --recursive plugin/third_party/JUCE
-          if($LASTEXITCODE){throw 'JUCE checkout failed'}
-          $env:CMAKE_BUILD_PARALLEL_LEVEL='2'
+          if($LASTEXITCODE){throw 'Pinned JUCE checkout failed'}
+          if((git -C plugin/third_party/JUCE rev-parse HEAD) -cne $env:JUCE_PIN){throw 'Pinned JUCE source changed'}
           $env:CL='/MP1'
           function Build-Step($arguments,$log){
             $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$log.stdout" -RedirectStandardError "evidence/$log.stderr"
             if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
             if(!$p.WaitForExit(1500000)){$p.Kill();throw "QA $log timeout"}
-            if($p.ExitCode -ne 0){Get-Content "evidence/$log.stdout" -Tail 70;Get-Content "evidence/$log.stderr" -Tail 70;throw "QA $log failed"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$log.stdout" -Tail 80;Get-Content "evidence/$log.stderr" -Tail 80;throw "QA $log failed"}
           }
           Build-Step @('-S','qa/explicit-host','-B','build','-G','"Visual Studio 17 2022"','-A','x64') 'configure'
           Build-Step @('--build','build','--config','Release','--parallel','2','--target','shambika_exact_host') 'build'
-          $exe=@(Get-ChildItem build -Recurse -File -Filter shambika_exact_host.exe | Where-Object FullName -match '\\Release\\')
-          if($exe.Count -ne 1){throw 'Expected one QA executable'}
+          $exe=@(Get-ChildItem build -Recurse -File -Filter shambika_exact_host.exe|Where-Object FullName -match '\\Release\\')
+          if($exe.Count -ne 1){throw 'Expected one independent QA host'}
           "QA_EXE=$($exe[0].FullName)" >> $env:GITHUB_ENV
-          [ordered]@{path=$exe[0].FullName;sha256=(Get-FileHash $exe[0]).Hash;juce=(git -C plugin/third_party/JUCE rev-parse HEAD);priority='BelowNormal';jobs=2;product_built=$false}|ConvertTo-Json|Set-Content evidence/host-build.json
-      - name: Decoys and process-level isolation, MIDI, state
+          [ordered]@{path=$exe[0].FullName;sha256=(Get-FileHash $exe[0]).Hash;juce=$env:JUCE_PIN;priority='BelowNormal';jobs=2;product_built=$false;candidate_source=$env:FROZEN}|ConvertTo-Json|Set-Content evidence/host-build.json
+      - name: Requalify exact corrected package against intentional decoys
         shell: pwsh
         run: |
           & ./qa/explicit-host/gate.ps1
+      - name: Stage CI-qualified QA-only host and corresponding source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $gate=Get-Content evidence/gate.json -Raw|ConvertFrom-Json
+          if($gate.status -cne 'PASS' -or $gate.module_sha256 -ine $env:MODULE_SHA -or $gate.physical_device_opened -ne $false){throw 'Do not stage unqualified host'}
+          New-Item -ItemType Directory -Force host-artifact/source/qa | Out-Null
+          Copy-Item -LiteralPath $env:QA_EXE -Destination host-artifact/shambika_exact_host.exe
+          if((Get-FileHash host-artifact/shambika_exact_host.exe).Hash -ine $gate.host_sha256){throw 'Staged QA host digest mismatch'}
+          Copy-Item -LiteralPath evidence/gate.json,evidence/host-build.json,evidence/corrected-package-identity.json,evidence/candidate-producer-receipt.json -Destination host-artifact
+          Copy-Item -LiteralPath qa/explicit-host -Recurse -Destination host-artifact/source/qa
+          Copy-Item -LiteralPath LICENSE -Destination host-artifact/PROJECT-GPLv3.txt
+          Copy-Item -LiteralPath plugin/third_party/JUCE/LICENSE.md -Destination host-artifact/JUCE-LICENSE.md
+          Copy-Item -LiteralPath plugin/third_party/JUCE/modules/juce_audio_devices/native/asio/LICENSE.txt -Destination host-artifact/ASIO-LICENSE.txt
+          $juceArchive=Join-Path $PWD 'host-artifact/source/JUCE-pinned-source.zip'
+          git -C plugin/third_party/JUCE archive --format=zip "--output=$juceArchive" $env:JUCE_PIN
+          if($LASTEXITCODE){throw 'Corresponding pinned JUCE source archive failed'}
+          @('QA-only internal test executable; not a Shambika product release.',
+            'Project source: existing GPLv3 terms; JUCE framework: AGPLv3 option; bundled ASIO source: GPLv3 option.',
+            'No commercial or proprietary SDK license entitlement is asserted.',
+            'Pinned JUCE full source and license notices are supplied. No vendor driver or vendor installer is distributed.',
+            'To rebuild: extract JUCE-pinned-source.zip under source/plugin/third_party/JUCE, retain source/qa/explicit-host, configure the latter with CMake for Visual Studio 17 2022 x64 and build shambika_exact_host.',
+            "Host QA revision: $env:GITHUB_SHA","Corrected product revision: $env:FROZEN")|Set-Content host-artifact/QA-HOST-SOURCE-AND-LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-025-corrected-qualified-ASIO-QA-host
+          path: host-artifact/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shambika-exact-host-p0-evidence
+          name: Shambika-025-corrected-exact-host-evidence
           path: evidence/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30

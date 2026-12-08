@@ -13,12 +13,13 @@
 #include <vector>
 #include <algorithm>
 #include "StudioAsioTrial.h"
+#include "CandidateIdentity.h"
 
 #if ! JUCE_ASIO || ! JUCE_PLUGINHOST_VST3
 #error This QA tool requires ASIO and VST3 hosting support
 #endif
 namespace fs = std::filesystem;
-constexpr auto frozenHash = "fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b";
+constexpr auto frozenHash = correctedCandidateModuleSha; // generated only from authenticated producer receipt
 constexpr double rate = 48000.0;
 constexpr int frames = 256;
 

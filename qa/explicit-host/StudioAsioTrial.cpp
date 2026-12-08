@@ -1,6 +1,9 @@
 // QA-only Studio USB ASIO transport for the original frozen VST3.
 // No physical test is authorized merely by compiling this code.
 #include "StudioAsioTrial.h"
+#include "CandidateIdentity.h"
+#include <filesystem>
+#include <map>
 #include <juce_cryptography/juce_cryptography.h>
 #include <windows.h>
 #include <atomic>
@@ -30,6 +33,58 @@ void validateStudioRegistration() {
     require(read == ERROR_SUCCESS && type == REG_SZ
             && _wcsicmp(guid,L"{AA574D50-0956-4E63-9079-9592460984E0}") == 0,
             "Studio USB ASIO registration CLSID mismatch");
+}
+
+// Require the registered COM driver image to be mapped in this process;
+// mere ASIO enumeration or a matching display name does not suffice.
+juce::String mappedStudioDriverPath() {
+    constexpr auto key = L"CLSID\\{AA574D50-0956-4E63-9079-9592460984E0}\\InprocServer32";
+    wchar_t registered[32768]{};
+    DWORD bytes=sizeof(registered);
+    require(RegGetValueW(HKEY_CLASSES_ROOT,key,nullptr,RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,
+                         nullptr,registered,&bytes)==ERROR_SUCCESS,
+            "Cannot resolve registered Studio ASIO COM driver path");
+    const std::filesystem::path expected(registered);
+    require(expected.is_absolute() && std::filesystem::is_regular_file(expected),
+            "Registered Studio ASIO driver image invalid");
+    auto handle=GetModuleHandleW(expected.filename().c_str());
+    require(handle!=nullptr,"Studio ASIO COM driver not mapped");
+    wchar_t mapped[32768]{};
+    auto size=GetModuleFileNameW(handle,mapped,32768);
+    require(size>0 && size<32768,"Cannot query actual Studio ASIO mapped module");
+    require(_wcsicmp(std::filesystem::canonical(expected).c_str(),
+                     std::filesystem::canonical(std::filesystem::path(mapped)).c_str())==0,
+            "Wrong Studio USB ASIO COM driver image mapped");
+    return juce::String(mapped);
+}
+
+juce::String hostParameterImage(juce::AudioPluginInstance& plugin) {
+    juce::String image;
+    int index=0;
+    for(auto* p:plugin.getParameters())
+        image << index++ << "\t" << p->getName(128) << "\t" << p->getCurrentValueAsText() << "\n";
+    return image;
+}
+
+std::map<std::string,double> componentParameterImage(const juce::MemoryBlock& bytes) {
+    auto outer=juce::AudioProcessor::getXmlFromBinary(bytes.getData(),(int)bytes.getSize());
+    require(outer!=nullptr,"Missing VST3 outer state");
+    auto* child=outer->getChildByName("IComponent");
+    juce::MemoryBlock component;
+    require(child && component.fromBase64Encoding(child->getAllSubText()),"Invalid VST3 component stream");
+    auto xml=juce::AudioProcessor::getXmlFromBinary(component.getData(),(int)component.getSize());
+    require(xml!=nullptr,"Missing component XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    std::map<std::string,double> result;
+    for(int i=0;i<tree.getNumChildren();++i) {
+        auto entry=tree.getChild(i);
+        if(entry.hasType("PARAM") && entry.hasProperty("id") && entry.hasProperty("value"))
+            require(result.emplace(entry.getProperty("id").toString().toStdString(),
+                         entry.getProperty("value").toString().getDoubleValue()).second,
+                    "Duplicate serialized component parameter");
+    }
+    require(result.size()>1000,"Incomplete component parameter image");
+    return result;
 }
 
 struct Callback final : juce::AudioIODeviceCallback {
@@ -169,7 +224,8 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     require(device!=nullptr && device->getTypeName()=="ASIO",
             "ASIO-only device binding failed; no fallback permitted");
     juce::BigInteger inputs, outputs;
-    inputs.setBit(0); inputs.setBit(1);
+    // Output-only by default. Do not activate microphone or line inputs
+    // without an explicitly approved, identified physical loopback witness.
     outputs.setBit(0); outputs.setBit(1);
     const auto error=device->open(inputs,outputs,48000.0,256);
     require(error.isEmpty() && device->isOpen(),"Studio ASIO failed to open");
@@ -177,6 +233,9 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
         juce::AudioIODevice* device;
         ~ScopeClose(){if(device){device->stop();device->close();}}
     } autoClose{device.get()};
+    require(device->getName().equalsIgnoreCase(name),"Wrong activated ASIO device name");
+    const auto driverMappedPath=mappedStudioDriverPath();
+    const auto driverMappedSha=juce::SHA256(juce::File(driverMappedPath)).toHexString();
     const auto negotiatedRate=device->getCurrentSampleRate();
     const auto negotiatedFrames=device->getCurrentBufferSizeSamples();
     require(negotiatedRate==48000.0 && negotiatedFrames==256,
@@ -185,6 +244,8 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
             "No stereo physical ASIO outputs enabled");
     const auto stateFile=folder.getChildFile("frozen-vst3-state.bin");
     const auto cutoffTextFile=folder.getChildFile("frozen-cutoff-text.txt");
+    const auto parameterImageFile=folder.getChildFile("frozen-parameter-image.tsv");
+    bool restoredParameterImage=false;
     if(freshProcessRestore) {
         juce::MemoryBlock state;
         require(stateFile.loadFileAsData(state) && state.getSize()>0,
@@ -194,6 +255,12 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
         const auto recorded=cutoffTextFile.loadFileAsString().trim();
         require(recorded.isNotEmpty() && cutoff(plugin)->getCurrentValueAsText()==recorded,
                 "Fresh-process component cutoff value differs from saved session");
+        juce::MemoryBlock restored;
+        plugin.getStateInformation(restored);
+        restoredParameterImage=componentParameterImage(restored)==componentParameterImage(state)
+             && parameterImageFile.existsAsFile()
+             && hostParameterImage(plugin)==parameterImageFile.loadFileAsString();
+        require(restoredParameterImage,"Fresh-process serialized or host-visible parameter image mismatch");
     } else {
         cutoff(plugin)->setValueNotifyingHost(0.72f);
         drainMessageThread();
@@ -201,9 +268,10 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     plugin.releaseResources();
     plugin.setPlayConfigDetails(0,2,negotiatedRate,negotiatedFrames);
     plugin.prepareToPlay(negotiatedRate,negotiatedFrames);
-    const auto nativeBefore=device->getXRunCount();
     Callback callback(plugin,negotiatedRate);
+    const auto nativePreStart=device->getXRunCount();
     device->start(&callback);
+    const auto nativeBefore=device->getXRunCount(); // raw driver counter while active
     for(int elapsed=0;elapsed<5600;elapsed+=25){
         juce::Thread::sleep(25);
         MSG message{};
@@ -212,8 +280,11 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
             DispatchMessageW(&message);
         }
     }
+    const bool playingDuringMeasurement=device->isPlaying();
+    const auto nativeAfter=device->getXRunCount(); // sample before stop/reset
+    const auto activeRate=device->getCurrentSampleRate();
+    const auto activeFrames=device->getCurrentBufferSizeSamples();
     device->stop();
-    const auto nativeAfter=device->getXRunCount();
     plugin.releaseResources();
     drainMessageThread();
     juce::MemoryBlock saved;
@@ -224,13 +295,20 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
                 "Cannot save QA host component state");
         require(cutoffTextFile.replaceWithText(cutoff(plugin)->getCurrentValueAsText()),
                 "Cannot save independent cutoff state witness");
+        const auto image=hostParameterImage(plugin);
+        require(parameterImageFile.replaceWithData(image.toRawUTF8(),image.getNumBytesAsUTF8()),
+                "Cannot save full host-visible parameter image");
+        (void)componentParameterImage(saved);
     }
     const auto actualRate=device->getCurrentSampleRate();
     const auto actualFrames=device->getCurrentBufferSizeSamples();
     const auto activeRms=std::sqrt(callback.activeSum.load()/(double)std::max<juce::uint64>(1,callback.activeSamples.load()));
     const auto tailRms=std::sqrt(callback.tailSum.load()/(double)std::max<juce::uint64>(1,callback.tailSamples.load()));
     const auto inputRms=std::sqrt(callback.inputSum.load()/(double)std::max<juce::uint64>(1,callback.inputSamples.load()));
-    const bool validSoftware=callback.callbacks.load()>100
+    const bool validSoftware=playingDuringMeasurement && activeRate==negotiatedRate
+        && activeFrames==negotiatedFrames
+        && (!freshProcessRestore || restoredParameterImage)
+        && callback.callbacks.load()>100
         && callback.frames.load()>=240000
         && callback.nonfinite.load()==0
         && callback.clipped.load()==0
@@ -246,12 +324,18 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
         && (nativeBefore<0 || nativeAfter<0 || nativeAfter==nativeBefore);
     auto report=juce::var(new juce::DynamicObject());
     auto* data=report.getDynamicObject();
-    data->setProperty("source","ef9f6a074fba51aff074c41d670cf6af96b2eab5");
+    data->setProperty("source",correctedCandidateSource);
+    data->setProperty("module_sha256",correctedCandidateModuleSha);
     data->setProperty("phase",freshProcessRestore?"reopen":"create");
     data->setProperty("driver","Studio USB ASIO Driver");
     data->setProperty("driver_clsid","{AA574D50-0956-4E63-9079-9592460984E0}");
     data->setProperty("device_name",device->getName());
     data->setProperty("device_type",device->getTypeName());
+    data->setProperty("mapped_driver_path",driverMappedPath);
+    data->setProperty("mapped_driver_sha256",driverMappedSha);
+    data->setProperty("actual_driver_playing",playingDuringMeasurement);
+    data->setProperty("fresh_process_parameter_image_equal",restoredParameterImage);
+    data->setProperty("input_capture_enabled",false);
     data->setProperty("sample_rate_hz",negotiatedRate);
     data->setProperty("buffer_frames",negotiatedFrames);
     data->setProperty("input_latency_samples",device->getInputLatencyInSamples());
@@ -260,6 +344,8 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     data->setProperty("frames_delivered",(juce::int64)callback.frames.load());
     data->setProperty("callback_over_budget",(juce::int64)callback.overruns.load());
     data->setProperty("callback_gap_inferred",(juce::int64)callback.callbackGaps.load());
+    data->setProperty("driver_start_notifications",(juce::int64)callback.startNotifications.load());
+    data->setProperty("native_xrun_pre_start",nativePreStart);
     data->setProperty("native_xrun_before",nativeBefore);
     data->setProperty("native_xrun_after",nativeAfter);
     data->setProperty("native_xrun_supported",nativeBefore>=0&&nativeAfter>=0);

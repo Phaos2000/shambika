@@ -1,0 +1,121 @@
+name: ARM64-only native acceptance of retained universal package
+on:
+  push:
+    branches: [perf/macos-simd-postfreeze-20261207]
+    paths: ['.github/workflows/macos-native-arm64-recovery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64-exact-package:
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: Phaos2000/shambika
+          run-id: 47960664293
+          name: macos-candidate-universal
+          path: candidate
+      - name: Verify exact universal package and native host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence unpack
+          test "$(uname -m)" = 'arm64'
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
+          {
+            echo 'Hosted functional qualification only'
+            uname -a
+            sw_vers
+            cat candidate/source-sha.txt
+          } | tee evidence/environment.txt
+          test "$(cat candidate/source-sha.txt)" = 8b84acaea891a387ba8a2ab220d776e08cfe9660
+          echo 'ea097bb9c92aaa13603a4e9544b98f9ecc9bb7e1a8860b7c783374440676f480  candidate/Shambika-mac-universal.zip' | shasum -a 256 -c
+          tar -xzf candidate/tools.tar.gz -C candidate
+          (cd candidate && shasum -a 256 -c sha256.txt)
+          ditto -x -k candidate/Shambika-mac-universal.zip unpack
+          shasum -a 256 candidate/Shambika-mac-universal.zip > evidence/package-sha256.txt
+          for b in Shambika.vst3 Shambika.component Shambika.app; do
+            x=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "unpack/$b/Contents/Info.plist")
+            module="unpack/$b/Contents/MacOS/$x"
+            lipo "$module" -verify_arch arm64 x86_64
+            lipo -archs "$module" | tee -a evidence/architectures.txt
+            codesign --verify --deep --strict "unpack/$b"
+            shasum -a 256 "$module" >> evidence/package-sha256.txt
+          done
+          cat > evidence/expected-module-sha256.txt <<'HASHES'
+          e5ad131fff97482672b6a01936f3e224125596411e45467b38fe1edd0b2fa04e  unpack/Shambika.vst3/Contents/MacOS/Shambika
+          b4bc7859607caddc9be2178eb58725d1a7dc9cc6155b8ef0367025ec8f2884f3  unpack/Shambika.component/Contents/MacOS/Shambika
+          8bd96ada67fddad6de89bd435639473cf1db5c0bc79ba29593b900bdb9069335  unpack/Shambika.app/Contents/MacOS/Shambika
+          HASHES
+          shasum -a 256 -c evidence/expected-module-sha256.txt
+          for t in candidate/tools/*; do
+            lipo "$t" -verify_arch 'arm64'
+          done
+      - name: Packaged VST3 editor, presets, recall and audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$PWD/unpack/Shambika.vst3"
+          host="$PWD/candidate/tools/ambika_plugin_host_test"
+          "$host" "$bundle" | tee evidence/vst3-editor-audio.log
+          "$host" "$bundle" --program-check | tee evidence/vst3-presets.log
+          "$host" "$bundle" --nrpn-state | tee evidence/vst3-immediate-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-recall.log
+          "$host" "$bundle" --src-check | tee evidence/vst3-src.log
+          "$host" "$bundle" --offline-program-check | tee evidence/vst3-offline-recall.log
+          "$host" "$bundle" --instance-check | tee evidence/vst3-instance.log
+      - name: Whole-plugin fixture smoke (not performance acceptance)
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$PWD/candidate/tools/ambika_macos_cpu_host"
+          for rate in 48000 96000; do
+            for caseid in sparse dense; do
+              if [ "$caseid" = sparse ]; then mask=21; moving=0; else mask=63; moving=1; fi
+              prefix="$PWD/evidence/host-$rate-$caseid"
+              SHAMBIKA_HOST_CSV="$prefix-callbacks.csv" "$host" "$PWD/unpack/Shambika.vst3" \
+                mixed "$rate" 64 4 "$mask" "$moving" "$prefix.csv" 1
+            done
+          done
+      - name: Packaged AU registration and validators
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          component="$HOME/Library/Audio/Plug-Ins/Components/Shambika.component"
+          ditto unpack/Shambika.component "$component"
+          cmp unpack/Shambika.component/Contents/MacOS/Shambika "$component/Contents/MacOS/Shambika"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          for i in 1 2 3 4 5 6; do auval -a 2>&1 | grep -q 'Shb1' && break; sleep 5; done
+          auval -strict -v aumu Shb1 Akvs | tee evidence/auval.log
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -o -q pluginval.zip
+          pv="$PWD/pluginval.app/Contents/MacOS/pluginval"
+          lipo "$pv" -verify_arch 'arm64'
+          for fmt in vst3 au; do
+            target="$PWD/unpack/Shambika.vst3"
+            if [ "$fmt" = au ]; then target="$component"; fi
+            "$pv" --strictness-level 10 --timeout-ms 1800000 --verbose \
+              --sample-rates 48000,96000 --block-sizes 64,256 --validate "$target" \
+              2>&1 | tee "evidence/pluginval-$fmt.log"
+          done
+      - name: Packaged standalone launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PWD/unpack/Shambika.app/Contents/MacOS/Shambika" > evidence/standalone.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 20
+          kill -0 "$pid"
+          echo 'PASS standalone process survived; audio-device and interaction tests remain open' >> evidence/standalone.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-native-arm64-exact-package-recovery
+          path: evidence/
+          if-no-files-found: error

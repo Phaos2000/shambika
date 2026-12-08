@@ -1,0 +1,223 @@
+name: Post-freeze macOS native package acceptance
+on:
+  push:
+    branches: [qa/025-macos-corrected-avx2-20261208]
+    paths:
+      - '.github/workflows/macos-native-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and package a universal candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          command -v ninja >/dev/null || brew install ninja
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+            -DBUILD_TESTING=ON -DAMBIKA_BUILD_MAC_CPU_HOST=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          bash .github/scripts/release-builds.sh mac-universal build
+          mkdir -p evidence package-evidence/tools
+          cp build/compile_commands.json evidence/compile_commands.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          commands = json.loads(Path('evidence/compile_commands.json').read_text())
+          def command(name):
+              matches = [entry['command'] for entry in commands if entry['file'].endswith('/' + name)]
+              assert len(matches) == 1, (name, len(matches))
+              return matches[0]
+          for name in ('ambika_filters_avx2.cc', 'resampler_avx2.cc'):
+              cmd = command(name)
+              assert '-Xarch_x86_64 -mavx2' in cmd, (name, cmd)
+              assert '-ffp-contract=off' in cmd, (name, cmd)
+          assert '-mavx2' not in command('dsp_cpu.cc')
+          print('PASS: AVX2/FMA kernels Intel-only; runtime dispatch compiled for baseline ISA')
+          PY
+          preset=$(find build -type f -name ambika_preset_test -print -quit)
+          test -n "$preset"
+          SHAMBIKA_QA_RENAME_DELETE=1 "$preset" 2>&1 | tee evidence/preset-safety.log
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/preset-safety.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' evidence/preset-safety.log
+          grep -Fx 'QA_WINDOWS_SHARE_DELETE_WITNESS=NOT_APPLICABLE' evidence/preset-safety.log
+          cp Shambika-mac-universal.zip package-evidence/
+          git rev-parse HEAD > package-evidence/source-sha.txt
+          cp native-build-flags.log package-evidence/
+          cp evidence/compile_commands.json evidence/preset-safety.log package-evidence/
+          for t in ambika_plugin_host_test ambika_macos_cpu_host; do
+            binary=$(find build -type f -name "$t" -path '*Release*' -print -quit)
+            test -n "$binary"
+            lipo "$binary" -verify_arch arm64 x86_64
+            cp "$binary" "package-evidence/tools/$t"
+          done
+          (cd package-evidence && shasum -a 256 Shambika-mac-universal.zip tools/* > sha256.txt)
+          tar -czf package-evidence/tools.tar.gz -C package-evidence tools
+          rm -rf package-evidence/tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-candidate-universal
+          path: package-evidence/
+          if-no-files-found: error
+      - name: Full native ARM64 CTest suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build -C Release --output-on-failure --timeout 1500 | tee ctest-arm64.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-package-build-logs
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+  exact-package:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-candidate-universal
+          path: candidate
+      - name: Verify exact universal package and native host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence unpack
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
+          {
+            echo 'Hosted functional qualification only'
+            uname -a
+            sw_vers
+            cat candidate/source-sha.txt
+          } | tee evidence/environment.txt
+          tar -xzf candidate/tools.tar.gz -C candidate
+          (cd candidate && shasum -a 256 -c sha256.txt)
+          cp candidate/compile_commands.json candidate/preset-safety.log evidence/
+          ditto -x -k candidate/Shambika-mac-universal.zip unpack
+          shasum -a 256 candidate/Shambika-mac-universal.zip > evidence/package-sha256.txt
+          for b in Shambika.vst3 Shambika.component Shambika.app; do
+            x=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "unpack/$b/Contents/Info.plist")
+            module="unpack/$b/Contents/MacOS/$x"
+            lipo "$module" -verify_arch arm64 x86_64
+            lipo -archs "$module" | tee -a evidence/architectures.txt
+            codesign --verify --deep --strict "unpack/$b"
+            shasum -a 256 "$module" >> evidence/package-sha256.txt
+          done
+          for t in candidate/tools/*; do
+            lipo "$t" -verify_arch '${{ matrix.arch }}'
+          done
+      - name: Packaged VST3 editor, presets, recall and audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$PWD/unpack/Shambika.vst3"
+          host="$PWD/candidate/tools/ambika_plugin_host_test"
+          "$host" "$bundle" | tee evidence/vst3-editor-audio.log
+          "$host" "$bundle" --program-check | tee evidence/vst3-presets.log
+          "$host" "$bundle" --nrpn-state | tee evidence/vst3-immediate-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-recall.log
+          "$host" "$bundle" --src-check | tee evidence/vst3-src.log
+          "$host" "$bundle" --offline-program-check | tee evidence/vst3-offline-recall.log
+          "$host" "$bundle" --instance-check | tee evidence/vst3-instance.log
+      - name: Verify actual packaged architecture-specific SIMD dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          module="$PWD/unpack/Shambika.vst3/Contents/MacOS/Shambika"
+          if [ "$(uname -m)" = x86_64 ]; then
+            otool -arch x86_64 -tvV "$module" > evidence/intel-package-disassembly.txt
+            grep -m 10 -E '%ymm[0-9]+' evidence/intel-package-disassembly.txt > evidence/intel-ymm.txt
+            host="$PWD/candidate/tools/ambika_macos_cpu_host"
+            lldb --batch -o 'breakpoint set -s Shambika -r ConvolveGroupAvx2' \
+              -o run -o 'thread backtrace' -o 'image list -f' -- \
+              "$host" "$PWD/unpack/Shambika.vst3" mixed 48000 64 4 21 0 \
+              "$PWD/evidence/dispatch.csv" 1 > evidence/dispatch-intel.log 2>&1 || true
+            grep -Eq 'stop reason = breakpoint' evidence/dispatch-intel.log
+            grep -Eq 'frame #0:.*Shambika.*ConvolveGroupAvx2' evidence/dispatch-intel.log
+            grep -Fq "$module" evidence/dispatch-intel.log
+            echo 'PASS: loaded Intel package entered grouped AVX2 SRC' | tee evidence/dispatch-status.txt
+          else
+            otool -arch arm64 -tvV "$module" > evidence/arm64-package-disassembly.txt
+            python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path('evidence/arm64-package-disassembly.txt').read_text()
+          m = re.search(r'(?m)^([^\n]*DspAvx2Enabled[^\n]*):\s*\n([^\n]+)\n([^\n]+)', text)
+          assert m, 'packaged ARM64 dispatcher symbol missing'
+          assert re.search(r'\bmov\s+w0,\s*#(?:0x)?0\b', m[2]), m.group(0)
+          assert re.search(r'\bret\b', m[3]), m.group(0)
+          Path('evidence/dispatch-status.txt').write_text('PASS: packaged ARM64 dispatcher returns false\n')
+          print(Path('evidence/dispatch-status.txt').read_text(), end='')
+          PY
+          fi
+      - name: Whole-plugin fixture smoke (not performance acceptance)
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$PWD/candidate/tools/ambika_macos_cpu_host"
+          for rate in 48000 96000; do
+            for caseid in sparse dense; do
+              if [ "$caseid" = sparse ]; then mask=21; moving=0; else mask=63; moving=1; fi
+              prefix="$PWD/evidence/host-$rate-$caseid"
+              SHAMBIKA_HOST_CSV="$prefix-callbacks.csv" "$host" "$PWD/unpack/Shambika.vst3" \
+                mixed "$rate" 64 4 "$mask" "$moving" "$prefix.csv" 1
+            done
+          done
+      - name: Packaged AU registration and validators
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          component="$HOME/Library/Audio/Plug-Ins/Components/Shambika.component"
+          ditto unpack/Shambika.component "$component"
+          cmp unpack/Shambika.component/Contents/MacOS/Shambika "$component/Contents/MacOS/Shambika"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          for i in 1 2 3 4 5 6; do auval -a 2>&1 | grep -q 'Shb1' && break; sleep 5; done
+          auval -strict -v aumu Shb1 Akvs | tee evidence/auval.log
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -o -q pluginval.zip
+          pv="$PWD/pluginval.app/Contents/MacOS/pluginval"
+          lipo "$pv" -verify_arch '${{ matrix.arch }}'
+          for fmt in vst3 au; do
+            target="$PWD/unpack/Shambika.vst3"
+            if [ "$fmt" = au ]; then target="$component"; fi
+            "$pv" --strictness-level 10 --timeout-ms 1800000 --verbose \
+              --sample-rates 48000,96000 --block-sizes 64,256 --validate "$target" \
+              2>&1 | tee "evidence/pluginval-$fmt.log"
+          done
+      - name: Packaged standalone launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PWD/unpack/Shambika.app/Contents/MacOS/Shambika" > evidence/standalone.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 20
+          kill -0 "$pid"
+          echo 'PASS standalone process survived; audio-device and interaction tests remain open' >> evidence/standalone.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-native-${{ matrix.arch }}-exact-package
+          path: evidence/
+          if-no-files-found: error

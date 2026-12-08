@@ -169,23 +169,36 @@ int main(int argc,char**argv)
     check(descriptions.size()==1&&descriptions[0]->isInstrument,
           "exact package contains one Shambika instrument VST3");
     if(descriptions.size()!=1)return 2;
-    HMODULE mapped=GetModuleHandleW(module.getFullPathName().toWideCharPointer());
-    wchar_t mappedPath[32768]={};
-    check(mapped!=nullptr&&GetModuleFileNameW(mapped,mappedPath,32768)>0,
-          "OS confirms exact VST3 PE is loaded");
-    const File loadedModule{String(mappedPath)};
-    check(loadedModule==module&&SHA256(loadedModule).toHexString()==expectedModule,
-          "OS-mapped module path and SHA-256 match supplied exact package");
+    auto moduleWitness=create(formats,*descriptions[0]);
+    if(moduleWitness!=nullptr)
+    {
+        HMODULE mapped=GetModuleHandleW(module.getFileName().toWideCharPointer());
+        wchar_t mappedPath[32768]={};
+        const auto mappedLength=mapped!=nullptr?GetModuleFileNameW(mapped,mappedPath,32768):0;
+        check(mapped!=nullptr&&mappedLength>0,"OS confirms exact VST3 PE is loaded after instantiation");
+        if(mappedLength>0)
+        {
+            const File loadedModule{String(mappedPath)};
+            check(loadedModule.existsAsFile()
+                      &&loadedModule.getFullPathName().equalsIgnoreCase(module.getFullPathName())
+                      &&SHA256(loadedModule).toHexString()==expectedModule,
+                  "OS-mapped module path and SHA-256 match supplied exact package");
+        }
+        else check(false,"OS-mapped exact VST3 module path is readable");
+        moduleWitness->releaseResources();
+        moduleWitness.reset();
+    }
+    else check(false,"OS-mapped module witness instance created");
     bool ok=true;
     ok &= qualifyState(formats,*descriptions[0],states.getChildFile("r03-a-to-y.state"),presetRoot,
                        "Yellow Pad",presetRoot.getChildFile("a-to-y").getChildFile("Yellow Pad.eurekapreset"),"A-to-Y");
     ok &= qualifyState(formats,*descriptions[0],states.getChildFile("r03-z-to-b.state"),presetRoot,
                        "Beta Pad",presetRoot.getChildFile("z-to-b").getChildFile("Beta Pad.eurekapreset"),"Z-to-B");
     ok &= qualifyState(formats,*descriptions[0],states.getChildFile("r03-bank-a-to-y.state"),presetRoot,
-                       "Bank Yellow Pad",presetRoot.getChildFile("a-to-y").getChildFile("A").getChildFile("042.eurekapreset"),
+                       "Bank Yellow Pad",presetRoot.getChildFile("a-to-y").getChildFile("MIDI Banks").getChildFile("Programs").getChildFile("A").getChildFile("042.eurekapreset"),
                        "MIDI bank A/042 after A-to-Y");
     ok &= qualifyState(formats,*descriptions[0],states.getChildFile("r03-bank-z-to-b.state"),presetRoot,
-                       "Bank Beta Pad",presetRoot.getChildFile("z-to-b").getChildFile("A").getChildFile("043.eurekapreset"),
+                       "Bank Beta Pad",presetRoot.getChildFile("z-to-b").getChildFile("MIDI Banks").getChildFile("Programs").getChildFile("A").getChildFile("043.eurekapreset"),
                        "MIDI bank A/043 after Z-to-B");
     std::printf("R03_EXACT_VST3_VERDICT=%s\n",ok&&failures==0?"PASS":"FAIL");
     return ok&&failures==0?0:1;

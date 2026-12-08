@@ -211,6 +211,10 @@ namespace
                   &&p.presets().presetName(0)==newName,
               label+": MIDI bank slot loads the renamed preset at its original address");
         const auto bankParameters=p.parameters().copyState();
+        MemoryBlock bankBeforeState;
+        p.getStateInformation(bankBeforeState);
+        const auto bankBeforeAudio=renderFresh(bankBeforeState,dir,newName,result.bankSlot,label+" bank before slot rename");
+        const auto bankJsonBefore=JSON::parse(result.bankSlot.loadFileAsString());
         File bankRenameOut;
         const auto bankRename=p.presets().rename(result.bankSlot,result.displayName,&bankRenameOut);
         check(bankRename.wasOk()&&bankRenameOut==result.bankSlot
@@ -224,13 +228,21 @@ namespace
               label+": MIDI slot rename changes metadata only, not the loaded sound");
         check(p.presets().loadMidiProgram(0,bankProgram,1).wasOk()
                   &&p.presets().presetFile(0)==result.bankSlot
-                  &&p.presets().presetName(0)==result.displayName,
-              label+": renamed MIDI program remains selectable through the same bank slot");
+                  &&p.presets().presetName(0)==result.displayName
+                  &&p.parameters().copyState().isEquivalentTo(bankParameters),
+              label+": renamed MIDI program remains selectable through the same bank slot with unchanged sound");
+        const auto bankJsonAfter=JSON::parse(result.bankSlot.loadFileAsString());
+        check(sameProperty(bankJsonBefore,bankJsonAfter,"parameters")
+                  &&sameProperty(bankJsonBefore,bankJsonAfter,"tags")
+                  &&sameProperty(bankJsonBefore,bankJsonAfter,"author")
+                  &&sameProperty(bankJsonBefore,bankJsonAfter,"comment"),
+              label+": fixed MIDI slot rename preserves complete payload and non-name metadata");
         MemoryBlock bankState;
         p.getStateInformation(bankState);
         const auto bankAudio=renderFresh(bankState,dir,result.displayName,result.bankSlot,
                                          label+" fixed MIDI slot");
         check(bankAudio.finite&&bankAudio.rms>1.0e-6,label+": fixed MIDI slot produces finite audible audio");
+        check(samePcm(bankBeforeAudio,bankAudio),label+": fixed MIDI slot rename preserves loaded stereo PCM bit-exact");
         result.bankState=evidence.getChildFile("r03-bank-"+id+".state");
         check(writeState(result.bankState,bankState),label+": bank-slot project state retained for exact VST3 test");
         return result;

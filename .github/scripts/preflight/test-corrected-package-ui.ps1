@@ -304,16 +304,20 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   # Locate the exact file written by the plugin; JUCE's Documents special folder may
   # differ from the .NET MyDocuments alias on a hosted Windows runner.
   $found=@()
-  foreach($searchRoot in @($env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP)){
+  $searchRoots=@($env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP,$env:APPDATA,$env:LOCALAPPDATA,'C:\ProgramData','C:\eureka-factory')
+  foreach($searchRoot in $searchRoots){
     if(Test-Path -LiteralPath $searchRoot){
-      $found+=@(Get-ChildItem -LiteralPath $searchRoot -Filter ($name+'.eurekapreset') -File -Recurse -Force -ErrorAction SilentlyContinue)
+      $found+=@(Get-ChildItem -LiteralPath $searchRoot -File -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ieq ($name+'.eurekapreset') })
     }
   }
   $found=@($found | Sort-Object { if($_.FullName -match '\\Documents\\Shambika\\Presets\\'){0}else{1} } -Unique)
   @($found.FullName) | Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-preset-search.txt'))
   if($found.Count -lt 1){
+    $debug=[ordered]@{userProfile=$env:USERPROFILE;myDocuments=[Environment]::GetFolderPath('MyDocuments');docs=$docs;settingsPath=$settings;settings=(Get-Content -LiteralPath $settings -Raw -ErrorAction SilentlyContinue);docsTree=@(Get-ChildItem -LiteralPath $docs -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName,Length,Attributes)}
+    $debug|ConvertTo-Json -Depth 6|Set-Content (Join-Path $uiHost.stage ($name+'-save-debug.json'))
     DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'))
-    throw "Actual Pixel SAVE AS reported success but the file was not found in user profile, workspace or runner temp"
+    throw "Actual Pixel SAVE AS reported success but no matching preset file was found in known writable roots"
   }
   $file=$found[0].FullName
   $script:presetDir=$found[0].DirectoryName

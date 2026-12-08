@@ -1,0 +1,97 @@
+name: Shambika 0.2.5 held-note exact VST3 only
+on:
+  push:
+    branches: [qa/025-held-note-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  held-note-only:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      FROZEN: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+      PRODUCER: '47945738266'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0  # the exact frozen ef9f6a0 must be available for proof
+          persist-credentials: false
+      - name: Freeze source proof; QA tests only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git cat-file -e "$env:FROZEN^{commit}"
+          if($LASTEXITCODE){throw 'Frozen source missing'}
+          $diff=@(git diff --name-only $env:FROZEN -- plugin)
+          $allow=@('plugin/CMakeLists.txt','plugin/tests/preset_test.cpp','plugin/tests/plugin_host_test.cpp')
+          if($diff.Count -ne 3 -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unapproved plugin/source edits: $($diff -join ', ')"}
+          New-Item -ItemType Directory -Path evidence -Force|Out-Null
+          [ordered]@{source=$env:FROZEN;qa_head=$env:GITHUB_SHA;edited_files=$diff;production_source_unmodified=$true}|ConvertTo-Json | Set-Content evidence/source.json
+      - name: Download original successful Windows producer (no shipped rebuild)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $api="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$api/artifacts/$env:ARTIFACT"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API failed'}
+          $job=gh api "$api/jobs/$env:WINDOWS_JOB"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Windows producer job API failed'}
+          if($art.workflow_run.head_sha -cne $env:FROZEN -or $art.workflow_run.id -ne $env:PRODUCER -or $art.digest -cne "sha256:$env:ARCHIVE_SHA" -or $job.conclusion -cne 'success' -or $job.run_id -ne $env:PRODUCER -or $job.head_sha -cne $env:FROZEN){throw 'Producer provenance mismatch'}
+          New-Item -ItemType Directory -Path incoming -Force|Out-Null
+          $archive=Join-Path $PWD 'incoming/actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$env:ARTIFACT/zip") -PassThru -Wait -RedirectStandardOutput $archive -RedirectStandardError evidence/download.stderr
+          if($p.ExitCode -ne 0 -or (Get-FileHash $archive).Hash -ne $env:ARCHIVE_SHA){throw 'Producer archive mismatch'}
+          Expand-Archive $archive incoming/verified
+          $zip=(Resolve-Path incoming/verified/Shambika-windows-x64.zip).Path
+          if((Get-FileHash $zip).Hash -ne $env:PACKAGE_SHA){throw 'Release ZIP digest mismatch'}
+          Expand-Archive $zip incoming/package
+          $dll=(Resolve-Path incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
+          if((Get-FileHash $dll).Hash -ne $env:MODULE_SHA){throw 'Frozen VST3 digest mismatch'}
+          [ordered]@{zip=$zip;zip_sha256=$env:PACKAGE_SHA;module=$dll;module_sha256=$env:MODULE_SHA}|ConvertTo-Json | Set-Content evidence/package.json
+      - name: Build QA tests only, BelowNormal, at most 2 compiler jobs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DSHAMBIKA_QA_HOST_EXACT_PACKAGE=ON
+          if($LASTEXITCODE){throw 'CMake QA configure failed'}
+          $args=@('--build','build','--config','Release','--parallel','2','--target','ambika_plugin_host_test')
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
+          $p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal
+          if(!$p.WaitForExit(1800000)){$p.Kill();throw 'QA compiler timeout'}
+          if($p.ExitCode -ne 0){Get-Content evidence/build.stderr -Tail 90;throw 'QA-only build failed'}
+          if(Test-Path build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/Contents/x86_64-win/Shambika.vst3){throw 'Forbidden: product VST3 recompiled'}
+          $hostExe=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe | Where-Object FullName -match '\\Release\\')
+          if($hostExe.Count -ne 1){throw 'QA host executable missing'}
+          "QA_HOST=$($hostExe[0].FullName)" >> $env:GITHUB_ENV
+          [ordered]@{host=$hostExe[0].FullName;priority='BelowNormal';build_parallelism=2;shipped_candidate_rebuilt=$false}|ConvertTo-Json | Set-Content evidence/build-tools.json
+      - name: Test exact-package hosted held-note filter/routing/state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path incoming/package/Shambika.vst3).Path
+          $module=(Resolve-Path incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
+          if((Get-FileHash $module).Hash -ne $env:MODULE_SHA){throw 'Frozen package bytes changed before test'}
+          New-Item -ItemType Directory -Force -Path evidence/held-note|Out-Null
+          $p=Start-Process -FilePath $env:QA_HOST -ArgumentList @('"' + $bundle + '"','--held-card-routing') -PassThru -RedirectStandardOutput evidence/held-note/stdout.log -RedirectStandardError evidence/held-note/stderr.log
+          if(!$p.WaitForExit(180000)){$p.Kill();throw 'Hosted held-note timeout'}
+          $out=Get-Content evidence/held-note/stdout.log -Raw
+          $mapped=($out -match ('QA_HELD_OS_MAPPED='+[regex]::Escape($module)))
+          $pass=($p.ExitCode -eq 0 -and $mapped -and $out -match 'QA_HELD_VERDICT=PASS')
+          [ordered]@{status=if($pass){'PASS'}else{'FAIL_OR_OPEN'};host_tool_sha256=(Get-FileHash $env:QA_HOST).Hash;module_sha256=$env:MODULE_SHA;actual_os_mapping_proven=$mapped;exit_code=$p.ExitCode;source=$env:FROZEN}|ConvertTo-Json | Set-Content evidence/held-note/result.json
+          if(!$pass){Get-Content evidence/held-note/stdout.log -Tail 65;throw 'Exact-package held-note fixture did not qualify'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-025-held-note-corrected-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

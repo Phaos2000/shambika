@@ -103,7 +103,8 @@ jobs:
           Add-Type -Path '.github/scripts/preflight/UiProbe.cs' -ReferencedAssemblies System.Drawing
           Add-Type -Path '.github/scripts/preflight/PackageGuiExtra.cs'
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-          Write-Output 'PowerShell parser and helper compilation PASS'
+          if([PackageGuiExtra]::InputSize() -ne 40){throw ('Win32 INPUT size must be 40 bytes; got '+[PackageGuiExtra]::InputSize())}
+          Write-Output 'PowerShell parser, helper compilation and Win32 INPUT ABI PASS'
 
       - name: Run focused actual-package UI interactions at the runner's native scale
         shell: powershell

@@ -24,7 +24,7 @@ public static class PackageGuiExtra
 
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint type; public InputUnion U; }
-    [StructLayout(LayoutKind.Explicit)]
+    [StructLayout(LayoutKind.Explicit, Size=32)]
     struct InputUnion { [FieldOffset(0)] public KeyboardInput ki; }
     [StructLayout(LayoutKind.Sequential)]
     struct KeyboardInput { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
@@ -58,6 +58,8 @@ public static class PackageGuiExtra
     }
 
     public static void Click(IntPtr target,double fx,double fy) { Mouse(target,fx,fy,false); }
+    public static int InputSize() { return Marshal.SizeOf(typeof(Input)); }
+
     static void SendShift(bool down)
     {
         var input=new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x10, wScan=0, dwFlags=down?0u:KEYEVENTF_KEYUP } } };

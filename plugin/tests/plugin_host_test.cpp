@@ -568,8 +568,19 @@ int main (int argc, char** argv)
             {
                 auto* a = findParameter (*plugin, name);
                 auto* b = findParameter (*fresh, name);
-                check (a != nullptr && b != nullptr
-                       && std::abs (a->getValue() - b->getValue()) < 1e-5,
+                const bool cutoffIsDiscrete = juce::String (name) == "P1 Cutoff";
+                const bool equivalent = a != nullptr && b != nullptr
+                    && (cutoffIsDiscrete
+                        ? (a->getCurrentValueAsText() == b->getCurrentValueAsText()
+                           && std::abs (persistedCutoff (saved).getDoubleValue()
+                                  - a->getCurrentValueAsText().getDoubleValue()) < 1e-5)
+                        : std::abs (a->getValue() - b->getValue()) < 1e-5);
+                if (a != nullptr && b != nullptr)
+                    std::printf ("QA_HELD_STATE_RECALL %s normalized_source=%.9f normalized_restore=%.9f source_text=%s restored_text=%s equivalent=%d\n",
+                                 name, (double)a->getValue(), (double)b->getValue(),
+                                 a->getCurrentValueAsText().toRawUTF8(),
+                                 b->getCurrentValueAsText().toRawUTF8(), (int)equivalent);
+                check (equivalent,
                        "QA HELD: saved parameter restored in fresh instance: " + juce::String(name));
             }
             // A separate diagnostic only: does ordinary DAW message delivery

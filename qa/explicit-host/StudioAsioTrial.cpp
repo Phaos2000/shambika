@@ -232,6 +232,7 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     struct ScopeClose {
         juce::AudioIODevice* device = nullptr;
         bool startAttempted = false;
+        bool stopAttempted = false;
         bool stopped = false;
         bool closeAttempted = false;
         bool closed = false;
@@ -245,7 +246,8 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
             device->start(callback);
         }
         void stopOnce() {
-            if (device != nullptr && startAttempted && !stopped) {
+            if (device != nullptr && startAttempted && !stopAttempted) {
+                stopAttempted = true;
                 device->stop();
                 stopped = !device->isPlaying();
                 ++stopCalls;
@@ -350,8 +352,10 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     // Close is explicitly completed and checked before writing a PASS receipt.
     // The scope destructor is only a fallback and becomes a no-op after this.
     const auto closeError=autoClose.closeOnce();
-    const bool lifecyclePass=autoClose.closed && autoClose.stopCalls==1
-        && autoClose.closeCalls==1 && closeError.isEmpty();
+    const bool lifecyclePass=autoClose.stopAttempted && autoClose.stopped
+        && autoClose.closeAttempted && autoClose.closed
+        && autoClose.stopCalls==1 && autoClose.closeCalls==1
+        && closeError.isEmpty();
     const bool validCallback=playingDuringMeasurement && activeRate==negotiatedRate
         && activeFrames==negotiatedFrames
         && (!freshProcessRestore || restoredParameterImage)
@@ -388,7 +392,10 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
     data->setProperty("buffer_frames",negotiatedFrames);
     data->setProperty("input_latency_samples",inputLatency);
     data->setProperty("output_latency_samples",outputLatency);
+    data->setProperty("device_stop_attempted",autoClose.stopAttempted);
     data->setProperty("device_stop_calls",autoClose.stopCalls);
+    data->setProperty("device_stopped",autoClose.stopped);
+    data->setProperty("device_close_attempted",autoClose.closeAttempted);
     data->setProperty("device_close_calls",autoClose.closeCalls);
     data->setProperty("device_closed",autoClose.closed);
     data->setProperty("device_close_error",closeError);

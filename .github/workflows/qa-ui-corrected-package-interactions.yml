@@ -5,6 +5,10 @@ on:
     branches:
       - qa/025-ui-corrected-package-interactions-20261208
 
+concurrency:
+  group: shambika-corrected-package-ui
+  cancel-in-progress: true
+
 permissions:
   contents: read
   actions: read

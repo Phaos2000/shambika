@@ -1,0 +1,202 @@
+name: Corrected ARM64 package native host and editor acceptance
+on:
+  push:
+    branches: [qa/025-linux-arm64-host-20261208]
+    paths: ['.github/workflows/linux-arm64-package-host.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: corrected-linux-arm64-package-host
+  cancel-in-progress: false
+jobs:
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Recover completed ARM64 package and classify preset test result
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gh api repos/$GITHUB_REPOSITORY/actions/jobs/147704551442 > evidence/package-job.json
+          python3 - <<'PY'
+          import json
+          j=json.load(open("evidence/package-job.json"))
+          assert j["status"]=="completed",j
+          assert j["conclusion"]=="failure",j
+          steps={s["name"]:s["conclusion"] for s in j["steps"]}
+          assert steps["Build exact ARM64 VST3, LV2, standalone and focused QA hosts"]=="success",steps
+          assert steps["Assemble and identify the exact ARM64 distribution"]=="success",steps
+          assert steps["Qualify rename navigation and existing preset safety in both themes"]=="failure",steps
+          assert steps["Qualify exact packaged VST3 load and immediate state recall"]=="skipped",steps
+          assert steps["Qualify packaged standalone startup"]=="skipped",steps
+          PY
+          gh api repos/$GITHUB_REPOSITORY/actions/jobs/147704551442/logs > evidence/package-job-logs.zip
+          mkdir -p evidence/package-job-logs
+          unzip -q evidence/package-job-logs.zip -d evidence/package-job-logs
+          grep -R -F 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/package-job-logs
+          grep -R -F 'QA_PATCH_VERDICT=PASS' evidence/package-job-logs
+          grep -R -F "grep -F 'A-to-Y rename follows the same file'" evidence/package-job-logs
+          grep -R -F 'Process completed with exit code 1' evidence/package-job-logs
+          echo 'PACKAGE_BUILD=PASS; BOTH_THEME_PORTABLE_SAFETY=PASS; INITIAL_JOB_WRAPPER_FAILURE=OVERLY_SPECIFIC_SUCCESS-MESSAGE_GREP' | tee evidence/recovered-job-disposition.txt
+      - name: Verify exact retained ARM64 package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/artifact-zip evidence/package
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/48130353413/artifacts > evidence/arm64-artifacts.json
+          python3 - evidence/arm64-artifacts.json <<'PY'
+          import json,sys
+          j=json.load(open(sys.argv[1]))
+          a=[x for x in j["artifacts"] if x["name"]=="Shambika-0.2.5-corrected-linux-arm64" and not x["expired"]]
+          assert len(a)==1,a
+          assert a[0]["workflow_run"]["head_sha"]=="382989acd6f04a214008512ecc12b7998ba21022",a[0]
+          open("evidence/arm64-artifact-id.txt","w").write(str(a[0]["id"])+"\n")
+          open("evidence/arm64-artifact-digest.txt","w").write(a[0]["digest"]+"\n")
+          PY
+          id=$(cat evidence/arm64-artifact-id.txt)
+          digest=$(cat evidence/arm64-artifact-digest.txt | sed 's/^sha256://')
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > evidence/artifact-zip/package.zip
+          echo "$digest  evidence/artifact-zip/package.zip" | sha256sum -c
+          unzip -q evidence/artifact-zip/package.zip -d evidence/artifact-zip/extracted
+          pkg=evidence/artifact-zip/extracted
+          test "$(cat "$pkg/evidence/source-sha.txt")" = 382989acd6f04a214008512ecc12b7998ba21022
+          grep -Fx "archive=8e2f0525e8ef11b5de51f0c2b5ce86714a92a2f994d3dcd1f696ff650ad8aa11" "$pkg/evidence/package-manifest.txt"
+          tarball=$(find "$pkg" -type f -name 'Shambika-linux-arm64.tar.gz' -print -quit)
+          test -n "$tarball"
+          sha256sum "$tarball" | tee evidence/arm64-tarball.sha256
+          echo '8e2f0525e8ef11b5de51f0c2b5ce86714a92a2f994d3dcd1f696ff650ad8aa11  '"$tarball" | sha256sum -c
+          tar -xzf "$tarball" -C evidence/package
+          vst=evidence/package/Shambika.vst3/Contents/aarch64-linux/Shambika.so
+          lv2=evidence/package/Shambika.lv2/libShambika.so
+          standalone=evidence/package/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          sha256sum "$vst" "$lv2" "$standalone" | tee evidence/module-sha256.txt
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/standalone-elf.txt
+          LV2_PATH="$PWD/evidence/package" lv2info https://github.com/phaos2000/shambika 2>&1 | tee evidence/lv2-info.log
+      - name: Install ARM64 preset and VST3 test-host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth x11-utils jalv jackd2 jack-tools
+      - name: Build only native QA executables, without rebuilding or relinking the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp plugin/CMakeLists.txt evidence/plugin-CMakeLists.original.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("plugin/CMakeLists.txt")
+          s=p.read_text()
+          needle='\t\tadd_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)\n'
+          assert s.count(needle)==1
+          p.write_text(s.replace(needle,""))
+          PY
+          sha256sum plugin/CMakeLists.txt evidence/plugin-CMakeLists.original.txt | tee evidence/host-only-cmake-sha256.txt
+          cmake -S plugin -B host-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee evidence/host-only-configure.log
+          nice -n 5 cmake --build host-build --target ambika_preset_test ambika_plugin_host_test --parallel 2 2>&1 | tee evidence/host-only-build.log
+          test -x host-build/ambika_preset_test_artefacts/Release/ambika_preset_test
+          test -x host-build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test
+      - name: Run full preset and rename-navigation suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset="$PWD/host-build/ambika_preset_test_artefacts/Release/ambika_preset_test"
+          xvfb-run -a "$preset" 2>&1 | tee evidence/preset-navigation-full.log
+          grep -F 'PASS: A-to-Y rename follows the same file to its new sorted row and scrolls it into view' evidence/preset-navigation-full.log
+          grep -F 'PASS: Z-to-B rename scrolls upward to the new sorted row' evidence/preset-navigation-full.log
+          grep -F 'PASS: nearby rename keeps the existing viewport when the new row is already visible' evidence/preset-navigation-full.log
+          grep -F 'PASS: rename follows the selected file within the preserved matching search filter' evidence/preset-navigation-full.log
+      - name: Re-run exact packaged VST3 load, programs and immediate state recall
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$PWD/host-build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test"
+          xvfb-run -a "$host" "$PWD/evidence/package/Shambika.vst3" 2>&1 | tee evidence/vst3-package-smoke.log
+          xvfb-run -a "$host" "$PWD/evidence/package/Shambika.vst3" --program-check 2>&1 | tee evidence/vst3-program-check.log
+          xvfb-run -a "$host" "$PWD/evidence/package/Shambika.vst3" --nrpn-state 2>&1 | tee evidence/vst3-immediate-state-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-state-recall.log
+      - name: Standalone native startup with a JACK dummy device
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JACK_DEFAULT_SERVER=shambikaqa
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/jack-standalone.log 2>&1 &
+          jackpid=$!
+          trap 'kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do jack_lsp > evidence/jack-standalone-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          result=0
+          timeout 20s xvfb-run -a "$PWD/evidence/package/Shambika" > evidence/standalone-startup.log 2>&1 || result=$?
+          if [ "$result" -ne 124 ]; then
+            cat evidence/standalone-startup.log
+            echo "Standalone did not remain alive for the startup witness (exit $result)"
+            exit 1
+          fi
+          echo 'PASS standalone remained alive for 20 seconds' | tee -a evidence/standalone-startup.log
+      - name: Native LV2 host load, audio connections and editor lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          Xvfb :98 -screen 0 1920x1200x24 -nolisten tcp > evidence/xvfb-lv2.log 2>&1 &
+          xpid=$!
+          jackpid=
+          pid=
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "${jackpid:-}" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:98 JACK_DEFAULT_SERVER=shambikaqa LV2_PATH="$PWD/evidence/package"
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          xdpyinfo >/dev/null
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/jack-lv2.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > evidence/jack-lv2-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          for n in 1 2 3; do
+            name="ShambikaQA$n"
+            jalv.gtk3 -x -n "$name" -b 2048 https://github.com/phaos2000/shambika > "evidence/jalv-$n.log" 2>&1 &
+            pid=$!
+            visible=0; registered=0
+            for i in {1..30}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              xwininfo -root -tree > "evidence/jalv-$n-windows.log" 2>&1 || true
+              if grep -Eqi 'Shambika|Jalv' "evidence/jalv-$n-windows.log"; then visible=1; fi
+              jack_lsp > "evidence/jalv-$n-ports.log" 2>&1 || true
+              if grep -q "$name:" "evidence/jalv-$n-ports.log"; then registered=1; fi
+              if [ "$visible" = 1 ] && [ "$registered" = 1 ]; then break; fi
+              sleep 1
+            done
+            kill -0 "$pid"
+            test "$visible" = 1 && test "$registered" = 1
+            python3 - "$name" <<'PY'
+          import subprocess,sys
+          name=sys.argv[1]
+          ports=subprocess.check_output(["jack_lsp"],text=True).splitlines()
+          outputs=[p for p in ports if p.startswith(name+":") and "audio_out_" in p]
+          assert len(outputs)>=2,outputs
+          subprocess.run(["jack_connect",outputs[0],"system:playback_1"],check=True)
+          subprocess.run(["jack_connect",outputs[1],"system:playback_2"],check=True)
+          PY
+            jack_lsp -c > "evidence/jalv-$n-connections.log"
+            grep -q "$name:" "evidence/jalv-$n-connections.log"
+            sleep 2
+            kill "$pid"
+            wait "$pid" || true
+            pid=
+          done
+          echo 'PASS native ARM64 LV2 instantiate, playback-port connection and three editor lifecycles' | tee evidence/lv2-native-host-verdict.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corrected-linux-arm64-complete-native-qa
+          path: evidence/
+          retention-days: 30

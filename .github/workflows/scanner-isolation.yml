@@ -1,7 +1,7 @@
-name: Isolated REAPER VST3 scanner preflight
+name: Exact-package REAPER scanner no-global-paths preflight
 on:
   push:
-    branches: [qa/scanner-isolation-20261207]
+    branches: [qa/scanner-exactpaths-20261207]
 permissions:
   contents: read
   actions: read

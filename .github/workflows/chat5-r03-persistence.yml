@@ -119,11 +119,11 @@ jobs:
           if(!$p.WaitForExit(2400000)){$p.Kill();throw 'R03 test-only build timeout'}
           if($p.ExitCode -ne 0){Get-Content evidence/build.stdout -Tail 140;Get-Content evidence/build.stderr -Tail 140;throw 'R03 test-only build failed'}
           $src=@(Get-ChildItem build -Recurse -File -Filter 'ambika_r03_persistence_test.exe'|Where-Object FullName -match '\\Release\\')
-          $host=@(Get-ChildItem build -Recurse -File -Filter 'ambika_r03_exact_host_test.exe'|Where-Object FullName -match '\\Release\\')
-          if($src.Count -ne 1 -or $host.Count -ne 1){throw 'Expected exactly one R03 source test and exact-package host executable'}
+          $hostTestFiles=@(Get-ChildItem build -Recurse -File -Filter 'ambika_r03_exact_host_test.exe'|Where-Object FullName -match '\\Release\\')
+          if($src.Count -ne 1 -or $hostTestFiles.Count -ne 1){throw 'Expected exactly one R03 source test and exact-package host executable'}
           Copy-Item -LiteralPath $src[0].FullName -Destination evidence/ambika_r03_persistence_test.exe
-          Copy-Item -LiteralPath $host[0].FullName -Destination evidence/ambika_r03_exact_host_test.exe
-          [ordered]@{source_test_sha256=(Get-FileHash $src[0].FullName).Hash.ToLowerInvariant();exact_host_sha256=(Get-FileHash $host[0].FullName).Hash.ToLowerInvariant();priority='BelowNormal';parallel_jobs=2;product_vst3_target_built=$false;standalone_target_built=$false}|ConvertTo-Json|Set-Content evidence/build-receipt.json
+          Copy-Item -LiteralPath $hostTestFiles[0].FullName -Destination evidence/ambika_r03_exact_host_test.exe
+          [ordered]@{source_test_sha256=(Get-FileHash $src[0].FullName).Hash.ToLowerInvariant();exact_host_sha256=(Get-FileHash $hostTestFiles[0].FullName).Hash.ToLowerInvariant();priority='BelowNormal';parallel_jobs=2;product_vst3_target_built=$false;standalone_target_built=$false}|ConvertTo-Json|Set-Content evidence/build-receipt.json
           if(@(Get-ChildItem build -Recurse -Directory -Filter 'Shambika.vst3').Count){throw 'Unexpected product VST3 build in test-only job'}
       - name: Run focused source-level rename, failure, metadata, MIDI-slot and PCM witnesses
         shell: pwsh

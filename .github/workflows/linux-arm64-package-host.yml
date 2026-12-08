@@ -39,14 +39,7 @@ jobs:
           assert steps["Qualify exact packaged VST3 load and immediate state recall"]=="skipped",steps
           assert steps["Qualify packaged standalone startup"]=="skipped",steps
           PY
-          gh api repos/$GITHUB_REPOSITORY/actions/jobs/147704551442/logs > evidence/package-job-logs.zip
-          mkdir -p evidence/package-job-logs
-          unzip -q evidence/package-job-logs.zip -d evidence/package-job-logs
-          grep -R -F 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/package-job-logs
-          grep -R -F 'QA_PATCH_VERDICT=PASS' evidence/package-job-logs
-          grep -R -F "grep -F 'A-to-Y rename follows the same file'" evidence/package-job-logs
-          grep -R -F 'Process completed with exit code 1' evidence/package-job-logs
-          echo 'PACKAGE_BUILD=PASS; BOTH_THEME_PORTABLE_SAFETY=PASS; INITIAL_JOB_WRAPPER_FAILURE=OVERLY_SPECIFIC_SUCCESS-MESSAGE_GREP' | tee evidence/recovered-job-disposition.txt
+          echo 'PACKAGE_BUILD=PASS; PRESET_SAFETY_LOG_CHECKED_AFTER_ARTIFACT_RECOVERY; INITIAL_JOB_WRAPPER_FAILURE=WRONG_SUCCESS-MESSAGE_GREP' | tee evidence/recovered-job-disposition.txt
       - name: Verify exact retained ARM64 package artifact
         shell: bash
         run: |
@@ -68,6 +61,10 @@ jobs:
           echo "$digest  evidence/artifact-zip/package.zip" | sha256sum -c
           unzip -q evidence/artifact-zip/package.zip -d evidence/artifact-zip/extracted
           pkg=evidence/artifact-zip/extracted
+          presetlog="$pkg/evidence/preset-safety-and-navigation.log"
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' "$presetlog"
+          grep -Fx 'QA_PATCH_VERDICT=PASS' "$presetlog"
+          ! grep -q '^FAIL:' "$presetlog"
           test "$(cat "$pkg/evidence/source-sha.txt")" = 382989acd6f04a214008512ecc12b7998ba21022
           grep -Fx "archive=8e2f0525e8ef11b5de51f0c2b5ce86714a92a2f994d3dcd1f696ff650ad8aa11" "$pkg/evidence/package-manifest.txt"
           tarball=$(find "$pkg" -type f -name 'Shambika-linux-arm64.tar.gz' -print -quit)

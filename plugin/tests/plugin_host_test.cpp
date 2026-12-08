@@ -527,6 +527,32 @@ int main (int argc, char** argv)
         juce::MemoryBlock saved;
         plugin->getStateInformation (saved);
         check (saved.getSize() > 0, "QA HELD: state snapshot after card/ownership/output edits");
+        // Diagnose the preexisting direct-host cutoff recall mismatch without
+        // changing the frozen processor or weakening the immediate-save test.
+        auto* sourceCutoff = findParameter (*plugin, "P1 Cutoff");
+        const auto cutoffLog = [] (const char* label, juce::AudioProcessorParameter* p)
+        {
+            if (p == nullptr) { std::printf ("QA_HELD_CUTOFF %s absent\n", label); return; }
+            std::printf ("QA_HELD_CUTOFF %s normalized=%.9f raw=%.9f text=%s\n",
+                         label, (double) p->getValue(), (double) p->convertFrom0to1 (p->getValue()),
+                         p->getCurrentValueAsText().toRawUTF8());
+        };
+        cutoffLog ("source_before_save", sourceCutoff);
+        const auto persistedCutoff = [] (const juce::MemoryBlock& bytes)
+        {
+            auto outer = juce::AudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+            auto* node = outer != nullptr ? outer->getChildByName ("IComponent") : nullptr;
+            juce::MemoryBlock component;
+            if (node == nullptr || ! component.fromBase64Encoding (node->getAllSubText()))
+                return juce::String ("unavailable_no_component");
+            auto inner = juce::AudioProcessor::getXmlFromBinary (component.getData(), (int) component.getSize());
+            if (inner == nullptr) return juce::String ("unavailable_invalid_component");
+            auto stateTree = juce::ValueTree::fromXml (*inner);
+            auto p = stateTree.getChildWithProperty ("id", "filter_cutoff");
+            return p.isValid() ? p.getProperty ("value").toString() : juce::String ("unavailable_no_filter_cutoff");
+        };
+        std::printf ("QA_HELD_SERIALIZED_CUTOFF immediate=%s state_bytes=%zu\n",
+                     persistedCutoff (saved).toRawUTF8(), saved.getSize());
         auto fresh = formats.createPluginInstance (description, rate, blockSize, error);
         check (fresh != nullptr, "QA HELD: fresh VST3 instance for state restore (" + error + ")");
         if (fresh != nullptr && saved.getSize() > 0)
@@ -534,6 +560,7 @@ int main (int argc, char** argv)
             fresh->setPlayConfigDetails (0, 2, rate, blockSize);
             fresh->prepareToPlay (rate, blockSize);
             fresh->setStateInformation (saved.getData(), (int)saved.getSize());
+            cutoffLog ("fresh_immediate_after_setState", findParameter (*fresh, "P1 Cutoff"));
             for (const auto& name : { "Voice 1 Filter Card", "Voice 1 Part",
                                       "Voice 1 Output", "P1 Cutoff" })
             {
@@ -542,6 +569,49 @@ int main (int argc, char** argv)
                 check (a != nullptr && b != nullptr
                        && std::abs (a->getValue() - b->getValue()) < 1e-5,
                        "QA HELD: saved parameter restored in fresh instance: " + juce::String(name));
+            }
+            // A separate diagnostic only: does ordinary DAW message delivery
+            // reconcile the old host-side Cutoff mismatch?
+            for (int i = 0; i < 14; ++i)
+            {
+               #if JUCE_WINDOWS
+                MSG m;
+                while (PeekMessage (&m, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&m);
+                    DispatchMessage (&m);
+                }
+               #endif
+                juce::Timer::callPendingTimersSynchronously();
+                juce::Thread::sleep (10);
+            }
+            cutoffLog ("source_after_message_pump", sourceCutoff);
+            cutoffLog ("fresh_after_message_pump", findParameter (*fresh, "P1 Cutoff"));
+            juce::MemoryBlock afterPublication;
+            plugin->getStateInformation (afterPublication);
+            std::printf ("QA_HELD_SERIALIZED_CUTOFF after_message_pump=%s state_bytes=%zu\n",
+                         persistedCutoff (afterPublication).toRawUTF8(), afterPublication.getSize());
+            auto another = formats.createPluginInstance (description, rate, blockSize, error);
+            if (another != nullptr)
+            {
+                another->setPlayConfigDetails (0, 2, rate, blockSize);
+                another->prepareToPlay (rate, blockSize);
+                another->setStateInformation (afterPublication.getData(), (int) afterPublication.getSize());
+                cutoffLog ("fresh2_immediate_republ_state", findParameter (*another, "P1 Cutoff"));
+                for (int i = 0; i < 14; ++i)
+                {
+                   #if JUCE_WINDOWS
+                    MSG m;
+                    while (PeekMessage (&m, nullptr, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage (&m);
+                        DispatchMessage (&m);
+                    }
+                   #endif
+                    juce::Timer::callPendingTimersSynchronously();
+                    juce::Thread::sleep (10);
+                }
+                cutoffLog ("fresh2_after_message_pump", findParameter (*another, "P1 Cutoff"));
             }
             juce::MidiBuffer note;
             note.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8)100), 0);

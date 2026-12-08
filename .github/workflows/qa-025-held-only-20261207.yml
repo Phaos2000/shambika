@@ -1,7 +1,7 @@
-name: Shambika 0.2.5 held-note exact VST3 only
+name: Shambika 0.2.5 held-note cutoff recall diagnostic
 on:
   push:
-    branches: [qa/025-held-note-20261207]
+    branches: [qa/025-held-recall-diagnostic-20261207]
 permissions:
   contents: read
   actions: read
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shambika-025-held-note-corrected-evidence
+          name: shambika-025-held-recall-diagnostic-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

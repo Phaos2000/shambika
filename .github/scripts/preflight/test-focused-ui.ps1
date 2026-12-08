@@ -208,7 +208,9 @@ foreach($theme in @('hardware','pixel')){
       $modeBefore=Snap $stage 'mode-before'
       PixelClick $hwnd 105 216
       PixelWheel $hwnd 105 216
-      [UiProbe]::DoubleClick($hwnd,105/640.0,216/400.0)
+      [PackageGui]::Click($hwnd,105/640.0,216/400.0)
+      Start-Sleep -Milliseconds 115
+      [PackageGui]::Click($hwnd,105/640.0,216/400.0)
       Start-Sleep -Milliseconds 320
       $modeAfter=Snap $stage 'mode-after'
       $modeChanged=Delta $modeBefore $modeAfter

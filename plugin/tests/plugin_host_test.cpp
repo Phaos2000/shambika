@@ -348,7 +348,7 @@ int main (int argc, char** argv)
                 wchar_t loadedPath[32768] {};
                 if (GetModuleFileNameW (moduleHandles[i], loadedPath, 32768) != 0)
                 {
-                    const juce::File file (juce::String (loadedPath));
+                    const juce::File file { juce::String (loadedPath) };
                     if (file.getFileName().equalsIgnoreCase ("Shambika.vst3"))
                     {
                         check (mapped.isEmpty(), "QA HELD: exactly one mapped Shambika PE");
@@ -422,7 +422,7 @@ int main (int argc, char** argv)
                     {
                         const float sample = b.getSample (c, i);
                         if (!std::isfinite (sample)) result.finite = false;
-                        result.peak = std::max (result.peak, (double)std::abs (sample));
+                        result.peak = juce::jmax (result.peak, (double)std::abs (sample));
                         if (c < 2) sumMain += (double)sample * sample;
                         else sumOwn += (double)sample * sample;
                     }

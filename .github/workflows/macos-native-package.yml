@@ -1,5 +1,7 @@
 name: Post-freeze macOS native package acceptance
 on:
+  push:
+    branches: [qa/025-macos-corrected-avx2-20261208]
   workflow_dispatch:
 permissions:
   contents: read

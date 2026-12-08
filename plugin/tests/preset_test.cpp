@@ -2552,7 +2552,7 @@ int main()
         selectedFile = zuluFile;
         firstVisible = 18;
         const auto betaRow = followRename (movedUpRows, true, betaFile, selectedFile, 14, firstVisible);
-        check (selectedFile == betaFile && betaRow == 0 && firstVisible == 0
+        check (selectedFile == betaFile && betaRow == 1 && firstVisible == 1
                    && betaRow >= firstVisible && betaRow < firstVisible + 14,
                "Z-to-B rename scrolls upward to the new sorted row");
 

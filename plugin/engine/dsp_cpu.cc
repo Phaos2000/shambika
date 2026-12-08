@@ -2,6 +2,8 @@
 #if defined(AMBIKA_HAVE_AVX2_BATCH) && defined(_MSC_VER)
 #include <intrin.h>
 #include <immintrin.h>
+#elif defined(AMBIKA_HAVE_AVX2_BATCH) && defined(__APPLE__) && defined(__x86_64__)
+#include <cpuid.h>
 #endif
 namespace ambika {
 namespace plugin {
@@ -19,6 +21,18 @@ bool DetectAvx2() {
     return false;
   __cpuidex(regs, 7, 0);
   return (regs[1] & (1 << 5)) != 0;
+#elif defined(AMBIKA_HAVE_AVX2_BATCH) && defined(__APPLE__) && defined(__x86_64__)
+  // Match the Windows CPU and OS guard without depending on Apple Clang's
+  // compiler-runtime implementation of __builtin_cpu_supports.
+  unsigned eax, ebx, ecx, edx;
+  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
+  constexpr unsigned kOsxsaveAvxFma = (1u << 27) | (1u << 28) | (1u << 12);
+  if ((ecx & kOsxsaveAvxFma) != kOsxsaveAvxFma) return false;
+  unsigned xcr0_low, xcr0_high;
+  __asm__ volatile("xgetbv" : "=a"(xcr0_low), "=d"(xcr0_high) : "c"(0));
+  if ((xcr0_low & 6u) != 6u) return false;
+  if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) return false;
+  return (ebx & (1u << 5)) != 0;
 #elif defined(AMBIKA_HAVE_AVX2_BATCH) && defined(__x86_64__)
   // The compiler runtime includes OS support for saving YMM state in its
   // AVX feature bits. This query uses the baseline x86-64 instruction set.

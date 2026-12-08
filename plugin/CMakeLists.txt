@@ -235,10 +235,15 @@ if(AMBIKA_ENABLE_AVX2_BATCH)
     elseif(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"
            AND CMAKE_SIZEOF_VOID_P EQUAL 8
            AND ((NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-                OR (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")))
+                OR (APPLE AND "x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)))
         # Keep the scalar rounding at each multiply/add in the reference DSP.
-        # A universal Apple build also compiles an arm64 slice of these files.
-        set(_ambika_avx2_options -mavx2 -ffp-contract=off)
+        if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            # The Darwin Clang driver compiles each universal slice separately.
+            # Never pass -mavx2 to arm64; those kernel bodies remain portable stubs.
+            set(_ambika_avx2_options -Xarch_x86_64 -mavx2 -ffp-contract=off)
+        else()
+            set(_ambika_avx2_options -mavx2 -ffp-contract=off)
+        endif()
     endif()
     if(_ambika_avx2_options)
         set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc

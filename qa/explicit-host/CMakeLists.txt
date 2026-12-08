@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ShambikaExactHostQA LANGUAGES C CXX)
+project(ShambikaExactHostQA VERSION 0.2.5 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Windows x64 only")
 endif()

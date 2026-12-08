@@ -233,29 +233,35 @@ int RunStudioAsioTrial(juce::AudioIODeviceType& asio,
         juce::AudioIODevice* device = nullptr;
         bool startAttempted = false;
         bool stopped = false;
+        bool closeAttempted = false;
         bool closed = false;
         int stopCalls = 0;
         int closeCalls = 0;
         juce::String closeError;
 
         void start(juce::AudioIODeviceCallback* callback) {
-            require(device != nullptr && !closed, "Invalid ASIO device lifecycle start");
+            require(device != nullptr && !closeAttempted, "Invalid ASIO device lifecycle start");
             startAttempted = true;
             device->start(callback);
         }
         void stopOnce() {
             if (device != nullptr && startAttempted && !stopped) {
                 device->stop();
-                stopped = true;
+                stopped = !device->isPlaying();
                 ++stopCalls;
+                if (!stopped && closeError.isEmpty())
+                    closeError = "AudioIODevice::stop left the device playing";
             }
         }
         juce::String closeOnce() {
-            if (device != nullptr && !closed) {
+            if (device != nullptr && !closeAttempted) {
                 stopOnce();
-                closeError = device->close();
-                closed = true;
+                closeAttempted = true;
+                device->close(); // JUCE AudioIODevice::close() returns void.
                 ++closeCalls;
+                closed = !device->isOpen();
+                if (!closed && closeError.isEmpty())
+                    closeError = "AudioIODevice::close left the device open";
             }
             return closeError;
         }

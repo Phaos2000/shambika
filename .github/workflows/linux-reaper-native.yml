@@ -1,0 +1,149 @@
+name: Exact Linux VST3 packages in native REAPER
+on:
+  push:
+    branches: [qa/linux-native-postfreeze-20261207]
+    paths: ['.github/workflows/linux-reaper-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-reaper-native
+  cancel-in-progress: false
+jobs:
+  native-reaper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolated Linux host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcursor1 libxcomposite1 libxinerama1 libxrandr2 libxrender1 libcurl4t64 libgl1 xvfb xauth x11-utils
+      - name: Verified native REAPER and exact two Linux packages
+        run: |
+          set -euo pipefail
+          mkdir -p host evidence
+          curl -fsSL --retry 2 https://www.reaper.fm/files/7.x/reaper786_linux_x86_64.tar.xz -o host/reaper786_linux_x86_64.tar.xz
+          echo 'c2f9d8616bd1dc6175993b82451e1c6e352c6761e7ae6d72400a3f3dfb03bedb  host/reaper786_linux_x86_64.tar.xz' | sha256sum -c
+          tar -xJf host/reaper786_linux_x86_64.tar.xz -C host
+          app=$(find "$PWD/host" -type f -name reaper)
+          test -x "$app"
+          ldd "$app" | tee evidence/reaper-linkage.log
+          echo "REAPER_EXE=$app" >> "$GITHUB_ENV"
+          for arm in frozen candidate; do
+            if [ "$arm" = frozen ]; then
+              id=16118096915
+              digest=b71301075fe0ed2858c418fbe15aed2ca93fc5e69a76138163a01e133eec53c1
+              module=0444f5c21695635168512becfdfb69d3767ec1e418f09a001e305143eea152eb
+              source=ef9f6a074fba51aff074c41d670cf6af96b2eab5
+            else
+              id=16126773288
+              digest=399349c131f2cbd25591704044ac7e4d33ec6b9359cbbb2869836c165f483992
+              module=19612d4f7806ecd880b37d90715f7f2c3b0c1d2c44494eef17ace10e002a28ca
+              source=98d04d9dd849ec18e72a2ea715d35d3e9f610d76
+            fi
+            root="$PWD/evidence/$arm"
+            mkdir -p "$root/archive" "$root/package" "$root/home" "$root/config"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$root/artifact.json"
+            python3 - "$root/artifact.json" "$source" "$digest" <<'PY'
+          import json,sys
+          a=json.load(open(sys.argv[1]))
+          assert a["workflow_run"]["head_sha"]==sys.argv[2]
+          assert a["digest"]=="sha256:"+sys.argv[3]
+          PY
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$root/archive.zip"
+            echo "$digest  $root/archive.zip" | sha256sum -c
+            unzip -q "$root/archive.zip" -d "$root/archive"
+            tarball=$(find "$root/archive" -type f -name 'Shambika-linux*.tar.gz')
+            test -f "$tarball"
+            sha256sum "$tarball" > "$root/tarball.sha256"
+            tar -xzf "$tarball" -C "$root/package"
+            mod="$root/package/Shambika.vst3/Contents/x86_64-linux/Shambika.so"
+            echo "$module  $mod" | sha256sum -c
+            sha256sum "$mod" > "$root/module.sha256"
+            printf '%s\n' "$mod" > "$root/module.path"
+            ldd "$mod" > "$root/plugin-linkage.log"
+            if grep -q 'not found' "$root/plugin-linkage.log"; then exit 1; fi
+            cat > "$root/config/reaper.ini" <<EOF
+          [REAPER]
+          vstpath64=$root/package
+          vstpath=$root/package
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          audiodev=dummy
+          mode=0
+          dummy_srate=48000
+          dummy_blocksize=512
+          EOF
+            cp .github/scripts/linux_reaper_session.lua "$root/session.lua"
+            printf '%s\n' 'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/create.lua"
+            printf '%s\n' 'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' > "$root/reopen.lua"
+          done
+      - name: Native DAW playback, editor lifecycle and fresh project reopening
+        shell: bash
+        run: |
+          set -euo pipefail
+          Xvfb :97 -screen 0 1920x1200x24 -nolisten tcp > evidence/xvfb.log 2>&1 &
+          xpid=$!
+          pid=
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:97
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          xdpyinfo >/dev/null
+          for arm in frozen candidate; do
+            root="$PWD/evidence/$arm"
+            export REAPER_TEST_ROOT="$root" HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config"
+            expected=$(cat "$root/module.path")
+            common=(-newinst -nosplash -ignoreerrors -cfgfile "$root/config/reaper.ini")
+            for phase in create reopen; do
+              if [ "$phase" = create ]; then args=(-new "$root/create.lua"); marker='PASS PHASE1'; else args=("$root/reaper-session.rpp" "$root/reopen.lua"); marker='PASS COMPLETE'; fi
+              "$REAPER_EXE" "${common[@]}" "${args[@]}" > "$root/$phase.stdout.log" 2>&1 &
+              pid=$!
+              loaded=0; doneflag=0
+              for i in {1..180}; do
+                if ! kill -0 "$pid" 2>/dev/null; then break; fi
+                if grep -Fq "$expected" "/proc/$pid/maps"; then
+                  grep -F "$expected" "/proc/$pid/maps" > "$root/$phase.mapped-module.log"
+                  loaded=1
+                fi
+                if [ -f "$root/reaper-session.log" ]; then
+                  if grep -q 'FAIL ' "$root/reaper-session.log"; then break; fi
+                  if grep -Fq "$marker" "$root/reaper-session.log"; then doneflag=1; break; fi
+                fi
+                sleep 1
+              done
+              xwininfo -root -tree > "$root/$phase.windows.log" 2>&1 || true
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              pid=
+              cat "$root/reaper-session.log" 2>/dev/null || true
+              test "$loaded" = 1
+              test "$doneflag" = 1
+              ! grep -q 'FAIL ' "$root/reaper-session.log"
+              sha256sum -c "$root/module.sha256"
+              test -s "$root/reaper-session.rpp"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-reaper-native-project-evidence
+          path: |
+            evidence/**/*.log
+            evidence/**/*.rpp
+            evidence/**/*.tsv
+            evidence/**/*.ini
+            evidence/**/*.json
+            evidence/**/*.sha256
+            evidence/**/*.path
+          retention-days: 14

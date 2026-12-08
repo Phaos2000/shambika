@@ -12,6 +12,7 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: '2'
 jobs:
   windows-candidate:
+    if: ${{ !contains(github.event.head_commit.message, '[test-oracle-only]') && !contains(github.event.head_commit.message, '[test-oracle-ci-setup]') }}
     runs-on: windows-2022
     timeout-minutes: 70
     steps:
@@ -189,7 +190,7 @@ jobs:
           $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
           if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}
   portable-safety:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') && !contains(github.event.head_commit.message, '[test-oracle-only]') && !contains(github.event.head_commit.message, '[test-oracle-ci-setup]') }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -233,3 +234,79 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 30
+rename-navigation-oracle:
+    if: ${{ contains(github.event.head_commit.message, '[test-oracle-only]') }}
+    runs-on: windows-2022
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify exact source and test-only correction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git merge-base --is-ancestor c763d402de61a3b70ac7d1c45b679ca31f0b5f8e HEAD
+          if($LASTEXITCODE){throw 'Corrected source ancestor missing'}
+          git merge-base --is-ancestor bac82ab6283c735016622cd680f7d607bca29b55 HEAD
+          if($LASTEXITCODE){throw 'Shared navigation implementation missing'}
+          $expected=@('plugin/source/HardwarePanelView.cpp','plugin/source/PixelFaceplateView.cpp','plugin/source/PresetSort.h','plugin/tests/preset_test.cpp','.github/workflows/corrected-025-candidate.yml')
+          $changed=@(git diff --name-only c763d402de61a3b70ac7d1c45b679ca31f0b5f8e HEAD)
+          if($changed.Count -ne 5 -or @($changed|Where-Object {$_ -notin $expected}).Count){throw 'Unexpected candidate file delta'}
+          $drift=@(git diff --name-only bac82ab6283c735016622cd680f7d607bca29b55 HEAD -- plugin/source/HardwarePanelView.cpp plugin/source/PixelFaceplateView.cpp plugin/source/PresetSort.h)
+          if($drift.Count){throw 'Production navigation implementation changed'}
+          $numstat=@(git diff --numstat bac82ab6283c735016622cd680f7d607bca29b55 HEAD -- plugin/tests/preset_test.cpp)
+          if($numstat.Count -ne 1 -or $numstat[0] -notmatch '^1\s+1\s+plugin/tests/preset_test\.cpp$'){throw 'Expected exactly one test-oracle line change'}
+          if(!(Select-String -LiteralPath plugin/tests/preset_test.cpp -SimpleMatch 'betaRow == 1 && firstVisible == 1')){throw 'Corrected Z-to-B expectation missing'}
+          git diff --check c763d402de61a3b70ac7d1c45b679ca31f0b5f8e HEAD
+          if($LASTEXITCODE){throw 'Whitespace validation failed'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{source=$env:GITHUB_SHA;corrected_base='c763d402de61a3b70ac7d1c45b679ca31f0b5f8e';navigation='bac82ab6283c735016622cd680f7d607bca29b55';oracle='13ffa2472629d6557a737597948fc83bb2f42e7c';package_rebuild=$false;parallel_jobs=2;priority='BelowNormal';changed_files=$changed}|ConvertTo-Json -Depth 4|Set-Content evidence/source.json
+      - name: Configure focused preset test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          $args='-S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(1800000)){ $p.Kill(); throw 'Configure timed out' }
+          if($p.ExitCode -ne 0){Get-Content evidence/configure.stdout -Tail 80;Get-Content evidence/configure.stderr -Tail 80;throw 'Configure failed'}
+      - name: Build only ambika_preset_test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $args='--build build --config Release --parallel 2 --target ambika_preset_test'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(3000000)){ $p.Kill(); throw 'Focused test build timed out' }
+          if($p.ExitCode -ne 0){Get-Content evidence/build.stdout -Tail 100;Get-Content evidence/build.stderr -Tail 100;throw 'Focused test build failed'}
+          $test=@(Get-ChildItem build -Recurse -File -Filter ambika_preset_test.exe|Where-Object FullName -match '\\Release\\')
+          if($test.Count -ne 1){throw 'Focused test binary missing'}
+          (Get-FileHash $test[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content evidence/test-binary.sha256
+      - name: Execute six rename-navigation assertions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:\SHAMBIKA_QA_RENAME_DELETE -ErrorAction SilentlyContinue
+          $test=@(Get-ChildItem build -Recurse -File -Filter ambika_preset_test.exe|Where-Object FullName -match '\\Release\\')
+          if($test.Count -ne 1){throw 'Focused test binary missing'}
+          $p=Start-Process -FilePath $test[0].FullName -PassThru -RedirectStandardOutput evidence/preset-test.stdout -RedirectStandardError evidence/preset-test.stderr
+          if(!$p.WaitForExit(600000)){ $p.Kill(); throw 'Preset regression timed out' }
+          $log=Get-Content evidence/preset-test.stdout -Raw
+          Get-Content evidence/preset-test.stdout -Tail 100
+          if($p.ExitCode -ne 0){throw 'Preset regression failed'}
+          $required=@('PASS: cancelled rename preserves selected file identity and Panel/Pixel viewport','PASS: failed rename preserves selected file identity and Panel/Pixel viewport','PASS: A-to-Y rename follows the same file to its new sorted row and scrolls it into view','PASS: Z-to-B rename scrolls upward to the new sorted row','PASS: nearby rename keeps the existing viewport when the new row is already visible','PASS: rename follows the selected file within the preserved matching search filter')
+          foreach($line in $required){if(!$log.Contains($line)){throw "Missing assertion: $line"}}
+          if($log -match '(?m)^FAIL:'){throw 'Preset regression contains failing assertions'}
+          'PASS: all six rename-navigation assertions' | Set-Content evidence/rename-navigation-verdict.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-rename-navigation-focused-windows
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+

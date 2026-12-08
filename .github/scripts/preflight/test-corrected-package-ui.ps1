@@ -25,6 +25,7 @@ $settingsDir=Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Shambi
 New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
 $settings=Join-Path $settingsDir 'Shambika.settings'
 $docs=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Shambika'
+$script:presetDir=Join-Path $docs 'Presets'
 if(Test-Path $docs){
   $preexisting=@(Get-ChildItem -LiteralPath $docs -Recurse -File -ErrorAction SilentlyContinue)
   if($preexisting.Count -gt 0){throw 'Disposable runner already has Shambika user files; refusing to alter them'}
@@ -252,7 +253,7 @@ function WaitPresetModal($uiHost,[string]$file,[string]$tag){
   return [pscustomobject]@{modal=$modal;names=$names}
 }
 function TestPresetDialogs($uiHost,[string]$presetName){
-  $file=Join-Path $docs ('Presets\'+$presetName+'.eurekapreset')
+  $file=Join-Path $script:presetDir ($presetName+'.eurekapreset')
   if(!(Test-Path $file)){throw "Expected disposable fixture missing: $file"}
   if($uiHost.theme -eq 'pixel'){
     PixelClick $uiHost 294 69
@@ -300,9 +301,16 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   PixelClick $uiHost 460 321
   Start-Sleep -Milliseconds 600
   Capture $uiHost ($name+'-after-save.png') | Out-Null
-  $file=Join-Path $docs ('Presets\'+$name+'.eurekapreset')
-  if(!(Test-Path $file)){DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'));throw "Actual Pixel SAVE AS did not create $file"}
-  [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Disposable native user preset created';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-save-dialog.png'));status='PASS';detail=$file})
+  # Locate the exact file written by the plugin; JUCE's Documents special folder may
+  # differ from the .NET MyDocuments alias on a hosted Windows runner.
+  $found=@(Get-ChildItem -LiteralPath $env:USERPROFILE -Filter ($name+'.eurekapreset') -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+  if($found.Count -ne 1){
+    DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'))
+    throw "Actual Pixel SAVE AS reported success but the file was not found under $env:USERPROFILE"
+  }
+  $file=$found[0].FullName
+  $script:presetDir=$found[0].DirectoryName
+  [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Disposable native user preset created';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-after-save.png'));status='PASS';detail=$file})
 }
 function TestPixelPanels($uiHost){
   $base=Capture $uiHost '00-base.png';$baseline=Snap $uiHost 'ui-baseline'
@@ -472,7 +480,7 @@ try{
   Record 'Pixel-preset-delete-modal' $pixelHost.theme $pixelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $pixelHost.stage 'delete-success-feedback.png') 'PASS' ($pixelDelete|ConvertTo-Json -Compress)
 }finally{Stop-Host $pixelHost}
 $remaining=@()
-if(Test-Path $docs){$remaining=@(Get-ChildItem -LiteralPath $docs -Recurse -File -ErrorAction SilentlyContinue | Where-Object BaseName -in @('AQAUPANEL','AQAUPIXEL'))}
+if(Test-Path $script:presetDir){$remaining=@(Get-ChildItem -LiteralPath $script:presetDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object BaseName -in @('AQAUPANEL','AQAUPIXEL'))}
 if($remaining.Count){throw 'Disposable preset cleanup incomplete: '+($remaining.FullName -join '; ')}
 $cases|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $root 'cases.json') -Encoding UTF8
 $summary=[ordered]@{status='COMPLETE_TARGETED_UI';producer_run='48130665890';source='9ddc0594c111944836fcd97b673a679c7a64f39f';package_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA;screen=$screen;package_preserved=$true;production_build_performed=$false;pass_count=@($cases|Where-Object status -eq 'PASS').Count;fail_count=@($cases|Where-Object status -eq 'FAIL').Count;open_count=@($cases|Where-Object status -eq 'OPEN').Count;cases=@($cases);ui_200_percent='BLOCKED; no display-resolution change attempted; actual editor scales recorded per theme';preset_fixtures='Created by actual Pixel SAVE AS; deleted only through actual Panel/Pixel dialogs; zero remaining'}

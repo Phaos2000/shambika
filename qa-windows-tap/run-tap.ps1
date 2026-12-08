@@ -1,32 +1,32 @@
 $ErrorActionPreference = 'Stop'
-$source = 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
-$run = '47945738266'
-$artifactId = '16116644155'
-$wrapperHash = '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
-$archiveHash = 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
-$moduleHash = 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+$source = '9ddc0594c111944836fcd97b673a679c7a64f39f'
+$run = '48130665890'
+$artifactId = '16201940623'
+$wrapperHash = 'd714070f2a92ae38d944d5e1f4484a7778adc1c4fabf85cc16adcddb91b12454'
+$archiveHash = 'a5d1c1d659b30b6b3256490e9a2ffb9e23cebcad1810ae17d8c47e4b777606a1'
+$moduleHash = 'f4692ad5105fa6971e2a27b547bb1131c3278e7a0982f149e80f19318720a4c2'
 if ($env:FROZEN_COMMIT -cne $source -or $env:NATIVE_RUN_ID -cne $run) { throw 'Dispatch identity mismatch' }
 $proof = Join-Path $env:GITHUB_WORKSPACE 'tap-evidence'
 [IO.Directory]::CreateDirectory($proof) | Out-Null
 $api = 'repos/Phaos2000/shambika/actions'
 $producer = gh api "$api/runs/$run" | ConvertFrom-Json
-$win = gh api "$api/jobs/147071570538" | ConvertFrom-Json
+$win = gh api "$api/jobs/147708982726" | ConvertFrom-Json
 $package = gh api "$api/artifacts/$artifactId" | ConvertFrom-Json
-if ($producer.head_sha -cne $source -or [string]$win.run_id -ne $run -or $win.name -ne 'windows-x64' -or $win.conclusion -ne 'success') { throw 'Invalid Windows producer' }
-if ($package.expired -or $package.workflow_run.head_sha -cne $source -or [string]$package.workflow_run.id -ne $run -or $package.name -ne 'Shambika-windows-x64' -or $package.digest -ine ('sha256:' + $wrapperHash)) { throw 'Invalid original artifact identity' }
+if ($producer.head_sha -cne $source -or [string]$win.run_id -ne $run -or $win.name -ne 'windows-candidate' -or $win.conclusion -ne 'success') { throw 'Invalid corrected Windows producer' }
+if ($package.expired -or $package.workflow_run.head_sha -cne $source -or [string]$package.workflow_run.id -ne $run -or $package.name -ne 'Shambika-025-corrected-windows-x64' -or $package.digest -ine ('sha256:' + $wrapperHash)) { throw 'Invalid corrected artifact identity' }
 $wrapper = Join-Path $env:RUNNER_TEMP 'Windows-native-wrapper.zip'
 curl.exe --fail --silent --show-error --location -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/vnd.github+json' --output $wrapper "https://api.github.com/$api/artifacts/$artifactId/zip"
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash $wrapper).Hash -ine $wrapperHash) { throw 'Windows wrapper digest mismatch' }
 $incoming = Join-Path $env:RUNNER_TEMP 'native-incoming'
 Expand-Archive -LiteralPath $wrapper -DestinationPath $incoming
-$zips = @(Get-ChildItem -LiteralPath $incoming -Recurse -File -Filter 'Shambika-windows-x64.zip')
+$zips = @(Get-ChildItem -LiteralPath $incoming -Recurse -File -Filter 'Shambika-0.2.5-alpha-windows-x64-corrected.zip')
 if ($zips.Count -ne 1 -or (Get-FileHash $zips[0].FullName).Hash -ine $archiveHash) { throw 'Distributed ZIP digest mismatch' }
 $product = Join-Path $env:RUNNER_TEMP 'native-product'
 Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $product
 $modules = @(Get-ChildItem -LiteralPath $product -Recurse -File -Filter 'Shambika.vst3')
 if ($modules.Count -ne 1 -or (Get-FileHash $modules[0].FullName).Hash -ine $moduleHash) { throw 'VST3 executable digest mismatch' }
 $module = $modules[0].FullName
-$identity = [ordered]@{source=$source;native_build=$run;windows_job=147071570538;artifact=$artifactId;wrapper_sha256=$wrapperHash;zip_sha256=$archiveHash;module_sha256=$moduleHash;module=$module;host='Pedalboard 0.9.26';workflow=$env:GITHUB_SHA;workflow_run=$env:GITHUB_RUN_ID;hosted_os=$env:ImageOS}
+$identity = [ordered]@{source=$source;native_build=$run;windows_job=147708982726;artifact=$artifactId;wrapper_sha256=$wrapperHash;zip_sha256=$archiveHash;module_sha256=$moduleHash;module=$module;host='Pedalboard 0.9.26';workflow=$env:GITHUB_SHA;workflow_run=$env:GITHUB_RUN_ID;hosted_os=$env:ImageOS}
 $identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $proof 'identity.json')
 $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'runtime-lock.json') -Raw | ConvertFrom-Json
 $wheels = foreach ($wheel in $lock.cp312.numpy,$lock.cp312.pedalboard) {

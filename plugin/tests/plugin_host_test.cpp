@@ -533,8 +533,10 @@ int main (int argc, char** argv)
         const auto cutoffLog = [] (const char* label, juce::AudioProcessorParameter* p)
         {
             if (p == nullptr) { std::printf ("QA_HELD_CUTOFF %s absent\n", label); return; }
+            const auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+            const auto raw = ranged != nullptr ? ranged->convertFrom0to1 (p->getValue()) : p->getValue();
             std::printf ("QA_HELD_CUTOFF %s normalized=%.9f raw=%.9f text=%s\n",
-                         label, (double) p->getValue(), (double) p->convertFrom0to1 (p->getValue()),
+                         label, (double) p->getValue(), (double) raw,
                          p->getCurrentValueAsText().toRawUTF8());
         };
         cutoffLog ("source_before_save", sourceCutoff);

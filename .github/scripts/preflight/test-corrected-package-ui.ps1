@@ -313,7 +313,9 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   Capture $uiHost ($name+'-save-dialog.png') | Out-Null
   # SAVE AS is the lower-right confirmation key in the actual modal.
   $saveStarted=[DateTime]::UtcNow
-  PixelClick $uiHost 460 321
+  # The dialog's own Return handler calls confirmDialog; use it for the
+  # fixture-setup action rather than relying on a second coordinate click.
+  [PackageGuiExtra]::PressKey($uiHost.hwnd,13)
   Start-Sleep -Milliseconds 600
   Capture $uiHost ($name+'-after-save.png') | Out-Null
   # Discover all newly-written native preset files, not only the requested name.

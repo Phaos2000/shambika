@@ -65,6 +65,27 @@ jobs:
           $exe=Get-ChildItem -LiteralPath $app -Recurse -File -Filter reaper.exe | Select-Object -First 1
           if(!$exe){throw 'No signed REAPER executable found'}
           "QA_REAPER_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Request sufficient virtual display size for true 200 percent editor and record actual mode
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -Namespace QaScreen -Name Native -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern int GetSystemMetrics(int index);
+          '@
+          $observed=@()
+          foreach($mode in @(@{width=2560;height=1600},@{width=2560;height=1440},@{width=2048;height=1536})){
+            $errorText=''
+            try {Set-DisplayResolution -Width $mode.width -Height $mode.height -Force -ErrorAction Stop; Start-Sleep -Seconds 2}
+            catch {$errorText=$_.Exception.Message}
+            $w=[QaScreen.Native]::GetSystemMetrics(0)
+            $h=[QaScreen.Native]::GetSystemMetrics(1)
+            $observed+=,[pscustomobject]@{requested_width=$mode.width;requested_height=$mode.height;actual_width=$w;actual_height=$h;error=$errorText}
+            if($w -ge 2080 -and $h -ge 1390){break}
+          }
+          $actual=[ordered]@{attempts=$observed;real_screen_width=[QaScreen.Native]::GetSystemMetrics(0);real_screen_height=[QaScreen.Native]::GetSystemMetrics(1);can_fit_panel_200_percent=([QaScreen.Native]::GetSystemMetrics(0) -ge 2080 -and [QaScreen.Native]::GetSystemMetrics(1) -ge 1390)}
+          $actual|ConvertTo-Json -Depth 6|Set-Content evidence/display-mode.json
+          $actual|ConvertTo-Json -Depth 6
       - name: Exercise exact packaged VST3 200 percent UI popup and parameter isolation
         shell: powershell
         run: |

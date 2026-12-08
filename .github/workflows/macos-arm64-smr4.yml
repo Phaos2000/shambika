@@ -1,4 +1,4 @@
-name: Post-freeze ARM64 SMR4 NEON experiment
+name: Post-freeze ARM64 SMR4 NEON recovery
 on:
   push:
     branches: [perf/macos-arm64-smr4-postfreeze-20261207]
@@ -6,8 +6,20 @@ on:
 permissions:
   contents: read
 jobs:
-  native-arm64:
-    runs-on: macos-15
+  arm64:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            label: linux-arm64-preflight
+            machine: aarch64
+            reps: 1
+          - runner: macos-26
+            label: macos26-arm64-native
+            machine: arm64
+            reps: 3
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
       run:
@@ -23,45 +35,72 @@ jobs:
           path: frozen
           submodules: recursive
           persist-credentials: false
-      - name: Build matched universal engines and filter probes
+      - name: Build matched native ARM64 engines and probes
         run: |
           set -euo pipefail
           mkdir -p evidence
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = '${{ matrix.machine }}'
+          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          platform_args=()
+          if [ "$(uname -s)" = Darwin ]; then
+            test "$(sysctl -in sysctl.proc_translated || true)" != 1
+            platform_args=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+            command -v ninja >/dev/null || brew install ninja
+          else
+            if ! command -v ninja >/dev/null || ! command -v clang++ >/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y ninja-build clang
+            fi
+          fi
           {
-            echo 'Hosted correctness and exploratory filter timing only'
+            echo 'Hosted functional and diagnostic engine timing evidence only'
+            echo 'Original macos-15 job 47961396184 was never assigned a runner.'
+            echo 'Alternate macos-26 ARM64 native image; Linux ARM64 is independent preflight.'
+            echo 'Native-only slices; same compiler and options for reference and candidate; no FP flag change.'
             uname -a
-            sw_vers
-            c++ --version
+            if [ "$(uname -s)" = Darwin ]; then
+              sw_vers
+              sysctl -n machdep.cpu.brand_string || true
+            else
+              lscpu
+            fi
+            clang++ --version
+            cmake --version
             git rev-parse HEAD
             git -C frozen rev-parse HEAD
           } | tee evidence/environment.txt
-          test "$(git -C frozen rev-parse HEAD)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
-          command -v ninja >/dev/null || brew install ninja
           for v in ref opt; do
             source="$PWD"
-            extra=()
-            if [ "$v" = ref ]; then
-              source="$PWD/frozen"
-            else
-              extra=(-DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=ON)
-            fi
+            neon=ON
+            if [ "$v" = ref ]; then source="$PWD/frozen"; neon=OFF; fi
             cmake -S plugin/tests/perf -B "build-$v" -G Ninja \
               -DSHAMBIKA_SOURCE="$source" -DCMAKE_BUILD_TYPE=Release \
-              '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
               -DAMBIKA_BUILD_PLUGIN=OFF -DBUILD_TESTING=ON \
               -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON \
               -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON \
               -DAMBIKA_EXPERIMENTAL_SVF_MIDPOINT=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-              "${extra[@]}" 2>&1 | tee "evidence/configure-$v.log"
+              -DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON="$neon" "${platform_args[@]}" \
+              2>&1 | tee "evidence/configure-$v.log"
             nice -n 5 cmake --build "build-$v" --target realtime_check ambika_macos_smr4_probe \
-              ambika_macos_arm64_transition_probe ambika_ladder_convergence_test --parallel 2 2>&1 | tee "evidence/build-$v.log"
-            lipo "build-$v/ambika_macos_smr4_probe" -verify_arch arm64 x86_64
+              ambika_macos_arm64_transition_probe ambika_ladder_convergence_test --parallel 2 \
+              2>&1 | tee "evidence/build-$v.log"
             cp "build-$v/compile_commands.json" "evidence/compile-$v.json"
-            otool -arch arm64 -tvV "build-$v/ambika_macos_smr4_probe" > "evidence/disassembly-$v.txt"
+            file "build-$v/realtime_check" "build-$v/ambika_macos_smr4_probe" | tee -a evidence/binary-arch.txt
+            if [ "$(uname -s)" = Darwin ]; then
+              lipo "build-$v/ambika_macos_smr4_probe" -verify_arch arm64
+              test "$(lipo -archs "build-$v/ambika_macos_smr4_probe")" = arm64
+              otool -arch arm64 -tvV "build-$v/ambika_macos_smr4_probe" > "evidence/disassembly-$v.txt"
+            else
+              readelf -h "build-$v/ambika_macos_smr4_probe" | tee -a evidence/binary-arch.txt
+              readelf -h "build-$v/ambika_macos_smr4_probe" | grep -q 'AArch64'
+              objdump -d "build-$v/ambika_macos_smr4_probe" > "evidence/disassembly-$v.txt"
+            fi
           done
           grep -Fx 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON:BOOL=ON' build-opt/CMakeCache.txt
-      - name: Exact filter PCM, self-oscillation and transitions
+          grep -q 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=1' evidence/compile-opt.json
+          if grep -q 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=1' evidence/compile-ref.json; then exit 1; fi
+      - name: Exact filter PCM, overdrive, self-oscillation and transitions
         id: filter
         continue-on-error: true
         run: |
@@ -69,15 +108,8 @@ jobs:
           for v in ref opt; do
             "build-$v/ambika_macos_smr4_probe" "evidence/$v.raw" | tee "evidence/probe-$v.log"
           done
-          shasum -a 256 evidence/*.raw | tee evidence/pcm-sha256.txt
+          shasum -a 256 evidence/{ref,opt}.raw | tee evidence/pcm-sha256.txt
           cmp evidence/ref.raw evidence/opt.raw
-      - name: Native engine PCM and latency
-        id: engine
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          python3 plugin/tests/perf/macos_engine_pair.py \
-            build-ref/realtime_check build-opt/realtime_check evidence/pairs 0
       - name: Byte-exact engine release and live oversampling transitions
         id: transitions
         continue-on-error: true
@@ -89,6 +121,13 @@ jobs:
           shasum -a 256 evidence/transitions-*.raw | tee evidence/transitions-sha256.txt
           cmp evidence/transitions-ref.txt evidence/transitions-opt.txt
           cmp evidence/transitions-ref.raw evidence/transitions-opt.raw
+      - name: Native engine PCM and latency plus paired diagnostic timings
+        id: engine
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/macos_engine_pair.py \
+            build-ref/realtime_check build-opt/realtime_check evidence/pairs 0 '${{ matrix.reps }}'
       - name: Nonlinear solver convergence
         id: convergence
         continue-on-error: true
@@ -98,7 +137,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: arm64-smr4-neon-hosted
+          name: arm64-smr4-${{ matrix.label }}-evidence
           path: evidence/
           if-no-files-found: error
       - name: Correctness gate

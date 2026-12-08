@@ -72,7 +72,11 @@ try{
     Start-Sleep -Milliseconds 300
   }
   if(!(Test-Path $report)){throw "REAPER did not complete isolated scanner fixture; window=$($p.MainWindowTitle)"}
-  $message=[IO.File]::ReadAllText($report)
+    $message=''
+  for($retry=0;$retry -lt 40;$retry++){
+    try {$message=[IO.File]::ReadAllText($report);if($message.EndsWith('true') -or $message.StartsWith('FAIL:')){break}}catch [System.IO.IOException] {}
+    Start-Sleep -Milliseconds 125
+  }
   if(!$message.StartsWith('PASS:')){throw "REAPER fixture: $message"}
   $result.fx=$message
   $loaded=@((Get-Process -Id $p.Id).Modules|Where-Object {$_.ModuleName -ieq 'Shambika.vst3'})

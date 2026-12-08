@@ -26,6 +26,9 @@
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #endif
+#if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) && (defined(__aarch64__) || defined(__arm64__))
+#include <arm_neon.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -1140,9 +1143,80 @@ class VoiceFilter {
     }
   }
 
+#if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) && (defined(__aarch64__) || defined(__arm64__))
+  // Four stages of ONE voice, not four voices. This leaves the noise, input
+  // coupling, control scheduling, output stages and decimator on the scalar
+  // reference path. Use the same expression boundaries and compiler FP policy
+  // as DerivativeSmr4; no reciprocal estimates, reassociation or explicit FMA.
+  using SmrStages = float32x4_t;
+  static SmrStages SmrStageTanh(SmrStages x) {
+    const auto high = vcgtq_f32(x, vdupq_n_f32(4.97f));
+    const auto low = vcltq_f32(x, vdupq_n_f32(-4.97f));
+    // Scalar FastTanh returns immediately outside these limits. Do not
+    // evaluate its polynomial with a saturated lane's original magnitude.
+    x = vbslq_f32(vorrq_u32(high, low), vdupq_n_f32(0.0f), x);
+    const auto x2 = x * x;
+    const auto n = x * (vdupq_n_f32(135135.0f) + x2 *
+        (vdupq_n_f32(17325.0f) + x2 * (vdupq_n_f32(378.0f) + x2)));
+    const auto d = vdupq_n_f32(135135.0f) + x2 *
+        (vdupq_n_f32(62370.0f) + x2 * (vdupq_n_f32(3150.0f) + x2 * vdupq_n_f32(28.0f)));
+    const auto y = n / d;
+    return vbslq_f32(high, vdupq_n_f32(1.0f),
+                     vbslq_f32(low, vdupq_n_f32(-1.0f), y));
+  }
+
+  static SmrStages DerivativeSmr4Neon(SmrStages v, float in, float ff, float w, float k) {
+    const float kS = kThermal2 / 0.0211f;
+    const float kInvS = 0.0211f / kThermal2;
+    const float kSfb = kThermal2 / 0.0909f;
+    const float kFeedforward = 0.237f;
+    const float kEven = 0.02f;
+    const float x = in - k * kSfb *
+        FastTanh((vgetq_lane_f32(v, 3) - kFeedforward * ff) / kSfb);
+    const auto prev = vextq_f32(vdupq_n_f32(x), v, 3);
+    const auto e = (prev - v) * vdupq_n_f32(kInvS);
+    const auto e2 = e * e;
+    return vdupq_n_f32(w * kS) *
+        (SmrStageTanh(e) + vdupq_n_f32(kEven) * e2 / (vdupq_n_f32(1.0f) + e2));
+  }
+
+  float ProcessSmr4Neon(float in, float ff) {
+    const float h = step_;
+    const auto half = vdupq_n_f32(0.5f * h);
+    const auto step = vdupq_n_f32(h);
+    const auto sixth = vdupq_n_f32(h / 6.0f);
+    const auto two = vdupq_n_f32(2.0f);
+    const auto upper = vdupq_n_f32(6.5f);
+    const auto lower = vdupq_n_f32(-6.5f);
+    auto v = vld1q_f32(v_);
+    for (int s = 0; s < substeps_; ++s) {
+      auto d = DerivativeSmr4Neon(v, in, ff, w_, k_);
+      auto sum = d;
+      auto mid = v + half * d;
+      d = DerivativeSmr4Neon(mid, in, ff, w_, k_);
+      sum += two * d;
+      mid = v + half * d;
+      d = DerivativeSmr4Neon(mid, in, ff, w_, k_);
+      sum += two * d;
+      mid = v + step * d;
+      d = DerivativeSmr4Neon(mid, in, ff, w_, k_);
+      const auto next = v + sixth * (sum + d);
+      // HardClip's comparisons preserve the original lane when neither
+      // predicate is true (including signed zero and NaN).
+      v = vbslq_f32(vcgtq_f32(next, upper), upper,
+                    vbslq_f32(vcltq_f32(next, lower), lower, next));
+    }
+    vst1q_f32(v_, v);
+    return two_pole_ ? v_[1] : v_[3];
+  }
+#endif
+
   // RK4 suppresses artificial high-frequency loop gain and phase error
   // from the midpoint solver when the ladder is near self-oscillation.
   float ProcessSmr4(float in, float ff) {
+#if defined(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON) && (defined(__aarch64__) || defined(__arm64__))
+    return ProcessSmr4Neon(in, ff);
+#else
     const float h = step_;
     for (int s = 0; s < substeps_; ++s) {
       float sum[4], d[4], mid[4];
@@ -1166,6 +1240,7 @@ class VoiceFilter {
         v_[i] = HardClip(v_[i] + (h / 6.0f) * (sum[i] + d[i]), 6.5f);
     }
     return two_pole_ ? v_[1] : v_[3];
+#endif
   }
 
   struct Biquad { float b0, b1, b2, a1, a2, z1, z2; };

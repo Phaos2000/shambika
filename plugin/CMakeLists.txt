@@ -252,6 +252,13 @@ if(AMBIKA_ENABLE_AVX2_BATCH)
     endif()
 endif()
 
+# Opt-in ARM64 research; never affects the frozen Windows or Intel DSP path.
+option(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON "Qualify native four-stage SMR4 NEON solver" OFF)
+if(AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON)
+    # VoiceFilter is inline; every translation unit must see the same choice.
+    target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=1)
+endif()
+
 # Bit-exact wider sample-rate-converter tiles (AVX2).
 option(AMBIKA_CPU_FAST_PATHS "Enable the bit-exact CPU optimisations" ON)
 if(AMBIKA_CPU_FAST_PATHS)

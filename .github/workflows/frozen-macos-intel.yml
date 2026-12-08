@@ -1,0 +1,73 @@
+name: Frozen universal macOS on Intel
+on:
+  push:
+    branches: [qa/mac-intel-ef9f6a07]
+permissions:
+  contents: read
+jobs:
+  universal:
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    env:
+      FROZEN_SHA: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          submodules: recursive
+          persist-credentials: false
+      - name: Confirm candidate and Intel runner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FROZEN_SHA"
+          test "$(uname -m)" = x86_64
+          git submodule status --recursive | tee submodules.log
+          if grep -E '^[-+U]' submodules.log; then exit 1; fi
+          git rev-parse HEAD | tee frozen-sha.log
+          sw_vers
+          brew install ninja
+      - name: Native build and package
+        run: bash .github/scripts/release-builds.sh mac-universal build
+      - name: Confirm both architectures in each extracted bundle
+        run: |
+          set -euo pipefail
+          package=Shambika-mac-universal.zip
+          shasum -a 256 "$package" | tee mac-package-sha256.log
+          unpack="$(mktemp -d)"
+          ditto -x -k "$package" "$unpack"
+          for b in Shambika.vst3 Shambika.component Shambika.app; do
+            plist="$unpack/$b/Contents/Info.plist"
+            exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+            file="$unpack/$b/Contents/MacOS/$exe"
+            lipo "$file" -verify_arch arm64 x86_64
+            printf '%s %s\n' "$b" "$(lipo -archs "$file")" | tee -a mach-o-slices.log
+            codesign --verify --deep --strict "$unpack/$b"
+          done
+      - name: Suite and stress
+        id: tests
+        continue-on-error: true
+        run: bash .github/scripts/release-builds.sh mac-universal test
+      - name: Validators and standalone
+        id: validate
+        continue-on-error: true
+        run: bash .github/scripts/release-builds.sh mac-universal validate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frozen-macos-intel-evidence
+          path: |
+            *.log
+            build/Testing/Temporary/LastTest.log
+            Shambika-mac-universal.zip
+          if-no-files-found: warn
+      - name: Result
+        if: always()
+        env:
+          TESTS: ${{ steps.tests.outcome }}
+          VALIDATION: ${{ steps.validate.outcome }}
+        run: |
+          cat summary.log 2>/dev/null || true
+          test "$TESTS" = success && test "$VALIDATION" = success

@@ -47,7 +47,11 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
     for (int t = 0; t < count; ++t) {
       for (int j = 0; j < 4; ++j) {
         auto& q = *f[j];
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+        q.TickMixedInline();
+#else
         q.Tick();
+#endif
         frames[t].w[j] = q.w_;
         frames[t].k[j] = q.k_;
         frames[t].vca[j] = q.vca_gain_;

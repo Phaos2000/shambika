@@ -333,7 +333,14 @@ class VoiceFilter {
   }
 #endif
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+  // Post-freeze Linux experiment: expose the same control body for an
+  // explicitly inlined mixed-ladder call, leaving ordinary Tick callable.
+  void Tick() { TickMixedInline(); }
+  __attribute__((always_inline)) void TickMixedInline() {
+#else
   void Tick() {
+#endif
     const bool cutoff_moved = Slew(&cutoff_, cutoff_target_, cutoff_coeff_, 1e-3f);
     const bool reso_moved = Slew(&reso_, reso_target_, reso_coeff_, 1e-5f);
     if (Slew(&vca_, vca_target_, vca_coeff_,

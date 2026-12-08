@@ -256,7 +256,12 @@ namespace ambika_plugin
                              juce::File* renamedFile = nullptr,
                              const juce::StringArray* newTags = nullptr,
                              const juce::String* newAuthor = nullptr);
-        juce::Result remove (const juce::File& file);
+        // Permanent removal requires explicit operator confirmation in the UI.
+        juce::Result remove (const juce::File& file, bool permanent = false, bool* trashFailed = nullptr);
+#if defined (AMBIKA_TEST_ROOT_MAILBOX)
+        std::function<bool (const juce::File&)> testMoveToTrash;
+        std::function<void (const juce::File&, const juce::File&)> testRenameStage;
+#endif
 
         juce::File fileForName (const juce::String& name) const;
         juce::File multiDirectory() const { return getDirectory().getChildFile ("Multis"); }

@@ -15,8 +15,14 @@
 #include <random>
 #include <limits>
 #include <chrono>
+#include <cstdlib>
+#include <cstdint>
 
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "HardwarePanelView.h"
+#include "PixelFaceplateView.h"
+#include "PresetDeleteConfirmation.h"
 
 #if JUCE_WINDOWS
 // Process commit charge for the memory-growth check, without <windows.h>.
@@ -26,6 +32,12 @@ struct AuditProcessMemoryCounters
     size_t peakWorkingSet, workingSet, quotaPeakPaged, quotaPaged, quotaPeakNonPaged, quotaNonPaged,
            pagefileUsage, peakPagefileUsage;
 };
+// Windows NT test-only file handle with delete sharing deliberately withheld.
+extern "C" __declspec(dllimport) void* __stdcall CreateFileW (const wchar_t*, unsigned long, unsigned long, void*, unsigned long, unsigned long, void*);
+extern "C" __declspec(dllimport) int __stdcall CloseHandle (void*);
+constexpr unsigned long kAuditRead = 0x80000000ul;
+constexpr unsigned long kAuditShareRead = 1ul, kAuditShareWrite = 2ul;
+constexpr unsigned long kAuditOpenExisting = 3ul, kAuditNormal = 0x80ul;
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
 extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo (void*, AuditProcessMemoryCounters*, unsigned long);
 static double auditCommittedMegabytes()
@@ -288,6 +300,357 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    // QA-only deterministic Windows negative control: keep an open read handle
+    // WITHOUT FILE_SHARE_DELETE, allowing JSON reads and destination writes,
+    // but making removal of the ORIGINAL file impossible, even for admin.
+    // This opt-in witness exercises the corrected production implementation
+    // through the test-only compiled hooks and disposable files.
+    if (std::getenv ("SHAMBIKA_QA_RENAME_DELETE") != nullptr)
+    {
+        // Portable no-replace publication regression on the real native
+        // filesystem. The hooks that inject failure exist in this target only.
+        const auto portable = dir.getChildFile ("portable-preset-safety");
+        check (portable.createDirectory().wasOk(), "portable disposable preset folder");
+        presets.setDirectory (portable);
+        presets.setUseTrash (false);
+        check (presets.save (0, "Original", {}, {}, {}, false).wasOk(), "portable original saved");
+        const auto original = presets.presetFile (0);
+        const auto originalText = original.loadFileAsString();
+        const auto late = portable.getChildFile ("Late.eurekapreset");
+        presets.testRenameStage = [] (const juce::File&, const juce::File& target)
+        { target.replaceWithText ("external destination"); };
+        check (presets.rename (original, "Late").failed()
+            && late.loadFileAsString() == "external destination"
+            && original.loadFileAsString() == originalText
+            && presets.presetFile (0) == original, "portable no-replace late destination");
+        presets.testRenameStage = [] (const juce::File& stage, const juce::File&)
+        { stage.replaceWithText ("partial staged bytes"); };
+        check (presets.rename (original, "Partial").failed()
+            && !portable.getChildFile ("Partial.eurekapreset").exists()
+            && original.loadFileAsString() == originalText, "portable partial-write rejection");
+        presets.testRenameStage = [&] (const juce::File&, const juce::File&)
+        { original.replaceWithText ("external replacement source"); };
+        check (presets.rename (original, "Changed").failed()
+            && !portable.getChildFile ("Changed.eurekapreset").exists()
+            && original.loadFileAsString() == "external replacement source"
+            && presets.presetFile (0) == original, "portable externally changed original not removed");
+        presets.testRenameStage = {};
+        check (original.replaceWithText (originalText), "restore disposable source bytes");
+        const auto unicodeName = juce::String::fromUTF8 ("Unicode \xc3\xa9");
+        const auto renamedPortable = portable.getChildFile (unicodeName + ".eurekapreset");
+        juce::File returned;
+        check (presets.rename (original, unicodeName, &returned).wasOk()
+            && returned == renamedPortable && renamedPortable.existsAsFile()
+            && !original.exists(), "portable unicode exclusive rename");
+        PresetInfo portableInfo;
+        check (PresetManager::readInfo (renamedPortable, portableInfo)
+            && portableInfo.name == unicodeName, "portable renamed file readable");
+
+        // Real context-menu entry and ordinary confirmation in BOTH themes;
+        // inject only the failed Trash syscall and the separate modal reply.
+        // No destructive native user-folder operation or host-window test hook.
+        AmbikaAudioProcessorEditor::checkScreen = false;
+        testNoCursorWarp = true;
+        presets.setUseTrash (true);
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            const auto folder = dir.getChildFile ("theme-safety-" + juce::String (theme));
+            check (folder.createDirectory().wasOk(), "theme scratch folder " + juce::String (theme));
+            presets.setDirectory (folder);
+            processor.setEditedPart (0);
+            presets.testMoveToTrash = [] (const juce::File&) { return false; };
+            PermanentDeleteReply reply;
+            juce::File prompted;
+            int prompts = 0;
+            testPermanentDeletePrompt = [&] (const juce::File& file, PermanentDeleteReply done)
+            {
+                ++prompts;
+                prompted = file;
+                reply = std::move (done);
+            };
+            {
+                AmbikaAudioProcessorEditor shell (processor);
+                shell.switchTheme (theme, false);
+                auto* view = shell.view();
+                const auto paint = [&]
+                {
+                    if (auto* pixel = dynamic_cast<PixelFaceplateView*> (view))
+                        pixel->renderCanvas();
+                    else if (auto* panel = dynamic_cast<HardwarePanelView*> (view))
+                        panel->renderImage();
+                };
+                const auto page = [&]
+                {
+                    if (auto* pixel = dynamic_cast<PixelFaceplateView*> (view))
+                    {
+                        pixel->setZoom (2, false);
+                        pixel->showPage (page_model::kPresets);
+                    }
+                    else if (auto* panel = dynamic_cast<HardwarePanelView*> (view))
+                    {
+                        panel->setSizeQuarters (4, false);
+                        panel->showPage (page_model::kPresets, 0);
+                    }
+                    paint();
+                };
+                auto key = [&] (int k)
+                {
+                    view->keyPressed (juce::KeyPress (k));
+                    paint();
+                };
+                auto ordinaryDelete = [&] (bool confirm)
+                {
+                    view->keyPressed (juce::KeyPress (juce::KeyPress::F10Key,
+                                                     juce::ModifierKeys::shiftModifier, 0));
+                    paint();
+                    key (juce::KeyPress::downKey);
+                    key (juce::KeyPress::downKey);
+                    key (juce::KeyPress::returnKey);
+                    if (confirm)
+                        key (juce::KeyPress::downKey);
+                    key (juce::KeyPress::returnKey);
+                };
+                const auto label = juce::String (theme);
+                check (presets.save (0, "Delete Witness", {}, {}, {}, false).wasOk(),
+                       label + " seed deletion witness");
+                const auto file = presets.presetFile (0);
+                const auto bytes = file.loadFileAsString();
+                page();
+                ordinaryDelete (false);
+                check (prompts == 0 && file.loadFileAsString() == bytes
+                    && presets.presetFile (0) == file, label + " ordinary cancel preserves bytes and identity");
+                ordinaryDelete (true);
+                check (prompts == 1 && reply && prompted == file
+                    && file.loadFileAsString() == bytes && presets.presetFile (0) == file,
+                    label + " failed Trash requires separate permanent decision");
+                if (reply) { auto done = std::move (reply); reply = {}; done (0); }
+                check (file.loadFileAsString() == bytes && presets.presetFile (0) == file,
+                       label + " permanent cancel preserves original bytes and identity");
+
+                page();
+                ordinaryDelete (true);
+                check (prompts == 2 && reply && prompted == file,
+                       label + " second irreversible request uses exact file");
+                check (file.replaceWithText ("external replacement during modal"),
+                       label + " simulate changed file while confirmation pending");
+                if (reply) { auto done = std::move (reply); reply = {}; done (1); }
+                check (file.loadFileAsString() == "external replacement during modal"
+                    && presets.presetFile (0) == file, label + " changed file cannot be permanently deleted");
+                check (file.replaceWithText (bytes), label + " restore scratch file");
+                page();
+                ordinaryDelete (true);
+                check (prompts == 3 && reply && prompted == file && file.existsAsFile(),
+                       label + " permanent deletion still requires fresh explicit reply");
+                if (reply) { auto done = std::move (reply); reply = {}; done (1); }
+                check (!file.existsAsFile() && presets.presetFile (0) == juce::File(),
+                       label + " explicit permanent confirmation deletes only selected file");
+                // Production callback must also be inert if the view is gone.
+                check (presets.save (0, "Destroyed View", {}, {}, {}, false).wasOk(),
+                       label + " seed view lifetime witness");
+                page();
+                ordinaryDelete (true);
+                check (prompts == 4 && reply, label + " deferred confirmation captured");
+            }
+            if (reply)
+            {
+                const auto file = prompted;
+                const auto bytes = file.loadFileAsString();
+                auto done = std::move (reply);
+                reply = {};
+                done (1);
+                check (file.existsAsFile() && file.loadFileAsString() == bytes,
+                       juce::String (theme) + " destroyed view cannot complete deletion");
+            }
+            testPermanentDeletePrompt = {};
+            presets.testMoveToTrash = {};
+        }
+        testNoCursorWarp = false;
+        presets.setUseTrash (false);
+        std::printf ("QA_PORTABLE_AND_THEME_VERDICT=%s\n", failures == 0 ? "PASS" : "FAIL");
+#if JUCE_WINDOWS
+        const auto folder = dir.getChildFile ("rename-delete-failure-witness");
+        check (folder.createDirectory(), "QA RENAME: disposable scratch folder created");
+        presets.setDirectory (folder);
+        set (processor, "filter_cutoff", 45.0f);
+        const auto saved = presets.save (0, "Rename Original", {}, {}, {}, false);
+        check (saved.wasOk(), "QA RENAME: saved source preset to scratch folder");
+        const auto oldFile = presets.presetFile (0);
+        const auto newFile = folder.getChildFile ("Rename Target.eurekapreset");
+        const auto before = oldFile.loadFileAsString();
+        const auto evidenceEnv = std::getenv ("SHAMBIKA_QA_EVIDENCE_DIR");
+        const auto evidence = juce::File (evidenceEnv != nullptr ? juce::String::fromUTF8 (evidenceEnv)
+                                                                 : folder.getFullPathName());
+        evidence.createDirectory();
+        oldFile.copyFileTo (evidence.getChildFile ("rename-original-before.eurekapreset"));
+        check (before.isNotEmpty() && oldFile.existsAsFile() && !newFile.exists(),
+               "QA RENAME: original present, target absent and readable");
+        void* lock = CreateFileW (oldFile.getFullPathName().toWideCharPointer(), kAuditRead,
+                                   kAuditShareRead | kAuditShareWrite, nullptr, kAuditOpenExisting,
+                                   kAuditNormal, nullptr);
+        if (lock == reinterpret_cast<void*> (static_cast<std::intptr_t> (-1)))
+        {
+            check (false, "QA RENAME: cannot obtain non-delete-sharing handle for original");
+            return 4;
+        }
+        juce::File reported;
+        const auto renamed = presets.rename (oldFile, "Rename Target", &reported);
+        CloseHandle (lock);
+        const auto originalAfter = oldFile.loadFileAsString();
+        const auto targetAfter = newFile.loadFileAsString();
+        const bool oldPreserved = oldFile.existsAsFile() && originalAfter == before;
+        const bool bothExist = oldFile.existsAsFile() && newFile.existsAsFile();
+        const bool falseSuccess = renamed.wasOk() && bothExist;
+        const bool identityAdvanced = presets.presetFile (0) == newFile;
+        if (oldFile.existsAsFile())
+            oldFile.copyFileTo (evidence.getChildFile ("rename-original-after.eurekapreset"));
+        if (newFile.existsAsFile())
+            newFile.copyFileTo (evidence.getChildFile ("rename-target-after.eurekapreset"));
+        juce::String report;
+        report << "original_reference_source=ef9f6a074fba51aff074c41d670cf6af96b2eab5\n";
+        report << "original=" << oldFile.getFullPathName() << "\n";
+        report << "target=" << newFile.getFullPathName() << "\n";
+        report << "rename_was_ok=" << (int)renamed.wasOk() << "\n";
+        report << "rename_error=" << renamed.getErrorMessage() << "\n";
+        report << "old_original_preserved=" << (int)oldPreserved << "\n";
+        report << "both_files_exist=" << (int)bothExist << "\n";
+        report << "preset_identity_advanced=" << (int)identityAdvanced << "\n";
+        report << "renamed_out_param_target=" << (int)(reported == newFile) << "\n";
+        report << "target_json_written=" << (int)targetAfter.isNotEmpty() << "\n";
+        report << "false_success_with_duplicate=" << (int)falseSuccess << "\n";
+        evidence.getChildFile ("rename-result.txt").replaceWithText (report);
+        std::printf ("QA RENAME: %s\n", report.toRawUTF8());
+        check (oldPreserved, "QA RENAME: held original preserved byte for byte after failed deletion");
+        check (!falseSuccess, "QA RENAME: old-file deletion failure MUST NOT be reported as successful rename");
+        check (renamed.failed() && !identityAdvanced,
+               "QA RENAME: a failed original-file deletion must not advance active preset identity");
+
+        // Negative deletion: both Recycle Bin and permanent-delete operations
+        // are blocked by the same no-delete-sharing handle. This is a real OS
+        // failure and MUST report an error without removing the selected data.
+        presets.setUseTrash (true);
+        const auto protectedFile = folder.getChildFile ("Protected Delete.eurekapreset");
+        check (presets.save (0, "Protected Delete", {}, {}, {}, false).wasOk()
+                   && protectedFile.existsAsFile(), "QA DELETE: create second disposable target");
+        const auto protectedBefore = protectedFile.loadFileAsString();
+        protectedFile.copyFileTo (evidence.getChildFile ("delete-target-before.eurekapreset"));
+        void* deletionLock = CreateFileW (protectedFile.getFullPathName().toWideCharPointer(), kAuditRead,
+                                            kAuditShareRead | kAuditShareWrite, nullptr, kAuditOpenExisting,
+                                            kAuditNormal, nullptr);
+        if (deletionLock == reinterpret_cast<void*> (static_cast<std::intptr_t> (-1)))
+        {
+            check (false, "QA DELETE: could not lock disposable target");
+            return 5;
+        }
+        const auto removed = presets.remove (protectedFile);
+        CloseHandle (deletionLock);
+        const bool deletePreserved = protectedFile.existsAsFile()
+                                     && protectedFile.loadFileAsString() == protectedBefore;
+        report.clear();
+        report << "delete_was_ok=" << (int)removed.wasOk() << "\n";
+        report << "delete_error=" << removed.getErrorMessage() << "\n";
+        report << "file_preserved_after_failed_trash_and_delete=" << (int)deletePreserved << "\n";
+        evidence.getChildFile ("delete-result.txt").replaceWithText (report);
+        if (protectedFile.existsAsFile())
+            protectedFile.copyFileTo (evidence.getChildFile ("delete-target-after.eurekapreset"));
+        std::printf ("QA DELETE: %s\n", report.toRawUTF8());
+        check (removed.failed() && deletePreserved,
+               "QA DELETE: failed Trash reports error and preserves original");
+        void* explicitLock = CreateFileW (protectedFile.getFullPathName().toWideCharPointer(), kAuditRead,
+                                            kAuditShareRead | kAuditShareWrite, nullptr, kAuditOpenExisting,
+                                            kAuditNormal, nullptr);
+        if (explicitLock == reinterpret_cast<void*> (static_cast<std::intptr_t> (-1)))
+        {
+            check (false, "QA DELETE: failed to re-lock disposable target");
+            return 5;
+        }
+        const auto explicitLocked = presets.remove (protectedFile, true);
+        CloseHandle (explicitLock);
+        check (explicitLocked.failed() && protectedFile.existsAsFile()
+                   && protectedFile.loadFileAsString() == protectedBefore
+                   && presets.presetFile (0) == protectedFile,
+               "QA DELETE: explicit permanent removal of locked file fails without data loss");
+
+        check (bothExist && targetAfter.isNotEmpty() && ! identityAdvanced && reported == juce::File()
+                   && renamed.getErrorMessage().contains (newFile.getFullPathName()),
+               "QA PATCH: locked rename keeps complete recovery copy, reports its path, retains original identity");
+        PresetInfo recovery;
+        check (PresetManager::readInfo (newFile, recovery) && recovery.name == "Rename Target",
+               "QA PATCH: recovery copy is valid and has the requested metadata");
+        const auto recoveryJson = juce::JSON::parse (newFile);
+        const auto originalJson = juce::JSON::parse (oldFile);
+        check (juce::JSON::toString (recoveryJson.getProperty ("parameters", {}))
+                   == juce::JSON::toString (originalJson.getProperty ("parameters", {})),
+               "QA PATCH: recovery copy retains original parameter payload");
+
+        // A deterministic failed Trash operation on an otherwise deletable file:
+        // the ordinary action must not invoke permanent removal.
+        bool trashFailed = false;
+        presets.testMoveToTrash = [] (const juce::File&) { return false; };
+        const auto refused = presets.remove (protectedFile, false, &trashFailed);
+        check (refused.failed() && trashFailed && protectedFile.existsAsFile()
+                   && protectedFile.loadFileAsString() == protectedBefore && presets.presetFile (0) == protectedFile,
+               "QA PATCH: failed Trash with unlocked file leaves bytes and identity intact");
+        const auto confirmed = presets.remove (protectedFile, true);
+        check (confirmed.wasOk() && ! protectedFile.exists() && presets.presetFile (0) == juce::File(),
+               "QA PATCH: explicitly authorised permanent operation succeeds");
+        presets.testMoveToTrash = {};
+        presets.setUseTrash (false);
+
+        check (presets.load (0, oldFile).wasOk(), "QA PATCH: reload original after failure");
+        juce::File resultFile;
+        const auto targetBefore = newFile.loadFileAsString();
+        check (presets.rename (oldFile, "Rename Target", &resultFile).failed()
+                   && oldFile.loadFileAsString() == before && newFile.loadFileAsString() == targetBefore
+                   && presets.presetFile (0) == oldFile && resultFile == juce::File(),
+               "QA PATCH: pre-existing destination conflict never overwrites either file");
+        const auto lateTarget = folder.getChildFile ("Late Conflict.eurekapreset");
+        presets.testRenameStage = [] (const juce::File&, const juce::File& target)
+        {
+            target.replaceWithText ("external destination sentinel");
+        };
+        check (presets.rename (oldFile, "Late Conflict").failed()
+                   && lateTarget.loadFileAsString() == "external destination sentinel"
+                   && oldFile.loadFileAsString() == before && presets.presetFile (0) == oldFile,
+               "QA PATCH: late destination conflict never overwrites either file");
+        lateTarget.copyFileTo (evidence.getChildFile ("late-conflict-after.eurekapreset"));
+        const auto partialTarget = folder.getChildFile ("Partial Write.eurekapreset");
+        presets.testRenameStage = [] (const juce::File& stage, const juce::File&)
+        {
+            stage.replaceWithText ("{\"truncated\":");
+        };
+        check (presets.rename (oldFile, "Partial Write").failed()
+                   && ! partialTarget.exists() && oldFile.loadFileAsString() == before
+                   && presets.presetFile (0) == oldFile,
+               "QA PATCH: partial staged write cannot publish or change identity");
+        const juce::String changedAuthor ("QA changed author");
+        check (presets.rename (oldFile, "Rename Original", nullptr, nullptr, &changedAuthor).failed()
+                   && oldFile.loadFileAsString() == before && presets.presetFile (0) == oldFile,
+               "QA PATCH: partial same-path metadata write preserves original");
+        presets.testRenameStage = {};
+        const auto normal = folder.getChildFile ("Normal Rename.eurekapreset");
+        check (presets.rename (oldFile, "Normal Rename", &resultFile).wasOk()
+                   && resultFile == normal && ! oldFile.exists() && normal.existsAsFile()
+                   && presets.presetFile (0) == normal && presets.presetName (0) == "Normal Rename",
+               "QA PATCH: normal rename moves complete data and updates identity");
+        PresetInfo normalInfo;
+        check (PresetManager::readInfo (normal, normalInfo) && normalInfo.name == "Normal Rename",
+               "QA PATCH: normal rename remains readable");
+        normal.copyFileTo (evidence.getChildFile ("normal-rename-after.eurekapreset"));
+        check (presets.rename (normal, "Normal Rename", nullptr, nullptr, &changedAuthor).wasOk()
+                   && presets.presetAuthor (0) == changedAuthor
+                   && PresetManager::readInfo (normal, normalInfo) && normalInfo.author == changedAuthor,
+               "QA PATCH: same-path metadata update commits atomically");
+        std::printf ("QA_PATCH_VERDICT=%s\n", failures == 0 ? "PASS" : "FAIL");
+        return failures == 0 ? 0 : 1;
+#else
+        // POSIX unlink semantics differ from Windows share-denial. The
+        // portable no-replace, staged-write and both-theme cases ran above.
+        std::printf ("QA_WINDOWS_SHARE_DELETE_WITNESS=NOT_APPLICABLE\n");
+        std::printf ("QA_PATCH_VERDICT=%s\n", failures == 0 ? "PASS" : "FAIL");
+        return failures == 0 ? 0 : 1;
+#endif
+    }
 
     check (presets.presetName (0) == "Init" && ! presets.isModified (0), "fresh parts are \"Init\" and unmodified");
 

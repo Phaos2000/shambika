@@ -313,7 +313,7 @@ panel| Names use the letters A to Z, digits, space and -.
 
 A dot marks the preset loaded in the edited part, and a * after it means you have changed it since.
 
-Right-click a library entry, or select it and press Shift-F10, for its actions. Factory ROM programs allow LOAD and MIDI SLOT. Writable library entries also offer EDIT and DELETE. Imported Ambika entries protect the original sound data while allowing changes to library metadata. Confirming DELETE removes the library file. Shambika tries the Recycle Bin or Trash first. If that fails, deletion can be permanent.
+Right-click a library entry, or select it and press Shift-F10, for its actions. Factory ROM programs allow LOAD and MIDI SLOT. Writable library entries also offer EDIT and DELETE. Imported Ambika entries protect the original sound data while allowing changes to library metadata. Confirming DELETE first tries the Recycle Bin or Trash. If that fails, the preset is not permanently deleted automatically. Both themes ask separately whether to delete permanently. Choose Cancel to keep the file, or Delete permanently to confirm an irreversible deletion. If the file changed or cannot be verified, permanent deletion is cancelled. If a rename cannot remove the original after writing the new file, Shambika reports the failure, preserves the original and identifies the complete recovery copy; the selected preset does not change.
 
 panel| OPTIONS > INIT offers PART n for the currently edited part, or ALL PARTS. The library's INIT key resets the edited part directly.
 pixel| INIT beside SAVE opens the choice between INIT PART n for the currently edited part and INIT ALL PARTS.

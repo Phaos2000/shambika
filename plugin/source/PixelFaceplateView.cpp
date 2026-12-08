@@ -4,6 +4,7 @@
 
 #include "PresetSort.h"
 #include "PresetEditPopup.h"
+#include "PresetDeleteConfirmation.h"
 #include "MidiSlotMenu.h"
 #include "Scope.h"
 #include "ThemePalette.h"
@@ -4636,16 +4637,22 @@ namespace ambika_plugin
             return;
         }
         const auto name = info->name;
-        const auto result = presets.remove (info->file);
-        if (result.wasOk())
-            selectedLibraryFile = juce::File();
+        const auto file = info->file;
         deleteArmed = false;
         armedAtClick = false;
-        if (result.wasOk())
-            notify ("Removed \"" + name + "\"");
-        else
-            notify (result.getErrorMessage(), true);
-        refreshLibrary();
+        juce::Component::SafePointer<PixelFaceplateView> safe (this);
+        requestConfirmedPresetDelete (*this, presets, file,
+            [safe, file, name] (const juce::Result& result, bool permanent)
+            {
+                if (safe == nullptr) return;
+                if (result.wasOk())
+                {
+                    if (safe->selectedLibraryFile == file) safe->selectedLibraryFile = juce::File();
+                    safe->notify ((permanent ? "Permanently removed \"" : "Removed \"") + name + "\"");
+                }
+                else safe->notify (result.getErrorMessage(), true);
+                safe->refreshLibrary();
+            });
     }
 
     void PixelFaceplateView::loadAmbikaFile()

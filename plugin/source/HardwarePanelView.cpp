@@ -16,6 +16,7 @@
 #include "PluginParameters.h"
 #include "PresetSort.h"
 #include "PresetEditPopup.h"
+#include "PresetDeleteConfirmation.h"
 #include "MidiSlotMenu.h"
 #include "Scope.h"
 #include "ShambikaHardware.h"
@@ -680,11 +681,21 @@ namespace ambika_plugin
             libraryMessage = "DELETE AGAIN TO CONFIRM";
             return;
         }
-        const auto result = audioProcessor.presets().remove (info.file);
-        if (result.wasOk())
-            librarySelectionFile = juce::File();
-        libraryMessage = result.wasOk() ? "REMOVED: " + upper (info.name) : upper (result.getErrorMessage());
-        rescan();
+        deleteArmed = -1;
+        juce::Component::SafePointer<HardwarePanelView> safe (this);
+        requestConfirmedPresetDelete (*this, audioProcessor.presets(), info.file,
+            [safe, info] (const juce::Result& result, bool permanent)
+            {
+                if (safe == nullptr) return;
+                if (result.wasOk() && safe->librarySelectionFile == info.file)
+                    safe->librarySelectionFile = juce::File();
+                safe->libraryMessage = result.wasOk()
+                    ? (permanent ? "PERMANENTLY REMOVED: " : "REMOVED: ") + upper (info.name)
+                    : upper (result.getErrorMessage());
+                safe->rescan();
+                safe->dirty = true;
+                safe->repaint();
+            });
     }
 
     void HardwarePanelView::choosePresetFolder()

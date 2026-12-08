@@ -1,0 +1,489 @@
+name: Supplemental Windows host workload against the frozen ZIP
+on:
+  push:
+    branches: [qa/windows-producer-host-47945738266]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  single:
+    runs-on: windows-2022
+    timeout-minutes: 24
+    env:
+      BUILD_SHA: 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+      NATIVE_RUN: '47945738266'
+      PRODUCER_ATTEMPT: '1'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT_ID: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+      STANDALONE_SHA: '1d619517c9d40f6efa5d443b48470ee239fe036b0b69cdade947faef5a1e4f3c'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned Windows producer and exact distribution bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $endpoint="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$endpoint/artifacts/$env:ARTIFACT_ID" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API error'}
+          $job=gh api "$endpoint/jobs/$env:WINDOWS_JOB" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Job API error'}
+          $run=gh api "$endpoint/runs/$env:NATIVE_RUN/attempts/$env:PRODUCER_ATTEMPT" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Run attempt API error'}
+          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_branch -cne 'qa/launch-20261207'){throw 'Incorrect producing run'}
+          if($job.id -ne $env:WINDOWS_JOB -or $job.run_attempt -ne $env:PRODUCER_ATTEMPT -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA -or $job.name -cne 'windows-x64' -or $job.conclusion -cne 'success'){throw 'Incorrect Windows producer'}
+          if($art.expired -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.name -cne 'Shambika-windows-x64' -or $art.digest -cne "sha256:$env:ARCHIVE_SHA"){throw 'Incorrect artifact'}
+          $published=[DateTimeOffset]$art.created_at
+          if($published -lt [DateTimeOffset]$job.started_at -or $published -gt [DateTimeOffset]$job.completed_at){throw 'Artifact outside Windows job interval'}
+          New-Item -ItemType Directory evidence | Out-Null
+          $out=(New-Item -ItemType Directory incoming).FullName
+          $wrapper=Join-Path $out 'actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$endpoint/artifacts/$env:ARTIFACT_ID/zip") -PassThru -Wait -RedirectStandardOutput $wrapper -RedirectStandardError (Join-Path $out 'download.log')
+          if($p.ExitCode -ne 0 -or (Get-FileHash $wrapper).Hash -ne $env:ARCHIVE_SHA){throw 'Actions wrapper mismatch'}
+          Expand-Archive -LiteralPath $wrapper -DestinationPath (Join-Path $out 'verified')
+          $zip=Get-Item (Join-Path $out 'verified/Shambika-windows-x64.zip')
+          if((Get-FileHash $zip.FullName).Hash -ne $env:PACKAGE_SHA){throw 'Inner distribution ZIP mismatch'}
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath (Join-Path $out 'package')
+          $dll=Get-Item (Join-Path $out 'package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3')
+          if((Get-FileHash $dll.FullName).Hash -ne $env:MODULE_SHA){throw 'PE mismatch'}
+          [ordered]@{scope='supplemental host workload, successful Windows producer only';build=$env:BUILD_SHA;run=$env:NATIVE_RUN;producer_attempt=$env:PRODUCER_ATTEMPT;windows_job=$job.id;artifact=$art.id;archive_sha256=$env:ARCHIVE_SHA;zip_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA} | ConvertTo-Json | Tee-Object evidence/provenance.json
+          Copy-Item evidence/provenance.json incoming/windows-producer-proof.json
+      - name: Prepare isolated REAPER and tested package
+        shell: pwsh
+        env:
+          EXPECTED_ZIP_SHA256: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $PWD 'reaper-test'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip = Get-ChildItem incoming/verified -Recurse -File -Filter 'Shambika-windows-x64.zip'
+          if (@($zip).Count -ne 1) { throw 'Missing or ambiguous verified package' }
+          $zipDigest = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:EXPECTED_ZIP_SHA256 -and ($env:EXPECTED_ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $zipDigest -cne $env:EXPECTED_ZIP_SHA256)) {
+            throw 'Distributable Windows ZIP SHA-256 mismatch'
+          }
+          $proofPath = 'incoming/windows-producer-proof.json'
+          $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+          $proof | Add-Member -NotePropertyName package_sha256 -NotePropertyValue $zipDigest
+          $proof | ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding UTF8
+          Write-Host "Verified Windows distribution ZIP SHA-256 $zipDigest"
+          Expand-Archive $zip.FullName (Join-Path $root 'package')
+          $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
+          if (!$vst) { throw 'Missing VST3 bundle' }
+          Get-FileHash (Join-Path $vst.FullName 'Contents/x86_64-win/Shambika.vst3') | Format-List
+          $installer = Join-Path $root 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "REAPER installer signature: $($sig.Status)" }
+          $install = Join-Path $root 'app'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          # REAPER's installer may ignore a custom directory in silent mode.
+          # Extract its ordinary application payload first; use a standard
+          # silent installation on this disposable VM if extraction fails.
+          & 7z x -y "-o$install" $installer | Out-Host
+          $app = Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if (!$app) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+            $app = Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue
+          }
+          if (!$app) { throw 'Could not locate REAPER executable' }
+          Write-Host "REAPER executable: $($app.FullName)"
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          $cfg = Join-Path $root 'reaper.ini'
+          @"
+          [REAPER]
+          vstpath64=$($vst.Parent.FullName)
+          vstpath=$($vst.Parent.FullName)
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@ | Set-Content -Encoding ascii $cfg
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Launch and reopen packaged standalone
+        shell: powershell
+        run: |
+          $package = (Resolve-Path reaper-test/package).Path
+          $exeHash = (Get-FileHash -LiteralPath (Join-Path $package 'Shambika.exe')).Hash
+          .github/scripts/check-packaged-standalone.ps1 -PackageDir $package -ExpectedExeHash $exeHash -Evidence (Resolve-Path reaper-test)
+      - name: REAPER lifecycle and MIDI stress
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:REAPER_TEST_ROOT
+          $script = Join-Path $root 'torture.lua'
+          @'
+          local r = reaper
+          local root = assert(os.getenv("REAPER_TEST_ROOT"))
+          local logfile = root .. "/reaper-torture.log"
+          local function log(s)
+            local f=assert(io.open(logfile,"a")); f:write(os.date("!%H:%M:%S")," ",s,"\n"); f:close()
+          end
+          local function check(b,msg)
+            if not b then log("FAIL "..msg); error(msg) end
+          end
+          local function later(sec, fn)
+            local start=r.time_precise()
+            local function wait() if r.time_precise()-start>=sec then fn() else r.defer(wait) end end
+            r.defer(wait)
+          end
+          local function add(track)
+            local i=r.TrackFX_AddByName(track,"VST3i: Shambika",false,-1)
+            if i<0 then i=r.TrackFX_AddByName(track,"Shambika",false,-1) end
+            check(i>=0,"Shambika scan/insert")
+            local ok,name=r.TrackFX_GetFXName(track,i,"")
+            check(ok and name:find("Shambika",1,true),"wrong FX")
+            return i
+          end
+          log("START REAPER "..r.GetAppVersion())
+          local ok,mode=r.GetAudioDeviceInfo("MODE")
+          log("audio mode "..tostring(ok).." "..tostring(mode))
+          check(ok and mode:find("Dummy",1,true),"dummy audio required")
+          check(r.CountTracks(0)==0,"not a fresh project")
+          r.InsertTrackAtIndex(0,true)
+          local t=r.GetTrack(0,0)
+          local i=add(t)
+          log("PASS scan/instantiate")
+          local count=r.TrackFX_GetNumParams(t,i)
+          check(count>0,"no parameters")
+          for k=1,30 do
+            r.TrackFX_Show(t,i,3)
+            r.TrackFX_Show(t,i,2)
+            check(r.TrackFX_Delete(t,i),"delete failed")
+            i=add(t)
+            if k%5==0 then log("PASS editor/insert/delete cycle "..k) end
+          end
+          local item=r.CreateNewMIDIItemInProj(t,0,12,false)
+          local take=r.GetActiveTake(item)
+          for k=0,95 do
+            local st=r.MIDI_GetPPQPosFromProjTime(take,k*0.10)
+            local en=r.MIDI_GetPPQPosFromProjTime(take,k*0.10+0.17)
+            r.MIDI_InsertNote(take,false,false,st,en,k%6,48+k%36,100,false)
+          end
+          r.MIDI_Sort(take)
+          local path=root.."/reaper-torture.rpp"
+          r.TrackFX_SetParamNormalized(t,i,0,0.37)
+          local expected=r.TrackFX_GetParamNormalized(t,i,0)
+          r.Main_SaveProjectEx(0,path,0)
+          log("PASS save")
+          local ef=assert(io.open(root.."/expected.txt","w")); ef:write(tostring(expected)); ef:close()
+          log("PASS saved parameter")
+          log("PASS PHASE1")
+          '@ | Set-Content -Encoding utf8 $script
+          $reopen = Join-Path $root 'reopen.lua'
+          @'
+          local r=reaper
+          local root=assert(os.getenv("REAPER_TEST_ROOT"))
+          local function log(s)
+            local f=assert(io.open(root.."/reaper-torture.log","a")); f:write(os.date("!%H:%M:%S")," ",s,"\n"); f:close()
+          end
+          local function check(b,msg) if not b then log("FAIL "..msg); error(msg) end end
+          log("START fresh project restore")
+          local ok,mode=r.GetAudioDeviceInfo("MODE")
+          check(ok and mode:find("Dummy",1,true),"dummy audio required")
+          local t=r.GetTrack(0,0)
+          check(t and r.TrackFX_GetCount(t)>0,"project restore FX")
+          local ok,name=r.TrackFX_GetFXName(t,0,"")
+          check(ok and name:find("Shambika",1,true),"restored FX name")
+          local f=assert(io.open(root.."/expected.txt","r"))
+          local expected=tonumber(f:read("*a")); f:close()
+          check(math.abs(r.TrackFX_GetParamNormalized(t,0,0)-expected)<0.01,"parameter restore")
+          log("PASS fresh project reload")
+          local function delay(sec,fn)
+            local t0=r.time_precise()
+            local function poll() if r.time_precise()-t0>=sec then fn() else r.defer(poll) end end
+            r.defer(poll)
+          end
+          local results={}
+          local function probe(label,done)
+            r.OnStopButton()
+            delay(0.5,function()
+              r.SetEditCurPos(0,false,false)
+              local started=r.time_precise()
+              r.OnPlayButton()
+              local function poll()
+                local state=r.GetPlayState()
+                if (state & 1)==0 and r.time_precise()-started<5 then r.defer(poll); return end
+                local playing=(state & 1)==1
+                local initial=r.GetPlayPosition()
+                delay(0.8,function()
+                  local pos=r.GetPlayPosition()
+                  local advanced=playing and pos>initial+0.2
+                  results[label]=advanced
+                  log("PROBE "..label.." playing="..tostring(playing).." advanced="..tostring(advanced).." position="..pos)
+                  r.OnStopButton()
+                  delay(0.5,done)
+                end)
+              end
+              r.defer(poll)
+            end)
+          end
+          -- Give REAPER ample startup time before the first probe, then
+          -- alter only plug-in state in the same project and process.
+          delay(12,function()
+            probe("restored-enabled",function()
+              r.TrackFX_SetEnabled(t,0,false)
+              probe("bypassed",function()
+                r.TrackFX_SetEnabled(t,0,true)
+                probe("re-enabled",function()
+                  r.TrackFX_SetOffline(t,0,true)
+                  probe("offline",function()
+                    r.TrackFX_SetOffline(t,0,false)
+                    probe("re-online",function()
+                      check(r.TrackFX_Delete(t,0),"remove restored FX")
+                      probe("no-plugin",function()
+                        local i=r.TrackFX_AddByName(t,"VST3i: Shambika",false,-1)
+                        check(i>=0,"re-insert Shambika")
+                        probe("fresh-enabled",function()
+                          check(results["restored-enabled"] and results["re-enabled"] and results["fresh-enabled"],"enabled playback position did not advance")
+                          check(results["no-plugin"],"host transport control unavailable")
+                          r.SetEditCurPos(0,false,false)
+                          r.OnPlayButton()
+                          local start=r.time_precise()
+                          local peak=0
+                          local cycles=0
+                          local nextCycle=0
+                          local shown=false
+                          local function stress()
+                            local elapsed=r.time_precise()-start
+                            local l=r.Track_GetPeakInfo(t,0)
+                            local rr=r.Track_GetPeakInfo(t,1)
+                            peak=math.max(peak,math.abs(l),math.abs(rr))
+                            if elapsed>=nextCycle and cycles<30 then
+                              if shown then r.TrackFX_Show(t,i,2); shown=false; cycles=cycles+1
+                              else
+                                r.TrackFX_Show(t,i,3); shown=true
+                                r.TrackFX_SetParamNormalized(t,i,cycles%r.TrackFX_GetNumParams(t,i),(cycles%17)/16)
+                              end
+                              nextCycle=elapsed+0.12
+                            end
+                            if elapsed<9 then r.defer(stress); return end
+                            local position=r.GetPlayPosition()
+                            r.TrackFX_Show(t,i,2)
+                            r.OnStopButton()
+                            log("STRESS position="..position.." peak="..peak.." editor cycles="..cycles)
+                            check(position>5,"stress transport did not advance")
+                            check(peak>0.00001 and peak<100,"no finite output during MIDI stress")
+                            check(cycles>=25,"insufficient timed editor cycles")
+                            check(r.TrackFX_Delete(t,i),"remove fresh FX")
+                            log("PASS COMPLETE")
+                          end
+                          r.defer(stress)
+                        end)
+                      end)
+                    end)
+                  end)
+                end)
+              end)
+            end)
+          end)
+          '@ | Set-Content -Encoding utf8 $reopen
+          $exe = $env:REAPER_TEST_EXE
+          $cfg = Join-Path $root 'reaper.ini'
+          $log = Join-Path $root 'reaper-torture.log'
+          function Run-Phase($arguments,$marker) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            $deadline = (Get-Date).AddSeconds(120)
+            while (!$p.HasExited -and (Get-Date) -lt $deadline) {
+              if (Test-Path $log) { if ((Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern "FAIL " -Quiet)) { break } }
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+            }
+            if (Test-Path $log) { Get-Content $log }
+            $p.Refresh()
+            if ($p.HasExited) { Write-Host "REAPER exit code: $($p.ExitCode)" }
+            else { Write-Host "REAPER window: $($p.MainWindowTitle)"; Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit() }
+            if (!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern "FAIL " -Quiet)) {
+              Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Where-Object Message -Match 'reaper.exe|Shambika' | Select-Object -First 3 -ExpandProperty Message | Write-Host
+              throw "REAPER phase did not reach $marker"
+            }
+          }
+          $common = @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"")
+          Run-Phase ($common + @('-new',"`"$script`"")) 'PASS PHASE1'
+          $project=Join-Path $root 'reaper-torture.rpp'
+          if (!(Test-Path $project)) { throw 'Missing saved project' }
+          Run-Phase ($common + @("`"$project`"","`"$reopen`"")) 'PASS COMPLETE'
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reaper-host-torture-logs
+          path: |
+            reaper-test/*.log
+            reaper-test/*.rpp
+            reaper-test/standalone.json
+            reaper-test/reaper.ini
+            incoming/windows-producer-proof.json
+            incoming/artifact-download.log
+  eight:
+    runs-on: windows-2022
+    timeout-minutes: 24
+    env:
+      BUILD_SHA: 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+      NATIVE_RUN: '47945738266'
+      PRODUCER_ATTEMPT: '1'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT_ID: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+      STANDALONE_SHA: '1d619517c9d40f6efa5d443b48470ee239fe036b0b69cdade947faef5a1e4f3c'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned Windows producer and exact distribution bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $endpoint="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$endpoint/artifacts/$env:ARTIFACT_ID" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API error'}
+          $job=gh api "$endpoint/jobs/$env:WINDOWS_JOB" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Job API error'}
+          $run=gh api "$endpoint/runs/$env:NATIVE_RUN/attempts/$env:PRODUCER_ATTEMPT" | ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Run attempt API error'}
+          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_branch -cne 'qa/launch-20261207'){throw 'Incorrect producing run'}
+          if($job.id -ne $env:WINDOWS_JOB -or $job.run_attempt -ne $env:PRODUCER_ATTEMPT -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA -or $job.name -cne 'windows-x64' -or $job.conclusion -cne 'success'){throw 'Incorrect Windows producer'}
+          if($art.expired -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.name -cne 'Shambika-windows-x64' -or $art.digest -cne "sha256:$env:ARCHIVE_SHA"){throw 'Incorrect artifact'}
+          $published=[DateTimeOffset]$art.created_at
+          if($published -lt [DateTimeOffset]$job.started_at -or $published -gt [DateTimeOffset]$job.completed_at){throw 'Artifact outside Windows job interval'}
+          New-Item -ItemType Directory evidence | Out-Null
+          $out=(New-Item -ItemType Directory incoming).FullName
+          $wrapper=Join-Path $out 'actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$endpoint/artifacts/$env:ARTIFACT_ID/zip") -PassThru -Wait -RedirectStandardOutput $wrapper -RedirectStandardError (Join-Path $out 'download.log')
+          if($p.ExitCode -ne 0 -or (Get-FileHash $wrapper).Hash -ne $env:ARCHIVE_SHA){throw 'Actions wrapper mismatch'}
+          Expand-Archive -LiteralPath $wrapper -DestinationPath (Join-Path $out 'verified')
+          $zip=Get-Item (Join-Path $out 'verified/Shambika-windows-x64.zip')
+          if((Get-FileHash $zip.FullName).Hash -ne $env:PACKAGE_SHA){throw 'Inner distribution ZIP mismatch'}
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath (Join-Path $out 'package')
+          $dll=Get-Item (Join-Path $out 'package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3')
+          if((Get-FileHash $dll.FullName).Hash -ne $env:MODULE_SHA){throw 'PE mismatch'}
+          [ordered]@{scope='supplemental host workload, successful Windows producer only';build=$env:BUILD_SHA;run=$env:NATIVE_RUN;producer_attempt=$env:PRODUCER_ATTEMPT;windows_job=$job.id;artifact=$art.id;archive_sha256=$env:ARCHIVE_SHA;zip_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA} | ConvertTo-Json | Tee-Object evidence/provenance.json
+          Copy-Item evidence/provenance.json incoming/windows-producer-proof.json
+      - name: Prepare isolated REAPER and tested package
+        shell: pwsh
+        env:
+          EXPECTED_ZIP_SHA256: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $PWD 'reaper-test'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip = Get-ChildItem incoming/verified -Recurse -File -Filter 'Shambika-windows-x64.zip'
+          if (@($zip).Count -ne 1) { throw 'Missing or ambiguous verified package' }
+          $zipDigest = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:EXPECTED_ZIP_SHA256 -and ($env:EXPECTED_ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $zipDigest -cne $env:EXPECTED_ZIP_SHA256)) {
+            throw 'Distributable Windows ZIP SHA-256 mismatch'
+          }
+          $proofPath = 'incoming/windows-producer-proof.json'
+          $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+          $proof | Add-Member -NotePropertyName package_sha256 -NotePropertyValue $zipDigest
+          $proof | ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding UTF8
+          Write-Host "Verified Windows distribution ZIP SHA-256 $zipDigest"
+          Expand-Archive $zip.FullName (Join-Path $root 'package')
+          $vst = Get-ChildItem (Join-Path $root 'package') -Recurse -Directory -Filter 'Shambika.vst3' | Select-Object -First 1
+          if (!$vst) { throw 'Missing VST3 bundle' }
+          Get-FileHash (Join-Path $vst.FullName 'Contents/x86_64-win/Shambika.vst3') | Format-List
+          $installer = Join-Path $root 'reaper786_x64-install.exe'
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "REAPER installer signature: $($sig.Status)" }
+          $install = Join-Path $root 'app'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          # REAPER's installer may ignore a custom directory in silent mode.
+          # Extract its ordinary application payload first; use a standard
+          # silent installation on this disposable VM if extraction fails.
+          & 7z x -y "-o$install" $installer | Out-Host
+          $app = Get-ChildItem $install -Recurse -File -Filter reaper.exe | Select-Object -First 1
+          if (!$app) {
+            $p = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+            $app = Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue
+          }
+          if (!$app) { throw 'Could not locate REAPER executable' }
+          Write-Host "REAPER executable: $($app.FullName)"
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          $cfg = Join-Path $root 'reaper.ini'
+          @"
+          [REAPER]
+          vstpath64=$($vst.Parent.FullName)
+          vstpath=$($vst.Parent.FullName)
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@ | Set-Content -Encoding ascii $cfg
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Eight-instance project create, playback, save and reopen
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:REAPER_TEST_ROOT
+          $exe = $env:REAPER_TEST_EXE
+          $cfg = Join-Path $root 'reaper.ini'
+          $log = Join-Path $root 'reaper-session.log'
+          $create = Join-Path $root 'create.lua'
+          $reopen = Join-Path $root 'reopen.lua'
+          Copy-Item -LiteralPath '.github/scripts/reaper_session.lua' -Destination (Join-Path $root 'session.lua')
+          'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' | Set-Content -LiteralPath $create -Encoding utf8
+          'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")' | Set-Content -LiteralPath $reopen -Encoding utf8
+          function Run-Phase($arguments,$marker) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            try {
+              $deadline = (Get-Date).AddSeconds(180)
+              while (!$p.HasExited -and (Get-Date) -lt $deadline) {
+                if (Test-Path -LiteralPath $log) {
+                  if ((Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or (Select-String -LiteralPath $log -Pattern 'FAIL ' -Quiet)) { break }
+                }
+                Start-Sleep -Seconds 1
+                $p.Refresh()
+              }
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+              if (!(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) -or (Select-String -LiteralPath $log -Pattern 'FAIL ' -Quiet)) {
+                Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Where-Object Message -Match 'reaper.exe|Shambika' | Select-Object -First 3 -ExpandProperty Message | Write-Host
+                throw "REAPER phase did not reach $marker"
+              }
+            } finally {
+              $p.Refresh()
+              if (!$p.HasExited) { Write-Host "REAPER window: $($p.MainWindowTitle)"; Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $p.WaitForExit() }
+            }
+          }
+          $common = @('-newinst','-nosplash','-ignoreerrors','-cfgfile',"`"$cfg`"")
+          Run-Phase ($common + @('-new',"`"$create`"")) 'PASS PHASE1'
+          $project = Join-Path $root 'reaper-session.rpp'
+          if (!(Test-Path -LiteralPath $project)) { throw 'Missing saved project' }
+          Run-Phase ($common + @("`"$project`"","`"$reopen`"")) 'PASS COMPLETE'
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reaper-multi-instance-evidence
+          path: |
+            reaper-test/reaper-session.log
+            reaper-test/reaper-session.rpp
+            reaper-test/expected.tsv
+            reaper-test/reaper.ini
+            incoming/windows-producer-proof.json
+            incoming/artifact-download.log
+          retention-days: 14

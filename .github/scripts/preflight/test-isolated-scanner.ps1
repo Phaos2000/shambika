@@ -15,7 +15,7 @@ $ini=Join-Path $hostDir 'reaper.ini'
 # The pre-existing REAPER cache identifies the stable Shambika class. This is
 # a single-entry transplant, not a copy of the user's 4,901 unrelated plug-ins.
 $row='Shambika.vst3=0022093D3182DD01,35863164{ABCDEF019182FAEB416B767353686231,Shambika (Phaos)!!!VSTi'
-[IO.File]::WriteAllText($cache,$row+"`r`n",[Text.Encoding]::GetEncoding(28591))
+[IO.File]::WriteAllText($cache,("[vstcache]"+[Environment]::NewLine+$row+[Environment]::NewLine),[Text.Encoding]::GetEncoding(28591))
 $only=(Get-Item -LiteralPath $bundle).Parent.FullName
 @('[REAPER]',"vstpath64=$only","vstpath=$only",'vst_scan=1','vstpath_root=0','audiocfgopen=0','audiocloseinactive=0','audioclosestop=0','numrecent=0','newprojdo=0','verchk=0','[audioconfig]','mode=4','dummy_srate=48000','dummy_blocksize=512')|Set-Content -LiteralPath $ini -Encoding ASCII
 # Negative-control decoy: if REAPER scans the system VST3 folder despite
@@ -46,7 +46,22 @@ $p=$null
 try{
   $env:QA_SCANNER_ROOT=$dir
   $argsList=@('-newinst','-nosplash','-ignoreerrors','-cfgfile',('"{0}"' -f $ini),'-new',('"{0}"' -f $script))
-  $p=Start-Process -FilePath $reaper -ArgumentList $argsList -WorkingDirectory $hostDir -PassThru
+    # REAPER automatically appends %COMMONPROGRAMFILES%\VST3, regardless of
+  # explicit paths. Redirect that expansion for this child process only.
+  $savedCommon=$env:CommonProgramFiles
+  $savedLocal=$env:LOCALAPPDATA
+  $privateCommon=(New-Item -ItemType Directory -Force -Path (Join-Path $hostDir 'private-common')).FullName
+  $privateLocal=(New-Item -ItemType Directory -Force -Path (Join-Path $hostDir 'private-local')).FullName
+  try {
+    $env:CommonProgramFiles=$privateCommon
+    $env:LOCALAPPDATA=$privateLocal
+    $p=Start-Process -FilePath $reaper -ArgumentList $argsList -WorkingDirectory $hostDir -PassThru
+  } finally {
+    $env:CommonProgramFiles=$savedCommon
+    $env:LOCALAPPDATA=$savedLocal
+  }
+  $result.private_child_common=$privateCommon
+  $result.private_child_local=$privateLocal
   $result.pid=$p.Id
   $report=Join-Path $dir 'fixture-status.txt'
   $t=[Diagnostics.Stopwatch]::StartNew()
@@ -63,7 +78,7 @@ try{
   if($loaded.Count -ne 1 -or $loaded[0].FileName -ine $dll){throw "Wrong mapped module: $($loaded|ForEach-Object FileName)"}
   if((Get-FileHash -LiteralPath $loaded[0].FileName).Hash -ine $env:MODULE_SHA){throw 'Mapped module checksum mismatch'}
   $result.loaded=$loaded[0].FileName
-  $scanRows=@(Get-Content -LiteralPath $cache|Where-Object {$_.Trim() -ne ''})
+  $scanRows=@(Get-Content -LiteralPath $cache|Where-Object {$_ -match "\.vst3="})
   if($scanRows.Count -ne 1 -or $scanRows[0] -notmatch '^Shambika\.vst3=' -or $scanRows[0] -match 'Decoy'){throw "Non-isolated plug-in cache: $($scanRows.Count) rows"}
   $result.cache_rows_after=$scanRows.Count
   $result.cache_after_sha256=(Get-FileHash -LiteralPath $cache).Hash

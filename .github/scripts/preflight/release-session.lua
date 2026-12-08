@@ -197,11 +197,11 @@ local function reopen()
   end}
   actions[#actions+1]={5.5,function()
     local t=gettrack(math.min(2,count)); r.TrackFX_SetOffline(t,0,true)
-    check(r.TrackFX_GetOffline(t,0),"offline failed"); log("OFFLINE track=2")
+    check(r.TrackFX_GetOffline(t,0),"offline failed"); log("OFFLINE track="..math.min(2,count))
   end}
   actions[#actions+1]={6.5,function()
     local t=gettrack(math.min(2,count)); r.TrackFX_SetOffline(t,0,false)
-    check(not r.TrackFX_GetOffline(t,0),"re-online failed"); log("RE-ONLINE track=2")
+    check(not r.TrackFX_GetOffline(t,0),"re-online failed"); log("RE-ONLINE track="..math.min(2,count))
   end}
   later(12,function()
     playback(10,actions,function()

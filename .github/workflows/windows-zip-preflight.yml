@@ -10,15 +10,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 24
     env:
-      BUILD_SHA: 728ca74f3f321aa51552d4ec737f56bd53fe9f0f
-      NATIVE_RUN: '47792926899'
+      BUILD_SHA: 'ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+      NATIVE_RUN: '47945738266'
       PRODUCER_ATTEMPT: '1'
-      WINDOWS_JOB: '146552431467'
-      ARTIFACT_ID: '16051565141'
-      ARCHIVE_SHA: 61138b2509b10a3ec66bd9f82766d5aa4ef1292ef2824bc869c66755b4db5b1b
-      PACKAGE_SHA: 83e5f4ca8fa86c94d152e7261e383326077c2df8d481776e9674a37a7b28d32a
-      MODULE_SHA: cc62862aacfa62d37e4bc9e8060b2cd23f72d7469766730f0ac22c67847e0305
-      STANDALONE_SHA: c9a5c72897495f43be2d21fe98bf6dce4155aeebfe6890520d3ca001ad158544
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT_ID: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+      STANDALONE_SHA: '1d619517c9d40f6efa5d443b48470ee239fe036b0b69cdade947faef5a1e4f3c'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +36,7 @@ jobs:
           if($LASTEXITCODE){throw 'Job API error'}
           $run=gh api "$endpoint/runs/$env:NATIVE_RUN/attempts/$env:PRODUCER_ATTEMPT" | ConvertFrom-Json
           if($LASTEXITCODE){throw 'Run attempt API error'}
-          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_branch -cne 'ambika-parity'){throw 'Incorrect producing run'}
+          if($run.head_sha -cne $env:BUILD_SHA -or $run.path -cne '.github/workflows/release-builds.yml' -or $run.repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ine $env:GITHUB_REPOSITORY -or $run.head_branch -cne 'qa/launch-20261207'){throw 'Incorrect producing run'}
           if($job.id -ne $env:WINDOWS_JOB -or $job.run_attempt -ne $env:PRODUCER_ATTEMPT -or $job.run_id -ne $env:NATIVE_RUN -or $job.head_sha -cne $env:BUILD_SHA -or $job.name -cne 'windows-x64' -or $job.conclusion -cne 'success'){throw 'Incorrect Windows producer'}
           if($art.expired -or $art.workflow_run.id -ne $env:NATIVE_RUN -or $art.workflow_run.head_sha -cne $env:BUILD_SHA -or $art.name -cne 'Shambika-windows-x64' -or $art.digest -cne "sha256:$env:ARCHIVE_SHA"){throw 'Incorrect artifact'}
           $published=[DateTimeOffset]$art.created_at

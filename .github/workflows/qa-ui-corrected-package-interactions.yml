@@ -98,7 +98,7 @@ jobs:
           Add-Type -Path '.github/scripts/preflight/PackageGui.cs' -ReferencedAssemblies System.Drawing
           Add-Type -Path '.github/scripts/preflight/UiProbe.cs' -ReferencedAssemblies System.Drawing
           Add-Type -Path '.github/scripts/preflight/PackageGuiExtra.cs'
-          Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
           Write-Output 'PowerShell parser and helper compilation PASS'
 
       - name: Run focused actual-package UI interactions at the runner's native scale

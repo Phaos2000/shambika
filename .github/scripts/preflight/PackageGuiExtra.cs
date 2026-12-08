@@ -18,6 +18,9 @@ public static class PackageGuiExtra
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    public static int ScreenWidth() { return GetSystemMetrics(0); }
+    public static int ScreenHeight() { return GetSystemMetrics(1); }
 
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint type; public InputUnion U; }

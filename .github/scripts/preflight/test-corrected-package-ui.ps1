@@ -6,7 +6,6 @@ Add-Type -Path (Join-Path $PSScriptRoot 'PackageGui.cs') -ReferencedAssemblies S
 Add-Type -Path (Join-Path $PSScriptRoot 'UiProbe.cs') -ReferencedAssemblies System.Drawing
 Add-Type -Path (Join-Path $PSScriptRoot 'PackageGuiExtra.cs') -ReferencedAssemblies System.Drawing
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
 [void][PackageGui]::SetProcessDPIAware()
 $package=(Get-Item -LiteralPath $Package).FullName
 $reaper=(Get-Item -LiteralPath $Reaper).FullName
@@ -21,7 +20,7 @@ New-Item -ItemType Directory -Force -Path $common | Out-Null
 Copy-Item -LiteralPath $bundle -Destination $installed -Recurse
 $mappedDll=(Get-Item -LiteralPath (Join-Path $installed 'Contents\x86_64-win\Shambika.vst3')).FullName
 if((Get-FileHash -LiteralPath $mappedDll).Hash -ine $env:MODULE_SHA){throw 'Installed VST3 does not match exact package'}
-$bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;$screen=[ordered]@{width=$bounds.Width;height=$bounds.Height;requested_resolution_change=$false}
+$screen=[ordered]@{width=[PackageGuiExtra]::ScreenWidth();height=[PackageGuiExtra]::ScreenHeight();requested_resolution_change=$false}
 $settingsDir=Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Shambika'
 New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
 $settings=Join-Path $settingsDir 'Shambika.settings'

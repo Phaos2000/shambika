@@ -49,7 +49,16 @@ function Invoke-Case([string]$name,[int]$flag,[string]$seed){
       Start-Sleep -Milliseconds 200
     }
     $out.scanner_children=@($scans.Keys)
-    $out.lua_result=if(Test-Path -LiteralPath $report){[IO.File]::ReadAllText($report)}else{'NO_RECEIPT'}
+    $out.lua_result='NO_RECEIPT'
+    if(Test-Path -LiteralPath $report){
+      for($retry=0;$retry -lt 45;$retry++){
+        try{
+          $t=[IO.File]::ReadAllText($report)
+          if($t.EndsWith('true') -or $t.StartsWith('FAIL:')){$out.lua_result=$t;break}
+        }catch [System.IO.IOException] {}
+        Start-Sleep -Milliseconds 125
+      }
+    }
     if($out.lua_result.StartsWith('PASS:')){Start-Sleep -Milliseconds 300}
     $mods=@((Get-Process -Id $p.Id -ErrorAction SilentlyContinue).Modules|Where-Object ModuleName -ieq 'Shambika.vst3')
     $out.mapped=@($mods|ForEach-Object FileName)

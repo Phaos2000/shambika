@@ -27,8 +27,8 @@ local function set(t,i,name,value)
 end
 local function mode()
   local ok,m=r.GetAudioDeviceInfo("MODE")
-  check(ok and m:lower():find("dummy",1,true),"dummy audio required")
-  log("REAPER "..r.GetAppVersion().." mode="..m)
+  log("REAPER "..r.GetAppVersion().." device mode="..tostring(ok).." "..tostring(m))
+  check(ok and m:lower():find("jack",1,true),"JACK dummy-backed audio required")
   for _,key in ipairs({"SRATE","BSIZE"}) do
     local got,v=r.GetAudioDeviceInfo(key)
     log(key.."="..tostring(got).." "..tostring(v))

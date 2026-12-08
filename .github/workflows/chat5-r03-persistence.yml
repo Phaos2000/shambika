@@ -1,0 +1,170 @@
+name: Chat 5 R03 exact-package persistence
+on:
+  push:
+    branches:
+      - qa/chat5-r03-persistence-9ddc
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  r03:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      CL: /MP1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source ancestry and test-only delta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate='9ddc0594c111944836fcd97b673a679c7a64f39f'
+          $corrected='c763d402de61a3b70ac7d1c45b679ca31f0b5f8e'
+          $navigation='bac82ab6283c735016622cd680f7d607bca29b55'
+          git merge-base --is-ancestor $corrected HEAD
+          if($LASTEXITCODE){throw 'Preset-safety correction missing'}
+          git merge-base --is-ancestor $navigation HEAD
+          if($LASTEXITCODE){throw 'Rename-navigation correction missing'}
+          $changed=@(git diff --name-only $candidate HEAD)
+          $expected=@('.github/workflows/chat5-r03-persistence.yml','qa/r03/r03_persistence_test.cpp','qa/r03/r03_exact_host_test.cpp')
+          if($changed.Count -ne $expected.Count -or @($changed|Where-Object {$_ -notin $expected}).Count){throw "Unexpected source delta: $($changed -join ', ')"}
+          git diff --check $candidate HEAD
+          if($LASTEXITCODE){throw 'QA test-only diff whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{candidate=$candidate;corrected_preset_safety=$corrected;rename_navigation=$navigation;qa_head=$env:GITHUB_SHA;changed_files=$changed;product_source_changes=0;full_factory_audit='REUSED_NOT_REPEATED';desktop_or_physical_work='NONE'}|ConvertTo-Json -Depth 5|Set-Content evidence/source-identity.json
+      - name: Download and verify exact corrected Windows package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $run='48130665890';$artifactId='16201940623'
+          $wrapperHash='d714070f2a92ae38d944d5e1f4484a7778adc1c4fabf85cc16adcddb91b12454'
+          $zipHash='a5d1c1d659b30b6b3256490e9a2ffb9e23cebcad1810ae17d8c47e4b777606a1'
+          $moduleHash='f4692ad5105fa6971e2a27b547bb1131c3278e7a0982f149e80f19318720a4c2'
+          $standaloneHash='fb504ff580f5a8aa031946a7843f494ed63b427b45448b20850ddbc4dede4d81'
+          $artifact=gh api "repos/Phaos2000/shambika/actions/artifacts/$artifactId"|ConvertFrom-Json
+          if($artifact.expired -or $artifact.digest -ine ('sha256:'+$wrapperHash) -or [string]$artifact.workflow_run.id -ne $run -or $artifact.workflow_run.head_sha -cne '9ddc0594c111944836fcd97b673a679c7a64f39f'){throw 'Exact producer artifact provenance mismatch'}
+          $wrapper=Join-Path $env:RUNNER_TEMP 'R03-corrected-package-wrapper.zip'
+          curl.exe --fail --silent --show-error --location -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/vnd.github+json' --output $wrapper "https://api.github.com/repos/Phaos2000/shambika/actions/artifacts/$artifactId/zip"
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $wrapper).Hash -ine $wrapperHash){throw 'Package artifact wrapper SHA-256 mismatch'}
+          $outer=Join-Path $env:RUNNER_TEMP 'R03-wrapper';Expand-Archive -LiteralPath $wrapper -DestinationPath $outer
+          $zip=@(Get-ChildItem -LiteralPath $outer -Recurse -File -Filter 'Shambika-0.2.5-alpha-windows-x64-corrected.zip')
+          if($zip.Count -ne 1 -or (Get-FileHash -LiteralPath $zip[0].FullName).Hash -ine $zipHash){throw 'Corrected package ZIP SHA-256 mismatch'}
+          $product=Join-Path $env:RUNNER_TEMP 'R03-exact-package';Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $product
+          $bundle=Join-Path $product 'Shambika.vst3'
+          $module=Join-Path $bundle 'Contents\x86_64-win\Shambika.vst3'
+          $standalone=Join-Path $product 'Shambika.exe'
+          if((Get-FileHash -LiteralPath $module).Hash -ine $moduleHash){throw 'Corrected VST3 SHA-256 mismatch'}
+          if((Get-FileHash -LiteralPath $standalone).Hash -ine $standaloneHash){throw 'Corrected standalone SHA-256 mismatch'}
+          [ordered]@{producer_run=$run;artifact_id=$artifactId;artifact_wrapper_sha256=$wrapperHash;source='9ddc0594c111944836fcd97b673a679c7a64f39f';package_sha256=$zipHash;vst3_sha256=$moduleHash;standalone_sha256=$standaloneHash;bundle=$bundle;module=$module;standalone=$standalone;module_file_before=$moduleHash}|ConvertTo-Json -Depth 5|Set-Content evidence/package-identity.json
+          Copy-Item -LiteralPath $wrapper -Destination evidence/package-artifact-wrapper.zip
+          Copy-Item -LiteralPath $zip[0].FullName -Destination evidence/corrected-windows-package.zip
+      - name: Add isolated R03 test-only CMake targets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $append=@'
+          if(BUILD_TESTING)
+            juce_add_console_app(ambika_r03_persistence_test PRODUCT_NAME "ambika_r03_persistence_test")
+            target_sources(ambika_r03_persistence_test PRIVATE
+              "${CMAKE_CURRENT_SOURCE_DIR}/../qa/r03/r03_persistence_test.cpp"
+              source/AmbikaImport.cpp source/PixelGfx.cpp source/PluginEditor.cpp
+              source/PixelFaceplateView.cpp source/HardwarePanelView.cpp source/InfoOverlay.cpp
+              source/CharLcd.cpp source/PluginParameters.cpp source/PluginProcessor.cpp
+              source/Extras.cpp source/PageModel.cpp source/Scope.cpp source/PresetManager.cpp)
+            target_include_directories(ambika_r03_persistence_test PRIVATE source)
+            target_compile_definitions(ambika_r03_persistence_test PRIVATE
+              AMBIKA_TEST_ROOT_MAILBOX=1 AMBIKA_TEST_OVERSAMPLING=1
+              AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
+              AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches"
+              JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
+              JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1 NOMINMAX)
+            target_link_libraries(ambika_r03_persistence_test PRIVATE
+              EurekaFactory ShambikaHardware ShambikaHelp ambika_engine
+              juce::juce_audio_utils juce::juce_recommended_config_flags)
+
+            juce_add_console_app(ambika_r03_exact_host_test PRODUCT_NAME "ambika_r03_exact_host_test")
+            target_sources(ambika_r03_exact_host_test PRIVATE
+              "${CMAKE_CURRENT_SOURCE_DIR}/../qa/r03/r03_exact_host_test.cpp")
+            target_compile_definitions(ambika_r03_exact_host_test PRIVATE
+              JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+              JUCE_MODAL_LOOPS_PERMITTED=1 NOMINMAX)
+            target_link_libraries(ambika_r03_exact_host_test PRIVATE
+              juce::juce_audio_processors juce::juce_gui_basics
+              juce::juce_cryptography juce::juce_recommended_config_flags)
+          endif()
+          '@
+          $cmake=Join-Path $env:GITHUB_WORKSPACE 'plugin/CMakeLists.txt'
+          [IO.File]::AppendAllText($cmake,[Environment]::NewLine+$append,[Text.UTF8Encoding]::new($false))
+      - name: Configure isolated test-only build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('-S','plugin','-B','build','-G','Visual Studio 17 2022','-A','x64','-DBUILD_TESTING=ON') -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(1800000)){$p.Kill();throw 'CMake configure timeout'}
+          if($p.ExitCode -ne 0){Get-Content evidence/configure.stdout -Tail 100;Get-Content evidence/configure.stderr -Tail 100;throw 'CMake configure failed'}
+      - name: Build only the focused R03 source and exact-package host tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('--build','build','--config','Release','--parallel','2','--target','ambika_r03_persistence_test','ambika_r03_exact_host_test') -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(2400000)){$p.Kill();throw 'R03 test-only build timeout'}
+          if($p.ExitCode -ne 0){Get-Content evidence/build.stdout -Tail 140;Get-Content evidence/build.stderr -Tail 140;throw 'R03 test-only build failed'}
+          $src=@(Get-ChildItem build -Recurse -File -Filter 'ambika_r03_persistence_test.exe'|Where-Object FullName -match '\\Release\\')
+          $host=@(Get-ChildItem build -Recurse -File -Filter 'ambika_r03_exact_host_test.exe'|Where-Object FullName -match '\\Release\\')
+          if($src.Count -ne 1 -or $host.Count -ne 1){throw 'Expected exactly one R03 source test and exact-package host executable'}
+          Copy-Item -LiteralPath $src[0].FullName -Destination evidence/ambika_r03_persistence_test.exe
+          Copy-Item -LiteralPath $host[0].FullName -Destination evidence/ambika_r03_exact_host_test.exe
+          [ordered]@{source_test_sha256=(Get-FileHash $src[0].FullName).Hash.ToLowerInvariant();exact_host_sha256=(Get-FileHash $host[0].FullName).Hash.ToLowerInvariant();priority='BelowNormal';parallel_jobs=2;product_vst3_target_built=$false;standalone_target_built=$false}|ConvertTo-Json|Set-Content evidence/build-receipt.json
+          if(@(Get-ChildItem build -Recurse -Directory -Filter 'Shambika.vst3').Count){throw 'Unexpected product VST3 build in test-only job'}
+      - name: Run focused source-level rename, failure, metadata, MIDI-slot and PCM witnesses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=Join-Path $env:GITHUB_WORKSPACE 'evidence/ambika_r03_persistence_test.exe'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'evidence/r03'
+          $null=New-Item -ItemType Directory -Force -Path $out
+          $p=Start-Process -FilePath $exe -ArgumentList @($out) -PassThru -RedirectStandardOutput evidence/r03-source.stdout -RedirectStandardError evidence/r03-source.stderr
+          if(!$p.WaitForExit(300000)){$p.Kill();throw 'R03 source persistence test timeout'}
+          Get-Content evidence/r03-source.stdout -Tail 120
+          if($p.ExitCode -ne 0){throw "R03 source persistence test failed ($($p.ExitCode))"}
+          $log=Get-Content evidence/r03-source.stdout -Raw
+          if(!$log.Contains('R03_PERSISTENCE_VERDICT=PASS') -or $log -match '(?m)^FAIL:'){throw 'R03 source persistence verdict missing or failed'}
+          foreach($f in @('r03-a-to-y.state','r03-z-to-b.state','r03-bank-a-to-y.state','r03-bank-z-to-b.state')){
+            if(!(Test-Path (Join-Path $out $f))){throw "Missing renamed state witness $f"}
+          }
+      - name: Run fresh-instance recall through the exact packaged VST3 PE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $identity=Get-Content evidence/package-identity.json -Raw|ConvertFrom-Json
+          $exe=Join-Path $env:GITHUB_WORKSPACE 'evidence/ambika_r03_exact_host_test.exe'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'evidence/r03'
+          & $exe $identity.bundle (Join-Path $out 'presets') $out 2>&1 | Tee-Object evidence/r03-exact-vst3.stdout
+          $rc=$LASTEXITCODE
+          if($rc -ne 0){throw "Exact-package R03 VST3 recall test failed ($rc)"}
+          $log=Get-Content evidence/r03-exact-vst3.stdout -Raw
+          if(!$log.Contains('R03_EXACT_VST3_VERDICT=PASS') -or $log -match '(?m)^FAIL:'){throw 'Exact-package VST3 verdict missing or failed'}
+          if((Get-FileHash -LiteralPath $identity.module).Hash -ine $identity.vst3_sha256){throw 'Exact package module changed during R03 test'}
+          [ordered]@{exact_package='a5d1c1d659b30b6b3256490e9a2ffb9e23cebcad1810ae17d8c47e4b777606a1';mapped_module='f4692ad5105fa6971e2a27b547bb1131c3278e7a0982f149e80f19318720a4c2';exact_vst3_verdict='PASS';fresh_instances=4;audio='bit-exact per rename state'}|ConvertTo-Json|Set-Content evidence/r03-exact-vst3-receipt.json
+      - name: Hash all R03 evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $files=@(Get-ChildItem evidence -Recurse -File|Where-Object Name -ne 'R03_SHA256.tsv')
+          $files|ForEach-Object {[pscustomobject]@{path=$_.FullName;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()}}|Export-Csv evidence/R03_SHA256.tsv -Delimiter ([char]9) -NoTypeInformation -Encoding UTF8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-Chat5-R03-Persistence-ExactPackage
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

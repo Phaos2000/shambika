@@ -72,12 +72,23 @@ foreach($format in 'standalone','vst3'){
             [PackageGui]::Key($hwnd,112)
             Start-Sleep -Milliseconds 850
             [PackageGui]::Capture($hwnd,$help)
+            $topicViews=New-Object 'System.Collections.Generic.HashSet[string]'
+            [void]$topicViews.Add((Get-FileHash -LiteralPath $help).Hash)
+            for($topic=2;$topic -le 16;$topic++){
+                [PackageGui]::Key($hwnd,39)
+                Start-Sleep -Milliseconds 280
+                $view=Join-Path $dir ("{0}-{1}-topic-{2:D2}.png" -f $format,$theme,$topic)
+                [PackageGui]::Capture($hwnd,$view)
+                [void]$topicViews.Add((Get-FileHash -LiteralPath $view).Hash)
+            }
+            $row.distinct_topic_views=$topicViews.Count
             [PackageGui]::Key($hwnd,27)
             Start-Sleep -Milliseconds 850
             [PackageGui]::Capture($hwnd,$back)
             $row.help_fraction=[PackageGui]::Difference($base,$help)
             $row.return_fraction=[PackageGui]::Difference($base,$back)
             if($row.help_fraction -lt 0.08 -or $row.return_fraction -gt ($row.help_fraction*0.45)){throw 'F1 and Escape did not produce a distinct, reversible editor view'}
+            if($topicViews.Count -ne 16){throw 'Expected 16 distinct rendered topics'}
             $row.status='passed'
         }catch{
             $row.status='failed'

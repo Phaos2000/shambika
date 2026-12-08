@@ -234,7 +234,7 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 30
-rename-navigation-oracle:
+  rename-navigation-oracle:
     if: ${{ contains(github.event.head_commit.message, '[test-oracle-only]') }}
     runs-on: windows-2022
     timeout-minutes: 70
@@ -269,8 +269,8 @@ rename-navigation-oracle:
         run: |
           $ErrorActionPreference='Stop'
           $env:CL='/MP1'
-          $args='-S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON'
-          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
+          $cmakeArgs='-S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $cmakeArgs -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
           if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
           if(!$p.WaitForExit(1800000)){ $p.Kill(); throw 'Configure timed out' }
           if($p.ExitCode -ne 0){Get-Content evidence/configure.stdout -Tail 80;Get-Content evidence/configure.stderr -Tail 80;throw 'Configure failed'}
@@ -278,8 +278,8 @@ rename-navigation-oracle:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $args='--build build --config Release --parallel 2 --target ambika_preset_test'
-          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
+          $cmakeArgs='--build build --config Release --parallel 2 --target ambika_preset_test'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $cmakeArgs -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
           if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
           if(!$p.WaitForExit(3000000)){ $p.Kill(); throw 'Focused test build timed out' }
           if($p.ExitCode -ne 0){Get-Content evidence/build.stdout -Tail 100;Get-Content evidence/build.stderr -Tail 100;throw 'Focused test build failed'}

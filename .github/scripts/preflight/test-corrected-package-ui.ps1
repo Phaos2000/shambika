@@ -29,7 +29,8 @@ $docs=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Shambika'
 $script:presetDir=Join-Path $docs 'Presets'
 if(Test-Path $docs){
   $preexisting=@(Get-ChildItem -LiteralPath $docs -Recurse -File -ErrorAction SilentlyContinue)
-  if($preexisting.Count -gt 0){throw 'Disposable runner already has Shambika user files; refusing to alter them'}
+  $unexpected=@($preexisting|Where-Object { $_.BaseName -notin @('AQAUPANEL','AQAUPIXEL') })
+  if($unexpected.Count -gt 0){throw 'Disposable runner already has non-test Shambika user files; refusing to alter them'}
 }
 $luaTemplate=@'
 local r=reaper
@@ -492,11 +493,16 @@ function TestPanelControls($uiHost){
   Record 'Panel-disabled-FILTER-MODE' $uiHost.theme $uiHost.scale '4P click/wheel/double-click FILTER MODE LP' 'No host parameter mutation' $modeChanged (Capture $uiHost 'panel-disabled-filter-mode.png') $(if($modePass){'PASS'}else{'OPEN'}) 'All host parameter values compared; accessible FILTER MODE target required'
 }
 # Create two valid user presets with the actual packaged Pixel SAVE AS dialog.
-$fixtureHost=$null
-try{
-  $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root 'fixture-maker')
-  foreach($name in @('AQAUPANEL','AQAUPIXEL')){TestPixelFixtureSave $fixtureHost $name}
-}finally{Stop-Host $fixtureHost}
+foreach($name in @('AQAUPANEL','AQAUPIXEL')){
+  $fixtureHost=$null
+  try{
+    # Each SAVE AS starts in a fresh plugin instance. The prior attempt proved
+    # the second shift-click in the same instance does not reopen SAVE AS after
+    # the first successful save; isolate fixture creation from that state.
+    $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root ('fixture-maker-'+$name))
+    TestPixelFixtureSave $fixtureHost $name
+  }finally{Stop-Host $fixtureHost}
+}
 $panelHost=$null;$pixelHost=$null
 try{
   $panelHost=Start-Host 'hardware' 4 (Join-Path $root 'panel')

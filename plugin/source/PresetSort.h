@@ -202,6 +202,55 @@ namespace ambika_plugin::preset_sort
         return true;
     }
 
+    // Resolve the selected file only after filtering and sorting. A rename can
+    // move the same file identity to a completely different row.
+    inline int indexOfFile (const std::vector<PresetInfo>& presets, const juce::File& file)
+    {
+        if (file == juce::File())
+            return -1;
+
+        for (size_t i = 0; i < presets.size(); ++i)
+            if (presets[i].file == file)
+                return (int) i;
+
+        return -1;
+    }
+
+    // Keep the current viewport if the row is already visible. Otherwise move
+    // only as far as needed to expose it; this is shared by Panel and Pixel.
+    inline int scrollOffsetToReveal (int currentOffset, int selectedRow, int visibleRows, int totalRows)
+    {
+        if (visibleRows <= 0 || totalRows <= 0 || selectedRow < 0 || selectedRow >= totalRows)
+            return currentOffset;
+
+        const int maximum = std::max (0, totalRows - visibleRows);
+        auto offset = std::clamp (currentOffset, 0, maximum);
+
+        if (selectedRow < offset)
+            offset = selectedRow;
+        else if (selectedRow >= offset + visibleRows)
+            offset = selectedRow - visibleRows + 1;
+
+        return std::clamp (offset, 0, maximum);
+    }
+
+    // Call only after a successful rename and after the view has rebuilt its
+    // filtered/sorted rows. Failure/cancellation deliberately preserve both
+    // the prior file identity and viewport.
+    inline int followRename (const std::vector<PresetInfo>& filtered,
+                             bool succeeded, const juce::File& renamedFile,
+                             juce::File& selectedFile, int visibleRows, int& firstVisible)
+    {
+        if (! succeeded)
+            return indexOfFile (filtered, selectedFile);
+
+        selectedFile = renamedFile;
+        const int row = indexOfFile (filtered, selectedFile);
+        if (row >= 0)
+            firstVisible = scrollOffsetToReveal (firstVisible, row, visibleRows, (int) filtered.size());
+        return row;
+    }
+
     // Stable: equal keys keep the natural name order scan() gave. TAGS sorts
     // by the first tag (presets without tags last), TYPE by typeOf(); both
     // then by name A-Z.

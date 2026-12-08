@@ -26,7 +26,7 @@ jobs:
           $ErrorActionPreference='Stop'
           git merge-base --is-ancestor $env:FROZEN_PARENT HEAD
           if($LASTEXITCODE){throw 'Original frozen ancestor absent'}
-          $allow=@('plugin/source/PresetManager.cpp','plugin/source/PresetManager.h','plugin/source/HardwarePanelView.cpp','plugin/source/PixelFaceplateView.cpp','plugin/source/PresetDeleteConfirmation.h','plugin/tests/preset_test.cpp','plugin/resources/help/help.txt','.github/workflows/corrected-025-candidate.yml')
+          $allow=@('plugin/source/PresetManager.cpp','plugin/source/PresetManager.h','plugin/source/PresetSort.h','plugin/source/HardwarePanelView.cpp','plugin/source/PixelFaceplateView.cpp','plugin/source/PresetDeleteConfirmation.h','plugin/tests/preset_test.cpp','plugin/resources/help/help.txt','.github/workflows/corrected-025-candidate.yml')
           $changed=@(git diff --name-only $env:FROZEN_PARENT HEAD)
           if($changed.Count -ne $allow.Count -or @($changed|Where-Object {$_ -notin $allow}).Count){throw "Unapproved candidate changes: $($changed -join ', ')"}
           git diff --check $env:FROZEN_PARENT HEAD

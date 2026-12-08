@@ -3031,10 +3031,10 @@ namespace ambika_plugin
         if (! presetEdit.apply (audioProcessor.presets(), target))
             return;
 
-        librarySelectionFile = target;
         presetEditing = false;
         libraryMessage = "PRESET UPDATED";
         rescan();
+        librarySelected = preset_sort::followRename (library, true, target, librarySelectionFile, 14, libraryTop);
         dirty = true;
         repaint();
     }
@@ -5884,13 +5884,12 @@ namespace ambika_plugin
         if (name.isEmpty())
             return;
         juce::Result result = juce::Result::ok();
+        juce::File renamedFile;
         if (saveMode == SaveMode::Rename)
         {
-            auto renamedFile = renameFile;
+            renamedFile = renameFile;
             result = name == original ? juce::Result::ok()
                                       : presets.rename (renameFile, name, &renamedFile);
-            if (result.wasOk())
-                librarySelectionFile = renamedFile;
         }
         else
         {
@@ -5912,6 +5911,9 @@ namespace ambika_plugin
         saving = false;
         cursorArea = {};
         rescan();
+        if (saveMode == SaveMode::Rename)
+            librarySelected = preset_sort::followRename (library, result.wasOk(), renamedFile,
+                                                          librarySelectionFile, 14, libraryTop);
         dirty = true;
         repaint();
     }

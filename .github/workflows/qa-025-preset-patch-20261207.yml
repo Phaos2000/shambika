@@ -1,0 +1,62 @@
+name: Shambika 0.2.5 isolated preset safety corrective QA
+on:
+  push:
+    branches: [qa/025-p1-preset-patch-20261207]
+permissions:
+  contents: read
+jobs:
+  preset-safety-patch:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify isolation and build only the preset QA executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          $base='af52189a27fdb528072fef11bcf1bfa63da4ddf9'
+          $frozen='ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+          git merge-base --is-ancestor $frozen HEAD
+          if($LASTEXITCODE){throw 'Frozen ancestor mismatch'}
+          $diff=@(git diff --name-only $base HEAD)
+          $allow=@('plugin/source/PresetManager.cpp','plugin/source/PresetManager.h','plugin/source/PixelFaceplateView.cpp','plugin/tests/preset_test.cpp','.github/workflows/qa-025-preset-patch-20261207.yml')
+          if($diff.Count -ne $allow.Count -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unexpected edits: $($diff -join ', ')"}
+          [ordered]@{frozen=$frozen;qa_base=$base;patch=$env:GITHUB_SHA;changes=$diff;shipped_binary_rebuilt=$false}|ConvertTo-Json | Set-Content evidence/source.json
+          & cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          if($LASTEXITCODE){throw 'Configure failed'}
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test') -PassThru -RedirectStandardOutput evidence/build.stdout -RedirectStandardError evidence/build.stderr
+          $p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal
+          if(!$p.WaitForExit(1800000)){$p.Kill();throw 'QA compile timeout'}
+          if($p.ExitCode -ne 0){Get-Content evidence/build.stderr -Tail 90;Get-Content evidence/build.stdout -Tail 90;throw 'QA compile failed'}
+          if(Test-Path build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/Contents/x86_64-win/Shambika.vst3){throw 'Forbidden product VST3 rebuild'}
+          $exe=@(Get-ChildItem build -Recurse -File -Filter ambika_preset_test.exe|Where-Object FullName -match '\\Release\\')
+          if($exe.Count -ne 1){throw 'Missing QA executable'}
+          "QA_PRESET=$($exe[0].FullName)" >> $env:GITHUB_ENV
+          [ordered]@{path=$exe[0].FullName;sha256=(Get-FileHash $exe[0].FullName).Hash;priority='BelowNormal';parallelism=2}|ConvertTo-Json|Set-Content evidence/tool.json
+      - name: Run targeted locked-file and transactional preset tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=(New-Item -ItemType Directory -Force evidence/preset-safety).FullName
+          $env:SHAMBIKA_QA_RENAME_DELETE='1'
+          $env:SHAMBIKA_QA_EVIDENCE_DIR=$dir
+          $p=Start-Process -FilePath $env:QA_PRESET -PassThru -RedirectStandardOutput evidence/preset-safety/stdout.log -RedirectStandardError evidence/preset-safety/stderr.log
+          if(!$p.WaitForExit(120000)){$p.Kill();throw 'Preset QA timeout'}
+          $out=Get-Content evidence/preset-safety/stdout.log -Raw
+          $pass=$p.ExitCode -eq 0 -and $out -match 'QA_PATCH_VERDICT=PASS'
+          $hashes=@(Get-ChildItem $dir -Filter '*.eurekapreset' -File|ForEach-Object{[ordered]@{path=$_.FullName;sha256=(Get-FileHash $_.FullName).Hash}})
+          [ordered]@{status=if($pass){'PASS'}else{'FAIL'};patch=$env:GITHUB_SHA;exit=$p.ExitCode;files=$hashes}|ConvertTo-Json -Depth 6 | Set-Content evidence/preset-safety/result.json
+          Get-Content evidence/preset-safety/stdout.log
+          if(!$pass){throw 'Targeted safety tests failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-025-isolated-preset-patch-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

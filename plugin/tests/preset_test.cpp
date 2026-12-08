@@ -393,6 +393,77 @@ int main()
         check (removed.failed() && deletePreserved,
                "QA DELETE: when neither trash nor delete succeeds, return explicit error and preserve original");
 
+        check (bothExist && targetAfter.isNotEmpty() && ! identityAdvanced && reported == juce::File()
+                   && renamed.getErrorMessage().contains (newFile.getFullPathName()),
+               "QA PATCH: locked rename keeps complete recovery copy, reports its path, retains original identity");
+        PresetInfo recovery;
+        check (PresetManager::readInfo (newFile, recovery) && recovery.name == "Rename Target",
+               "QA PATCH: recovery copy is valid and has the requested metadata");
+        const auto recoveryJson = juce::JSON::parse (newFile);
+        const auto originalJson = juce::JSON::parse (oldFile);
+        check (juce::JSON::toString (recoveryJson.getProperty ("parameters", {}))
+                   == juce::JSON::toString (originalJson.getProperty ("parameters", {})),
+               "QA PATCH: recovery copy retains original parameter payload");
+
+        // A deterministic failed Trash operation on an otherwise deletable file:
+        // the ordinary action must not invoke permanent removal.
+        bool trashFailed = false;
+        presets.testMoveToTrash = [] (const juce::File&) { return false; };
+        const auto refused = presets.remove (protectedFile, false, &trashFailed);
+        check (refused.failed() && trashFailed && protectedFile.existsAsFile()
+                   && protectedFile.loadFileAsString() == protectedBefore && presets.presetFile (0) == protectedFile,
+               "QA PATCH: failed Trash with unlocked file leaves bytes and identity intact");
+        const auto confirmed = presets.remove (protectedFile, true);
+        check (confirmed.wasOk() && ! protectedFile.exists() && presets.presetFile (0) == juce::File(),
+               "QA PATCH: explicitly authorised permanent operation succeeds");
+        presets.testMoveToTrash = {};
+        presets.setUseTrash (false);
+
+        check (presets.load (0, oldFile).wasOk(), "QA PATCH: reload original after failure");
+        juce::File resultFile;
+        const auto targetBefore = newFile.loadFileAsString();
+        check (presets.rename (oldFile, "Rename Target", &resultFile).failed()
+                   && oldFile.loadFileAsString() == before && newFile.loadFileAsString() == targetBefore
+                   && presets.presetFile (0) == oldFile && resultFile == juce::File(),
+               "QA PATCH: pre-existing destination conflict never overwrites either file");
+        const auto lateTarget = folder.getChildFile ("Late Conflict.eurekapreset");
+        presets.testRenameStage = [] (const juce::File&, const juce::File& target)
+        {
+            target.replaceWithText ("external destination sentinel");
+        };
+        check (presets.rename (oldFile, "Late Conflict").failed()
+                   && lateTarget.loadFileAsString() == "external destination sentinel"
+                   && oldFile.loadFileAsString() == before && presets.presetFile (0) == oldFile,
+               "QA PATCH: late destination conflict never overwrites either file");
+        lateTarget.copyFileTo (evidence.getChildFile ("late-conflict-after.eurekapreset"));
+        const auto partialTarget = folder.getChildFile ("Partial Write.eurekapreset");
+        presets.testRenameStage = [] (const juce::File& stage, const juce::File&)
+        {
+            stage.replaceWithText ("{\"truncated\":");
+        };
+        check (presets.rename (oldFile, "Partial Write").failed()
+                   && ! partialTarget.exists() && oldFile.loadFileAsString() == before
+                   && presets.presetFile (0) == oldFile,
+               "QA PATCH: partial staged write cannot publish or change identity");
+        const juce::String changedAuthor ("QA changed author");
+        check (presets.rename (oldFile, "Rename Original", nullptr, nullptr, &changedAuthor).failed()
+                   && oldFile.loadFileAsString() == before && presets.presetFile (0) == oldFile,
+               "QA PATCH: partial same-path metadata write preserves original");
+        presets.testRenameStage = {};
+        const auto normal = folder.getChildFile ("Normal Rename.eurekapreset");
+        check (presets.rename (oldFile, "Normal Rename", &resultFile).wasOk()
+                   && resultFile == normal && ! oldFile.exists() && normal.existsAsFile()
+                   && presets.presetFile (0) == normal && presets.presetName (0) == "Normal Rename",
+               "QA PATCH: normal rename moves complete data and updates identity");
+        PresetInfo normalInfo;
+        check (PresetManager::readInfo (normal, normalInfo) && normalInfo.name == "Normal Rename",
+               "QA PATCH: normal rename remains readable");
+        normal.copyFileTo (evidence.getChildFile ("normal-rename-after.eurekapreset"));
+        check (presets.rename (normal, "Normal Rename", nullptr, nullptr, &changedAuthor).wasOk()
+                   && presets.presetAuthor (0) == changedAuthor
+                   && PresetManager::readInfo (normal, normalInfo) && normalInfo.author == changedAuthor,
+               "QA PATCH: same-path metadata update commits atomically");
+        std::printf ("QA_PATCH_VERDICT=%s\n", failures == 0 ? "PASS" : "FAIL");
         return failures == 0 ? 0 : 1;
 #else
         check (false, "QA RENAME: Windows-only forced file-sharing failure witness");

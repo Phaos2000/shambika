@@ -4636,7 +4636,9 @@ namespace ambika_plugin
             return;
         }
         const auto name = info->name;
-        const auto result = presets.remove (info->file);
+        const auto file = info->file;
+        bool trashFailed = false;
+        const auto result = presets.remove (file, false, &trashFailed);
         if (result.wasOk())
             selectedLibraryFile = juce::File();
         deleteArmed = false;
@@ -4646,6 +4648,34 @@ namespace ambika_plugin
         else
             notify (result.getErrorMessage(), true);
         refreshLibrary();
+        if (trashFailed && file.existsAsFile())
+        {
+            // A separate, explicit decision: the ordinary DELETE/SURE?
+            // action never authorises a permanent fallback.
+            const auto size = file.getSize();
+            const auto modified = file.getLastModificationTime();
+            juce::Component::SafePointer<PixelFaceplateView> safe (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon,
+                "Trash unavailable", "Permanently delete this preset? This cannot be undone.\n"
+                    + file.getFullPathName(), "Delete permanently", "Cancel", this,
+                juce::ModalCallbackFunction::create ([safe, file, name, size, modified] (int confirmed)
+                {
+                    if (safe == nullptr || confirmed != 1) return;
+                    if (! file.existsAsFile() || file.getSize() != size || file.getLastModificationTime() != modified)
+                    {
+                        safe->notify ("Preset changed; permanent deletion cancelled.", true);
+                        return;
+                    }
+                    const auto removal = safe->presets.remove (file, true);
+                    if (removal.wasOk())
+                    {
+                        if (safe->selectedLibraryFile == file) safe->selectedLibraryFile = juce::File();
+                        safe->notify ("Permanently removed \"" + name + "\"");
+                    }
+                    else safe->notify (removal.getErrorMessage(), true);
+                    safe->refreshLibrary();
+                }));
+        }
     }
 
     void PixelFaceplateView::loadAmbikaFile()

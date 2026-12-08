@@ -8,6 +8,13 @@
 #include <climits>
 #include <cmath>
 #include <optional>
+#include <filesystem>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 
 namespace ambika_plugin
 {
@@ -2083,7 +2090,7 @@ namespace ambika_plugin
             ? file
             : file.getParentDirectory().getChildFile (
                 sanitiseFileName (newName) + file.getFileExtension());
-        if (target != file && target.existsAsFile())
+        if (target != file && target.exists())
             return juce::Result::fail ("A preset called \"" + newName.trim() + "\" already exists.");
 
         juce::StringArray updatedTags;
@@ -2101,10 +2108,57 @@ namespace ambika_plugin
             if (newAuthor != nullptr)
                 object->setProperty ("author", newAuthor->trim());
         }
-        if (! target.replaceWithText (juce::JSON::toString (json, false)))
-            return juce::Result::fail ("Could not write " + target.getFullPathName());
-        if (target != file)
-            file.deleteFile();
+        // Stage in the same directory, outside the preset scan extensions.
+        // JUCE replaceWithText ignores appendText's return value; verify the
+        // complete serialized bytes before allowing any pathname mutation.
+        juce::TemporaryFile stage (target.withFileExtension (".tmp"));
+        const auto text = juce::JSON::toString (json, false);
+        const juce::MemoryBlock expected (text.toRawUTF8(), text.getNumBytesAsUTF8());
+        {
+            juce::FileOutputStream out (stage.getFile());
+            if (! out.openedOk() || ! out.write (expected.getData(), expected.getSize()))
+                return juce::Result::fail ("Could not stage " + target.getFullPathName());
+            out.flush();
+            if (out.getStatus().failed())
+                return juce::Result::fail ("Could not flush " + target.getFullPathName());
+        }
+#if defined (AMBIKA_TEST_ROOT_MAILBOX)
+        if (testRenameStage) testRenameStage (stage.getFile(), target);
+#endif
+        juce::MemoryBlock stagedBytes;
+        if (! stage.getFile().loadFileAsData (stagedBytes) || stagedBytes != expected)
+            return juce::Result::fail ("Incomplete staged preset: " + target.getFullPathName());
+
+        if (target == file)
+        {
+            if (! stage.getFile().replaceFileIn (target))
+                return juce::Result::fail ("Could not update " + target.getFullPathName());
+        }
+        else
+        {
+            // Publish without replacing an existing destination, including
+            // one created between the initial existence check and commit.
+#if JUCE_WINDOWS
+            const bool published = MoveFileExW (stage.getFile().getFullPathName().toWideCharPointer(),
+                                                 target.getFullPathName().toWideCharPointer(),
+                                                 MOVEFILE_WRITE_THROUGH) != 0;
+#else
+            std::error_code error;
+            std::filesystem::create_hard_link (stage.getFile().getFullPathName().toRawUTF8(),
+                                               target.getFullPathName().toRawUTF8(), error);
+            const bool published = ! error;
+#endif
+            if (! published)
+                return juce::Result::fail ("Could not publish preset without overwriting: " + target.getFullPathName());
+
+            // Keep the complete recovery copy on failure. Deleting it by
+            // pathname could race another process replacing that pathname.
+            // The original and active identity remain unchanged; the error
+            // explicitly identifies the extra copy, never false success.
+            if (! file.deleteFile())
+                return juce::Result::fail ("Rename failed: could not remove original " + file.getFullPathName()
+                    + ". Original retained; complete recovery copy at " + target.getFullPathName());
+        }
         noteMidiBankMutation (target);
         if (target != file) noteMidiBankMutation (file);
         const juce::ScopedLock infoGuard (infoLock);
@@ -2142,14 +2196,29 @@ namespace ambika_plugin
         return juce::Result::ok();
     }
 
-    juce::Result PresetManager::remove (const juce::File& file)
+    juce::Result PresetManager::remove (const juce::File& file, bool permanent, bool* trashFailed)
     {
+        if (trashFailed != nullptr) *trashFailed = false;
         if (isFactory (file))
             return juce::Result::fail ("Factory presets cannot be deleted.");
         if (! file.existsAsFile())
             return juce::Result::fail ("The preset file no longer exists.");
-        if (! (useTrash && file.moveToTrash()) && ! file.deleteFile())
-            return juce::Result::fail ("Could not delete " + file.getFullPathName());
+        if (useTrash && ! permanent)
+        {
+#if defined (AMBIKA_TEST_ROOT_MAILBOX)
+            const bool moved = testMoveToTrash ? testMoveToTrash (file) : file.moveToTrash();
+#else
+            const bool moved = file.moveToTrash();
+#endif
+            if (! moved)
+            {
+                if (trashFailed != nullptr) *trashFailed = true;
+                return juce::Result::fail ("Could not move preset to Trash: " + file.getFullPathName()
+                    + ". No permanent deletion attempted.");
+            }
+        }
+        else if (! file.deleteFile())
+            return juce::Result::fail ("Could not permanently delete " + file.getFullPathName());
         noteMidiBankMutation (file);
         const juce::ScopedLock infoGuard (infoLock);
         for (auto& c : current)

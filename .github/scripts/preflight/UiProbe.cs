@@ -20,11 +20,6 @@ public static class UiProbe {
         int w=(delta<<16); int xy=((p.y & 0xffff)<<16)|(p.x&0xffff);
         PostMessage(h,0x020A,(IntPtr)w,(IntPtr)xy);
     }
-    public static void DoubleClick(IntPtr h,double fx,double fy) {
-        PackageGui.Click(h,fx,fy);
-        Thread.Sleep(110);
-        PackageGui.Click(h,fx,fy);
-    }
     public static double[] CenterAsClientFraction(IntPtr h,double left,double top,double width,double height) {
         var p=new POINT{x=(int)Math.Round(left+width/2),y=(int)Math.Round(top+height/2)};
         if(!ScreenToClient(h,ref p))throw new Exception("ScreenToClient");

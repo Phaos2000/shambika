@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: b67a646a70acd023c53e41033538c8fb670919ac
           submodules: recursive
           persist-credentials: false
       - name: Verify native Apple Silicon and canonical corrected source

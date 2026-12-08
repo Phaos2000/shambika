@@ -106,7 +106,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('-S','plugin','-B','build','-G','Visual Studio 17 2022','-A','x64','-DBUILD_TESTING=ON') -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON') -PassThru -RedirectStandardOutput evidence/configure.stdout -RedirectStandardError evidence/configure.stderr
           if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
           if(!$p.WaitForExit(1800000)){$p.Kill();throw 'CMake configure timeout'}
           if($p.ExitCode -ne 0){Get-Content evidence/configure.stdout -Tail 100;Get-Content evidence/configure.stderr -Tail 100;throw 'CMake configure failed'}

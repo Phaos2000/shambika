@@ -1,0 +1,84 @@
+name: Corrected native Apple Silicon preset CTest
+on:
+  push:
+    branches: [qa/025-macos-arm64-preset-ctest-20261208]
+    paths:
+      - '.github/workflows/macos-arm64-preset-ctest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64-preset-ctest:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify native Apple Silicon and canonical corrected source
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(uname -m)" = arm64
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
+          test "$(git rev-parse HEAD)" = b67a646a70acd023c53e41033538c8fb670919ac
+          grep -F 'betaRow == 1 && firstVisible == 1' plugin/tests/preset_test.cpp
+          {
+            echo "architecture=$(uname -m)"
+            echo "translated=$(sysctl -in sysctl.proc_translated || true)"
+            echo "macos=$(sw_vers -productVersion)"
+            echo "runner=${RUNNER_NAME:-unknown}"
+            echo "source=$(git rev-parse HEAD)"
+            echo "clang=$(clang --version | head -n 1)"
+            echo "cmake=$(cmake --version | head -n 1)"
+            echo "ninja=$(ninja --version)"
+            git submodule status
+          } | tee evidence/environment.txt
+      - name: Configure ARM64 preset test only
+        run: |
+          set -euo pipefail
+          command -v ninja >/dev/null || brew install ninja
+          cmake -S plugin -B build-arm64-preset -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            2>&1 | tee evidence/configure.log
+          cp build-arm64-preset/compile_commands.json evidence/compile_commands.json
+      - name: Build only ambika_preset_test with at most two jobs
+        run: |
+          set -euo pipefail
+          cmake --build build-arm64-preset --config Release \
+            --target ambika_preset_test --parallel 2 \
+            2>&1 | tee evidence/build.log
+          exe=$(find build-arm64-preset -type f -name ambika_preset_test -perm -111 -print -quit)
+          test -n "$exe"
+          test "$(lipo -archs "$exe")" = arm64
+          shasum -a 256 "$exe" | tee evidence/executable-sha256.txt
+          file "$exe" | tee evidence/executable-file.txt
+          echo "$exe" > evidence/executable-path.txt
+      - name: Run corrected preset regression natively on ARM64
+        env:
+          SHAMBIKA_QA_RENAME_DELETE: '1'
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-arm64-preset -C Release \
+            -R '^ambika_preset_test$' --verbose --output-on-failure --timeout 600 \
+            2>&1 | tee evidence/ctest.log
+          grep -F 'PASS: Z-to-B rename scrolls upward to the new sorted row' evidence/ctest.log
+          grep -F 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/ctest.log
+          grep -F 'QA_PATCH_VERDICT=PASS' evidence/ctest.log
+          grep -F '100% tests passed, 0 tests failed out of 1' evidence/ctest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corrected-native-arm64-preset-ctest
+          path: evidence/
+          if-no-files-found: error

@@ -4597,9 +4597,10 @@ namespace ambika_plugin
         if (! presetEdit.apply (presets, target))
             return;
 
-        selectedLibraryFile = target;
         closeDialog();
         refreshLibrary();
+        selectedRow = preset_sort::followRename (filtered, true, target, selectedLibraryFile,
+                                                  kLibraryRows, scrollRow);
         notify ("Preset updated");
         refresh();
     }
@@ -4703,6 +4704,8 @@ namespace ambika_plugin
 
     void PixelFaceplateView::confirmDialog()
     {
+        const bool wasRename = dialog == Dialog::Rename;
+        juce::File renamedFile;
         const auto name = fieldText[0].trim();
         if (name.isEmpty())
             return;
@@ -4715,10 +4718,7 @@ namespace ambika_plugin
         {
             if (dialogClash())
                 return;
-            juce::File renamedFile;
             const auto result = presets.rename (renaming, name, &renamedFile);
-            if (result.wasOk())
-                selectedLibraryFile = renamedFile;
             if (result.failed())
             {
                 dialogError = result.getErrorMessage();
@@ -4751,6 +4751,9 @@ namespace ambika_plugin
         }
         closeDialog();
         refreshLibrary();
+        if (wasRename)
+            selectedRow = preset_sort::followRename (filtered, true, renamedFile, selectedLibraryFile,
+                                                      kLibraryRows, scrollRow);
     }
 
     void PixelFaceplateView::closeDialog()

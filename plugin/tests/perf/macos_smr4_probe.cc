@@ -15,13 +15,13 @@ int main(int argc, char** argv) {
   using Clock=std::chrono::steady_clock;
   using namespace ambika_filters;
   for (int os : {2,4}) for (bool twoPole : {false,true}) {
-    for (int scenario=0; scenario<4; ++scenario) {
+    for (int scenario=0; scenario<5; ++scenario) {
       VoiceFilter f;
       f.Init(39200.0*os,39200.0,ambika::plugin::AnalogVoice::kSolverSteps);
       f.SetCard(CARD_SMR4);
       f.SetTwoPole(twoPole);
-      const int cutoffs[] = {96,216,240,120};
-      const int resos[] = {0,252,240,160};
+      const int cutoffs[] = {96,216,240,120,230};
+      const int resos[] = {0,252,240,160,252};
       f.SetControls(cutoffs[scenario],resos[scenario],0,1.0f);
       const int frames=39200*os;
       std::vector<float> pcm(frames);
@@ -36,11 +36,16 @@ int main(int argc, char** argv) {
             if (tick==19600) f.SetCard(CARD_4P);
             if (tick==26000) f.SetCard(CARD_SMR4);
           }
+          if (scenario==4) {
+            if (tick==9800) f.SetControls(246,255,0,1.f);
+            if (tick==19600) f.SetControls(220,246,0,0.f);
+            if (tick==29400) f.SetControls(192,252,0,1.f);
+          }
           f.Tick();
         }
         const float input=(scenario==1 || scenario==2)
           ? (i<15*os ? .25f : 0.f)
-          : float(((i/os)*17)%256-128) * (2.0f/128.0f);
+          : float(((i/os)*17)%256-128) * (scenario==4 ? 8.0f/128.0f : 2.0f/128.0f);
         pcm[i]=f.Process(input);
       }
       const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();

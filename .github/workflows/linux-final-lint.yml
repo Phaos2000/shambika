@@ -1,0 +1,28 @@
+name: Validate final Linux qualification workflow
+on:
+  push:
+    branches: [qa/025-linux-final-b67a646-20261208]
+    paths: ['.github/workflows/linux-final-lint.yml']
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse workflow and report jobs
+        run: |
+          python3 -m pip install --user pyyaml
+          python3 - <<'PY'
+          import yaml
+          p=".github/workflows/linux-final-distribution.yml"
+          x=yaml.safe_load(open(p))
+          print("top-level:",list(x))
+          print("jobs:",list(x.get("jobs",{})))
+          for name,job in x.get("jobs",{}).items():
+              print(name,"runs-on=",job.get("runs-on"),"steps=",len(job.get("steps",[])))
+          assert set(x.get("jobs",{}))=={"linux-x64","linux-arm64"}
+          PY
+          curl -fsSL -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          tar -xzf actionlint.tar.gz actionlint
+          ./actionlint -color .github/workflows/linux-final-distribution.yml

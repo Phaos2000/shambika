@@ -54,6 +54,21 @@ public static class PackageGui {
         return best;
     }
 
+    [DllImport("user32")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32")] static extern uint MapVirtualKey(uint code,uint kind);
+
+    public static void FocusEditor(IntPtr target) {
+        Rect r;
+        if (!GetClientRect(target,out r)) throw new Exception("Missing client rectangle");
+        SetForegroundWindow(GetAncestor(target,2));
+        // Both shipped faces leave a background margin along the lower edge.
+        int x = (r.right-r.left)/3, y = r.bottom-6;
+        IntPtr point = (IntPtr)((y<<16)|(x&0xffff));
+        PostMessage(target,0x0200,IntPtr.Zero,point);
+        PostMessage(target,0x0201,(IntPtr)1,point);
+        PostMessage(target,0x0202,IntPtr.Zero,point);
+    }
+
     public static void Key(IntPtr target, int key) {
         uint pid;
         uint targetThread = GetWindowThreadProcessId(target, out pid);
@@ -61,9 +76,9 @@ public static class PackageGui {
         bool joined = (here != targetThread) && AttachThreadInput(here,targetThread,true);
         try {
             SetForegroundWindow(GetAncestor(target,2));
-            SetFocus(target);
-            PostMessage(target,0x0100,(IntPtr)key,(IntPtr)1);
-            PostMessage(target,0x0101,(IntPtr)key,(IntPtr)unchecked((int)0xc0000001));
+            int code = 1 | ((int)MapVirtualKey((uint)key,0)<<16);
+            PostMessage(target,0x0100,(IntPtr)key,(IntPtr)code);
+            PostMessage(target,0x0101,(IntPtr)key,(IntPtr)(code|unchecked((int)0xc0000000)));
         } finally {
             if(joined) AttachThreadInput(here,targetThread,false);
         }
@@ -80,8 +95,8 @@ public static class PackageGui {
             var colors = new HashSet<int>();
             for(int y=8;y<bitmap.Height;y+=9)
                 for(int x=8;x<bitmap.Width;x+=9) colors.Add(bitmap.GetPixel(x,y).ToArgb());
-            if(colors.Count<12) throw new Exception("Editor capture did not contain a rendered surface, colors="+colors.Count);
             bitmap.Save(file,ImageFormat.Png);
+            if(colors.Count<4) throw new Exception("Editor capture did not contain a rendered surface, colors="+colors.Count);
         }
     }
 

@@ -66,6 +66,8 @@ foreach($format in 'standalone','vst3'){
             $help=Join-Path $dir "$format-$theme-help.png"
             $back=Join-Path $dir "$format-$theme-return.png"
             Start-Sleep -Milliseconds 1000
+            [PackageGui]::FocusEditor($hwnd)
+            Start-Sleep -Milliseconds 400
             [PackageGui]::Capture($hwnd,$base)
             [PackageGui]::Key($hwnd,112)
             Start-Sleep -Milliseconds 850

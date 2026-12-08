@@ -1,0 +1,179 @@
+name: Corrected c763-lineage Linux ARM64 distribution
+on:
+  push:
+    branches: [qa/025-linux-arm64-c763-20261208]
+    paths: ['.github/workflows/linux-arm64-c763-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: linux-arm64-c763-corrected
+  cancel-in-progress: false
+jobs:
+  build-package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Install native build and host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth x11-utils lilv-utils jalv jackd2 jack-tools
+      - name: Verify exact corrected source lineage and portable ARM64 configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          git merge-base --is-ancestor c763d402de61a3b70ac7d1c45b679ca31f0b5f8e HEAD
+          git diff --check
+          if grep -R -n 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON' plugin/CMakeLists.txt plugin/engine plugin/source; then
+            echo 'Unexpected experimental ARM64 SMR4 NEON implementation in corrected release source'
+            exit 1
+          fi
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/source-sha.txt
+          printf '%s\n' 'corrected_base=c763d402de61a3b70ac7d1c45b679ca31f0b5f8e' 'architecture=aarch64' 'experimental_arm64_smr4_neon=absent' 'compile_jobs=2' 'priority=nice-5' > evidence/build-policy.txt
+      - name: Build exact ARM64 VST3, LV2, standalone and preset/VST3 QA hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON -DAMBIKA_CPU_FAST_PATHS=ON
+          grep -Fx 'AMBIKA_CPU_FAST_PATHS:BOOL=ON' build/CMakeCache.txt | tee evidence/native-build-flags.txt
+          nice -n 5 cmake --build build --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_LV2 AmbikaPlugin_Standalone ambika_preset_test ambika_plugin_host_test 2>&1 | tee evidence/build.log
+          test "$(find build -type f -name ambika_preset_test | wc -l)" -eq 1
+          test "$(find build -type f -name ambika_plugin_host_test | wc -l)" -eq 1
+      - name: Assemble and identify exact ARM64 distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=build/AmbikaPlugin_artefacts/Release
+          test -d "$root/VST3/Shambika.vst3"
+          test -d "$root/LV2/Shambika.lv2"
+          test -x "$root/Standalone/Shambika"
+          mkdir -p dist evidence
+          cp LICENSE dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" dist/
+          vst=dist/Shambika.vst3/Contents/aarch64-linux/Shambika.so
+          lv2=dist/Shambika.lv2/libShambika.so
+          standalone=dist/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/standalone-elf.txt
+          tar -C dist -czf Shambika-linux-arm64.tar.gz .
+          sha256sum Shambika-linux-arm64.tar.gz "$vst" "$lv2" "$standalone" | tee evidence/package-sha256.txt
+          {
+            echo "source=$(cat evidence/source-sha.txt)"
+            echo "archive=$(sha256sum Shambika-linux-arm64.tar.gz | cut -d' ' -f1)"
+            echo "vst3=$(sha256sum "$vst" | cut -d' ' -f1)"
+            echo "lv2=$(sha256sum "$lv2" | cut -d' ' -f1)"
+            echo "standalone=$(sha256sum "$standalone" | cut -d' ' -f1)"
+          } | tee evidence/package-manifest.txt
+      - name: Qualify portable preset safety in Pixel and Hardware themes
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset=$(find build -type f -name ambika_preset_test -print -quit)
+          test -n "$preset"
+          env SHAMBIKA_QA_RENAME_DELETE=1 xvfb-run -a "$preset" 2>&1 | tee evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' evidence/preset-safety-both-themes.log
+      - name: Run complete corrected preset regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset=$(find build -type f -name ambika_preset_test -print -quit)
+          xvfb-run -a "$preset" 2>&1 | tee evidence/preset-regression.log
+          grep -Fx 'OK (0 failures)' evidence/preset-regression.log
+      - name: Qualify exact packaged VST3 editor, programs and immediate state recall
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$PWD/dist/Shambika.vst3"
+          host=$(find build -type f -name ambika_plugin_host_test -print -quit)
+          test -n "$host"
+          xvfb-run -a "$host" "$bundle" 2>&1 | tee evidence/vst3-editor-smoke.log
+          xvfb-run -a "$host" "$bundle" --program-check 2>&1 | tee evidence/vst3-program-check.log
+          xvfb-run -a "$host" "$bundle" --nrpn-state 2>&1 | tee evidence/vst3-immediate-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-recall.log
+      - name: Qualify LV2 metadata and standalone startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          LV2_PATH="$PWD/dist" lv2info https://github.com/phaos2000/shambika 2>&1 | tee evidence/lv2-metadata.log
+          export JACK_DEFAULT_SERVER=shambikaqa
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/jack-standalone.log 2>&1 &
+          jackpid=$!
+          trap 'kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do jack_lsp > evidence/jack-standalone-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          result=0
+          timeout 20s xvfb-run -a "$PWD/dist/Shambika" > evidence/standalone-startup.log 2>&1 || result=$?
+          if [ "$result" -ne 124 ]; then
+            cat evidence/standalone-startup.log
+            echo "Standalone did not remain alive for 20 seconds (exit $result)"
+            exit 1
+          fi
+          echo 'PASS standalone remained alive for 20 seconds' | tee -a evidence/standalone-startup.log
+      - name: Native LV2 load, audio connections and editor lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          Xvfb :98 -screen 0 1920x1200x24 -nolisten tcp > evidence/lv2-xvfb.log 2>&1 &
+          xpid=$!
+          jackpid=
+          pid=
+          trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "${jackpid:-}" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:98 JACK_DEFAULT_SERVER=shambikaqa LV2_PATH="$PWD/dist"
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          xdpyinfo >/dev/null
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > evidence/jack-lv2.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > evidence/jack-lv2-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          for n in 1 2 3; do
+            name="ShambikaQA$n"
+            jalv.gtk3 -x -n "$name" -b 2048 https://github.com/phaos2000/shambika > "evidence/jalv-$n.log" 2>&1 &
+            pid=$!
+            visible=0; registered=0
+            for i in {1..30}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              xwininfo -root -tree > "evidence/jalv-$n-windows.log" 2>&1 || true
+              if grep -Eqi 'Shambika|Jalv' "evidence/jalv-$n-windows.log"; then visible=1; fi
+              jack_lsp > "evidence/jalv-$n-ports.log" 2>&1 || true
+              if grep -q "$name:" "evidence/jalv-$n-ports.log"; then registered=1; fi
+              if [ "$visible" = 1 ] && [ "$registered" = 1 ]; then break; fi
+              sleep 1
+            done
+            kill -0 "$pid"
+            test "$visible" = 1 && test "$registered" = 1
+            python3 - "$name" <<'PY'
+          import subprocess,sys
+          name=sys.argv[1]
+          ports=subprocess.check_output(["jack_lsp"],text=True).splitlines()
+          outputs=[p for p in ports if p.startswith(name+":") and "audio_out_" in p]
+          assert len(outputs)>=2,outputs
+          subprocess.run(["jack_connect",outputs[0],"system:playback_1"],check=True)
+          subprocess.run(["jack_connect",outputs[1],"system:playback_2"],check=True)
+          PY
+            jack_lsp -c > "evidence/jalv-$n-connections.log"
+            sleep 2
+            kill "$pid"
+            wait "$pid" || true
+            pid=
+          done
+          echo 'PASS native ARM64 LV2 instantiate, playback-port connection and three editor lifecycles' | tee evidence/lv2-native-host-verdict.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-0.2.5-corrected-linux-arm64-c763
+          path: |
+            Shambika-linux-arm64.tar.gz
+            evidence/
+          if-no-files-found: error
+          retention-days: 30

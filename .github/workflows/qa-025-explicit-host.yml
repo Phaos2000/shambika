@@ -1,0 +1,90 @@
+name: Shambika 0.2.5 exact-path P0 host gate
+on:
+  push:
+    branches: [qa/025-explicit-host-p0-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  explicit-host:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      FROZEN: ef9f6a074fba51aff074c41d670cf6af96b2eab5
+      PRODUCER: '47945738266'
+      WINDOWS_JOB: '147071570538'
+      ARTIFACT: '16116644155'
+      ARCHIVE_SHA: '5da4ea51d51714de413059e92ef4d38b3c6346ad9730e20b7f605a898276c5a9'
+      PACKAGE_SHA: 'f491543ab90a87c657d5ab7cdc8e8fd9e6d3e9aceb233d1818fba84d695c1891'
+      MODULE_SHA: 'fcf6aa330d195fd9c57103998d2d61103b6680261fa91633090a1e953d46189b'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0  # the exact frozen ef9f6a0 must be available for proof
+          persist-credentials: false
+      - name: Freeze source proof; QA tests only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git cat-file -e "$env:FROZEN^{commit}"
+          if($LASTEXITCODE){throw 'Frozen source missing'}
+          $diff=@(git diff --name-only $env:FROZEN)
+          $allow=@('.github/workflows/qa-025-explicit-host.yml','qa/explicit-host/CMakeLists.txt','qa/explicit-host/main.cpp','qa/explicit-host/gate.ps1')
+          if($diff.Count -ne 4 -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unapproved edits: $($diff -join ', ')"}
+          New-Item -ItemType Directory -Path evidence -Force|Out-Null
+          [ordered]@{source=$env:FROZEN;qa_head=$env:GITHUB_SHA;edited_files=$diff;production_source_unmodified=$true}|ConvertTo-Json | Set-Content evidence/source.json
+      - name: Download original successful Windows producer (no shipped rebuild)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $api="repos/$env:GITHUB_REPOSITORY/actions"
+          $art=gh api "$api/artifacts/$env:ARTIFACT"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Artifact API failed'}
+          $job=gh api "$api/jobs/$env:WINDOWS_JOB"|ConvertFrom-Json
+          if($LASTEXITCODE){throw 'Windows producer job API failed'}
+          if($art.workflow_run.head_sha -cne $env:FROZEN -or $art.workflow_run.id -ne $env:PRODUCER -or $art.digest -cne "sha256:$env:ARCHIVE_SHA" -or $job.conclusion -cne 'success' -or $job.run_id -ne $env:PRODUCER -or $job.head_sha -cne $env:FROZEN){throw 'Producer provenance mismatch'}
+          New-Item -ItemType Directory -Path incoming -Force|Out-Null
+          $archive=Join-Path $PWD 'incoming/actions.zip'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"$api/artifacts/$env:ARTIFACT/zip") -PassThru -Wait -RedirectStandardOutput $archive -RedirectStandardError evidence/download.stderr
+          if($p.ExitCode -ne 0 -or (Get-FileHash $archive).Hash -ne $env:ARCHIVE_SHA){throw 'Producer archive mismatch'}
+          Expand-Archive $archive incoming/verified
+          $zip=(Resolve-Path incoming/verified/Shambika-windows-x64.zip).Path
+          if((Get-FileHash $zip).Hash -ne $env:PACKAGE_SHA){throw 'Release ZIP digest mismatch'}
+          Expand-Archive $zip incoming/package
+          $dll=(Resolve-Path incoming/package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
+          if((Get-FileHash $dll).Hash -ne $env:MODULE_SHA){throw 'Frozen VST3 digest mismatch'}
+          [ordered]@{zip=$zip;zip_sha256=$env:PACKAGE_SHA;module=$dll;module_sha256=$env:MODULE_SHA}|ConvertTo-Json | Set-Content evidence/package.json
+      - name: Build independent ASIO-capable QA host only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git submodule update --init --recursive plugin/third_party/JUCE
+          if($LASTEXITCODE){throw 'JUCE checkout failed'}
+          $env:CMAKE_BUILD_PARALLEL_LEVEL='2'
+          $env:CL='/MP1'
+          function Build-Step($arguments,$log){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$log.stdout" -RedirectStandardError "evidence/$log.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(1500000)){$p.Kill();throw "QA $log timeout"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$log.stdout" -Tail 70;Get-Content "evidence/$log.stderr" -Tail 70;throw "QA $log failed"}
+          }
+          Build-Step @('-S','qa/explicit-host','-B','build','-G','"Visual Studio 17 2022"','-A','x64') 'configure'
+          Build-Step @('--build','build','--config','Release','--parallel','2','--target','shambika_exact_host') 'build'
+          $exe=@(Get-ChildItem build -Recurse -File -Filter shambika_exact_host.exe | Where-Object FullName -match '\\Release\\')
+          if($exe.Count -ne 1){throw 'Expected one QA executable'}
+          "QA_EXE=$($exe[0].FullName)" >> $env:GITHUB_ENV
+          [ordered]@{path=$exe[0].FullName;sha256=(Get-FileHash $exe[0]).Hash;juce=(git -C plugin/third_party/JUCE rev-parse HEAD);priority='BelowNormal';jobs=2;product_built=$false}|ConvertTo-Json|Set-Content evidence/host-build.json
+      - name: Decoys and process-level isolation, MIDI, state
+        shell: pwsh
+        run: |
+          & ./qa/explicit-host/gate.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-exact-host-p0-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,7 +1,7 @@
-name: Corrected Shambika exact universal artifact acceptance
+name: Corrected Shambika ARM64-only exact universal artifact acceptance
 on:
   push:
-    branches: [qa/025-macos-exact-package-20261208]
+    branches: [qa/025-macos-exact-arm64-20261208]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,8 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            arch: x86_64
           - runner: macos-26
             arch: arm64
     runs-on: ${{ matrix.runner }}

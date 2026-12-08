@@ -234,7 +234,7 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 30
-  # Test-oracle-only path; does not rebuild the distributable.
+  # Test-oracle-only path; compiles and runs ambika_preset_test only, never the distributable.
   rename-navigation-oracle:
     if: ${{ contains(github.event.head_commit.message, '[test-oracle-only]') }}
     runs-on: windows-2022

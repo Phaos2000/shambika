@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   arm64-preset-ctest:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'

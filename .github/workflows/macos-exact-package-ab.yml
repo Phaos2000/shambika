@@ -1,0 +1,141 @@
+name: Post-freeze exact macOS package A/B
+on:
+  push:
+    branches: [perf/macos-simd-postfreeze-20261207]
+    paths: ['.github/workflows/macos-exact-package-ab.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package-ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: Phaos2000/shambika
+          run-id: 47953657103
+          name: frozen-macos-intel-evidence
+          path: frozen-artifact
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: Phaos2000/shambika
+          run-id: 47960664293
+          name: macos-candidate-universal
+          path: candidate-artifact
+      - name: Authenticate both producer receipts and packages
+        run: |
+          set -euo pipefail
+          mkdir -p evidence reference candidate
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
+          test "$(cat frozen-artifact/frozen-sha.log)" = ef9f6a074fba51aff074c41d670cf6af96b2eab5
+          test "$(cat candidate-artifact/source-sha.txt)" = 8b84acaea891a387ba8a2ab220d776e08cfe9660
+          echo '5eba665cfa01a47b5e62f44acb6479468c54434493a0f61ddd7deedadb7c68a8  frozen-artifact/Shambika-mac-universal.zip' | shasum -a 256 -c
+          tar -xzf candidate-artifact/tools.tar.gz -C candidate-artifact
+          (cd candidate-artifact && shasum -a 256 -c sha256.txt)
+          ditto -x -k frozen-artifact/Shambika-mac-universal.zip reference
+          ditto -x -k candidate-artifact/Shambika-mac-universal.zip candidate
+          {
+            echo 'Hosted native A/B; no physical Mac or audio-device claim'
+            uname -a
+            sw_vers
+            echo 'reference producer 47953657103 ef9f6a074fba51aff074c41d670cf6af96b2eab5'
+            echo 'candidate producer 47960664293 8b84acaea891a387ba8a2ab220d776e08cfe9660'
+            shasum -a 256 {frozen,candidate}-artifact/Shambika-mac-universal.zip
+            shasum -a 256 candidate-artifact/tools/*
+          } | tee evidence/producer-receipts.txt
+          for variant in reference candidate; do
+            for bundle in Shambika.vst3 Shambika.component Shambika.app; do
+              b="$variant/$bundle"
+              exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$b/Contents/Info.plist")
+              module="$b/Contents/MacOS/$exe"
+              lipo "$module" -verify_arch arm64 x86_64
+              codesign --verify --deep --strict "$b"
+              shasum -a 256 "$module" >> evidence/module-sha256.txt
+              nm -arch '${{ matrix.arch }}' -m "$module" > "evidence/$variant-$bundle-symbols.txt" || true
+            done
+          done
+          lipo candidate-artifact/tools/ambika_macos_cpu_host -verify_arch '${{ matrix.arch }}'
+      - name: Same-architecture whole-VST3 A/B on actual extracted binaries
+        id: ab
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 plugin/tests/perf/macos_plugin_matrix.py \
+            --host "$PWD/candidate-artifact/tools/ambika_macos_cpu_host" \
+            --reference "$PWD/reference/Shambika.vst3" \
+            --candidate "$PWD/candidate/Shambika.vst3" \
+            --out "$PWD/evidence/pairs" --reps 3 --seconds 8 --hosted
+      - name: Loaded package dispatch observation
+        id: dispatch
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          # This is an independent observation, never a substitute for the
+          # engine dispatch and PCM gate. No modification to either package.
+          # Keep the log even if the release symbol is unavailable or LLDB
+          # cannot launch on the hosted runner.
+          host="$PWD/candidate-artifact/tools/ambika_macos_cpu_host"
+          module="$PWD/candidate/Shambika.vst3/Contents/MacOS/Shambika"
+          arch='${{ matrix.arch }}'
+          if ! command -v lldb >/dev/null; then echo 'OPEN: LLDB unavailable' | tee evidence/dispatch-status.txt; exit 1; fi
+          if [ "$arch" = x86_64 ]; then
+            lldb --batch -o 'breakpoint set -s Shambika -r ConvolveGroupAvx2' \
+              -o run -o 'thread backtrace' -o 'image list -f' \
+              -- "$host" "$PWD/candidate/Shambika.vst3" mixed 48000 64 4 21 0 "$PWD/evidence/dispatch-intel.csv" 1 \
+              > evidence/dispatch-intel.log 2>&1 || true
+            if grep -Eq 'stop reason = breakpoint' evidence/dispatch-intel.log && \
+               grep -Eq 'frame #0:.*Shambika.*ConvolveGroupAvx2' evidence/dispatch-intel.log && \
+               grep -Fq "$module" evidence/dispatch-intel.log; then
+              echo 'PASS: loaded Intel module entered grouped AVX2 SRC' | tee evidence/dispatch-status.txt
+            else
+              echo 'OPEN: no conclusive loaded-module AVX2 breakpoint' | tee evidence/dispatch-status.txt
+              exit 1
+            fi
+          else
+            # Inspect the exact ARM slice. A false-return body (mov w0,#0;
+            # ret) proves disabled AVX2 dispatch if that symbol survives.
+            otool -arch arm64 -tvV "$module" > evidence/arm64-package-disassembly.txt
+            python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path('evidence/arm64-package-disassembly.txt').read_text()
+          m = re.search(r'(?m)^([^\n]*DspAvx2Enabled[^\n]*):\s*\n([^\n]+)\n([^\n]+)', text)
+          if m and re.search(r'\bmov\s+w0,\s*#(?:0x)?0\b', m[2]) and re.search(r'\bret\b', m[3]):
+              status = 'PASS: actual ARM64 package dispatcher returns false'
+          else:
+              status = 'OPEN: ARM64 dispatcher body not independently identifiable'
+          Path('evidence/dispatch-status.txt').write_text(status+'\n')
+          print(status)
+          raise SystemExit(not status.startswith('PASS'))
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-package-ab-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+      - name: Result
+        if: always()
+        env:
+          AB: ${{ steps.ab.outcome }}
+          DISPATCH: ${{ steps.dispatch.outcome }}
+        run: test "$AB" = success && test "$DISPATCH" = success

@@ -147,7 +147,7 @@ namespace
                   &&p.presets().presetName(0)==newName&&p.presets().presetName(2)==newName,
               label+": all loaded parts follow the renamed file without loading another sound");
         const auto afterJson=JSON::parse(renamedOut.loadFileAsString());
-        check(afterJson.getProperty("name").toString()==newName,label+": renamed display metadata updated");
+        check(afterJson.getProperty("name", {}).toString()==newName,label+": renamed display metadata updated");
         check(sameProperty(originalJson,afterJson,"parameters")
                   &&sameProperty(originalJson,afterJson,"tags")
                   &&sameProperty(originalJson,afterJson,"author")

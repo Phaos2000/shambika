@@ -725,7 +725,10 @@ class VoiceFilter {
   template<int Count, bool ZeroFeedback>
   static bool Process4PBatch(VoiceFilter* const* filters, const float* input,
                              float* output, int samples, int input_hold);
-  template<int Count, bool ZeroFeedback, bool Moving = false, int FixedInner = 0>
+  template<int Count, bool ZeroFeedback, bool Moving, int FixedInner = 0>
+  static bool ProcessMovingSmrBatch(VoiceFilter* const* filters, const float* input,
+                                    float* output, int samples, int input_hold);
+  template<int Count, bool ZeroFeedback>
   static bool ProcessSmrBatch(VoiceFilter* const* filters, const float* input,
                               float* output, int samples, int input_hold);
   template<int Count>

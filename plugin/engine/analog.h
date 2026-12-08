@@ -77,6 +77,8 @@ class AnalogVoice {
   void UpdateDac(uint8_t sample, uint8_t crush);
   void AdvanceDac(uint8_t sample, uint8_t crush);
   void RenderPrepared(const Block& block, int num_samples);
+  static bool TryRenderMovingSmr6(AnalogVoice* const* voices,
+                                  const Block* const* blocks, int num_samples);
   template<bool four_pole = false, int Count = 6, bool mixed_ladders = false>
   static void RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);
   template<int Count = 6>

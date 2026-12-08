@@ -179,13 +179,7 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
   };
   bool settled = os > 0 && os <= 4;
   for (int k = 0; k < Count; ++k) settled &= filters[k]->ControlsSettled();
-  bool moving_smr = false;
-  if constexpr (Count == 6 && !mixed_ladders && !four_pole) {
-    // Retain the ordinary all-zero specialisation while its other CVs move.
-    if (!settled && os > 0 && os <= 4)
-      for (int k = 0; k < Count; ++k) moving_smr |= blocks[k]->resonance != 0;
-  }
-  if (settled || moving_smr || (mixed_ladders && os > 0 && os <= 4)) {
+  if (settled || (mixed_ladders && os > 0 && os <= 4)) {
     for (int i = 0; i < num_samples; i += 16) {
       const int ticks = std::min(16, num_samples - i);
       float input[16 * 6] = {}, output[16 * 4 * 6];
@@ -198,10 +192,6 @@ void AnalogVoice::RenderSix(AnalogVoice* const* voices, const Block* const* bloc
       if constexpr (mixed_ladders) {
         processed = settled ? render(input, output, ticks * os, os) :
             ambika_filters::VoiceFilter::ProcessMixedLadderPairs<true>(filters, input, output, ticks * os, os);
-      } else if constexpr (Count == 6 && !four_pole) {
-        processed = moving_smr ?
-            ambika_filters::VoiceFilter::ProcessMovingSmr6(filters, input, output, ticks * os, os) :
-            render(input, output, ticks * os, os);
       } else {
         processed = render(input, output, ticks * os, os);
       }
@@ -320,8 +310,10 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
       group[size] = &voice;
       inputs[size++] = &block;
       if (size == group_limit) {
-        if (DspAvx2Enabled()) RenderSix(group, inputs, num_samples);
-        else RenderFour<4>(group, inputs, num_samples);
+        if (DspAvx2Enabled()) {
+          if (!TryRenderMovingSmr6(group, inputs, num_samples))
+            RenderSix(group, inputs, num_samples);
+        } else RenderFour<4>(group, inputs, num_samples);
         size = 0;
       }
       continue;

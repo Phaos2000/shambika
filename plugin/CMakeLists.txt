@@ -168,6 +168,8 @@ add_library(ambika_engine STATIC
 	engine/analog.h
 	engine/ambika_filters.h
 	engine/ambika_filters_avx2.cc
+	engine/ambika_filters_moving_smr_avx2.cc
+	engine/analog_moving_smr.cc
 	engine/dsp_cpu.cc
 	engine/resampler_avx2.cc
 	engine/controller_tables.h
@@ -241,7 +243,7 @@ if(AMBIKA_ENABLE_AVX2_BATCH)
         set(_ambika_avx2_options -mavx2 -ffp-contract=off)
     endif()
     if(_ambika_avx2_options)
-        set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc
+        set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc engine/ambika_filters_moving_smr_avx2.cc
                      APPEND PROPERTY COMPILE_OPTIONS ${_ambika_avx2_options})
         target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
     endif()

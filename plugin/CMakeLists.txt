@@ -809,7 +809,12 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_audio_processors
 			juce::juce_gui_basics
 			juce::juce_recommended_config_flags)
-		add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
+		# CI QA-only mode: compile the host executable but do NOT rebuild the
+		# frozen Shambika VST3. It is supplied byte-for-byte by the producer ZIP.
+		option(SHAMBIKA_QA_HOST_EXACT_PACKAGE "Use downloaded frozen VST3 for QA host" OFF)
+		if(NOT SHAMBIKA_QA_HOST_EXACT_PACKAGE)
+			add_dependencies(ambika_plugin_host_test AmbikaPlugin_VST3)
+		endif()
 		get_target_property(AMBIKA_VST3_DIR AmbikaPlugin_VST3 LIBRARY_OUTPUT_DIRECTORY)
 		# On Linux and macOS this is the binary folder inside the bundle; the
 		# hosts below want the folder that holds the .vst3 bundle.

@@ -15,6 +15,8 @@
 #include <random>
 #include <limits>
 #include <chrono>
+#include <cstdlib>
+#include <cstdint>
 
 #include "PluginProcessor.h"
 
@@ -26,6 +28,12 @@ struct AuditProcessMemoryCounters
     size_t peakWorkingSet, workingSet, quotaPeakPaged, quotaPaged, quotaPeakNonPaged, quotaNonPaged,
            pagefileUsage, peakPagefileUsage;
 };
+// Windows NT test-only file handle with delete sharing deliberately withheld.
+extern "C" __declspec(dllimport) void* __stdcall CreateFileW (const wchar_t*, unsigned long, unsigned long, void*, unsigned long, unsigned long, void*);
+extern "C" __declspec(dllimport) int __stdcall CloseHandle (void*);
+constexpr unsigned long kAuditRead = 0x80000000ul;
+constexpr unsigned long kAuditShareRead = 1ul, kAuditShareWrite = 2ul;
+constexpr unsigned long kAuditOpenExisting = 3ul, kAuditNormal = 0x80ul;
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
 extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo (void*, AuditProcessMemoryCounters*, unsigned long);
 static double auditCommittedMegabytes()
@@ -288,6 +296,109 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    // QA-only deterministic Windows negative control: keep an open read handle
+    // WITHOUT FILE_SHARE_DELETE, allowing JSON reads and destination writes,
+    // but making removal of the ORIGINAL file impossible, even for admin.
+    // The frozen production code remains unmodified; only this existing test
+    // executable gains an opt-in direct failure witness.
+    if (std::getenv ("SHAMBIKA_QA_RENAME_DELETE") != nullptr)
+    {
+#if JUCE_WINDOWS
+        const auto folder = dir.getChildFile ("rename-delete-failure-witness");
+        check (folder.createDirectory(), "QA RENAME: disposable scratch folder created");
+        presets.setDirectory (folder);
+        set (processor, "filter_cutoff", 45.0f);
+        const auto saved = presets.save (0, "Rename Original", {}, {}, {}, false);
+        check (saved.wasOk(), "QA RENAME: saved source preset to scratch folder");
+        const auto oldFile = presets.presetFile (0);
+        const auto newFile = folder.getChildFile ("Rename Target.eurekapreset");
+        const auto before = oldFile.loadFileAsString();
+        const auto evidenceEnv = std::getenv ("SHAMBIKA_QA_EVIDENCE_DIR");
+        const auto evidence = juce::File (evidenceEnv != nullptr ? juce::String::fromUTF8 (evidenceEnv)
+                                                                 : folder.getFullPathName());
+        evidence.createDirectory();
+        oldFile.copyFileTo (evidence.getChildFile ("rename-original-before.eurekapreset"));
+        check (before.isNotEmpty() && oldFile.existsAsFile() && !newFile.exists(),
+               "QA RENAME: original present, target absent and readable");
+        void* lock = CreateFileW (oldFile.getFullPathName().toWideCharPointer(), kAuditRead,
+                                   kAuditShareRead | kAuditShareWrite, nullptr, kAuditOpenExisting,
+                                   kAuditNormal, nullptr);
+        if (lock == reinterpret_cast<void*> (static_cast<std::intptr_t> (-1)))
+        {
+            check (false, "QA RENAME: cannot obtain non-delete-sharing handle for original");
+            return 4;
+        }
+        juce::File reported;
+        const auto renamed = presets.rename (oldFile, "Rename Target", &reported);
+        CloseHandle (lock);
+        const auto originalAfter = oldFile.loadFileAsString();
+        const auto targetAfter = newFile.loadFileAsString();
+        const bool oldPreserved = oldFile.existsAsFile() && originalAfter == before;
+        const bool bothExist = oldFile.existsAsFile() && newFile.existsAsFile();
+        const bool falseSuccess = renamed.wasOk() && bothExist;
+        const bool identityAdvanced = presets.presetFile (0) == newFile;
+        if (oldFile.existsAsFile())
+            oldFile.copyFileTo (evidence.getChildFile ("rename-original-after.eurekapreset"));
+        if (newFile.existsAsFile())
+            newFile.copyFileTo (evidence.getChildFile ("rename-target-after.eurekapreset"));
+        juce::String report;
+        report << "frozen_source=ef9f6a074fba51aff074c41d670cf6af96b2eab5\n";
+        report << "original=" << oldFile.getFullPathName() << "\n";
+        report << "target=" << newFile.getFullPathName() << "\n";
+        report << "rename_was_ok=" << (int)renamed.wasOk() << "\n";
+        report << "rename_error=" << renamed.getErrorMessage() << "\n";
+        report << "old_original_preserved=" << (int)oldPreserved << "\n";
+        report << "both_files_exist=" << (int)bothExist << "\n";
+        report << "preset_identity_advanced=" << (int)identityAdvanced << "\n";
+        report << "renamed_out_param_target=" << (int)(reported == newFile) << "\n";
+        report << "target_json_written=" << (int)targetAfter.isNotEmpty() << "\n";
+        report << "false_success_with_duplicate=" << (int)falseSuccess << "\n";
+        evidence.getChildFile ("rename-result.txt").replaceWithText (report);
+        std::printf ("QA RENAME: %s\n", report.toRawUTF8());
+        check (oldPreserved, "QA RENAME: held original preserved byte for byte after failed deletion");
+        check (!falseSuccess, "QA RENAME: old-file deletion failure MUST NOT be reported as successful rename");
+        check (renamed.failed() && !identityAdvanced,
+               "QA RENAME: a failed original-file deletion must not advance active preset identity");
+
+        // Negative deletion: both Recycle Bin and permanent-delete operations
+        // are blocked by the same no-delete-sharing handle. This is a real OS
+        // failure and MUST report an error without removing the selected data.
+        presets.setUseTrash (true);
+        const auto protectedFile = folder.getChildFile ("Protected Delete.eurekapreset");
+        check (presets.save (0, "Protected Delete", {}, {}, {}, false).wasOk()
+                   && protectedFile.existsAsFile(), "QA DELETE: create second disposable target");
+        const auto protectedBefore = protectedFile.loadFileAsString();
+        protectedFile.copyFileTo (evidence.getChildFile ("delete-target-before.eurekapreset"));
+        void* deletionLock = CreateFileW (protectedFile.getFullPathName().toWideCharPointer(), kAuditRead,
+                                            kAuditShareRead | kAuditShareWrite, nullptr, kAuditOpenExisting,
+                                            kAuditNormal, nullptr);
+        if (deletionLock == reinterpret_cast<void*> (static_cast<std::intptr_t> (-1)))
+        {
+            check (false, "QA DELETE: could not lock disposable target");
+            return 5;
+        }
+        const auto removed = presets.remove (protectedFile);
+        CloseHandle (deletionLock);
+        const bool deletePreserved = protectedFile.existsAsFile()
+                                     && protectedFile.loadFileAsString() == protectedBefore;
+        report.clear();
+        report << "delete_was_ok=" << (int)removed.wasOk() << "\n";
+        report << "delete_error=" << removed.getErrorMessage() << "\n";
+        report << "file_preserved_after_failed_trash_and_delete=" << (int)deletePreserved << "\n";
+        evidence.getChildFile ("delete-result.txt").replaceWithText (report);
+        if (protectedFile.existsAsFile())
+            protectedFile.copyFileTo (evidence.getChildFile ("delete-target-after.eurekapreset"));
+        std::printf ("QA DELETE: %s\n", report.toRawUTF8());
+        check (removed.failed() && deletePreserved,
+               "QA DELETE: when neither trash nor delete succeeds, return explicit error and preserve original");
+
+        return failures == 0 ? 0 : 1;
+#else
+        check (false, "QA RENAME: Windows-only forced file-sharing failure witness");
+        return 6;
+#endif
+    }
 
     check (presets.presetName (0) == "Init" && ! presets.isModified (0), "fresh parts are \"Init\" and unmodified");
 

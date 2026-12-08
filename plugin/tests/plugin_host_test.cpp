@@ -330,6 +330,227 @@ int main (int argc, char** argv)
     plugin->setPlayConfigDetails (0, 2, rate, blockSize);
     plugin->prepareToPlay (rate, blockSize);
 
+    // QA-only direct test of the exact loaded package: controlled held notes,
+    // card model changes, voice ownership, own-output routing and state recall.
+    // Does not change a release binary, host configuration or user presets.
+    if (argc >= 3 && juce::String (argv[2]) == "--held-card-routing")
+    {
+        std::printf ("QA_HELD_BEGIN rate=48000 block=512 source=ef9f6a074fba51aff074c41d670cf6af96b2eab5\n");
+#if JUCE_WINDOWS
+        HMODULE moduleHandles[1024] {};
+        DWORD needed = 0;
+        juce::String mapped;
+        if (EnumProcessModules (GetCurrentProcess(), moduleHandles, sizeof (moduleHandles), &needed))
+        {
+            const size_t count = juce::jmin ((size_t) 1024, (size_t) needed / sizeof (HMODULE));
+            for (size_t i = 0; i < count; ++i)
+            {
+                wchar_t loadedPath[32768] {};
+                if (GetModuleFileNameW (moduleHandles[i], loadedPath, 32768) != 0)
+                {
+                    const juce::File file (juce::String (loadedPath));
+                    if (file.getFileName().equalsIgnoreCase ("Shambika.vst3"))
+                    {
+                        check (mapped.isEmpty(), "QA HELD: exactly one mapped Shambika PE");
+                        mapped = file.getFullPathName();
+                    }
+                }
+            }
+        }
+        const auto expected = juce::File (argv[1]).getChildFile ("Contents/x86_64-win/Shambika.vst3")
+                                               .getFullPathName();
+        std::printf ("QA_HELD_OS_MAPPED=%s\nQA_HELD_EXPECTED=%s\n",
+                     mapped.toRawUTF8(), expected.toRawUTF8());
+        check (mapped.equalsIgnoreCase (expected),
+               "QA HELD: exact OS-mapped frozen package binary, not system/global VST3");
+#else
+        check (false, "QA HELD: this fixture requires an independent Windows runner");
+        return 6;
+#endif
+        auto param = [&] (const juce::String& name)
+        {
+            auto* p = findParameter (*plugin, name);
+            check (p != nullptr, "QA HELD parameter " + name);
+            return p;
+        };
+        auto* extras = param ("Extras");
+        auto* ownOuts = param ("Extra own outs");
+        auto* output = param ("Voice 1 Output");
+        auto* owner = param ("Voice 1 Part");
+        auto* cutoff = param ("P1 Cutoff");
+        if (extras == nullptr || ownOuts == nullptr || output == nullptr
+            || owner == nullptr || cutoff == nullptr)
+            return 2;
+
+        // Enable only one stereo voice-output bus BEFORE starting the note.
+        auto layout = plugin->getBusesLayout();
+        check (plugin->getBusCount (false) == 7, "QA HELD: six opt-in direct voice buses");
+        if (plugin->getBusCount (false) != 7) return 3;
+        layout.getChannelSet (false, 1) = juce::AudioChannelSet::stereo();
+        plugin->releaseResources();
+        check (plugin->setBusesLayout (layout), "QA HELD: enable voice 1 direct stereo bus");
+        plugin->setPlayConfigDetails (0, plugin->getTotalNumOutputChannels(), rate, blockSize);
+        plugin->prepareToPlay (rate, blockSize);
+        check (plugin->getTotalNumOutputChannels() == 4, "QA HELD: exactly four active output channels");
+        if (plugin->getTotalNumOutputChannels() != 4) return 4;
+
+        auto owners = std::array<juce::AudioProcessorParameter*,6> {};
+        auto cards = std::array<juce::AudioProcessorParameter*,6> {};
+        for (int v = 0; v < 6; ++v)
+        {
+            owners[(size_t)v] = param ("Voice " + juce::String (v + 1) + " Part");
+            cards[(size_t)v] = param ("Voice " + juce::String (v + 1) + " Filter Card");
+        }
+        if (std::any_of (owners.begin(), owners.end(), [] (auto* p) {return p == nullptr;})
+            || std::any_of (cards.begin(), cards.end(), [] (auto* p) {return p == nullptr;}))
+            return 5;
+
+        struct Metrics { double mainRms = 0, ownRms = 0, peak = 0; bool finite = true; };
+        auto play = [&] (int blocks, juce::MidiBuffer first = {})
+        {
+            Metrics result;
+            juce::AudioBuffer<float> b (4, blockSize);
+            double sumMain = 0, sumOwn = 0;
+            for (int n = 0; n < blocks; ++n)
+            {
+                b.clear();
+                juce::MidiBuffer events;
+                if (n == 0) events.swapWith (first);
+                plugin->processBlock (b, events);
+                for (int i = 0; i < blockSize; ++i)
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        const float sample = b.getSample (c, i);
+                        if (!std::isfinite (sample)) result.finite = false;
+                        result.peak = std::max (result.peak, (double)std::abs (sample));
+                        if (c < 2) sumMain += (double)sample * sample;
+                        else sumOwn += (double)sample * sample;
+                    }
+            }
+            const double frames = (double)blockSize * blocks * 2.0;
+            result.mainRms = std::sqrt (sumMain / frames);
+            result.ownRms = std::sqrt (sumOwn / frames);
+            return result;
+        };
+        auto log = [&] (const char* label, const Metrics& x)
+        {
+            std::printf ("QA_HELD_STAGE=%s main_rms=%.9g own_rms=%.9g peak=%.9g finite=%d\n",
+                         label, x.mainRms, x.ownRms, x.peak, (int)x.finite);
+        };
+        extras->setValueNotifyingHost (1.0f);
+        ownOuts->setValueNotifyingHost (1.0f);
+        output->setValueNotifyingHost (0.0f);
+        cutoff->setValueNotifyingHost (0.72f);
+        for (auto* p : owners) p->setValueNotifyingHost (p->getValueForText ("part 1"));
+        for (auto* p : cards) p->setValueNotifyingHost (0.0f);
+        juce::MidiBuffer chord;
+        for (int note : {48, 52, 55, 60, 64, 67})
+            chord.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8)100), 0);
+        auto initial = play (12, chord);
+        log ("six_voice_held_svf", initial);
+        check (initial.finite && initial.mainRms > 1e-6,
+               "QA HELD: six-voice chord audible and finite before filter changes");
+        for (int card : {1, 2, 3, 0})
+        {
+            for (auto* p : cards) p->setValueNotifyingHost ((float)card / 3.0f);
+            const auto audio = play (16);
+            std::printf ("QA_HELD_CARD=%d\n", card);
+            log ("held_filter_change", audio);
+            check (audio.finite && audio.mainRms > 1e-7,
+                   "QA HELD: finite, continuing held-note audio after card change " + juce::String(card));
+        }
+        juce::MidiBuffer chordOff;
+        for (int note : {48, 52, 55, 60, 64, 67})
+            chordOff.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+        play (250, chordOff);
+        auto released = play (12);
+        log ("six_voice_released_tail", released);
+        check (released.finite && (released.mainRms + released.ownRms) < 0.001,
+               "QA HELD: chord releases without stuck main/own-output voices");
+
+        // Single Voice 1 with live output redirection, no bus-configuration restart.
+        for (int v = 1; v < 6; ++v)
+            owners[(size_t)v]->setValueNotifyingHost (owners[(size_t)v]->getValueForText ("off"));
+        cards[0]->setValueNotifyingHost (2.0f / 3.0f);
+        owner->setValueNotifyingHost (owner->getValueForText ("part 1"));
+        output->setValueNotifyingHost (0.0f);
+        juce::MidiBuffer noteOn;
+        noteOn.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8)104), 0);
+        auto mainBefore = play (14, noteOn);
+        log ("single_held_on_main", mainBefore);
+        check (mainBefore.finite && mainBefore.mainRms > 1e-6,
+               "QA HELD: voice 1 sounds on main before live OWN routing");
+        output->setValueNotifyingHost (1.0f);
+        auto ownAfter = play (20);
+        log ("single_held_rerouted_own", ownAfter);
+        check (ownAfter.finite && ownAfter.ownRms > 1e-6,
+               "QA HELD: active voice rerouted to enabled own output");
+        output->setValueNotifyingHost (0.0f);
+        auto backMain = play (20);
+        log ("single_held_rerouted_main", backMain);
+        check (backMain.finite && backMain.mainRms > 1e-6,
+               "QA HELD: active voice returns to main output");
+
+        owner->setValueNotifyingHost (owner->getValueForText ("part 2"));
+        auto detached = play (12);
+        log ("ownership_changed_during_held_note", detached);
+        check (detached.finite, "QA HELD: changing voice ownership during note remains finite");
+        owner->setValueNotifyingHost (owner->getValueForText ("part 1"));
+        juce::MidiBuffer lateOff;
+        lateOff.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+        play (250, lateOff);
+        auto ownershipTail = play (12);
+        log ("ownership_final_release", ownershipTail);
+        check (ownershipTail.finite && (ownershipTail.mainRms + ownershipTail.ownRms) < 0.001,
+               "QA HELD: ownership changes leave no hanging note or active output");
+        juce::MidiBuffer newNote;
+        newNote.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8)100), 0);
+        auto recovered = play (20, newNote);
+        log ("new_note_after_ownership", recovered);
+        check (recovered.finite && recovered.mainRms > 1e-6,
+               "QA HELD: normal new-note audio recovers after ownership changes");
+        juce::MidiBuffer finalOff;
+        finalOff.addEvent (juce::MidiMessage::noteOff (1, 64), 0);
+        play (250, finalOff);
+        auto finalTail = play (12);
+        check (finalTail.finite && (finalTail.mainRms + finalTail.ownRms) < 0.001,
+               "QA HELD: final MIDI note-off reaches silence");
+
+        juce::MemoryBlock saved;
+        plugin->getStateInformation (saved);
+        check (saved.getSize() > 0, "QA HELD: state snapshot after card/ownership/output edits");
+        auto fresh = formats.createPluginInstance (description, rate, blockSize, error);
+        check (fresh != nullptr, "QA HELD: fresh VST3 instance for state restore (" + error + ")");
+        if (fresh != nullptr && saved.getSize() > 0)
+        {
+            fresh->setPlayConfigDetails (0, 2, rate, blockSize);
+            fresh->prepareToPlay (rate, blockSize);
+            fresh->setStateInformation (saved.getData(), (int)saved.getSize());
+            for (const auto& name : { "Voice 1 Filter Card", "Voice 1 Part",
+                                      "Voice 1 Output", "P1 Cutoff" })
+            {
+                auto* a = findParameter (*plugin, name);
+                auto* b = findParameter (*fresh, name);
+                check (a != nullptr && b != nullptr
+                       && std::abs (a->getValue() - b->getValue()) < 1e-5,
+                       "QA HELD: saved parameter restored in fresh instance: " + juce::String(name));
+            }
+            juce::MidiBuffer note;
+            note.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8)100), 0);
+            const auto freshAudio = render (*fresh, 24, blockSize, note);
+            check (freshAudio.finite && freshAudio.rms > 1e-7,
+                   "QA HELD: restored fresh-instance card/voice state produces finite audible PCM");
+            juce::MidiBuffer off;
+            off.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+            render (*fresh, 250, blockSize, off);
+            const auto ended = render (*fresh, 12, blockSize);
+            check (ended.finite && ended.rms < 0.001,
+                   "QA HELD: fresh instance releases restored note without stuck voice");
+        }
+        std::printf ("QA_HELD_VERDICT=%s failures=%d\n", failures == 0 ? "PASS" : "FAIL", failures);
+        return failures == 0 ? 0 : 1;
+    }
+
     if (argc >= 3 && juce::String (argv[2]) == "--nrpn-state")
     {
         auto save = [] (juce::AudioPluginInstance& instance)

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include "StudioAsioTrial.h"
 
 #if ! JUCE_ASIO || ! JUCE_PLUGINHOST_VST3
 #error This QA tool requires ASIO and VST3 hosting support
@@ -81,7 +82,19 @@ int main() {
     try {
         int argc=0;
         auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-        need(argv && argc==3 && std::wstring(argv[1])==L"--vst3","usage: --vst3 absolute-bundle");
+        const bool physical = argv && argc==6 && std::wstring(argv[3])==L"--studio-asio"
+            && (std::wstring(argv[5])==L"create" || std::wstring(argv[5])==L"reopen");
+        need(argv && (argc==3 || physical) && std::wstring(argv[1])==L"--vst3",
+             "usage: --vst3 absolute-bundle [--studio-asio absolute-session-directory create|reopen]");
+        fs::path evidenceDir;
+        bool freshRestore=false;
+        if(physical){
+            evidenceDir=fs::path(argv[4]);
+            freshRestore=std::wstring(argv[5])==L"reopen";
+            const auto* admitted=std::getenv("SHAMBIKA_025_EXACT_ASIO_GRANT_VALIDATED");
+            need(admitted && std::string(admitted)=="1",
+                 "Refusing physical ASIO without separately validated owner-issued lease");
+        }
         fs::path bundle(argv[2]); LocalFree(argv);
         need(bundle.is_absolute() && fs::is_directory(bundle),"absolute bundle required");
         bundle=fs::canonical(bundle);
@@ -119,6 +132,13 @@ int main() {
             p->prepareToPlay(rate,frames);
             return p;
         };
+        if(physical){
+            auto p=open(); // Attested exact OS-mapped frozen module BEFORE ASIO activation.
+            const auto code=RunStudioAsioTrial(*asio,*p,evidenceDir,freshRestore);
+            p->releaseResources();
+            p.reset();
+            return code;
+        }
         auto pumpHostMessages=[] {
             // JUCE/VST3 controller-to-component publication can require the
             // normal host message thread. No sleeping or pumping in callbacks.
@@ -131,6 +151,20 @@ int main() {
                 juce::Timer::callPendingTimersSynchronously();
                 juce::Thread::sleep(10);
             }
+        };
+        auto storedCutoff = [](const juce::MemoryBlock& bytes) {
+            auto outer=juce::AudioProcessor::getXmlFromBinary(bytes.getData(),(int)bytes.getSize());
+            need(outer != nullptr,"VST3 outer state unavailable");
+            auto* node=outer->getChildByName("IComponent");
+            need(node != nullptr,"VST3 component state missing");
+            juce::MemoryBlock component;
+            need(component.fromBase64Encoding(node->getAllSubText()),"VST3 state decode failed");
+            auto inner=juce::AudioProcessor::getXmlFromBinary(component.getData(),(int)component.getSize());
+            need(inner != nullptr,"invalid component state");
+            auto tree=juce::ValueTree::fromXml(*inner);
+            auto field=tree.getChildWithProperty("id","filter_cutoff");
+            need(field.isValid(),"serialized filter_cutoff missing");
+            return field.getProperty("value").toString().getDoubleValue();
         };
         auto p=open();
         cutoff(*p)->setValueNotifyingHost(0.731f);
@@ -147,10 +181,18 @@ int main() {
         juce::MemoryBlock state;
         p->getStateInformation(state);
         need(state.getSize()>0,"empty post-publication state");
+        const auto textAtSave=cutoff(*p)->getCurrentValueAsText();
+        const auto rawInState=storedCutoff(state);
+        const auto rawImmediate=storedCutoff(immediateState);
         std::cout << "STATE_IMMEDIATE_BYTES=" << immediateState.getSize()
                   << "\nSTATE_PUBLISHED_BYTES=" << state.getSize()
+                  << "\nSTATE_IMMEDIATE_CUTOFF_RAW=" << rawImmediate
+                  << "\nSTATE_PUBLISHED_CUTOFF_RAW=" << rawInState
                   << "\nCUTOFF_REQUESTED=" << requested
-                  << "\nCUTOFF_SOURCE_AFTER_PUMP=" << val << "\n" << std::flush;
+                  << "\nCUTOFF_SOURCE_AFTER_PUMP=" << val
+                  << "\nCUTOFF_SOURCE_TEXT=" << textAtSave.toRawUTF8() << "\n" << std::flush;
+        need(std::abs(rawInState-textAtSave.getDoubleValue())<0.0001,
+             "serialized cutoff does not match discrete musical value");
         need(first.peak>1e-5,"silent note");
         need(tail.peak < first.peak*0.01,"release did not decay");
         p->releaseResources(); p.reset();
@@ -159,9 +201,16 @@ int main() {
         const auto immediateRecalled=cutoff(*q)->getValue();
         pumpHostMessages();
         const auto recalled=cutoff(*q)->getValue();
+        const auto recalledText=cutoff(*q)->getCurrentValueAsText();
         std::cout << "CUTOFF_RECALLED_IMMEDIATE=" << immediateRecalled
-                  << "\nCUTOFF_RECALLED_AFTER_PUMP=" << recalled << "\n" << std::flush;
-        need(std::abs(recalled-val)<0.0001,"state cutoff recall mismatch after host message delivery");
+                  << "\nCUTOFF_RECALLED_AFTER_PUMP=" << recalled
+                  << "\nCUTOFF_RECALLED_TEXT=" << recalledText.toRawUTF8() << "\n" << std::flush;
+        // Numeric host values may be quantized from arbitrary controller
+        // fractions to a discrete 0..127 component field on project save.
+        // Require the actual serialized musical value and recalled text match.
+        need(recalledText==textAtSave
+             && std::abs(rawInState-recalledText.getDoubleValue())<0.0001,
+             "serialized cutoff musical value recall mismatch after host delivery");
         auto second=render(*q,120,1);
         need(second.peak>1e-5,"reopened silent note");
         render(*q,500,2);

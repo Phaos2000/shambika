@@ -10,6 +10,14 @@ New-Item -ItemType Directory -Path $fixture | Out-Null
 $result=[ordered]@{status='OPEN';source=$env:FROZEN;qa_commit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module=$pe;module_sha256=$env:MODULE_SHA;host=$env:QA_EXE;host_sha256=(Get-FileHash $env:QA_EXE).Hash;physical_device_opened=$false;decoys=@();audit='OPEN'}
 $monitor=$null
 try {
+  # Explicit physical mode must refuse ANY attempt without a separately
+  # owner-validated lease. This negative check runs in disposable CI only.
+  Remove-Item Env:\SHAMBIKA_025_EXACT_ASIO_GRANT_VALIDATED -ErrorAction SilentlyContinue
+  $deniedOut=Join-Path $evidence 'asio-ungranted.stdout'
+  $deniedErr=Join-Path $evidence 'asio-ungranted.stderr'
+  $deny=Start-Process $env:QA_EXE -ArgumentList @('--vst3',('"{0}"' -f $bundle),'--studio-asio',('"{0}"' -f (Join-Path $evidence 'denied-asio')),'create') -Wait -PassThru -RedirectStandardOutput $deniedOut -RedirectStandardError $deniedErr
+  if($deny.ExitCode -eq 0 -or (Get-Content $deniedErr -Raw) -notmatch 'Refusing physical ASIO without separately validated owner-issued lease'){throw 'Physical ASIO grant guard broken'}
+  $result.physical_without_grant_rejected=$true
   # A real third-party VST3, not a renamed Shambika file.
   $dp=Join-Path $fixture 'dpf.zip'
   Invoke-WebRequest 'https://github.com/DISTRHO/DPF-Plugins/releases/download/v1.7/DPF-Plugins-v1.7-win64.zip' -OutFile $dp

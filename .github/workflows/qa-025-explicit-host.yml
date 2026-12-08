@@ -1,7 +1,7 @@
 name: Shambika 0.2.5 exact-path P0 host gate
 on:
   push:
-    branches: [qa/025-explicit-host-state-correctness-20261207]
+    branches: [qa/025-explicit-host-physical-ready-20261207]
 permissions:
   contents: read
   actions: read
@@ -30,8 +30,8 @@ jobs:
           git cat-file -e "$env:FROZEN^{commit}"
           if($LASTEXITCODE){throw 'Frozen source missing'}
           $diff=@(git diff --name-only $env:FROZEN)
-          $allow=@('.github/workflows/qa-025-explicit-host.yml','qa/explicit-host/CMakeLists.txt','qa/explicit-host/main.cpp','qa/explicit-host/gate.ps1')
-          if($diff.Count -ne 4 -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unapproved edits: $($diff -join ', ')"}
+          $allow=@('.github/workflows/qa-025-explicit-host.yml','qa/explicit-host/CMakeLists.txt','qa/explicit-host/main.cpp','qa/explicit-host/gate.ps1','qa/explicit-host/StudioAsioTrial.cpp','qa/explicit-host/StudioAsioTrial.h')
+          if($diff.Count -ne 6 -or @($diff|Where-Object {$_ -notin $allow}).Count){throw "Unapproved edits: $($diff -join ', ')"}
           New-Item -ItemType Directory -Path evidence -Force|Out-Null
           [ordered]@{source=$env:FROZEN;qa_head=$env:GITHUB_SHA;edited_files=$diff;production_source_unmodified=$true}|ConvertTo-Json | Set-Content evidence/source.json
       - name: Download original successful Windows producer (no shipped rebuild)

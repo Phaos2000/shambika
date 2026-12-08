@@ -29,10 +29,12 @@ local function mode()
   local ok,m=r.GetAudioDeviceInfo("MODE")
   log("REAPER "..r.GetAppVersion().." device mode="..tostring(ok).." "..tostring(m))
   check(ok and m:lower():find("jack",1,true),"JACK dummy-backed audio required")
-  for _,key in ipairs({"SRATE","BSIZE"}) do
-    local got,v=r.GetAudioDeviceInfo(key)
-    log(key.."="..tostring(got).." "..tostring(v))
-  end
+  local rateOk,rate=r.GetAudioDeviceInfo("SRATE")
+  local sizeOk,size=r.GetAudioDeviceInfo("BSIZE")
+  log("SRATE="..tostring(rateOk).." "..tostring(rate))
+  log("BSIZE="..tostring(sizeOk).." "..tostring(size))
+  check(rateOk and tonumber(rate)==48000,"48 kHz JACK rate required")
+  check(sizeOk and tonumber(size)==512,"512-frame JACK buffer required")
 end
 local function later(seconds,fn)
   local start=r.time_precise()

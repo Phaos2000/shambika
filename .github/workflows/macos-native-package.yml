@@ -1,9 +1,5 @@
 name: Post-freeze macOS native package acceptance
 on:
-  push:
-    branches: [qa/025-macos-corrected-avx2-20261208]
-    paths:
-      - '.github/workflows/macos-native-package.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -102,6 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence unpack
+          test "$(cat candidate/source-sha.txt)" = "$(git rev-parse HEAD)"
           test "$(uname -m)" = '${{ matrix.arch }}'
           test "$(sysctl -in sysctl.proc_translated || true)" != 1
           {

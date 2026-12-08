@@ -113,6 +113,8 @@ jobs:
           lv2=source/dist/Shambika.lv2/libShambika.so
           standalone=source/dist/Shambika
           test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          new_tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$new_tree" = "$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")"
           readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/vst3-elf.txt
           readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/lv2-elf.txt
           readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/standalone-elf.txt

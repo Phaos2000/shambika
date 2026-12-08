@@ -64,6 +64,18 @@ public static class PackageGuiExtra
     }
 
     public static void Click(IntPtr target,double fx,double fy) { Mouse(target,fx,fy,false); }
+    static void SendShift(bool down)
+    {
+        var input=new Input { type=INPUT_KEYBOARD, U=new InputUnion { ki=new KeyboardInput { wVk=0x10, wScan=0, dwFlags=down?0u:KEYEVENTF_KEYUP } } };
+        if(SendInput(1,new[]{input},Marshal.SizeOf(typeof(Input)))!=1)
+            throw new Exception("SendInput SHIFT failed: "+Marshal.GetLastWin32Error());
+    }
+    public static void ShiftClick(IntPtr target,double fx,double fy)
+    {
+        SendShift(true);
+        try { Mouse(target,fx,fy,false); }
+        finally { SendShift(false); }
+    }
     public static void DoubleClick(IntPtr target,double fx,double fy)
     {
         Click(target,fx,fy);Thread.Sleep(85);Click(target,fx,fy);

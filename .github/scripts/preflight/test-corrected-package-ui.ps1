@@ -221,8 +221,13 @@ function UnprotectPreset([string]$file,$protection){
 }
 function WaitPresetModal($uiHost,[string]$file,[string]$tag){
   if($uiHost.theme -eq 'pixel'){
-    PixelClick $uiHost 155 375;Start-Sleep -Milliseconds 100
-    PixelClick $uiHost 155 375
+    # Native right-click on the selected user-preset row opens the packaged context menu.
+    [PackageGuiExtra]::RightClick($uiHost.hwnd,200/640.0,186/400.0)
+    Start-Sleep -Milliseconds 220
+    # DELETE is the third context row; the next menu exposes CANCEL and CONFIRM DELETE.
+    PixelClick $uiHost 256 226
+    Start-Sleep -Milliseconds 180
+    PixelClick $uiHost 256 212
   }else{
     if(!(PanelRightClickRegex $uiHost ([regex]::Escape([IO.Path]::GetFileNameWithoutExtension($file))))){throw 'Could not open Panel preset context for target file'}
     if(!(PanelClick $uiHost 'DELETE')){throw 'Panel context DELETE item missing'}
@@ -268,13 +273,19 @@ function TestPresetDialogs($uiHost,[string]$presetName){
   }finally{if($lock){UnprotectPreset $file $lock}}
 }
 function TestPixelFixtureSave($uiHost,[string]$name){
-  PixelClick $uiHost 294 69;Start-Sleep -Milliseconds 220
-  PixelClick $uiHost 362 375;Start-Sleep -Milliseconds 220
-  PixelClick $uiHost 360 170;Start-Sleep -Milliseconds 100
-  for($i=0;$i -lt 20;$i++){[PackageGui]::Key($uiHost.hwnd,8)}
-  [PackageGuiExtra]::TypeText($uiHost.hwnd,$name);Start-Sleep -Milliseconds 180
+  # Shift-click the actual SAVE key to open the native Pixel SAVE AS dialog.
+  [PackageGuiExtra]::ShiftClick($uiHost.hwnd,414/640.0,69/400.0)
+  Start-Sleep -Milliseconds 250
+  # The name field is at x=156..572, y=160..180 in the 640x400 faceplate.
+  PixelClick $uiHost 300 170
+  Start-Sleep -Milliseconds 100
+  for($i=0;$i -lt 48;$i++){[PackageGui]::Key($uiHost.hwnd,8)}
+  [PackageGuiExtra]::TypeText($uiHost.hwnd,$name)
+  Start-Sleep -Milliseconds 180
   Capture $uiHost ($name+'-save-dialog.png') | Out-Null
-  PixelClick $uiHost 460 321;Start-Sleep -Milliseconds 500
+  # SAVE AS is the lower-right confirmation key in the actual modal.
+  PixelClick $uiHost 460 321
+  Start-Sleep -Milliseconds 500
   $file=Join-Path $docs ('Presets\'+$name+'.eurekapreset')
   if(!(Test-Path $file)){throw "Actual Pixel SAVE AS did not create $file"}
   [void]$cases.Add([pscustomobject]@{case='fixture-save-as';theme='pixel';actual_scale=$uiHost.scale;format='VST3';module_sha256=$env:MODULE_SHA;action='Actual Pixel SAVE AS '+$name;expected='Disposable native user preset created';observed_mutations=@();screenshot=(Join-Path $uiHost.stage ($name+'-save-dialog.png'));status='PASS';detail=$file})
@@ -356,7 +367,7 @@ function TestPanelControls($uiHost){
     [void](Snap $uiHost ($name+'-during'))
     if($name -eq 'extras'){
       $ownBefore=Snap $uiHost 'panel-own-outs-before'
-      if(PanelClickRegex $uiHost 'own outs){
+      if(PanelClickRegex $uiHost '^extras own outs
         $ownOn=Snap $uiHost 'panel-own-outs-on'
         [void](PanelClickRegex $uiHost '^extras own outs$')
         $ownOff=Snap $uiHost 'panel-own-outs-off'

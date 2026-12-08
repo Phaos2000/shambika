@@ -243,24 +243,19 @@ function UnprotectPreset([string]$file,$protection){
   if($protection -and $protection.stream){$protection.stream.Dispose()}
   if($protection -and $protection.originalAcl){Set-Acl -LiteralPath $file -AclObject $protection.originalAcl}
 }
-function OpenPanelPresetContext($uiHost,[string]$presetName,[string]$tag){
-  $row=FindPanelElement $uiHost ([regex]::Escape($presetName)) $true
-  if(!$row){DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'));throw "Panel preset row not found: $presetName"}
-  $r=$row.Current.BoundingRectangle
-  $xy=[UiProbe]::CenterAsClientFraction($uiHost.hwnd,$r.Left,$r.Top,$r.Width,$r.Height)
-  $cx=[int][math]::Round($xy[0]*$uiHost.w);$cy=[int][math]::Round($xy[1]*$uiHost.h)
-  $left=[math]::Max(6,[math]::Min($uiHost.w-160,$cx))
-  $top=if($cy+86 -le $uiHost.h){$cy}else{$cy-80}
-  [PackageGuiExtra]::RightClick($uiHost.hwnd,$xy[0],$xy[1]);Start-Sleep -Milliseconds 180
+function PanelDeleteContext($uiHost,[string]$presetName,[string]$tag){
+  if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'));throw "Panel preset row not selectable: $presetName"}
+  # HardwarePanelView opens its custom context menu on Shift+F10. The menu
+  # deliberately clears accessibility proxies; use its documented keyboard
+  # navigation (LOAD -> EDIT -> DELETE, then CANCEL -> CONFIRM DELETE).
+  [System.Windows.Forms.SendKeys]::SendWait("+{F10}")
+  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 180
   [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-context-menu.png')))
-  return [pscustomobject]@{left=$left;top=$top}
-}
-function PanelPresetContextAction($uiHost,$context,[int]$row,[string]$tag){
-  # HardwarePanelView clears UIA controls while the custom context menu is open.
-  # Its 1x geometry is 154x80, with 18px rows and a 4px inset.
-  $x=$context.left+50;$y=$context.top+4+18*$row+9
-  [PackageGui]::Click($uiHost.hwnd,$x/$uiHost.w,$y/$uiHost.h);Start-Sleep -Milliseconds 200
-  [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'.png')))
+  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{DOWN}{ENTER}")
+  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 180
+  [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-confirm-menu.png')))
+  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
+  [System.Windows.Forms.SendKeys]::Flush();Start-Sleep -Milliseconds 250
 }
 function WaitPresetModal($uiHost,[string]$file,[string]$tag){
   if($uiHost.theme -eq 'pixel'){
@@ -273,9 +268,7 @@ function WaitPresetModal($uiHost,[string]$file,[string]$tag){
     PixelClick $uiHost 256 212
   }else{
     $presetName=[IO.Path]::GetFileNameWithoutExtension($file)
-    $context=OpenPanelPresetContext $uiHost $presetName $tag
-    PanelPresetContextAction $uiHost $context 2 ($tag+'-delete-menu')
-    PanelPresetContextAction $uiHost $context 1 ($tag+'-confirm-delete-menu')
+    PanelDeleteContext $uiHost $presetName $tag
   }
   $modal=WaitModal 'Trash unavailable'
   $names=ModalEvidence $modal (Join-Path $uiHost.stage ($tag+'-modal.png'))
@@ -461,8 +454,10 @@ function TestPanelControls($uiHost){
         Record 'Panel-EXTRAS-own-outs-toggle' $uiHost.theme $uiHost.scale 'Locate OWN OUTS' 'Only Extra own outs changes' @() '' 'OPEN' 'No unique accessibility target for OWN OUTS'
       }
     }
-    # OPTIONS/EXTRAS are page selectors, not toggle buttons. Return to SYNTH.
-    if(!(PanelClick $uiHost 'synth')){throw "Panel SYNTH navigation inaccessible while closing $name"}
+    # The setup panel consumes the whole surface; Escape returns to the page
+    # beneath it (HardwarePanelView::keyPressed).
+    [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+    [System.Windows.Forms.SendKeys]::Flush()
     Start-Sleep -Milliseconds 250
     $closed=Capture $uiHost ($name+'-closed.png')
     $closeDiff=[PackageGui]::Difference($base,$closed)

@@ -1,0 +1,67 @@
+name: Linux ARM64 retained package host acceptance
+on:
+  push:
+    branches: [qa/linux-arm64-runtime-20261207]
+    paths: ['.github/workflows/linux-arm64-exact-host.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-arm64-exact-host
+  cancel-in-progress: false
+jobs:
+  retained:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d760676cdd6dc79116938534e6e1939fb110d4f
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shambika-linux-arm64-neon-postfreeze
+          run-id: 47971528977
+          github-token: ${{ github.token }}
+          path: retained
+      - name: Verify retained native package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence extracted
+          test "$(uname -m)" = aarch64
+          test "$(cat retained/package-source.txt)" = 1d760676cdd6dc79116938534e6e1939fb110d4f
+          echo 'b4cafa6fd182561926f648eb8f883729f7e5659f7f7b8587c3ce15d97b268a80  retained/Shambika-linux-arm64-neon.tar.gz' | sha256sum -c | tee evidence/tar-identity.log
+          tar -xzf retained/Shambika-linux-arm64-neon.tar.gz -C extracted
+          cd extracted
+          printf '%s\n' 'a68d9b28080eaf860f5aaf6977dc2e281c707eecfb9920ee081e4f64f7300901  Shambika.vst3/Contents/aarch64-linux/Shambika.so' '2a15441d7a656b7767c183d3bb9610cbabcc8bbab5e50b97acd60e2ebd6ce94f  Shambika.lv2/libShambika.so' '067e99c46923986da94b46b1e31801049b2e7d7847907b1180e90145f26b7cee  Shambika' | sha256sum -c | tee ../evidence/module-identity.log
+      - name: Host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils
+      - name: Build test host only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugin -B host-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DAMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON=ON -DAMBIKA_CPU_FAST_PATHS=ON
+          nice -n 5 cmake --build host-build --target ambika_plugin_host_test --parallel 2
+          host="$PWD/host-build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test"
+          test -x "$host"
+          sha256sum "$host" | tee evidence/host.sha256
+      - name: Native retained VST3 program and immediate-save NRPN checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$PWD/host-build/ambika_plugin_host_test_artefacts/Release/ambika_plugin_host_test"
+          xvfb-run -a "$host" "$PWD/extracted/Shambika.vst3" --program-check 2>&1 | tee evidence/vst3-program.log
+          xvfb-run -a "$host" "$PWD/extracted/Shambika.vst3" --nrpn-state 2>&1 | tee evidence/vst3-nrpn.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-nrpn.log
+          env LV2_PATH="$PWD/extracted" lv2info https://github.com/phaos2000/shambika | tee evidence/lv2-info.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-arm64-exact-host-evidence
+          path: evidence/
+          retention-days: 14

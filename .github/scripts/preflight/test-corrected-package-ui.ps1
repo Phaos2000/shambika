@@ -303,10 +303,17 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   Capture $uiHost ($name+'-after-save.png') | Out-Null
   # Locate the exact file written by the plugin; JUCE's Documents special folder may
   # differ from the .NET MyDocuments alias on a hosted Windows runner.
-  $found=@(Get-ChildItem -LiteralPath $env:USERPROFILE -Filter ($name+'.eurekapreset') -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
-  if($found.Count -ne 1){
+  $found=@()
+  foreach($searchRoot in @($env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP)){
+    if(Test-Path -LiteralPath $searchRoot){
+      $found+=@(Get-ChildItem -LiteralPath $searchRoot -Filter ($name+'.eurekapreset') -File -Recurse -Force -ErrorAction SilentlyContinue)
+    }
+  }
+  $found=@($found | Sort-Object { if($_.FullName -match '\\Documents\\Shambika\\Presets\\'){0}else{1} } -Unique)
+  @($found.FullName) | Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-preset-search.txt'))
+  if($found.Count -lt 1){
     DumpUIA $uiHost (Join-Path $uiHost.stage ($name+'-after-save-accessibility.json'))
-    throw "Actual Pixel SAVE AS reported success but the file was not found under $env:USERPROFILE"
+    throw "Actual Pixel SAVE AS reported success but the file was not found in user profile, workspace or runner temp"
   }
   $file=$found[0].FullName
   $script:presetDir=$found[0].DirectoryName

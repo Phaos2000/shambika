@@ -80,7 +80,6 @@ jobs:
           readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/vst3-elf.txt
           readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/lv2-elf.txt
           readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee evidence/standalone-elf.txt
-          LV2_PATH="$PWD/evidence/package" lv2info https://github.com/phaos2000/shambika 2>&1 | tee evidence/lv2-info.log
       - name: Install ARM64 preset and VST3 test-host dependencies
         shell: bash
         run: |

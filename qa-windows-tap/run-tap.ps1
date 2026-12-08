@@ -28,11 +28,12 @@ Expand-Archive -LiteralPath $evidenceWrapper -DestinationPath $evidenceIncoming
 $terminal = Get-Content -LiteralPath (Join-Path $evidenceIncoming 'terminal.json') -Raw | ConvertFrom-Json
 $ctestLog = Get-Content -LiteralPath (Join-Path $evidenceIncoming 'preset-ctest.log') -Raw
 $ctestFailures = [regex]::Matches($ctestLog, '(?m)^FAIL: (.+)$')
+$ctestFailureText = if ($ctestFailures.Count -eq 1) { $ctestFailures[0].Groups[1].Value.Trim() } else { '' }
 if ($terminal.source -cne $source -or $terminal.preset_safety -ne 'success' -or $terminal.package_state -ne 'success' -or $terminal.help -ne 'success' -or $terminal.validators -ne 'success') { throw 'Corrected producer did not pass package safety/state/Help/validator gates' }
 if ($win.conclusion -eq 'success') {
     if ($producer.conclusion -ne 'success' -or $terminal.preset_ctest -ne 'success' -or $ctestFailures.Count -ne 0) { throw 'Successful producer has inconsistent preset evidence' }
 } elseif ($win.conclusion -eq 'failure') {
-    if ($producer.conclusion -ne 'failure' -or $terminal.preset_ctest -ne 'failure' -or $ctestFailures.Count -ne 1 -or $ctestFailures[0].Groups[1].Value -cne 'Z-to-B rename scrolls upward to the new sorted row') { throw 'Producer failed outside the one isolated, non-filter Z-to-B viewport assertion' }
+    if ($producer.conclusion -ne 'failure' -or $terminal.preset_ctest -ne 'failure' -or $ctestFailures.Count -ne 1 -or $ctestFailureText -cne 'Z-to-B rename scrolls upward to the new sorted row') { throw 'Producer failed outside the one isolated, non-filter Z-to-B viewport assertion' }
 } else { throw "Unexpected producer job conclusion: $($win.conclusion)" }
 $wrapper = Join-Path $env:RUNNER_TEMP 'Windows-native-wrapper.zip'
 curl.exe --fail --silent --show-error --location -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/vnd.github+json' --output $wrapper "https://api.github.com/$api/artifacts/$artifactId/zip"

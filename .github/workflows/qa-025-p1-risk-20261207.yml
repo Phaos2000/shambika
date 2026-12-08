@@ -70,11 +70,11 @@ jobs:
           if($p.ExitCode -ne 0){Get-Content evidence/build.stderr -Tail 90;throw 'QA-only build failed'}
           if(Test-Path build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/Contents/x86_64-win/Shambika.vst3){throw 'Forbidden: product VST3 recompiled'}
           $preset=@(Get-ChildItem build -Recurse -File -Filter ambika_preset_test.exe|Where-Object FullName -match '\\Release\\')
-          $host=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
-          if($preset.Count -ne 1 -or $host.Count -ne 1){throw "QA tools missing preset=$($preset.Count), host=$($host.Count)"}
+          $hostExe=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
+          if($preset.Count -ne 1 -or $hostExe.Count -ne 1){throw "QA tools missing preset=$($preset.Count), host=$($hostExe.Count)"}
           "QA_PRESET=$($preset[0].FullName)" >> $env:GITHUB_ENV
-          "QA_HOST=$($host[0].FullName)" >> $env:GITHUB_ENV
-          [ordered]@{preset=$preset[0].FullName;host=$host[0].FullName;priority='BelowNormal';build_parallelism=2;shipped_candidate_rebuilt=$false}|ConvertTo-Json | Set-Content evidence/build-tools.json
+          "QA_HOST=$($hostExe[0].FullName)" >> $env:GITHUB_ENV
+          [ordered]@{preset=$preset[0].FullName;host=$hostExe[0].FullName;priority='BelowNormal';build_parallelism=2;shipped_candidate_rebuilt=$false}|ConvertTo-Json | Set-Content evidence/build-tools.json
       - name: Test locked-source rename, original preservation, Trash/delete error
         shell: pwsh
         run: |

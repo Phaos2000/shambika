@@ -304,14 +304,13 @@ function TestPixelFixtureSave($uiHost,[string]$name){
   # Locate the exact file written by the plugin; JUCE's Documents special folder may
   # differ from the .NET MyDocuments alias on a hosted Windows runner.
   $found=@()
-  $searchRoots=@($env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP,$env:APPDATA,$env:LOCALAPPDATA,'C:\ProgramData','C:\eureka-factory')
+  $searchRoots=@($script:presetDir,$docs,$env:USERPROFILE,$env:GITHUB_WORKSPACE,$env:RUNNER_TEMP,$env:APPDATA,$env:LOCALAPPDATA,'D:\a')
   foreach($searchRoot in $searchRoots){
     if(Test-Path -LiteralPath $searchRoot){
-      $found+=@(Get-ChildItem -LiteralPath $searchRoot -File -Recurse -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ieq ($name+'.eurekapreset') })
+      $found=@(Get-ChildItem -LiteralPath $searchRoot -Filter ($name+'.eurekapreset') -File -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+      if($found.Count -gt 0){break}
     }
   }
-  $found=@($found | Sort-Object { if($_.FullName -match '\\Documents\\Shambika\\Presets\\'){0}else{1} } -Unique)
   @($found.FullName) | Set-Content -LiteralPath (Join-Path $uiHost.stage ($name+'-preset-search.txt'))
   if($found.Count -lt 1){
     $debug=[ordered]@{userProfile=$env:USERPROFILE;myDocuments=[Environment]::GetFolderPath('MyDocuments');docs=$docs;settingsPath=$settings;settings=(Get-Content -LiteralPath $settings -Raw -ErrorAction SilentlyContinue);docsTree=@(Get-ChildItem -LiteralPath $docs -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName,Length,Attributes)}

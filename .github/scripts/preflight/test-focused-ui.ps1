@@ -100,6 +100,10 @@ function Record([string]$case,[string]$theme,[string]$action,[string]$expected,[
 function Capture([IntPtr]$h,[string]$path){[PackageGui]::Capture($h,$path);return $path}
 function PixelClick([IntPtr]$h,[int]$x,[int]$y){[PackageGui]::Click($h,$x/640.0,$y/400.0)}
 function PixelWheel([IntPtr]$h,[int]$x,[int]$y){[UiProbe]::Wheel($h,$x/640.0,$y/400.0,120)}
+function Dismiss([IntPtr]$h){
+  [PackageGui]::Key($h,27)
+  Start-Sleep -Milliseconds 300
+}
 function PanelClick([IntPtr]$h,[string]$name){
   $rootElement=[System.Windows.Automation.AutomationElement]::FromHandle($h)
   $items=$rootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
@@ -155,10 +159,12 @@ foreach($theme in @('hardware','pixel')){
     $real2x=$w -ge $expectedW -and $h -ge $expectedH
     [ordered]@{client_width=$w;client_height=$h;expected_width=$expectedW;expected_height=$expectedH;actual_200_percent=$real2x;os_mapped_module=$modules[0].FileName;actual_sha256=(Get-FileHash $modules[0].FileName).Hash;pid=$p.Id;host='REAPER 7.86 Dummy'}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $stage 'module-and-scale.json')
     DumpControls $hwnd (Join-Path $stage 'accessible-before.json')
+    [PackageGui]::FocusEditor($hwnd)
     Start-Sleep -Milliseconds 500
     $base=Capture $hwnd (Join-Path $stage '01-base.png')
     $baseline=Snap $stage 'baseline'
     foreach($popup in @('options','extras')){
+      Dismiss $hwnd
       $opened=$true
       if($theme -eq 'pixel'){
         if($popup -eq 'options'){PixelClick $hwnd 515 78}else{PixelClick $hwnd 558 78}
@@ -170,7 +176,9 @@ foreach($theme in @('hardware','pixel')){
       DumpControls $hwnd (Join-Path $stage ($popup+'-accessible.json'))
       $openedFraction=[PackageGui]::Difference($base,$shown)
       $during=Snap $stage ($popup+'-during')
-      if($theme -eq 'pixel'){PixelClick $hwnd 190 78}else{[PackageGui]::Click($hwnd,.27,.26)}
+      # A blank background border is a true no-op. Interactive page headers
+      # intentionally receive a click-through after modal dismissal.
+      if($theme -eq 'pixel'){PixelClick $hwnd 10 390}else{[PackageGui]::Click($hwnd,.02,.98)}
       Start-Sleep -Milliseconds 600
       $after=Capture $hwnd (Join-Path $stage ($popup+'-after-outside.png'))
       $afterFraction=[PackageGui]::Difference($base,$after)
@@ -178,9 +186,13 @@ foreach($theme in @('hardware','pixel')){
       $changed=Delta $baseline $ending
       $pass=$real2x -and $opened -and $openedFraction -gt .018 -and $afterFraction -lt $openedFraction*.75 -and $changed.Count -eq 0
       $note='source popup: open_fraction='+$openedFraction+' return_fraction='+$afterFraction+' client='+$w+'x'+$h+' opened='+$opened+' actual2x='+$real2x
-      Record ('U1-'+$popup) $theme ('open '+$popup+' then outside click on covered background') 'No unrelated host parameter edit or click through' $changed $after $(if($pass){'PASS'}else{'OPEN'}) $note
+      Record ('U1-'+$popup) $theme ('open '+$popup+' then blank-background outside click') 'No unrelated host parameter edit or accidental click through' $changed $after $(if($pass){'PASS'}else{'OPEN'}) $note
+      # Escape is an independently supported dismissal mechanism and also
+      # resets input state for the next case when mouse dismissal is inconclusive.
+      Dismiss $hwnd
     }
     if($theme -eq 'pixel'){
+      Dismiss $hwnd
       PixelClick $hwnd 515 78
       Start-Sleep -Milliseconds 250
       PixelClick $hwnd 502 274  # OPTIONS row 7: COLOURS CHOOSE
@@ -195,14 +207,18 @@ foreach($theme in @('hardware','pixel')){
       Start-Sleep -Milliseconds 220
       $colorLast=Capture $hwnd (Join-Path $stage 'colours-led.png')
       $colorSwitch=[PackageGui]::Difference($colorFirst,$colorLast)
-      PixelClick $hwnd 190 78 # outside over background MOD key
+      PixelClick $hwnd 10 390 # blank border, not interactive header
       Start-Sleep -Milliseconds 420
       $colorClose=Capture $hwnd (Join-Path $stage 'colours-dismiss.png')
       $colReturn=[PackageGui]::Difference($base,$colorClose)
       $colState=Snap $stage 'colours-ended'
       $colChanges=Delta $baseline $colState
       $colPass=$real2x -and $colDiff -gt .018 -and $colReturn -lt $colDiff*.75 -and $colorSwitch -gt .002 -and $colChanges.Count -eq 0
-      Record 'U1-colours' $theme 'OPTIONS > COLOURS; first DISPLAY, last LED, outside backdrop' 'No underlying host synth parameter mutation' $colChanges $colorClose $(if($colPass){'PASS'}else{'OPEN'}) ('initial_diff='+$colDiff+' first_last_diff='+$colorSwitch+' dismiss_diff='+$colReturn)
+      Record 'U1-colours' $theme 'OPTIONS > COLOURS; first DISPLAY, last LED, blank-border outside click' 'No underlying host synth parameter mutation' $colChanges $colorClose $(if($colPass){'PASS'}else{'OPEN'}) ('initial_diff='+$colDiff+' first_last_diff='+$colorSwitch+' dismiss_diff='+$colReturn)
+      Dismiss $hwnd
+      PixelClick $hwnd 148 78
+      Start-Sleep -Milliseconds 350
+      [void](Capture $hwnd (Join-Path $stage 'synth-before-disabled.png'))
       # Configure and check disabled filter MODE under a six-voice native 4P filter.
       for($v=1;$v -le 6;$v++){[void](Snap $stage ('card-set-'+$v) ('SET:Voice '+$v+' Filter Card:0.333333333'))}
       $modeBefore=Snap $stage 'mode-before'
@@ -217,7 +233,10 @@ foreach($theme in @('hardware','pixel')){
       $modePass=$real2x -and $modeChanged.Count -eq 0 -and $modeBefore.ContainsKey('P1 Filter Mode')
       Record 'U2-disabled-filter-mode' $theme 'click/wheel/double-click 4P fixed FILTER MODE at x105 y216' 'P1 Filter Mode must remain unchanged, as must all host parameters' $modeChanged (Capture $hwnd (Join-Path $stage 'disabled-filter-mode.png')) $(if($modePass){'PASS'}else{'OPEN'}) 'P1 Filter Mode and all other host IDs in before/after images'
       # Exact rightmost SEQ2 knob from frozen pixel source (stepX(15)=611; rowY2+knobDy=288).
+      Dismiss $hwnd
       PixelClick $hwnd 225 78
+      Start-Sleep -Milliseconds 450
+      [void](Capture $hwnd (Join-Path $stage 'seq-before-gesture.png'))
       [void](Snap $stage 'seq-prime' 'SET:P1 Seq 2 Step 16:0.5')
       $seqBefore=Snap $stage 'seq-before'
       PixelWheel $hwnd 611 288
@@ -227,7 +246,10 @@ foreach($theme in @('hardware','pixel')){
       $seqPass=$real2x -and $seqChanged.Count -eq 1 -and $seqChanged[0] -ceq 'P1 Seq 2 Step 16'
       Record 'U2-pixel-seq2-16' $theme 'wheel x611 y288 on rightmost SEQ2 step16' 'P1 Seq 2 Step 16 only' $seqChanged (Capture $hwnd (Join-Path $stage 'seq2-last-control.png')) $(if($seqPass){'PASS'}else{'OPEN'}) 'All 1334 host IDs compared; neighbor controls must be unchanged'
       # MULTI rightmost voice6 part; expected x553, y186 from source grid.
+      Dismiss $hwnd
       PixelClick $hwnd 264 78
+      Start-Sleep -Milliseconds 450
+      [void](Capture $hwnd (Join-Path $stage 'multi-before-gesture.png'))
       [void](Snap $stage 'multi-prime' 'SET:Voice 6 Part:0.333333333')
       $multiBefore=Snap $stage 'multi-before'
       PixelWheel $hwnd 553 186

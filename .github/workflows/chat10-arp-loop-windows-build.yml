@@ -1,0 +1,87 @@
+name: Chat 10 Renoise ARP loop-fix Windows test build
+on:
+  push:
+    branches: [qa/chat10-arp-loop-windows-build-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp-loop-windows-build-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 007d74c8cb45337000bd150e72b0885ff930beb7
+  CANDIDATE: 9f8c2f12c4d556a6d6e549c9d07179f9e0caeb2d
+jobs:
+  windows-vst3-test:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify exact source and diagnostic-only release scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:CANDIDATE){throw 'Unexpected test-build parent'}
+          if((git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected production parent'}
+          $allow=@('plugin/CMakeLists.txt','plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h','plugin/tests/preset_test.cpp')
+          $changed=@(git diff --name-only $env:BASE $env:CANDIDATE)
+          if(Compare-Object ($allow|Sort-Object) ($changed|Sort-Object)){throw "Unexpected candidate source inventory: $($changed -join ', ')"}
+          git diff --check $env:BASE $env:CANDIDATE
+          if($LASTEXITCODE){throw 'Candidate source whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='Windows VST3 audition build only; not release; no production install';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+      - name: Build candidate VST3 at reduced priority
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          function Invoke-Build($arguments,$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "Windows $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 100;Get-Content "evidence/$stem.stderr" -Tail 100;throw "Windows $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=OFF') 'configure'
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') 'build'
+          $project=Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin_VST3.vcxproj'|Select-Object -First 1
+          if(!$project){throw 'VST3 product project missing'}
+          if(Select-String -LiteralPath $project.FullName -SimpleMatch 'AMBIKA_TEST_ARP_LOOP'){throw 'Test-only ARP instrumentation leaked into product VST3'}
+          [ordered]@{parallel_jobs=2;priority='BelowNormal';test_only_instrumentation_in_product=$false;project=$project.FullName}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Package and verify separately identified audition build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          $module=Join-Path $bundle 'Contents/x86_64-win/Shambika.vst3'
+          if(!(Test-Path -LiteralPath $module -PathType Leaf)){throw 'Windows x64 VST3 module missing'}
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath $bundle -Destination dist -Recurse
+          $staged=(Resolve-Path 'dist/Shambika.vst3/Contents/x86_64-win/Shambika.vst3').Path
+          $hash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Staged VST3 hash mismatch'}
+          @'
+          TEST BUILD ONLY - NOT A RELEASE
+          Source: 9f8c2f12c4d556a6d6e549c9d07179f9e0caeb2d
+          Parent production source: 007d74c8cb45337000bd150e72b0885ff930beb7
+          This VST3 is built solely for Renoise arpeggiator loop audition.
+          Do not publish, tag, or use as the production release.
+          Back up the installed production module and close all DAWs before any manual replacement.
+          '@ | Set-Content dist/TEST-BUILD-NOT-FOR-RELEASE.txt
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module_sha256=$hash;module_relative_path='Shambika.vst3/Contents/x86_64-win/Shambika.vst3';production_release=$false;installed_automatically=$false}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+          Compress-Archive -Path (Join-Path (Resolve-Path dist).Path '*') -DestinationPath 'Shambika-ARP-loop-fix-test-windows-x64.zip' -CompressionLevel Optimal
+          if(!(Test-Path -LiteralPath 'Shambika-ARP-loop-fix-test-windows-x64.zip')){throw 'Test ZIP missing'}
+          [ordered]@{zip_sha256=(Get-FileHash 'Shambika-ARP-loop-fix-test-windows-x64.zip' -Algorithm SHA256).Hash.ToLowerInvariant();module_sha256=$hash}|ConvertTo-Json|Set-Content evidence/archive-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-ARP-loop-fix-test-windows-x64
+          path: |
+            Shambika-ARP-loop-fix-test-windows-x64.zip
+            evidence/
+          if-no-files-found: error
+          retention-days: 14

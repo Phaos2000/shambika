@@ -3900,6 +3900,13 @@ namespace ambika_plugin
         grabKeyboardFocus();
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
         const auto at = toCanvas (e.getPosition());
+        if (dialog == Dialog::Rename && e.mods.isLeftButtonDown()
+            && presetEdit.pointerDown (at, e.mods.isShiftDown(), e.getNumberOfClicks() > 1))
+        {
+            pressSwallowed = true;
+            refresh();
+            return;
+        }
         // M80 / UA-011: the second press of a double-click where a list line was
         // just picked, or on the key that just opened or closed an overlay,
         // does nothing (and its double-click does nothing either).
@@ -3989,9 +3996,7 @@ namespace ambika_plugin
                 drag.begin (feelOf (k, values),
                             values, dragStartIndex);
                 lastDragPoint = e.position;
-                dragKnobCentre = e.getPosition();
-                if (e.source.isMouse() && ! ambika_plugin::testNoCursorWarp)  // a test never moves the real cursor
-                    e.source.enableUnboundedMouseMovement (true);  // hidden pointer, endless travel
+                // Bounded relative drag: retain sensitivity without hiding or warping the pointer.
                 dragParam->beginChangeGesture();
             }
         }
@@ -4005,6 +4010,11 @@ namespace ambika_plugin
     {
         if (presetContextPress || ! presetContextArea.isEmpty())
             return;
+        if (dialog == Dialog::Rename)
+        {
+            if (presetEdit.pointerDrag (toCanvas (e.getPosition()))) refresh();
+            return;
+        }
         if (listBarDragging)
         {
             dragListBar (toCanvas (e.getPosition()).y);
@@ -4054,6 +4064,7 @@ namespace ambika_plugin
     {
         if (presetContextPress)
             return;
+        if (dialog == Dialog::Rename) presetEdit.pointerUp();
         listBarDragging = false;
         listGrabOffset = -1;
         libraryBarDragging = false;
@@ -4082,12 +4093,6 @@ namespace ambika_plugin
         {
             dragParam->endChangeGesture();
             dragParam = nullptr;
-            if (e.source.isMouse() && ! ambika_plugin::testNoCursorWarp)  // a test never moves the real cursor
-            {
-                auto source = e.source;
-                source.enableUnboundedMouseMovement (false);
-                source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());  // back on the knob
-            }
         }
         if (mouseFocus.param != nullptr)
         {
@@ -4121,6 +4126,7 @@ namespace ambika_plugin
 
     void PixelFaceplateView::mouseDoubleClick (const juce::MouseEvent& e)
     {
+        if (dialog == Dialog::Rename) return;
         if (presetContextPress || ! presetContextArea.isEmpty() || (e.mods.isPopupMenu() && (page == page_model::kPresets && dialog == Dialog::None)))
             return;
         if (std::exchange (pressSwallowed, false))
@@ -4559,8 +4565,18 @@ namespace ambika_plugin
             canvas.text7 (label, px + 8, y + 7, active ? D1 : LT);
             canvas.well (fx, y, fw, 20);
             canvas.fill (fx + 2, y + 2, fw - 4, 16, BLK);
-            canvas.text5 (presetEdit.shown (index, (fw - 12) / 6),
-                          fx + 6, y + 6, VON);
+            const int columns = (fw - 12) / 6, tx = fx + 6, ty = y + 6;
+            const int start = presetEdit.visibleStart (index, columns);
+            const auto& value = presetEdit.values[(size_t) index];
+            for (int i = 0; i < columns && start + i < value.length(); ++i)
+            {
+                const int x = tx + i * 6;
+                const bool selected = presetEdit.selected (index, start + i);
+                if (selected) canvas.fill (x, ty - 1, 6, 9, VON);
+                canvas.text5 (value.substring (start + i, start + i + 1), x, ty, selected ? BLK : VON);
+            }
+            if (active) canvas.fill (tx + (presetEdit.caret - start) * 6 - 1, ty - 1, 1, 9, VON);
+            presetEdit.layoutField (index, { px + 5, y, w - 13, 20 }, tx, 6, columns);
 
             addHit ({ px + 5, y, w - 13, 20 },
                     [this, index] { presetEdit.focus (index); });

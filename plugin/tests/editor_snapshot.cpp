@@ -943,9 +943,10 @@ namespace
             auto edit = [&]
             {
                 if (! clickLabel (*view, "EDIT")) return false;
-                typeView (*view, renamedName);
-                keyView (*view, juce::KeyPress::tabKey); typeView (*view, "GUI TAG");
-                keyView (*view, juce::KeyPress::tabKey); typeView (*view, "GUI AUTHOR");
+                const auto selectAll = [&] { view->keyPressed (juce::KeyPress ('A', juce::ModifierKeys::commandModifier, 'a')); };
+                selectAll(); typeView (*view, renamedName);
+                keyView (*view, juce::KeyPress::tabKey); selectAll(); typeView (*view, "GUI TAG");
+                keyView (*view, juce::KeyPress::tabKey); selectAll(); typeView (*view, "GUI AUTHOR");
                 return true;
             };
             const auto updated = file.loadFileAsString();

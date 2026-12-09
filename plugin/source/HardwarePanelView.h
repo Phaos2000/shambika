@@ -376,7 +376,6 @@ namespace ambika_plugin
         double lastNotchMs = 0.0;
         const void* lastNotchParam = nullptr;
         juce::Point<float> lastDragPoint;
-        juce::Point<int> dragKnobCentre;
         bool dragMoved = false;
         float dragAccum = 0.0f;  // DATA and key-range drags: movement not yet a step
         Kind dragKind = Kind::Plain;

@@ -3077,9 +3077,28 @@ namespace ambika_plugin
             fill (gr, kHeld, fx, y, fw, 20);
             frame (gr, active ? kLegend : kGrey, fx, y, fw, 20);
 
-            text (gr, upper (presetEdit.shown (index, 60)),
-                  fx + 6, y + 6, kLegend);
-
+            constexpr int columns = 60;
+            const int tx = g.q (fx + 6), ty = g.q (y + 6);
+            const int start = presetEdit.visibleStart (index, columns);
+            const auto& value = presetEdit.values[(size_t) index];
+            for (int i = 0; i < columns && start + i < value.length(); ++i)
+            {
+                const bool selected = presetEdit.selected (index, start + i);
+                const int x = tx + i * g.FA;
+                if (selected)
+                {
+                    gr.setColour (ink[kLegend]);
+                    gr.fillRect (x, ty - 1, g.FA, g.FH + 2);
+                }
+                drawText (gr, upper (value.substring (start + i, start + i + 1)), x, ty,
+                          ink[selected ? kHeld : kLegend], false);
+            }
+            if (active)
+            {
+                gr.setColour (ink[kLegend]);
+                gr.fillRect (tx + (presetEdit.caret - start) * g.FA - 1, ty - 1, 1, g.FH + 2);
+            }
+            presetEdit.layoutField (index, sc (px + 6, y, w - 12, 20), tx, g.FA, columns);
             hit (px + 6, y, w - 12, 20, label,
                  [this, index] { presetEdit.focus (index); });
         };
@@ -4394,6 +4413,15 @@ namespace ambika_plugin
             grabKeyboardFocus();
             refresh();
 
+            if (e.mods.isLeftButtonDown()
+                && presetEdit.pointerDown (toBase (e.getPosition()), e.mods.isShiftDown(), e.getNumberOfClicks() > 1))
+            {
+                doubleBlocked = true;
+                dirty = true;
+                repaint();
+                return;
+            }
+
             const auto* c = controlAt (toBase (e.getPosition()));
             if (c != nullptr && c->onClick)
             {
@@ -4509,7 +4537,6 @@ namespace ambika_plugin
             holdNextMs = juce::Time::getMillisecondCounterHiRes() + 350.0;
             holdFrom = e.position;
             holdArea = c->area;
-            dragKnobCentre = e.getPosition();  // the pointer comes back where it was pressed (UA-015)
             holdParam->beginChangeGesture();
             setIndex (holdParam, indexOf (holdParam) + holdStep, false);
             dirty = true;
@@ -4575,10 +4602,8 @@ namespace ambika_plugin
             if (isSyncRate (dragging))
                 kind = range.first == 0 ? knob_feel::Kind::Slow : knob_feel::Kind::Smooth;
             drag.begin (kind, range.second - range.first + 1, indexOf (dragging) - dragOffset);
-            dragKnobCentre = e.getPosition();  // the pointer comes back where it was pressed (UA-015)
             dragging->beginChangeGesture();
-            if (! testNoCursorWarp && dragKind != Kind::Bar && e.source.isMouse() && e.source.canDoUnboundedMovement())
-                e.source.enableUnboundedMouseMovement (true);
+            // Bounded relative drag: keep the normal pointer visible and stationary on release.
         }
     }
 
@@ -4587,7 +4612,14 @@ namespace ambika_plugin
         if (presetContextPress || ! presetContextArea.isEmpty())
             return;
         if (presetEditing)
+        {
+            if (presetEdit.pointerDrag (toBase (e.getPosition())))
+            {
+                dirty = true;
+                repaint();
+            }
             return;
+        }
         // Distances in editor pixels, whatever the size.
         const float stepPixels = (float) page_model::kStepDragPixels;
         const auto now = [this] { touchTime = juce::jmax (1u, juce::Time::getMillisecondCounter()); dirty = true; repaint(); };
@@ -4621,8 +4653,6 @@ namespace ambika_plugin
             dragOffset = 0;
             drag.begin (knob_feel::kindOf (engineIdOf (p), values), values, indexOf (p));
             lastDragPoint = e.position;
-            if (! testNoCursorWarp && e.source.isMouse() && e.source.canDoUnboundedMovement())
-                e.source.enableUnboundedMouseMovement (true);
             return;
         }
         if (dataDrag)
@@ -4675,10 +4705,11 @@ namespace ambika_plugin
         now();
     }
 
-    void HardwarePanelView::mouseUp (const juce::MouseEvent& e)
+    void HardwarePanelView::mouseUp (const juce::MouseEvent&)
     {
         if (presetContextPress)
             return;
+        if (presetEditing) presetEdit.pointerUp();
         if (! pressedKey.isEmpty())
         {
             pressedKey = {};
@@ -4698,13 +4729,6 @@ namespace ambika_plugin
         if (dragging != nullptr)
         {
             dragging->endChangeGesture();
-            if (! testNoCursorWarp && dragKind != Kind::Bar && e.source.isMouse() && e.source.isUnboundedMouseMovementEnabled())
-            {
-                // The pointer comes back where it was pressed: a plain click never moves it.
-                e.source.enableUnboundedMouseMovement (false);
-                auto source = e.source;
-                source.setScreenPosition (localPointToGlobal (dragKnobCentre).toFloat());
-            }
         }
         dragging = nullptr;
         dragKind = Kind::Plain;

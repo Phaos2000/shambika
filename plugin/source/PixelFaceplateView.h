@@ -302,7 +302,6 @@ namespace ambika_plugin
         knob_feel::WheelBurst<juce::RangedAudioParameter> wheelBurst;
         knob_feel::Drag drag;
         juce::Point<float> lastDragPoint;
-        juce::Point<int> dragKnobCentre;  // canvas point the pointer returns to after a drag
         void drawMultiPage();
         void drawSeqPage();
         void drawExtrasPage();

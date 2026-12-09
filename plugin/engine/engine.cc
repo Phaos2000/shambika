@@ -177,7 +177,8 @@ double Engine::GrooveRate(int64_t tick) const {
   return duration ? static_cast<double>(base) / duration : 1.0;
 }
 
-void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity) {
+void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
+                           bool loop_wrap) {
   const double ticks = ppq_position * 24.0;
   if (playing) {
     // Re-anchor at every host callback, not just at transport jumps.
@@ -196,14 +197,14 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity)
       parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_));
     }
   } else if (playing) {
-    // A jump or loop: start again from the new position. The engine runs
-    // ahead of the output by its latency, a fraction of a tick, which this
-    // tolerance absorbs.
-    if (discontinuity || std::fabs(ticks - song_ticks_) > 1.0) {
+    // A seek restarts all sequencers. A confirmed loop wrap repositions the
+    // rhythm grid but preserves any active arpeggio note and melodic phase.
+    if (loop_wrap || discontinuity || std::fabs(ticks - song_ticks_) > 1.0) {
       song_ticks_ = ticks;
       next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
       for (uint8_t i = 0; i < kNumParts; ++i) {
-        parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_));
+        parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
+                        loop_wrap);
       }
     }
   } else if (transport_playing_) {

@@ -913,6 +913,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			AMBIKA_TEST_ROOT_MAILBOX=1
 			AMBIKA_TEST_OVERSAMPLING=1
 			AMBIKA_TEST_LFO_TIMING=1
+			AMBIKA_TEST_ARP_LOOP=1
 			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
 			AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches")
 		target_compile_definitions(ambika_preset_test PRIVATE
@@ -931,6 +932,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		set_tests_properties(ambika_host_lfo_processor PROPERTIES ENVIRONMENT "SHAMBIKA_QA_LFO_TIMING=1")
 		add_test(NAME ambika_lfo_compat_processor COMMAND ambika_preset_test)
 		set_tests_properties(ambika_lfo_compat_processor PROPERTIES ENVIRONMENT "SHAMBIKA_QA_LFO_COMPAT=1")
+		add_test(NAME ambika_arp_loop_wrap COMMAND ambika_preset_test)
+		set_tests_properties(ambika_arp_loop_wrap PROPERTIES ENVIRONMENT "SHAMBIKA_QA_ARP_LOOP_WRAP=1")
 
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")

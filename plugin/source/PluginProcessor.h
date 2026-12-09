@@ -101,6 +101,17 @@ namespace ambika_plugin
         uint8_t voiceLevel (int voice) const { return voiceLevels[(size_t) voice].load (std::memory_order_relaxed); }
         uint8_t voiceOwner (int voice) const { return voiceOwners[(size_t) voice].load (std::memory_order_relaxed); }
         uint8_t voiceTriggers (int voice) const { return voiceTriggerCounts[(size_t) voice].load (std::memory_order_relaxed); }
+#if defined(AMBIKA_TEST_ARP_LOOP)
+        int arpGateCountForTimingTest()
+        {
+            const juce::ScopedLock lock (getCallbackLock());
+            int active = 0;
+            for (int v = 0; v < kNumVoices; ++v)
+                if (engine->voice (v).gate())
+                    ++active;
+            return active;
+        }
+#endif
         // Whether the host has enabled a voice's own output bus, and whether
         // the voice is playing on it (set to "own output" and enabled).
         bool voiceBusEnabled (int voice) const { return (voiceBusMask.load (std::memory_order_relaxed) >> voice) & 1; }

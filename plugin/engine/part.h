@@ -228,11 +228,12 @@ class Part {
 
   // Transport. Start() puts the sequencers where they would be at a given
   // clock tick (24 per quarter note from the song start), so that the next
-  // Clock() is that tick. Stop() lifts the sustain pedal and releases every
-  // note, held keys too (firmware Part::Stop).
+  // Clock() is that tick. A confirmed host loop wrap may preserve ARP phase
+  // while re-anchoring the rhythm mask. Stop() lifts the sustain pedal and
+  // releases every note, held keys too (firmware Part::Stop).
   // While the host transport is stopped the engine runs the clock free, as
   // the hardware's internal clock (see Engine::NoteOn).
-  void Start(uint32_t next_tick);
+  void Start(uint32_t next_tick, bool preserve_arpeggiator = false);
   void Stop();
   // Keys held (sustained ones too).
   uint8_t num_pressed_keys() const { return pressed_keys_.size(); }

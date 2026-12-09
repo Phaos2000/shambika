@@ -392,9 +392,14 @@ void Part::TouchClock() {
       midi_clock_tick_per_step, settings_.arp_divider);
 }
 
-void Part::Start(uint32_t next_tick) {
-  // Release whatever the sequencers were playing.
-  if (previous_generated_note_ != 0xff) {
+void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
+  // A host loop repositions the sequencer rhythm, but a held arpeggio must
+  // not be killed and restarted. Preserve its active note and melodic phase
+  // only when the part is actually arpeggiating held keys.
+  const bool keep_arpeggio = preserve_arpeggiator
+      && settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR
+      && pressed_keys_.size() != 0;
+  if (!keep_arpeggio && previous_generated_note_ != 0xff) {
     if (settings_.arp_direction == ARPEGGIO_DIRECTION_CHORD &&
         settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR) {
       for (uint8_t i = 0; i < pressed_keys_.size(); ++i) {
@@ -404,7 +409,7 @@ void Part::Start(uint32_t next_tick) {
       GeneratedNoteOff(previous_generated_note_);
     }
   }
-  previous_generated_note_ = 0xff;
+  if (!keep_arpeggio) previous_generated_note_ = 0xff;
   TouchClock();
   // The next pulse represents next_tick itself, not next_tick + 1.
   // Clear the previous interval on Start/Continue/SPP/host discontinuity.
@@ -438,8 +443,10 @@ void Part::Start(uint32_t next_tick) {
   }
   arp_pattern_mask_ = static_cast<uint16_t>(1 << (step % 16));
   current_rhythm_step_ = 0xff;
-  arp_direction_ = settings_.arp_direction == ARPEGGIO_DIRECTION_DOWN ? -1 : 1;
-  StartArpeggio();
+  if (!keep_arpeggio) {
+    arp_direction_ = settings_.arp_direction == ARPEGGIO_DIRECTION_DOWN ? -1 : 1;
+    StartArpeggio();
+  }
 }
 
 void Part::Stop() {

@@ -304,6 +304,133 @@ int main()
     presets.setDirectory (dir);
     presets.setUseTrash (false);
 
+    // Reproduce Renoise's actual VST3 loop contract: a 2-quarter-note
+    // cycle at 125 BPM, PPQ wrapping inside a 256-sample block, and the
+    // same held MIDI key being sent NoteOff/NoteOn at the loop boundary.
+    if (std::getenv ("SHAMBIKA_QA_ARP_LOOP_WRAP") != nullptr)
+    {
+        struct Head final : juce::AudioPlayHead
+        {
+            double bpm = 125.0, ppq = 0.0;
+            juce::int64 sample = 128;
+            bool playing = true, looping = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo position;
+                position.setBpm (bpm);
+                position.setPpqPosition (ppq);
+                position.setTimeInSamples (sample);
+                position.setIsPlaying (playing);
+                position.setIsLooping (looping);
+                position.setLoopPoints (LoopPoints { 0.0, 2.0 });
+                return position;
+            }
+        };
+
+        auto totalTriggers = [] (const AmbikaAudioProcessor& p)
+        {
+            int total = 0;
+            for (int v = 0; v < kNumVoices; ++v)
+                total += p.voiceTriggers (v);
+            return total;
+        };
+
+        auto runLoopCase = [&] (bool monotonicSampleCounter)
+        {
+            Head head;
+            AmbikaAudioProcessor p;
+            p.setPlayHead (&head);
+            p.setAllExtras (false);
+            for (int v = 0; v < kNumVoices; ++v)
+                set (p, voicePartId (v), 1.0f);
+            set (p, partChannelId (0), 1.0f);
+            set (p, "arp_mode", 1.0f);
+            set (p, "arp_direction", 0.0f);
+            set (p, "arp_octave", 1.0f);
+            set (p, "arp_pattern", 0.0f);
+            set (p, "arp_divider", 10.0f);  // 1/8: 12 MIDI-clock ticks.
+            p.prepareToPlay (48000.0, 256);
+
+            auto render = [&] (juce::int64 sample, double ppq, juce::MidiBuffer& midi)
+            {
+                head.sample = sample;
+                head.ppq = ppq;
+                juce::AudioBuffer<float> audio (2, 256);
+                audio.clear();
+                p.processBlock (audio, midi);
+                return p.arpGateCountForTimingTest();
+            };
+
+            // Renoise's block grid is offset by 128 samples from the loop
+            // origin. At the final block, the loop boundary falls at offset128.
+            for (int block = 0; block < 179; ++block)
+            {
+                const juce::int64 sample = 128 + block * 256;
+                juce::MidiBuffer midi;
+                if (block == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 0);
+                render (sample, (double) sample / 23040.0, midi);
+            }
+
+            juce::MidiBuffer boundary;
+            boundary.addEvent (juce::MidiMessage::noteOff (1, 48), 128);
+            boundary.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 128);
+            const int gatesAtBoundary = render (45952, 45952.0 / 23040.0, boundary);
+            const int triggersAtBoundary = totalTriggers (p);
+
+            // The next host callback is 128 samples into the new loop. Test
+            // both Renoise's project-sample wrap and a monotonic host counter.
+            const juce::int64 loopStartSample = monotonicSampleCounter ? 46208 : 128;
+            juce::MidiBuffer none;
+            const int gatesAfterWrap = render (loopStartSample, 128.0 / 23040.0, none);
+            const int triggersAfterWrap = totalTriggers (p);
+            const juce::String mode = monotonicSampleCounter ? "monotonic-sample" : "wrapped-project-sample";
+
+            check (gatesAtBoundary > 0, "ARP loop " + mode + ": note is generated on the boundary tick");
+            check (gatesAfterWrap > 0, "ARP loop " + mode + ": loop reposition does not release the active arp note");
+            check (triggersAfterWrap == triggersAtBoundary,
+                   "ARP loop " + mode + ": re-anchoring does not add a duplicate note trigger");
+
+            // No next 1/8 step is due until tick12, 44.5 blocks after loop
+            // start. The active note must remain gated throughout that gap.
+            for (int i = 1; i <= 43; ++i)
+            {
+                const juce::int64 sample = (monotonicSampleCounter ? 46208 : 128) + i * 256;
+                const double ppq = (double) ((128 + i * 256) % 46080) / 23040.0;
+                render (sample, ppq, none);
+            }
+            const int gatesBeforeNextStep = p.arpGateCountForTimingTest();
+            const int triggersBeforeNextStep = totalTriggers (p);
+            const juce::int64 nextSample = (monotonicSampleCounter ? 46208 : 128) + 44 * 256;
+            const double nextPpq = (double) ((128 + 44 * 256) % 46080) / 23040.0;
+            const int gatesAfterNextStep = render (nextSample, nextPpq, none);
+            const int triggersAfterNextStep = totalTriggers (p);
+            check (gatesBeforeNextStep > 0 && gatesAfterNextStep > 0,
+                   "ARP loop " + mode + ": gate stays continuous through the next 1/8 step");
+            check (triggersAfterNextStep == triggersBeforeNextStep + 1,
+                   "ARP loop " + mode + ": next 1/8 step triggers once at its musical boundary");
+
+            // A genuine seek while loop mode is enabled must still restart
+            // the arp; only a PPQ wrap matching the declared loop points is
+            // classified as a loop.
+            render (25344, 1.1, none);
+            check (p.arpGateCountForTimingTest() == 0,
+                   "ARP loop " + mode + ": a non-boundary seek still releases/restarts the arp");
+
+            p.setPlayHead (nullptr);
+            p.releaseResources();
+        };
+
+        runLoopCase (false);
+        runLoopCase (true);
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("ARP_LOOP_WRAP: %s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
+
     // Focused compatibility regression: deliver actual MIDI realtime
     // messages through processBlock rather than calling engine pulse methods.
     if (std::getenv ("SHAMBIKA_QA_LFO_COMPAT") != nullptr)

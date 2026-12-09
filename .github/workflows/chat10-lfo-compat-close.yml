@@ -1,0 +1,62 @@
+name: Chat 10 focused stepped-LFO recovery and processor compatibility
+on:
+  push:
+    branches: [qa/chat10-lfo-compat-close-20261208]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-lfo-compat-close
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  ACCEPTED_PRODUCTION: 47d82db566272bac29193447041e5e824eee43b9
+  TEST_ORACLE: d6501e9cb89826e3db08cd184ed3301cf106260e
+jobs:
+  closure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Exact production identity and test-only recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$TEST_ORACLE"
+          test "$(git rev-parse "$TEST_ORACLE^")" = "$ACCEPTED_PRODUCTION"
+          git diff --exit-code "$ACCEPTED_PRODUCTION" HEAD -- plugin/engine common/lfo.h plugin/source
+          test "$(git diff --name-only "$ACCEPTED_PRODUCTION" "$TEST_ORACLE" | wc -l)" = 2
+          printf 'production=%s\nqa_oracle=%s\nprevious_engine_run=48225845620\nworkflow=%s\n' "$ACCEPTED_PRODUCTION" "$TEST_ORACLE" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+      - name: Recheck only the six stepped rows with corrected progression oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          nice -n 5 cmake --build build --parallel 2 --target ambika_lfo_compat_test 2>&1 | tee evidence/engine-build.log
+          build/ambika_lfo_compat_test --pulse-stepped-two | tee evidence/stepped-recovery.csv
+          grep '^PULSE_VERDICT,engine,6,0,PASS' evidence/stepped-recovery.csv
+      - name: Complete previously unexecuted actual processor pulse tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/processor-build.log
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_LFO_COMPAT=1 "$(find build -type f -name ambika_preset_test -executable -print -quit)" > evidence/processor-pulse.csv 2>&1
+          result=$?
+          set -e
+          grep '^PULSE_VERDICT,processor,' evidence/processor-pulse.csv
+          grep '^PULSE_VERDICT,processor,306,0,PASS' evidence/processor-pulse.csv
+          test "$result" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-lfo-compat-closure
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,85 @@
+name: Chat 10 Renoise Pattern-mode loop preservation qualification
+on:
+  push:
+    branches: [qa/chat10-arp-pattern-loop-r5-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp-pattern-loop-r5-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 25bbdadcde684b0ef4c2e40c0ccbdb6596effa76
+  CANDIDATE: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+jobs:
+  processor-pattern-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify exact source and changed-file scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git diff --check "$BASE" HEAD
+          changed="$(git diff --name-only "$BASE" "$CANDIDATE" | sort)"
+          expected="$(printf '%s\n' plugin/CMakeLists.txt plugin/engine/part.cc plugin/tests/preset_test.cpp | sort)"
+          test "$changed" = "$expected"
+          printf 'baseline=%s\ncandidate=%s\nqa=%s\n' "$BASE" "$CANDIDATE" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: Reproduce Pattern-mode transport-release failure on previous source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$BASE" -- plugin/engine/part.cc
+          git diff --exit-code "$BASE" -- plugin/engine/part.cc
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/baseline-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_PATTERN_LOOP_WRAP=1 "$bin" > evidence/baseline-pattern-loop.log 2>&1
+          rc=$?
+          set -e
+          printf 'baseline_exit=%s\n' "$rc" | tee evidence/baseline-status.txt
+          cat evidence/baseline-pattern-loop.log
+          test "$rc" = 1
+          grep -F 'PASS: Pattern loop wrapped-project-sample: boundary note remains gated' evidence/baseline-pattern-loop.log
+          grep -F 'PASS: Pattern loop monotonic-sample: boundary note remains gated' evidence/baseline-pattern-loop.log
+          grep -F 'PASS: Pattern loop: same-sample note off/on away from loop end still releases normally' evidence/baseline-pattern-loop.log
+          grep -F 'FAIL: Pattern loop wrapped-project-sample: transport re-anchor preserves the sounding pattern note' evidence/baseline-pattern-loop.log
+          grep -F 'FAIL: Pattern loop monotonic-sample: transport re-anchor preserves the sounding pattern note' evidence/baseline-pattern-loop.log
+      - name: Verify note-pattern preservation and previous ARP regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$CANDIDATE" -- plugin/engine/part.cc
+          git diff --exit-code "$CANDIDATE" -- plugin/engine/part.cc
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/candidate-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          xvfb-run -a env SHAMBIKA_QA_PATTERN_LOOP_WRAP=1 "$bin" > evidence/candidate-pattern-loop.log 2>&1
+          cat evidence/candidate-pattern-loop.log
+          grep -F 'PATTERN_LOOP_WRAP: PASS (0 failures)' evidence/candidate-pattern-loop.log
+          xvfb-run -a env SHAMBIKA_QA_ARP_LOOP_WRAP=1 "$bin" > evidence/candidate-arp-loop.log 2>&1
+          cat evidence/candidate-arp-loop.log
+          grep -F 'ARP_LOOP_WRAP: PASS (0 failures)' evidence/candidate-arp-loop.log
+          xvfb-run -a env SHAMBIKA_QA_ARP_START_RESET=1 "$bin" > evidence/candidate-arp-start-reset.log 2>&1
+          cat evidence/candidate-arp-start-reset.log
+          grep -F 'ARP_START_RESET: PASS (0 failures)' evidence/candidate-arp-start-reset.log
+          printf 'candidate_exit=0\n' | tee evidence/candidate-status.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-arp-pattern-loop-r5-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

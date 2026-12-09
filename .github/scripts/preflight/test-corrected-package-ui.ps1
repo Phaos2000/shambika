@@ -289,7 +289,7 @@ function TestPresetDialogs($uiHost,[string]$presetName){
   }else{
     if(!(PanelClick $uiHost 'LIBRARY')){throw 'Panel LIBRARY page not accessible'}
     if(!(PanelClick $uiHost 'origin USER')){throw 'Panel USER origin filter not accessible'}
-    if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage 'library-selection-debug.json');throw "Panel preset row not accessible: $presetName"}
+    $libraryRowName='library '+$presetName.ToLowerInvariant();if(!(PanelClick $uiHost $libraryRowName)){DumpUIA $uiHost (Join-Path $uiHost.stage 'library-selection-debug.json');throw "Panel preset row not accessible: $libraryRowName"}
   }
   $original=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
   $lock=ProtectPreset $file
@@ -501,21 +501,20 @@ function TestPanelControls($uiHost){
 
 }
 # Create one native preset through the actual packaged Pixel SAVE AS dialog.
-# Clone that valid file under a second disposable name for the second theme's
-# deletion-dialog test; this avoids a second SAVE AS UI setup operation.
+# Reuse the same verified native fixture sequentially for Panel and Pixel deletion;
+# restore the original bytes between themes to avoid duplicate display names.
 $fixtureHost=$null
 try{
   $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root 'fixture-maker-AQAUPANEL')
   TestPixelFixtureSave $fixtureHost 'AQAUPANEL'
 }finally{Stop-Host $fixtureHost}
 $panelFixture=Join-Path $script:presetDir 'AQAUPANEL.eurekapreset'
-$pixelFixture=Join-Path $script:presetDir 'AQAUPIXEL.eurekapreset'
+$fixtureBackup=Join-Path $root 'AQAUPANEL-fixture-backup.eurekapreset'
 if(!(Test-Path -LiteralPath $panelFixture)){throw "Verified Pixel SAVE AS fixture missing: $panelFixture"}
-Copy-Item -LiteralPath $panelFixture -Destination $pixelFixture -ErrorAction Stop
-$sourceHash=(Get-FileHash -LiteralPath $panelFixture -Algorithm SHA256).Hash
-$copyHash=(Get-FileHash -LiteralPath $pixelFixture -Algorithm SHA256).Hash
-if($sourceHash -cne $copyHash -or (Get-Item $pixelFixture).Length -le 0){throw 'Disposable Pixel deletion fixture clone failed exact-byte verification'}
-[ordered]@{source=$panelFixture;clone=$pixelFixture;source_sha256=$sourceHash;clone_sha256=$copyHash;bytes=(Get-Item $pixelFixture).Length;created_by='Filesystem copy of verified native Pixel SAVE AS fixture'}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $root 'AQAUPIXEL-fixture-clone-receipt.json')
+Copy-Item -LiteralPath $panelFixture -Destination $fixtureBackup -ErrorAction Stop
+$fixtureHash=(Get-FileHash -LiteralPath $panelFixture -Algorithm SHA256).Hash
+if((Get-FileHash -LiteralPath $fixtureBackup -Algorithm SHA256).Hash -cne $fixtureHash){throw 'Disposable preset backup failed exact-byte verification'}
+[ordered]@{preset=$panelFixture;backup=$fixtureBackup;sha256=$fixtureHash;bytes=(Get-Item $panelFixture).Length;created_by='Actual Pixel SAVE AS; same file reused sequentially across themes'}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $root 'AQAUPANEL-fixture-backup-receipt.json')
 $panelHost=$null;$pixelHost=$null
 try{
   $panelHost=Start-Host 'hardware' 4 (Join-Path $root 'panel')
@@ -523,13 +522,16 @@ try{
   TestPanelControls $panelHost
   $panelDelete=TestPresetDialogs $panelHost 'AQAUPANEL'
   Record 'Panel-preset-delete-modal' $panelHost.theme $panelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $panelHost.stage 'delete-success-feedback.png') 'PASS' ($panelDelete|ConvertTo-Json -Compress)
-}finally{Stop-Host $panelHost}
+}finally{
+  Stop-Host $panelHost
+  if(Test-Path -LiteralPath $fixtureBackup){Copy-Item -LiteralPath $fixtureBackup -Destination $panelFixture -Force}
+}
 try{
   $pixelHost=Start-Host 'pixel' 2 (Join-Path $root 'pixel')
   [void](Capture $pixelHost '00-base.png');[void](Snap $pixelHost 'pixel-baseline')
   TestPixelPanels $pixelHost
   TestPixelControls $pixelHost
-  $pixelDelete=TestPresetDialogs $pixelHost 'AQAUPIXEL'
+  $pixelDelete=TestPresetDialogs $pixelHost 'AQAUPANEL'
   Record 'Pixel-preset-delete-modal' $pixelHost.theme $pixelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $pixelHost.stage 'delete-success-feedback.png') 'PASS' ($pixelDelete|ConvertTo-Json -Compress)
 }finally{Stop-Host $pixelHost}
 $remaining=@()

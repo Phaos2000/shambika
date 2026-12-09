@@ -166,6 +166,20 @@ namespace ambika_plugin
         void setImportsYam(bool on) { yamImport.store(on, std::memory_order_relaxed); }
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
+#if defined(AMBIKA_TEST_ARP_TRANSPORT)
+        int arpNoteForTimingTest()
+        {
+            const juce::ScopedLock lock (getCallbackLock());
+            int note = -1;
+            for (int v=0;v<kNumVoices;++v)
+                if (engine->voice(v).gate())
+                {
+                    if (note >= 0) return -2;  // more than one active note
+                    note = engine->voice(v).pitch_target()/128;
+                }
+            return note;
+        }
+#endif
 #if defined(AMBIKA_TEST_LFO_TIMING)
         int lfoValueForTimingTest (int i)
         {

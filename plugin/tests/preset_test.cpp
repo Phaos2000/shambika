@@ -304,6 +304,132 @@ int main()
     presets.setDirectory (dir);
     presets.setUseTrash (false);
 
+    // Exact multi-bar melody witness, not a rhythm-step-only readback.
+    // Pattern 1 (firmware table index 0) has 8 active sixteenths per bar.
+    // With three held notes the bar's first pitch must rotate 64,60,67.
+    if (std::getenv ("SHAMBIKA_QA_ARP_TRANSPORT") != nullptr)
+    {
+        struct Head final : juce::AudioPlayHead {
+            double bpm = 120., ppq = 0.;
+            juce::int64 sample = 0;
+            bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override {
+                PositionInfo pos;
+                pos.setBpm(bpm); pos.setPpqPosition(ppq);
+                pos.setTimeInSamples(sample); pos.setIsPlaying(playing);
+                return pos;
+            }
+        };
+        enum Mode { clean, one_sample, sample_rebase, true_loop_wrap, true_loop_continuous };
+        const char* modes[] = {"continuous","one-sample-bar-jitter","sample-rebase-ppq-continuous",
+                               "true-loop-samples-wrap","true-loop-samples-continuous"};
+        constexpr int melody[] = {64,67,60};
+        int rows = 0, failed = 0;
+        for (double rate : {44100.,48000.,96000.})
+            for (double bpm : {120.,125.})
+                for (int mode : {clean,one_sample,sample_rebase,true_loop_wrap,true_loop_continuous})
+                {
+                    Head head; head.bpm=bpm;
+                    AmbikaAudioProcessor p;
+                    p.setPlayHead(&head);
+                    p.setAllExtras(false);
+                    for(int v=0;v<ambika::plugin::kNumVoices;++v) set(p,voicePartId(v),1.f);
+                    set(p,partChannelId(0),1.f);
+                    set(p,"arp_mode",1.f); set(p,"arp_direction",0.f);
+                    set(p,"arp_octave",1.f); set(p,"arp_pattern",0.f);
+                    set(p,"arp_divider",10.f);
+                    p.prepareToPlay(rate,128);
+                    constexpr int bars=8, notes=bars*8;
+                    const auto barFrames=static_cast<int64_t>(std::llround(rate*240./bpm));
+                    const double period=barFrames/8.;
+                    const int64_t total=bars*barFrames;
+                    int64_t at=0;
+                    int block=0, previous=-1, wrongNotes=0, wrongRests=0, multiGates=0, checkedNotes=0, checkedRests=0;
+                    int unexpectedOnsets=0, duplicateOnsets=0;
+                    std::array<int,notes> observed{};
+                    std::array<double,notes> onset{};
+                    onset.fill(-1.);
+                    bool loop=mode==true_loop_wrap || mode==true_loop_continuous;
+                    auto expected=[&](int k){return melody[(loop?k%8:k)%3];};
+                    const int chunks[]={31,64,97,127};
+                    while(at<total) {
+                        const auto within=at%barFrames, bar=at/barFrames;
+                        int n=static_cast<int>(std::min<int64_t>({chunks[block++&3],total-at,barFrames-within}));
+                        head.ppq=(loop?within:at)*4./barFrames;
+                        head.sample=(mode==sample_rebase || mode==true_loop_wrap)?within:at;
+                        if(mode==one_sample && bar>0 && within==0)head.sample+=(bar&1)?1:-1;
+                        juce::AudioBuffer<float> audio(2,n); audio.clear();
+                        juce::MidiBuffer midi;
+                        if(at==0)for(int note:{60,64,67})
+                            midi.addEvent(juce::MidiMessage::noteOn(1,note,juce::uint8(100)),0);
+                        p.processBlock(audio,midi);
+                        const int value=p.arpNoteForTimingTest();
+                        const int64_t end=at+n;
+                        multiGates+=value==-2;
+                        if(value>=0 && value!=previous) {
+                            const int k=static_cast<int>(std::llround(end/period));
+                            const double error=1000.*(end-k*period)/rate;
+                            if(k>=0 && k<notes && std::abs(error)<=7. && value==expected(k)) {
+                                if(onset[k]<0.)onset[k]=std::abs(error);else ++duplicateOnsets;
+                            } else if(k>=0 && k<notes) ++unexpectedOnsets;
+                        }
+                        previous=value;
+                        // Native SRC lookahead may expose a transition slightly
+                        // early; independently inspect the sustained note and rest.
+                        while(checkedNotes<notes) {
+                            auto t=static_cast<int64_t>(std::llround(checkedNotes*period+rate*.020));
+                            if(t>end)break;
+                            observed[checkedNotes]=value;
+                            wrongNotes+=value!=expected(checkedNotes++);
+                        }
+                        while(checkedRests<notes) {
+                            auto t=static_cast<int64_t>(std::llround((checkedRests+.75)*period));
+                            if(t>end)break;
+                            wrongRests+=value!=-1;++checkedRests;
+                        }
+                        at=end;
+                    }
+                    int witnessed=0;double maxMs=0.;
+                    for(double t:onset)if(t>=0.){++witnessed;maxMs=std::max(maxMs,t);}
+                    // Loop wraps may produce an additional control-block edge
+                    // inside existing SRC lookahead. Report extra edges, but
+                    // do not let them disguise a wrong note or a missing onset.
+                    const bool pass=checkedNotes==notes && checkedRests==notes &&
+                        wrongNotes==0 && wrongRests==0 && multiGates==0 && witnessed==notes &&
+                        (loop || (unexpectedOnsets==0 && duplicateOnsets==0));
+                    std::printf("ARP_BAR,%.0f,%.0f,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,",
+                        rate,bpm,modes[mode],checkedNotes,wrongNotes,checkedRests,wrongRests,
+                        witnessed,multiGates,unexpectedOnsets,duplicateOnsets,maxMs);
+                    for(int b=0;b<bars;++b)std::printf("%s%d",b?":":"",observed[b*8]);
+                    std::printf(",%s\n",pass?"PASS":"FAIL");
+                    ++rows;failed+=!pass;
+                    p.setPlayHead(nullptr);p.releaseResources();
+                }
+        // Retain the already accepted intentional sub-tick seek behavior.
+        // The sequence's indicator must reset, then re-anchor on a real seek.
+        for(double rate:{44100.,48000.,96000.})
+        {
+            Head head; head.ppq=1.;head.sample=static_cast<juce::int64>(rate*.5);
+            AmbikaAudioProcessor p;p.setPlayHead(&head);
+            set(p,"arp_divider",10.f);set(p,"seq1_steps",16.f);
+            p.prepareToPlay(rate,128);
+            auto block=[&](){juce::AudioBuffer<float> audio(2,128);audio.clear();juce::MidiBuffer midi;p.processBlock(audio,midi);return p.currentStep(0,0);};
+            const int startStep=block();
+            head.sample+=static_cast<juce::int64>(rate/480.);
+            head.ppq+=1./240.;
+            const int seekStep=block();
+            head.sample=static_cast<juce::int64>(rate*.5);head.ppq=1.;
+            const int backStep=block();
+            const bool pass=startStep==4&&seekStep==-1&&backStep==4;
+            std::printf("ARP_SEEK,%.0f,%d,%d,%d,%s\n",rate,startStep,seekStep,backStep,pass?"PASS":"FAIL");
+            ++rows;failed+=!pass;p.setPlayHead(nullptr);p.releaseResources();
+        }
+        std::printf("ARP_VERDICT,%d,%d,%s\n",rows,failed,failed?"FAIL":"PASS");
+        PresetManager::documentsFolder()=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();dir.deleteRecursively();settingsFile.deleteFile();
+        return failures||failed?1:0;
+    }
+
     // Focused compatibility regression: deliver actual MIDI realtime
     // messages through processBlock rather than calling engine pulse methods.
     if (std::getenv ("SHAMBIKA_QA_LFO_COMPAT") != nullptr)

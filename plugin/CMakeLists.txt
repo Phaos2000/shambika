@@ -23,6 +23,7 @@ endif()
 option(AMBIKA_BUILD_PLUGIN "Build the JUCE plug-in (needs the JUCE submodule)" ON)
 option(AMBIKA_TEST_ISOLATED_PATHS "Route the staged VST3 to disposable settings/Documents paths" OFF)
 set(AMBIKA_TEST_DATA_ROOT "" CACHE PATH "Disposable root for isolated VST3 acceptance")
+option(AMBIKA_BUILD_HOST_TIMING_TRACE "Enable diagnostic-only host timing trace (never ship)" OFF)
 
 get_filename_component(AMBIKA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(AMBIKA_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -225,6 +226,9 @@ else()
 		"SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/engine/shim/avr/pgmspace.h\"")
 endif()
 
+if(AMBIKA_BUILD_HOST_TIMING_TRACE)
+    target_compile_definitions(ambika_engine PUBLIC AMBIKA_HOST_TIMING_TRACE=1)
+endif()
 # Compile only the filter and SRC kernels for AVX2. The dispatcher and the
 # rest of the engine must still run on machines without AVX2.
 option(AMBIKA_ENABLE_AVX2_BATCH "Enable runtime-dispatched AVX2 filters and SRC" ON)

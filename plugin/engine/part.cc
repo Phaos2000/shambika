@@ -12,6 +12,10 @@
 // voicecard_tx (SPI). Here the same calls go straight to VoiceCard objects.
 
 #include "part.h"
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+#include "host_timing_trace.h"
+namespace htt = ambika::host_timing_trace;
+#endif
 
 #include <string.h>
 
@@ -470,6 +474,12 @@ void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {
   if (!AcceptNote(note)) {
     return;  // As InternalNoteOn on the hardware, also when shared voices play it.
   }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("generated_on",
+      {index_, note, velocity, settings_.arp_mode, sequencer_step_[2],
+       current_rhythm_step_, previous_generated_note_, pressed_keys_.size()},
+      {});
+#endif
   if (note_sink_ != nullptr) {
     note_sink_->PartNoteOn(index_, note, velocity);
   } else {
@@ -481,6 +491,12 @@ void Part::GeneratedNoteOff(uint8_t note) {
   if (note == 0xff) {
     return;
   }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("generated_off",
+      {index_, note, settings_.arp_mode, sequencer_step_[2],
+       current_rhythm_step_, previous_generated_note_, pressed_keys_.size()},
+      {});
+#endif
   if (note_sink_ != nullptr) {
     note_sink_->PartNoteOff(index_, note);
   } else {
@@ -503,6 +519,12 @@ void Part::ClockSequencer() {
         static_cast<int16_t>(step.note) +
         pressed_keys_.most_recent_note().note - 60, 0, 127));
     const uint8_t velocity = step.velocity;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    htt::push("pattern_step",
+        {index_, sequencer_step_[2], note, velocity, step.gate, step.legato,
+         previous_generated_note_, pressed_keys_.size()},
+        {});
+#endif
     if (!step.gate) {
       // Just kill the previous note.
       GeneratedNoteOff(previous_generated_note_);

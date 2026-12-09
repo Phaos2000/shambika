@@ -226,6 +226,10 @@ class Engine : private PartNoteSink {
               float* const* voice_outputs = nullptr);
 
   int latency_samples() const { return latency_samples_; }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  double input_frames_ahead_of_host() const { return resamplers_->left.input_frames_ahead_of_host(); }
+  uint64_t render_control_block_count() const { return render_control_block_count_; }
+#endif
 
   // Activity of each voice for the UI: the VCA CV of the last block (0..255).
   uint8_t voice_level(int voice) const { return voices_[voice].vca(); }
@@ -318,6 +322,9 @@ class Engine : private PartNoteSink {
   bool free_running_ = false;
   uint16_t idle_ticks_ = 0;
   int latency_samples_ = 0;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  uint64_t render_control_block_count_ = 0;
+#endif
 
   DISALLOW_COPY_AND_ASSIGN(Engine);
 };

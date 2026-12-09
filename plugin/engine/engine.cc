@@ -2,6 +2,10 @@
 
 #include "engine.h"
 #include "dsp_cpu.h"
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+#include "host_timing_trace.h"
+namespace htt = ambika::host_timing_trace;
+#endif
 
 #if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
 #include <bit>
@@ -71,6 +75,9 @@ void Engine::Init(double host_sample_rate) {
   song_ticks_ = 0.0;
   host_lfo_ticks_ = 0.0;
   next_tick_ = 0;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  render_control_block_count_ = 0;
+#endif
   transport_playing_ = false;
   external_clock_ = false;
   external_running_ = false;
@@ -179,6 +186,14 @@ double Engine::GrooveRate(int64_t tick) const {
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
                            bool loop_wrap, bool preserve_arpeggiator) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("transport",
+      {playing, transport_playing_, discontinuity, loop_wrap, preserve_arpeggiator,
+       static_cast<int64_t>(next_tick_), external_clock_, external_running_},
+      {ppq_position, tempo_bpm_, song_ticks_,
+       resamplers_->left.input_frames_ahead_of_host(),
+       host_sample_rate_, kNativeSampleRate * oversampling_});
+#endif
   const bool preserve_arp = loop_wrap || preserve_arpeggiator;
   const double ticks = ppq_position * 24.0;
   if (playing) {
@@ -686,6 +701,11 @@ void Engine::AllSoundOff() {
 }
 
 void Engine::RenderControlBlock() {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  const uint64_t traceBlock = render_control_block_count_++;
+  const double aheadBefore = resamplers_->left.input_frames_ahead_of_host();
+  htt::current.native = static_cast<int64_t>(traceBlock);
+#endif
   // Controller side: MIDI clock ticks for synced LFOs, then the part LFOs.
   const double control_rate = kNativeSampleRate / kAudioBlockSize;
   // Ticks due by the start of this block, then advance the clock.
@@ -695,6 +715,11 @@ void Engine::RenderControlBlock() {
   while (clocked && static_cast<double>(next_tick_) <= song_ticks_) {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    htt::push("musical_tick",
+        {static_cast<int64_t>(next_tick_), transport_playing_, free_running_, external_clock_},
+        {song_ticks_, tempo_bpm_, aheadBefore});
+#endif
     const bool in_song = next_tick_ >= 0;
     ++next_tick_;
     if (!in_song) {
@@ -807,6 +832,16 @@ void Engine::RenderControlBlock() {
     }
   }
   resamplers_->left.PushStereo(resamplers_->right, block_left_, block_right_, n);
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("control",
+      {static_cast<int64_t>(traceBlock), static_cast<int64_t>(next_tick_),
+       transport_playing_, free_running_, external_clock_, oversampling_,
+       latency_samples_, direct_mask_},
+      {aheadBefore, resamplers_->left.input_frames_ahead_of_host(),
+       song_ticks_, tempo_bpm_, host_sample_rate_, kNativeSampleRate,
+       kNativeSampleRate / kAudioBlockSize,
+       1000.0 * kAudioBlockSize / kNativeSampleRate});
+#endif
 }
 
 #if defined(_MSC_VER)
@@ -815,6 +850,9 @@ __declspec(noinline)
 __attribute__((noinline))
 #endif
 bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  const int64_t traceHostStart = htt::current.segment;
+#endif
   for(int v=0;v<kNumVoices;++v)
     if(!voice_level(v)||!voice_outputs[2*v]||!voice_outputs[2*v+1]) return false;
   Resampler* ls[kNumVoices+1]={&resamplers_->left},*rs[kNumVoices+1]={&resamplers_->right};
@@ -824,6 +862,9 @@ bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voic
     outs[v+1]=voice_outputs[2*v]; rights[v+1]=voice_outputs[2*v+1];
   }
   for(int i=0;i<n;++i){
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    htt::current.segment = traceHostStart + i;
+#endif
     while(!resamplers_->left.CanPop()) RenderControlBlock();
     Resampler::PopStereoGroup(ls,rs,outs,rights,kNumVoices+1,i);
   }
@@ -857,7 +898,13 @@ bool Engine::RenderThreeDirect(float* left, float* right, int num_samples,
   }
 
   // Include silent routes so every routed stream advances with the main mix.
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  const int64_t traceHostStart = htt::current.segment;
+#endif
   for (int frame = 0; frame < num_samples; ++frame) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    htt::current.segment = traceHostStart + frame;
+#endif
     while (!resamplers_->left.CanPop()) RenderControlBlock();
     Resampler::PopStereoGroup(left_resamplers, right_resamplers, left_outputs,
                               right_outputs, kPairs, frame);
@@ -880,7 +927,13 @@ void Engine::Render(float* left, float* right, int num_samples,
       std::popcount(static_cast<unsigned>(direct_mask_)) == 3 && DspAvx2Enabled() &&
       RenderThreeDirect(left, right, num_samples, voice_outputs)) return;
 #endif
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  const int64_t traceHostStart = htt::current.segment;
+#endif
   for (int i = 0; i < num_samples; ++i) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    htt::current.segment = traceHostStart + i;
+#endif
     while (!resamplers_->left.CanPop()) {
       RenderControlBlock();
     }

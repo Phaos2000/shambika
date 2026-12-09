@@ -18,6 +18,9 @@
 #include "StorageClipboard.h"
 #include "PluginParameterEventSink.h"
 #include "engine.h"
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+#include "../engine/host_timing_trace.h"
+#endif
 
 namespace ambika_plugin
 {
@@ -355,6 +358,9 @@ namespace ambika_plugin
         void publishNrpnToHost();
         void clearNrpnPending();
         void timerCallback() override;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+        void flushHostTimingTrace();
+#endif
         uint8_t midiProgramPartMask (uint8_t channel) const;
         struct MidiProgramRequest { uint32_t epoch = 0; uint8_t bank = 0, slot = 0, parts = 0; };
         void enqueueMidiProgram (uint8_t channel, uint8_t slot);
@@ -429,6 +435,15 @@ namespace ambika_plugin
         std::atomic<float>* clockRelease = nullptr;
         MidiClockFollower midiClock;
         int64_t sampleClock = 0;  // samples since prepareToPlay, for MIDI clock timing
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+        std::unique_ptr<ambika::host_timing_trace::Buffer> hostTimingTrace;
+        std::atomic<bool> hostTimingTraceCapture { false };
+        std::atomic<bool> hostTimingTraceFlushPending { false };
+        std::atomic<bool> hostTimingTraceFlushing { false };
+        bool hostTimingTraceHasStarted = false; // audio thread only
+        uint64_t hostTimingTraceBlock = 0;       // audio thread only
+        int64_t hostTimingTraceStartFrame = -1;  // audio thread only
+#endif
         int64_t expectedHostSample = 0;
         bool expectedHostSampleValid = false;
         double transportSampleRate = 0.0;

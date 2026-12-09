@@ -2119,7 +2119,7 @@ int main (int argc, char** argv)
             if (! panel->isSaving()) { panel->openSave(); paintView (*panel); }
             const auto label = preset_sort::fullTypeLabel (type);
             scopes &= clickLabel (*panel, label);
-            const auto name = "000 " + label;
+            const auto name = juce::String ("000 ") + label;
             typeView (*panel, name.toUpperCase().paddedRight (' ', 16));
             const auto expected = preset_sort::destination (manager, type, name.toUpperCase());
             scopes &= action ("SAVE AS") && ! panel->isSaving() && expected.existsAsFile();

@@ -24,10 +24,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          test "$(git rev-parse HEAD^)" = "6efe2270c9527818a3f79f59d2dadd84b0c48dc4"
+          git merge-base --is-ancestor "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" HEAD
+          git diff --exit-code "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" HEAD -- plugin/source plugin/engine plugin/resources
+          test "$(git diff --name-only "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" HEAD | sort)" = "$(printf '%s\n' .github/workflows/chat7-compact-save-400.yml plugin/tests/editor_snapshot.cpp)"
           git diff --check a5dfa926414149903367ff94f91eaf9b2241c271 HEAD
-          git diff --name-only a5dfa926414149903367ff94f91eaf9b2241c271 HEAD^ | tee evidence/changed-files.txt
-          test "$(git diff --name-only a5dfa926414149903367ff94f91eaf9b2241c271 HEAD^ -- plugin/source)" = plugin/source/HardwarePanelView.cpp
+          git diff --name-only a5dfa926414149903367ff94f91eaf9b2241c271 "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" | tee evidence/changed-files.txt
+          test "$(git diff --name-only a5dfa926414149903367ff94f91eaf9b2241c271 "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" -- plugin/source)" = plugin/source/HardwarePanelView.cpp
           git diff --exit-code 374779c3b0f5610e8a610da73efd9760e0e41f75 HEAD -- common/lfo.h plugin/engine plugin/source/KnobFeel.h
           printf 'source=%s\nqa=%s\n' "6efe2270c9527818a3f79f59d2dadd84b0c48dc4" "$(git rev-parse HEAD)" | tee evidence/source.txt
       - name: Compile only the editor snapshot executable

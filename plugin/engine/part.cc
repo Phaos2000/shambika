@@ -393,13 +393,16 @@ void Part::TouchClock() {
 }
 
 void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
-  // A host loop or a one-callback transport restart repositions the
-  // sequencer rhythm, but a held arpeggio must not be killed and restarted.
-  // Preserve its active note and melodic phase only for held ARP keys.
-  const bool keep_arpeggio = preserve_arpeggiator
-      && settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR
-      && pressed_keys_.size() != 0;
-  if (!keep_arpeggio && previous_generated_note_ != 0xff) {
+  // A host loop or one-callback transport restart repositions the sequencer
+  // grid, but a held ARP or note-pattern note must not be killed and restarted.
+  const bool has_held_generated_note = preserve_arpeggiator
+      && pressed_keys_.size() != 0 && previous_generated_note_ != 0xff;
+  const bool keep_arpeggio = has_held_generated_note
+      && settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR;
+  const bool keep_pattern_note = has_held_generated_note
+      && settings_.arp_mode == ARP_SEQUENCER_MODE_NOTE;
+  const bool keep_generated_note = keep_arpeggio || keep_pattern_note;
+  if (!keep_generated_note && previous_generated_note_ != 0xff) {
     if (settings_.arp_direction == ARPEGGIO_DIRECTION_CHORD &&
         settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR) {
       for (uint8_t i = 0; i < pressed_keys_.size(); ++i) {
@@ -409,7 +412,7 @@ void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
       GeneratedNoteOff(previous_generated_note_);
     }
   }
-  if (!keep_arpeggio) previous_generated_note_ = 0xff;
+  if (!keep_generated_note) previous_generated_note_ = 0xff;
   TouchClock();
   // The next pulse represents next_tick itself, not next_tick + 1.
   // Clear the previous interval on Start/Continue/SPP/host discontinuity.

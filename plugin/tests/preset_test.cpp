@@ -545,6 +545,133 @@ int main()
         std::printf ("ARP_START_RESET: %s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
         return failures ? 1 : 0;
     }
+    // Renoise's note-pattern mode also receives a same-sample Note Off/On
+    // pair at the declared loop end. That pair must not clear the final held
+    // key or release the sounding pattern note before transport re-anchoring.
+    if (std::getenv ("SHAMBIKA_QA_PATTERN_LOOP_WRAP") != nullptr)
+    {
+        struct Head final : juce::AudioPlayHead
+        {
+            double bpm = 125.0, ppq = 0.0;
+            juce::int64 sample = 128;
+            bool playing = true, looping = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo position;
+                position.setBpm (bpm);
+                position.setPpqPosition (ppq);
+                position.setTimeInSamples (sample);
+                position.setIsPlaying (playing);
+                position.setIsLooping (looping);
+                position.setLoopPoints (LoopPoints { 0.0, 2.0 });
+                return position;
+            }
+        };
+
+        auto totalTriggers = [] (const AmbikaAudioProcessor& p)
+        {
+            int total = 0;
+            for (int v = 0; v < kNumVoices; ++v)
+                total += p.voiceTriggers (v);
+            return total;
+        };
+
+        auto runPatternLoopCase = [&] (bool monotonicSampleCounter)
+        {
+            Head head;
+            AmbikaAudioProcessor p;
+            p.setPlayHead (&head);
+            p.setAllExtras (false);
+            for (int v = 0; v < kNumVoices; ++v)
+                set (p, voicePartId (v), 1.0f);
+            for (int part = 0; part < kNumParts; ++part)
+                set (p, partChannelId (part), (float) (part + 1));
+            set (p, "arp_mode", 2.0f); // Note-pattern mode, not arpeggiator mode.
+            set (p, "arp_divider", 10.0f); // 1/16 pattern clock.
+            for (int step = 1; step <= 16; ++step)
+            {
+                const auto suffix = juce::String (step);
+                set (p, "pattern_note" + suffix, 60.0f);
+                set (p, "pattern_velocity" + suffix, 100.0f);
+                set (p, "pattern_gate" + suffix, 1.0f);
+                set (p, "pattern_legato" + suffix, 1.0f);
+            }
+            p.prepareToPlay (48000.0, 256);
+
+            auto render = [&] (juce::int64 sample, double ppq, juce::MidiBuffer& midi)
+            {
+                head.sample = sample;
+                head.ppq = ppq;
+                juce::AudioBuffer<float> audio (2, 256);
+                audio.clear();
+                p.processBlock (audio, midi);
+                return p.arpGateCountForTimingTest();
+            };
+
+            for (int block = 0; block < 179; ++block)
+            {
+                const juce::int64 sample = 128 + block * 256;
+                juce::MidiBuffer midi;
+                if (block == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 0);
+                if (block == 50)
+                {
+                    check (p.arpGateCountForTimingTest() > 0,
+                           "Pattern loop: note is active before an ordinary note retrigger");
+                    midi.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 0);
+                }
+                const int gates = render (sample, (double) sample / 23040.0, midi);
+                if (block == 50)
+                    check (gates == 0,
+                           "Pattern loop: same-sample note off/on away from loop end still releases normally");
+            }
+
+            const int gatesBeforeBoundary = p.arpGateCountForTimingTest();
+            check (gatesBeforeBoundary > 0,
+                   "Pattern loop: a note-pattern note is sounding before the loop boundary");
+
+            // Renoise emits this same-note off/on pair at the exact PPQ loop
+            // boundary, 128 samples into this callback.
+            juce::MidiBuffer boundary;
+            boundary.addEvent (juce::MidiMessage::noteOff (1, 48), 128);
+            boundary.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 128);
+            const int gatesAtBoundary = render (45952, 45952.0 / 23040.0, boundary);
+            const int triggersAtBoundary = totalTriggers (p);
+
+            const juce::int64 loopStartSample = monotonicSampleCounter ? 46208 : 128;
+            juce::MidiBuffer none;
+            const int gatesAfterWrap = render (loopStartSample, 128.0 / 23040.0, none);
+            const int triggersAfterWrap = totalTriggers (p);
+            const juce::String mode = monotonicSampleCounter ? "monotonic-sample" : "wrapped-project-sample";
+
+            check (gatesAtBoundary > 0,
+                   "Pattern loop " + mode + ": boundary note remains gated");
+            check (gatesAfterWrap > 0,
+                   "Pattern loop " + mode + ": transport re-anchor preserves the sounding pattern note");
+            check (triggersAfterWrap == triggersAtBoundary,
+                   "Pattern loop " + mode + ": loop restart does not retrigger the held pattern note");
+
+            // A real seek is not a loop-boundary retrigger and must still
+            // release the active pattern note.
+            const juce::int64 seekSample = loopStartSample + 256;
+            const int gatesAfterSeek = render (seekSample, 1.51, none);
+            check (gatesAfterSeek == 0,
+                   "Pattern loop " + mode + ": genuine seek releases the active pattern note");
+
+            p.setPlayHead (nullptr);
+            p.releaseResources();
+        };
+
+        runPatternLoopCase (false);
+        runPatternLoopCase (true);
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("PATTERN_LOOP_WRAP: %s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
     // Focused compatibility regression: deliver actual MIDI realtime
     // messages through processBlock rather than calling engine pulse methods.
     if (std::getenv ("SHAMBIKA_QA_LFO_COMPAT") != nullptr)

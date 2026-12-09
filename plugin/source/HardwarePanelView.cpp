@@ -5718,7 +5718,10 @@ namespace ambika_plugin
                 errorLines.add (message.substring (at, at + columns));
         }
         const int actionY = saveCurrentY + 18 + errorLines.size() * 10;
-        const int popupHeight = actionY + 32 - savePopupY;
+        // A Panel key's legend is below the sprite (2 * 16px, then a
+        // 7px glyph and 2px lower plate padding). Leave 9px below the
+        // complete legend, including when the action row moves for errors.
+        const int popupHeight = actionY + 50 - savePopupY;
         fill (gr, kPlate, savePopupX, savePopupY, savePopupWidth, popupHeight);
         key (gr, g.CX (13), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
         frame (gr, kGrey, savePopupX, savePopupY, savePopupWidth, popupHeight);

@@ -287,12 +287,17 @@ class Part {
   Lfo lfo_[kNumLfos];
   HostLfoPhase host_lfo_[kNumLfos];
   uint8_t lfo_step_[kNumLfos];
+  bool pulse_cycle_[kNumLfos] = {};
+  uint16_t pulse_offset_[kNumLfos] = {};
   uint8_t lfo_cycle_length_[kNumLfos];
   uint8_t lfo_previous_values_[kNumLfos];
   // Last controller values, so voices joining the part can be brought up to date.
   uint8_t controller_values_[kNumModulationSources];
-  // Estimate of the MIDI clock tick duration in LFO refresh periods.
+  // Elapsed and last observed pulse interval, in native control periods.
+  // A pulse can interpolate within its own step, never into the next one.
   uint16_t midi_clock_tick_duration_ = 0;
+  uint16_t pulse_period_ = 0;
+  bool pulse_seen_ = false;
   // Plug-in addition (kExtraSmoothSyncLfos): every clock-synced LFO sweeps.
   // Off, as in the firmware, the 2nd and later synced LFOs step once per tick.
   // Survives Init().

@@ -54,6 +54,7 @@ static double auditCommittedMegabytes() { return 0.0; }
 #include "PageModel.h"
 
 #include "host_lfo_timing_cases.h"
+#include "lfo_compat_cases.h"
 
 using namespace ambika_plugin;
 
@@ -302,6 +303,47 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    // Focused compatibility regression: deliver actual MIDI realtime
+    // messages through processBlock rather than calling engine pulse methods.
+    if (std::getenv ("SHAMBIKA_QA_LFO_COMPAT") != nullptr)
+    {
+        {
+            AmbikaAudioProcessor p;
+            bool prepared=false;
+            auto configure=[&](double rate,int mask,int div,bool smooth) {
+                if(prepared)p.releaseResources();
+                p.setAllExtras(false);p.setExtrasMaster(smooth);p.setExtra(AdditionId::SmoothSyncLfos,smooth);
+                for(int i=0;i<3;++i) {
+                    auto prefix="lfo"+juce::String(i+1);
+                    set(p,prefix+"_rate",float((mask&(1<<i))?div:ambika::kNumSyncedLfoRates+24));
+                    set(p,prefix+"_shape",float(ambika::LFO_WAVEFORM_RAMP));
+                    set(p,prefix+"_sync",float(ambika::LFO_SYNC_MODE_FREE));
+                }
+                p.prepareToPlay(rate,64);prepared=true;
+            };
+            auto render=[&](int n,lfo_compat::Event ev) {
+                juce::AudioBuffer<float> audio(2,n);audio.clear();
+                juce::MidiBuffer midi;
+                if(ev==lfo_compat::start)midi.addEvent(juce::MidiMessage::midiStart(),0);
+                if(ev==lfo_compat::tick)midi.addEvent(juce::MidiMessage::midiClock(),0);
+                if(ev==lfo_compat::stop)midi.addEvent(juce::MidiMessage::midiStop(),0);
+                if(ev==lfo_compat::continue_at_30){
+                    midi.addEvent(juce::MidiMessage::songPositionPointer(5),0);
+                    midi.addEvent(juce::MidiMessage::midiContinue(),0);
+                }
+                p.processBlock(audio,midi);
+                lfo_compat::Values v{};
+                for(int i=0;i<3;++i)v[i]=p.lfoValueForTimingTest(i);
+                return v;
+            };
+            failures+=lfo_compat::External("processor",configure,render);
+            if(prepared)p.releaseResources();
+        }
+        PresetManager::documentsFolder()=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();dir.deleteRecursively();settingsFile.deleteFile();
+        return failures?1:0;
+    }
 
     // Focused synthetic DAW playhead qualification: identical timing oracle
     // to the portable engine test, but run through the real processBlock.

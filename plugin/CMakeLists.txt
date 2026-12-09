@@ -350,6 +350,9 @@ if(BUILD_TESTING)
 	add_executable(ambika_host_lfo_timing_test tests/host_lfo_timing_test.cc)
 	target_link_libraries(ambika_host_lfo_timing_test PRIVATE ambika_engine)
 	add_test(NAME ambika_host_lfo_timing COMMAND ambika_host_lfo_timing_test)
+	add_executable(ambika_lfo_compat_test tests/lfo_compat_test.cc)
+	target_link_libraries(ambika_lfo_compat_test PRIVATE ambika_engine)
+	add_test(NAME ambika_lfo_compat COMMAND ambika_lfo_compat_test)
 	add_executable(ambika_wave_sequence_test tests/wave_sequence_test.cc)
 	target_link_libraries(ambika_wave_sequence_test PRIVATE ambika_engine)
 	add_test(NAME ambika_wave_sequence_test COMMAND ambika_wave_sequence_test)
@@ -910,6 +913,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		add_test(NAME ambika_preset_test COMMAND ambika_preset_test)
 		add_test(NAME ambika_host_lfo_processor COMMAND ambika_preset_test)
 		set_tests_properties(ambika_host_lfo_processor PROPERTIES ENVIRONMENT "SHAMBIKA_QA_LFO_TIMING=1")
+		add_test(NAME ambika_lfo_compat_processor COMMAND ambika_preset_test)
+		set_tests_properties(ambika_lfo_compat_processor PROPERTIES ENVIRONMENT "SHAMBIKA_QA_LFO_COMPAT=1")
 
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")

@@ -2028,6 +2028,106 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (requestedMode == "--panel-save-legend-padding")
+    {
+        using namespace ambika_plugin;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
+        shell->switchTheme (themes::hardware);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell->view());
+        if (! panel) return 1;
+        panel->setHostPixelScale (1.f);
+        panel->setSizeQuarters (4, false);
+        auto& manager = processor.presets();
+        if (! check (manager.save (0, "000 ORIGINAL", {}, {}, {}, false).wasOk(), "disposable preset fixture")) return 1;
+        panel->showPage (3, 0);
+        panel->openSave();
+        paintView (*panel);
+        auto items = [&] {
+            paintView (*panel);
+            std::vector<LayoutItem> result;
+            panel->collectLayout (result);
+            return result;
+        };
+        auto capture = [&] (const juce::String& label, bool collision) {
+            auto image = panel->renderImage();
+            juce::Rectangle<int> faces[3], legends[3];
+            int faceCount[3] {}, legendCount[3] {};
+            int nameCount = 0, tagCount = 0;
+            bool unchanged = true;
+            const juce::String labels[] { "SAVE", collision ? "REPLACE" : "SAVE AS", "CANCEL" };
+            for (const auto& item : items())
+            {
+                if (item.group == "save-name-cells")
+                {
+                    unchanged &= item.box == juce::Rectangle<int> (313 + 24 * nameCount, 212, 22, 20);
+                    ++nameCount;
+                }
+                if (item.group == "save-tags")
+                {
+                    unchanged &= item.box == juce::Rectangle<int> (314 + 55 * (tagCount % 7), 250 + 20 * (tagCount / 7), 50, 16);
+                    ++tagCount;
+                }
+                for (int i = 0; i < 3; ++i)
+                    if (item.id == labels[i] && item.box.getY() < 550)
+                    {
+                        if (item.group == "keys" && item.kind == LayoutItem::button)
+                        { faces[i] = item.box; ++faceCount[i]; }
+                        if (item.group == "key-plates" && item.kind == LayoutItem::plate)
+                        { legends[i] = item.box; ++legendCount[i]; }
+                    }
+            }
+            const int actionY = faces[1].getY();
+            const juce::Rectangle<int> popup (304, 156, 400, actionY + 50 - 156);
+            bool complete = image.getWidth() == 1008 && image.getHeight() == 648 && image.getBounds().contains (popup);
+            for (int i = 0; i < 3; ++i)
+            {
+                complete &= faceCount[i] == 1 && legendCount[i] == 1
+                    && faces[i].getCentreX() == 434 + i * 70 && faces[i].getY() == actionY
+                    && legends[i].getCentreX() == faces[i].getCentreX()
+                    && popup.reduced (8).contains (faces[i].getUnion (legends[i]))
+                    && popup.getBottom() - legends[i].getBottom() == 9;
+            }
+            check (unchanged && nameCount == 16 && tagCount == 14, label + ": approved name/tag geometry unchanged");
+            check (complete && (collision ? actionY > 387 : actionY == 387),
+                   label + ": all three complete key faces and legend plates inside popup with 9px bottom clearance");
+            // Independently verify the rendered bottom border, not just an
+            // assumed rectangle. The old erroneous border would fail here.
+            bool border = complete;
+            if (complete)
+            {
+                const auto ink = image.getPixelAt (popup.getX(), popup.getY() + 20);
+                for (int x = popup.getX(); x < popup.getRight(); ++x)
+                    border &= image.getPixelAt (x, popup.getBottom() - 1) == ink;
+                for (int y = popup.getBottom() - 8; y < popup.getBottom() - 1; ++y)
+                    border &= image.getPixelAt (popup.getX(), y) == ink
+                        && image.getPixelAt (popup.getRight() - 1, y) == ink
+                        && image.getPixelAt (popup.getCentreX(), y) != ink;
+                writePng (image, dir.getChildFile (label + "-full-100.png"));
+                writePng (image.getClippedImage (popup), dir.getChildFile (label + "-100.png"));
+            }
+            check (border, label + ": uninterrupted actual rendered bottom border and blank interior padding");
+        };
+        capture ("panel-save-final", false);
+        const auto sourceFile = manager.presetFile (0);
+        const auto bytes = sourceFile.loadFileAsString();
+        check (clickLabel (*panel, "SAVE AS") && panel->isSaving() && sourceFile.loadFileAsString() == bytes,
+               "collision confirmation keeps original file intact");
+        capture ("panel-save-replace-confirmation", true);
+        check (clickLabel (*panel, "CANCEL") && ! panel->isSaving() && sourceFile.loadFileAsString() == bytes,
+               "CANCEL remains functional with expanded popup");
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Panel legend padding targeted acceptance: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--extras-check")
     {
         using namespace ambika_plugin;

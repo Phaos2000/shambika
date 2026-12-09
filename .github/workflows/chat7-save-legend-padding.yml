@@ -1,0 +1,59 @@
+name: Chat 7 Panel SAVE AS final legend clearance
+on:
+  push:
+    branches: [qa/chat7-save-legend-padding-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat7-save-legend-padding
+  cancel-in-progress: false
+jobs:
+  targeted-save:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify final isolated popup height fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "f39637e8fc0f0ff7484f6323d90dc814454455b3"
+          test "$(git rev-parse HEAD^^)" = "6efe2270c9527818a3f79f59d2dadd84b0c48dc4"
+          test "$(git diff --name-only HEAD^^ HEAD^)" = plugin/source/HardwarePanelView.cpp
+          git diff --check HEAD^^ HEAD
+          git diff HEAD^^ HEAD^ | tee evidence/height-fix.diff
+          printf 'source=%s\nqa=%s\n' "f39637e8fc0f0ff7484f6323d90dc814454455b3" "$(git rev-parse HEAD)" | tee evidence/source.txt
+      - name: Compile only the existing editor snapshot executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON > evidence/configure.log 2>&1 || { tail -80 evidence/configure.log; exit 1; }
+          nice -n 5 cmake --build build --parallel 2 --target ambika_editor_snapshot > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+      - name: Actual 100 percent legend bounds, border pixels and confirmation
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(find build -type f -name ambika_editor_snapshot -executable -print -quit)"
+          test -n "$exe"
+          set +e
+          xvfb-run -a "$exe" "$PWD/evidence" --panel-save-legend-padding 2>&1 | tee evidence/result.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          find evidence -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > evidence/screenshots.sha256
+          test "$rc" = 0
+          grep -F 'Panel legend padding targeted acceptance: 0 failures' evidence/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat7-final-save-legend-clearance
+          path: evidence/
+          retention-days: 30

@@ -630,6 +630,8 @@ namespace ambika_plugin
             midiClock.reset (sampleRate);
             sampleClock = 0;
             expectedHostSampleValid = false;
+            expectedHostPpqValid = false;
+            transportSampleRate = sampleRate;
             for (auto& values : appliedValues)
                 std::fill (values.begin(), values.end(), INT_MIN);
             appliedRawValid.fill (false);
@@ -1830,7 +1832,8 @@ namespace ambika_plugin
         // is delivered in event order below, not pre-scanned from the future.
         // With neither source, the BPM knob/host tempo drives the internal clock.
         bool playing = false, hostTempo = false, discontinuity = false, nextHostSampleValid = false;
-        double ppq = 0.0;
+        double ppq = 0.0, hostBpm = 0.0;
+        bool nextHostPpqValid = false;
         if (auto* host = getPlayHead())
         {
             if (auto position = host->getPosition())
@@ -1838,6 +1841,7 @@ namespace ambika_plugin
                 if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
                 {
                     engine->SetTempo (*bpm);
+                    hostBpm = *bpm;
                     hostTempo = true;
                 }
                 if (auto songPosition = position->getPpqPosition(); songPosition && std::isfinite (*songPosition)
@@ -1847,14 +1851,33 @@ namespace ambika_plugin
                     ppq = *songPosition;
                     if (auto sample = position->getTimeInSamples(); sample && *sample <= INT64_MAX - numSamples)
                     {
-                        discontinuity = expectedHostSampleValid && *sample != expectedHostSample;
+                        // The sample counter may be rounded or rebased even
+                        // when musical time is continuous. Resetting on that
+                        // alone restarts the arpeggio's melody at bar edges.
+                        // Preserve genuine seeks/loop wraps: a discontinuous
+                        // PPQ position still goes through the existing reset.
+                        const bool musicalContinuity = expectedHostPpqValid
+                            && std::abs (ppq - expectedHostPpq) <= expectedHostPpqTolerance;
+                        discontinuity = expectedHostSampleValid && *sample != expectedHostSample
+                            && ! musicalContinuity;
                         expectedHostSample = *sample + numSamples;
                         nextHostSampleValid = true;
+                    }
+                    if (hostTempo && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
+                    {
+                        const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
+                        expectedHostPpq = ppq + numSamples * ppqPerSample;
+                        // Permit two samples of host timestamp rounding, not
+                        // a whole MIDI tick. The previous block's tempo
+                        // predicts the next position across a tempo change.
+                        expectedHostPpqTolerance = 2.0 * ppqPerSample;
+                        nextHostPpqValid = true;
                     }
                 }
             }
         }
         expectedHostSampleValid = nextHostSampleValid;
+        expectedHostPpqValid = nextHostPpqValid;
         if (! hostTempo)
             engine->SetTempo ((double) renderFrame.bpm);
         if (playing) midiClock.takePosition();

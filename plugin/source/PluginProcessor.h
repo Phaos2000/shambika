@@ -420,6 +420,9 @@ namespace ambika_plugin
         int64_t sampleClock = 0;  // samples since prepareToPlay, for MIDI clock timing
         int64_t expectedHostSample = 0;
         bool expectedHostSampleValid = false;
+        double transportSampleRate = 0.0;
+        double expectedHostPpq = 0.0, expectedHostPpqTolerance = 0.0;
+        bool expectedHostPpqValid = false;
         int appliedVoiceMode = -1, appliedUnison = -1;
         juce::SmoothedValue<float> gainSmoothed;
 

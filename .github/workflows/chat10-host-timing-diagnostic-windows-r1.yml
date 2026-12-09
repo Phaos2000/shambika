@@ -1,0 +1,95 @@
+name: Chat 10 host-to-engine timing trace diagnostic Windows x64 build
+on:
+  push:
+    branches: [qa/chat10-host-timing-diagnostic-windows-r1-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-timing-diagnostic-windows-r1-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 007d74c8cb45337000bd150e72b0885ff930beb7
+  CANDIDATE: f42e57d282631b96453a7cc4204c4c1f858a9f4f
+jobs:
+  windows-vst3-diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify frozen production lineage and diagnostic-only source scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:CANDIDATE){throw 'Unexpected workflow parent'}
+          if((git rev-parse "$env:CANDIDATE^") -ne 'ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069'){throw 'Unexpected R5 parent'}
+          if((git rev-parse "$env:CANDIDATE^^") -ne '25bbdadcde684b0ef4c2e40c0ccbdb6596effa76'){throw 'Unexpected R3 source parent'}
+          if((git rev-parse "$env:CANDIDATE^^^") -ne '9f8c2f12c4d556a6d6e549c9d07179f9e0caeb2d'){throw 'Unexpected R3 integration parent'}
+          if((git rev-parse "$env:CANDIDATE^^^^") -ne $env:BASE){throw 'Unexpected frozen production base'}
+          $allow=@('plugin/CMakeLists.txt','plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_timing_trace.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h','plugin/tests/preset_test.cpp')
+          $changed=@(git diff --name-only $env:BASE $env:CANDIDATE)
+          if(Compare-Object ($allow|Sort-Object) ($changed|Sort-Object)){throw "Unexpected candidate source inventory: $($changed -join ', ')"}
+          git diff --check $env:BASE $env:CANDIDATE
+          if($LASTEXITCODE){throw 'Candidate source whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='Diagnostic-only Windows x64 VST3; no synthesis changes; not a release';diagnostic_option='AMBIKA_BUILD_HOST_TIMING_TRACE=ON';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+      - name: Build diagnostic VST3 at reduced priority
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          function Invoke-Build($arguments,$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "Windows $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 100;Get-Content "evidence/$stem.stderr" -Tail 100;throw "Windows $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=OFF','-DAMBIKA_BUILD_HOST_TIMING_TRACE=ON') 'configure'
+          $cache=Get-Content build/CMakeCache.txt -Raw
+          if(!$cache.Contains('AMBIKA_BUILD_HOST_TIMING_TRACE:BOOL=ON')){throw 'Host timing trace CMake option is not enabled'}
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') 'build'
+          $project=Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin_VST3.vcxproj'|Select-Object -First 1
+          if(!$project){throw 'VST3 product project missing'}
+          if(!(Select-String -LiteralPath $project.FullName -SimpleMatch 'AMBIKA_HOST_TIMING_TRACE=1')){throw 'Host timing trace compile definition missing from VST3 target'}
+          if(Select-String -LiteralPath $project.FullName -SimpleMatch 'AMBIKA_TEST_ARP_LOOP'){throw 'Test-only ARP instrumentation leaked into product VST3'}
+          [ordered]@{parallel_jobs=2;priority='BelowNormal';diagnostic_option='AMBIKA_BUILD_HOST_TIMING_TRACE=ON';trace_compile_definition=$true;test_only_arp_instrumentation_in_product=$false;project=$project.FullName}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Package and verify separately identified diagnostic VST3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          $module=Join-Path $bundle 'Contents/x86_64-win/Shambika.vst3'
+          if(!(Test-Path -LiteralPath $module -PathType Leaf)){throw 'Windows x64 VST3 module missing'}
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath $bundle -Destination dist -Recurse
+          $staged=(Resolve-Path 'dist/Shambika.vst3/Contents/x86_64-win/Shambika.vst3').Path
+          $hash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Staged VST3 hash mismatch'}
+          @'
+          DIAGNOSTIC BUILD ONLY - NOT A RELEASE
+          Source: f42e57d282631b96453a7cc4204c4c1f858a9f4f
+          Frozen production source: 007d74c8cb45337000bd150e72b0885ff930beb7
+          This build changes no synthesis behavior. It records host MIDI sample positions,
+          resampler look-ahead, control-block host frames and generated sequencer-note frames.
+          It writes a CSV after 12 seconds of real-time MIDI activity to:
+          D:\000 software projects\shambika-arp-realhost-20261209-evidence\captures
+          Do not publish, tag, or use as the production release.
+          '@ | Set-Content dist/DIAGNOSTIC-BUILD-NOT-FOR-RELEASE.txt
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module_sha256=$hash;module_relative_path='Shambika.vst3/Contents/x86_64-win/Shambika.vst3';diagnostic_only=$true;production_release=$false;installed_automatically=$false}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+          Compress-Archive -Path (Join-Path (Resolve-Path dist).Path '*') -DestinationPath 'Shambika-Host-Timing-Diagnostic-Windows-x64.zip' -CompressionLevel Optimal
+          if(!(Test-Path -LiteralPath 'Shambika-Host-Timing-Diagnostic-Windows-x64.zip')){throw 'Diagnostic ZIP missing'}
+          [ordered]@{zip_sha256=(Get-FileHash 'Shambika-Host-Timing-Diagnostic-Windows-x64.zip' -Algorithm SHA256).Hash.ToLowerInvariant();module_sha256=$hash}|ConvertTo-Json|Set-Content evidence/archive-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-Host-Timing-Diagnostic-Windows-x64
+          path: |
+            Shambika-Host-Timing-Diagnostic-Windows-x64.zip
+            evidence/
+          if-no-files-found: error
+          retention-days: 14

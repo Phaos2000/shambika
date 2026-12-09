@@ -1,0 +1,79 @@
+name: Chat 7 consolidated final personal UI qualification
+on:
+  push:
+    branches: [qa/chat7-final-personal-ui-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat7-final-personal-ui
+  cancel-in-progress: false
+jobs:
+  targeted-editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify exact source and retained LFO implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "a5dfa926414149903367ff94f91eaf9b2241c271"
+          git merge-base --is-ancestor 374779c3b0f5610e8a610da73efd9760e0e41f75 HEAD
+          git diff --check 374779c3b0f5610e8a610da73efd9760e0e41f75 HEAD
+          git diff --exit-code 374779c3b0f5610e8a610da73efd9760e0e41f75 HEAD -- common/lfo.h plugin/engine plugin/source/KnobFeel.h
+          printf 'source=%s\nqa=%s\n' "a5dfa926414149903367ff94f91eaf9b2241c271" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          git diff --name-only 374779c3b0f5610e8a610da73efd9760e0e41f75 HEAD^ > evidence/changed-files.txt
+      - name: Compile only the existing editor snapshot harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth python3-pil fonts-dejavu-core
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON > evidence/configure.log 2>&1 || { tail -100 evidence/configure.log; exit 1; }
+          nice -n 5 cmake --build build --parallel 2 --target ambika_editor_snapshot > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+      - name: Targeted processor routing and 100 percent UI acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(find build -type f -name ambika_editor_snapshot -executable -print -quit)"
+          test -n "$exe"
+          xvfb-run -a "$exe" "$PWD/evidence" --final-personal-ui 2>&1 | tee evidence/result.txt
+          grep -F 'Final personal UI targeted acceptance: 0 failures' evidence/result.txt
+      - name: Regenerate only affected Help illustrations using actual rendered pages
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f evidence/raw/pixel-extras.png
+          mkdir -p evidence/help
+          /usr/bin/python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          import hashlib, base64
+          module=runpy.run_path("plugin/tools/help_shots.py")
+          for theme, name in [("pixel","PIXEL"),("panel","PANEL")]:
+              spec={key: module[name][key] for key in ("multi","extras","seq")}
+              module["make"](theme,spec,Path("evidence/raw"),Path("evidence/help"))
+          # Recover exact generated assets via the authenticated job log,
+          # with digest and length checked before any repository integration.
+          for file in sorted(Path("evidence/help").glob("*.png")):
+              data=file.read_bytes()
+              print(f"HELP_ASSET {file.name} {len(data)} {hashlib.sha256(data).hexdigest()}")
+              enc=base64.b64encode(data).decode("ascii")
+              for i in range(0,len(enc),2048):
+                  print(f"HELP_CHUNK {file.name} {i//2048} {enc[i:i+2048]}")
+          PY
+          find evidence -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > evidence/screenshots.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat7-final-personal-ui-evidence
+          path: evidence/
+          retention-days: 30

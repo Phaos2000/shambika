@@ -2028,6 +2028,394 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (requestedMode == "--final-personal-ui")
+    {
+        using namespace ambika_plugin;
+        const auto rawShots = dir.getChildFile ("raw");
+        rawShots.createDirectory();
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
+        const auto rawValue = [] (AmbikaAudioProcessor& p, const juce::String& id) {
+            auto* param = p.parameters().getParameter (id);
+            return param ? param->convertFrom0to1 (param->getValue()) : -999.0f;
+        };
+        auto* mix = processor.parameters().getParameter (kMixOnlyHostId);
+        bool defaults = mix && mix->getDefaultValue() == 1.f
+            && mix->getCurrentValueAsText().equalsIgnoreCase ("Off")
+            && mix->getValueForText ("On") == 0.f && mix->getValueForText ("Off") == 1.f
+            && ! processor.extraSwitch (AdditionId::MixOnly);
+        for (int v = 0; v < kNumVoices; ++v) defaults &= rawValue (processor, voiceOutputId (v)) == 0.f;
+        check (defaults, "factory hardware routing: MIX assignments, MIX ONLY off, stable legacy host ID and inverse text");
+
+        bool migratedSettings = true;
+        for (bool master : { false, true }) for (bool own : { false, true })
+        {
+            juce::PropertySet settings;
+            settings.setValue (kExtrasMasterId, master);
+            settings.setValue (kMixOnlyHostId, own);
+            auto old = readExtrasDefaults (settings);
+            migratedSettings &= old.master == master && old.flags[(size_t) AdditionId::MixOnly] == ! (master && own);
+            old.flags[(size_t) AdditionId::MixOnly] = false;
+            writeExtrasDefaults (settings, old);
+            const auto roundtrip = readExtrasDefaults (settings);
+            migratedSettings &= roundtrip.master == master && ! roundtrip.flags[(size_t) AdditionId::MixOnly]
+                && settings.getBoolValue (kMixOnlyHostId) && settings.containsKey (kMixOnlySettingsKey);
+        }
+        check (migratedSettings, "legacy defaults four polarity/master combinations; new defaults retain independent routing");
+
+        // Real multibus processor, no sound device. Assign one voice to each
+        // channel so all six direct buses have an independent audible witness.
+        {
+            AmbikaAudioProcessor p;
+            p.presets().setDirectory (presetDir.getChildFile ("routing"));
+            auto layout = p.getBusesLayout();
+            for (int v = 0; v < kNumVoices; ++v) layout.outputBuses.set (v + 1, juce::AudioChannelSet::stereo());
+            const bool buses = p.setBusesLayout (layout) && p.getTotalNumOutputChannels() == 14;
+            check (buses, "six stereo direct buses enabled");
+            p.setAllExtras (false);
+            for (int v = 0; v < kNumVoices; ++v)
+            {
+                setParameter (p, voicePartId (v), float (v + 1));
+                setParameter (p, partChannelId (v), float (v + 1));
+                setParameter (p, voiceOutputId (v), 1.f);
+            }
+            const auto storedOwn = [&] {
+                bool ok = true;
+                for (int v = 0; v < kNumVoices; ++v) ok &= rawValue (p, voiceOutputId (v)) == 1.f;
+                return ok;
+            };
+            auto renderEnergy = [&] (bool notes) {
+                std::array<double, 7> energy {};
+                const int channels = p.getTotalNumOutputChannels();
+                juce::AudioBuffer<float> audio (channels, 256);
+                for (int b = 0; b < 32; ++b)
+                {
+                    audio.clear();
+                    juce::MidiBuffer midi;
+                    if (b == 0 && notes)
+                        for (int v = 0; v < kNumVoices; ++v)
+                            midi.addEvent (juce::MidiMessage::noteOn (v + 1, 55 + v, (juce::uint8) 100), 0);
+                    p.processBlock (audio, midi);
+                    if (b < 8) continue;
+                    for (int c = 0; c < channels; ++c) for (int s = 0; s < 256; ++s)
+                    {
+                        const double x = audio.getSample (c, s);
+                        energy[(size_t) c / 2] += x * x;
+                    }
+                }
+                return energy;
+            };
+            auto routing = [&] (const std::array<double, 7>& e, bool own) {
+                bool ok = own ? e[0] < 1.e-9 : e[0] > 1.e-5;
+                for (int v = 0; v < kNumVoices; ++v)
+                    ok &= p.voiceDirect (v) == own && (own ? e[(size_t) v + 1] > 1.e-5 : e[(size_t) v + 1] < 1.e-9);
+                for (double x : e) ok &= std::isfinite (x);
+                return ok && storedOwn();
+            };
+            if (buses)
+            {
+                p.prepareToPlay (48000., 256);
+                check (routing (renderEnergy (true), true), "HARDWARE: all six OWN outputs audible, main silent");
+                p.setExtra (AdditionId::MixOnly, true);
+                check (routing (renderEnergy (false), false), "MIX ONLY on during held notes: main audible, all six directs silent, assignments retained");
+                p.setExtra (AdditionId::MixOnly, false);
+                check (routing (renderEnergy (false), true), "MIX ONLY off restores all six direct outputs");
+                p.setExtrasMaster (false);
+                check (routing (renderEnergy (false), true), "BYPASS ALL does not redirect an explicitly routed voice");
+                p.setExtra (AdditionId::MixOnly, true);
+                check (routing (renderEnergy (false), false), "explicit MIX ONLY stays effective while enhancements bypassed");
+                p.releaseResources();
+                layout.outputBuses.set (1, juce::AudioChannelSet::disabled());
+                const bool fallbackBus = p.setBusesLayout (layout);
+                p.setAllExtras (false);
+                p.prepareToPlay (48000., 256);
+                const auto fallback = renderEnergy (true);
+                bool otherOwn = true;
+                for (int v = 1; v < kNumVoices; ++v) otherOwn &= p.voiceDirect (v);
+                check (fallbackBus && fallback[0] > 1.e-5 && ! p.voiceDirect (0) && otherOwn && storedOwn(),
+                       "disabled host bus falls back to main; other OWN routes and all assignments preserved");
+                p.releaseResources();
+            }
+            auto capture = [&] {
+                juce::MemoryBlock bytes; p.getStateInformation (bytes);
+                const auto xml = AmbikaAudioProcessor::getXmlFromBinary (bytes.getData(), (int) bytes.getSize());
+                return xml ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+            };
+            auto restore = [&] (const juce::ValueTree& state) {
+                juce::MemoryBlock bytes;
+                const auto xml = state.createXml();
+                if (! xml) return false;
+                AmbikaAudioProcessor::copyXmlToBinary (*xml, bytes);
+                p.setStateInformation (bytes.getData(), (int) bytes.getSize());
+                return true;
+            };
+            p.setAllExtras (false);
+            const auto original = capture();
+            bool projectOk = original.isValid();
+            for (bool master : { false, true }) for (bool own : { false, true })
+            {
+                auto old = original.createCopy();
+                old.setProperty ("stateVersion", 5, nullptr);
+                old.getChildWithProperty ("id", kExtrasMasterId).setProperty ("value", (int) master, nullptr);
+                old.getChildWithProperty ("id", kMixOnlyHostId).setProperty ("value", (int) own, nullptr);
+                projectOk &= restore (old) && p.extrasMasterOn() == master
+                    && p.extraOn (AdditionId::MixOnly) == ! (master && own) && storedOwn()
+                    && rawValue (p, kMixOnlyHostId) == float (master && own);
+                const auto now = capture();
+                projectOk &= (int) now.getProperty ("stateVersion", 0) >= 6 && restore (now)
+                    && p.extraOn (AdditionId::MixOnly) == ! (master && own) && storedOwn();
+            }
+            for (bool master : { false, true })
+            {
+                auto old = original.createCopy();
+                old.setProperty ("stateVersion", 3, nullptr);
+                old.setProperty ("additions", master, nullptr);
+                old.removeChild (old.getChildWithProperty ("id", kExtrasMasterId), nullptr);
+                old.removeChild (old.getChildWithProperty ("id", kMixOnlyHostId), nullptr);
+                projectOk &= restore (old) && p.extrasMasterOn() == master
+                    && p.extraOn (AdditionId::MixOnly) == ! master && storedOwn();
+            }
+            check (projectOk, "legacy v3/v5 DAW state migration and v6 fresh roundtrip retain routing");
+            // New multis preserve bypassed master + MIX ONLY off. The same
+            // raw legacy flag under a v5 master-off state must instead migrate.
+            p.setAllExtras (false); p.setExtrasMaster (false);
+            auto& library = p.presets();
+            check (library.saveMulti ("QA routing new", {}, {}, {}, false).wasOk(), "save native multi with explicit independent routing");
+            const auto newFile = library.multiFile();
+            const auto newBytes = newFile.loadFileAsString();
+            auto legacyProject = capture();
+            legacyProject.setProperty ("stateVersion", 5, nullptr);
+            check (restore (legacyProject) && p.extraOn (AdditionId::MixOnly) && ! library.isMultiModified(),
+                   "legacy master-off project migrates multi reference snapshot; clean stays clean");
+            auto legacyMulti = juce::JSON::parse (newFile);
+            auto* multiObject = legacyMulti.getProperty ("multi", {}).getDynamicObject();
+            bool multies = multiObject != nullptr && multiObject->hasProperty (kMixOnlyRoutingVersionKey);
+            if (multiObject)
+            {
+                multiObject->removeProperty (kMixOnlyRoutingVersionKey);
+                multiObject->setProperty (kExtrasMasterId, 0);
+                multiObject->setProperty (kMixOnlyHostId, 1);
+            }
+            const auto oldFile = library.multiFileForName ("QA routing old");
+            multies &= oldFile.replaceWithText (juce::JSON::toString (legacyMulti));
+            const auto oldBytes = oldFile.loadFileAsString();
+            multies &= library.loadMulti (oldFile).wasOk() && p.extraOn (AdditionId::MixOnly)
+                && ! p.extrasMasterOn() && storedOwn() && ! library.isMultiModified();
+            multies &= library.loadMulti (newFile).wasOk() && ! p.extraOn (AdditionId::MixOnly)
+                && ! p.extrasMasterOn() && storedOwn() && ! library.isMultiModified();
+            multies &= newFile.loadFileAsString() == newBytes && oldFile.loadFileAsString() == oldBytes;
+            check (multies, "old and new native multis migrate/recall without rewriting files or losing assignments");
+
+            // Prepared MIDI recall through the actual processor at a nonzero
+            // sample offset. Old multi must force mix, new multi restore OWN.
+            bool prepared = multies && library.assignMidiSlot (oldFile, 26, 1).wasOk()
+                && library.assignMidiSlot (newFile, 26, 2).wasOk();
+            for (int v = 0; v < kNumVoices; ++v) layout.outputBuses.set (v + 1, juce::AudioChannelSet::stereo());
+            prepared &= p.setBusesLayout (layout);
+            if (prepared)
+            {
+                library.loadMulti (newFile);
+                p.prepareToPlay (48000., 512);
+                prepared &= p.beginPreparedMidiRender();
+                if (prepared)
+                {
+                    juce::AudioBuffer<float> audio (14, 512);
+                    for (int b = 0; b < 12; ++b)
+                    {
+                        audio.clear(); juce::MidiBuffer midi;
+                        if (b == 0)
+                            for (int v = 0; v < kNumVoices; ++v)
+                                midi.addEvent (juce::MidiMessage::noteOn (v + 1, 55 + v, (juce::uint8) 100), 0);
+                        p.processBlock (audio, midi);
+                    }
+                    audio.clear(); juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::controllerEvent (1, 0, 26), 101);
+                    midi.addEvent (juce::MidiMessage::programChange (1, 1), 101);
+                    midi.addEvent (juce::MidiMessage::programChange (1, 2), 389);
+                    p.processBlock (audio, midi);
+                    bool silent = true, finalOwn = true;
+                    double before = 0, during = 0, after = 0;
+                    for (int c = 2; c < 14; ++c) for (int n = 0; n < 512; ++n)
+                    {
+                        const double x = audio.getSample (c, n);
+                        if (n < 101) before += x * x;
+                        else if (n < 389) silent &= x == 0.0;
+                        else after += x * x;
+                    }
+                    for (int c = 0; c < 2; ++c) for (int n = 101; n < 389; ++n)
+                    { const double x = audio.getSample (c, n); during += x * x; }
+                    for (int v = 0; v < kNumVoices; ++v) finalOwn &= p.voiceDirect (v);
+                    prepared &= silent && before > 1.e-5 && during > 1.e-5 && after > 1.e-5 && finalOwn;
+                    std::printf ("PREPARED_ROUTING before=%.9g main_during=%.9g after=%.9g silent=%d\n", before, during, after, int (silent));
+                    p.endPreparedMidiRender();
+                }
+                p.releaseResources();
+            }
+            check (prepared, "prepared MIDI recall: old mix-only and new direct at sample offsets, no stale direct samples");
+        }
+
+        // Component dispatch in the real two editors. No desktop input injection.
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            const bool pixel = theme == themes::pixel;
+            const juce::String prefix = pixel ? "pixel-" : "panel-";
+            shell->switchTheme (theme);
+            auto* view = shell->view();
+            view->setHostPixelScale (1.f);
+            auto* pv = dynamic_cast<Editor*> (view);
+            auto* hv = dynamic_cast<HardwarePanelView*> (view);
+            if (! check (pixel ? pv != nullptr : hv != nullptr, prefix + "view exists")) continue;
+            if (pixel) pv->setZoom (2, false); else hv->setSizeQuarters (4, false);
+            const auto show = [&] (int page) { if (pixel) pv->showPage (page); else hv->showPage (page, 0); paintView (*view); };
+            const auto screenshot = [&] (const juce::File& out) { writePng (pixel ? pv->paintedImage (2) : hv->renderImage(), out); };
+            const auto click = [&] (juce::Point<int> at) {
+                view->mouseDown (mouseAt (*view, at, at, false));
+                view->mouseUp (mouseAt (*view, at, at, false));
+                paintView (*view);
+            };
+            auto layoutItems = [&] { paintView (*view); std::vector<LayoutItem> items; view->collectLayout (items); return items; };
+            auto outputBox = [&] (bool own) {
+                if (pixel) return juce::Rectangle<int> (own ? 77 : 45, 148, 30, 18);
+                juce::Rectangle<int> result;
+                for (const auto& item : layoutItems())
+                    if (item.kind == LayoutItem::button && item.group.startsWith ("chips-")
+                        && item.id == (own ? "OWN" : "MIX")
+                        && (result.isEmpty() || item.box.getX() < result.getX())) result = item.box;
+                return result;
+            };
+            processor.setAllExtras (false);
+            setParameter (processor, voiceOutputId (0), 0.f);
+            show (2);
+            const auto ownBox = outputBox (true), mixBox = outputBox (false);
+            bool interaction = ! ownBox.isEmpty() && ! mixBox.isEmpty();
+            if (interaction)
+            {
+                click (ownBox.getCentre());
+                interaction &= rawValue (processor, voiceOutputId (0)) == 1.f;
+                show (5);
+                interaction &= clickLabel (*view, pixel ? juce::String (kMixOnlyHostId) : juce::String ("extras mix only off"))
+                    && processor.extraOn (AdditionId::MixOnly);
+                screenshot (dir.getChildFile (prefix + "mix-only-on.png"));
+                show (2);
+                click (mixBox.getCentre());
+                interaction &= rawValue (processor, voiceOutputId (0)) == 1.f;
+                show (5);
+                interaction &= clickLabel (*view, pixel ? juce::String (kMixOnlyHostId) : juce::String ("extras mix only on"))
+                    && ! processor.extraOn (AdditionId::MixOnly);
+                show (2);
+                click (mixBox.getCentre());
+                interaction &= rawValue (processor, voiceOutputId (0)) == 0.f;
+            }
+            check (interaction, prefix + "MIX/OWN and MIX ONLY actual hit targets; override preserves assignment");
+            processor.setAllExtras (false);
+            show (2); screenshot (rawShots.getChildFile (prefix + "multi.png"));
+            show (5); screenshot (rawShots.getChildFile (prefix + "extras.png"));
+            show (4);
+            const auto arpId = partParameterId (0, "arp_mode");
+            juce::Rectangle<int> seq, arp;
+            for (const auto& item : layoutItems())
+            {
+                if (pixel && item.id == arpId && item.kind == LayoutItem::button)
+                {
+                    seq = item.box.withHeight (item.box.getHeight() / 3);
+                    arp = seq.translated (0, seq.getHeight());
+                }
+                if (! pixel && item.kind == LayoutItem::button && item.group.startsWith ("chips-"))
+                {
+                    if (item.id == "SEQ") seq = item.box;
+                    if (item.id == "ARP") arp = item.box;
+                }
+            }
+            bool mode = ! seq.isEmpty() && ! arp.isEmpty() && seq.getWidth() == arp.getWidth();
+            if (mode)
+            {
+                if (! pixel) mode &= seq.getWidth() == 48 && seq.getHeight() == 16 && arp.getX() - seq.getX() == 60
+                    && seq.getY() == arp.getY() && seq.getX() == 30;
+                click (arp.getCentre()); mode &= rawValue (processor, arpId) == 1.f;
+                click (seq.getCentre()); mode &= rawValue (processor, arpId) == 0.f;
+            }
+            check (mode, prefix + "SEQ/ARP label-only change preserves mode geometry and selection");
+            screenshot (rawShots.getChildFile (prefix + "seq.png"));
+            if (! pixel)
+            {
+                auto& manager = processor.presets();
+                const auto folder = presetDir.getChildFile ("compact-save");
+                folder.createDirectory(); processor.setPresetFolder (folder);
+                check (manager.save (0, "000 ORIGINAL", {}, {}, {}, false).wasOk(), "Panel disposable save fixture");
+                show (3); hv->openSave(); paintView (*view);
+                screenshot (dir.getChildFile ("panel-compact-save-100.png"));
+                auto items = layoutItems();
+                juce::Rectangle<int> nameSpan, current, save, saveAs, cancel;
+                int names = 0, tags = 0, metadata = 0; std::vector<int> tagRows;
+                bool geometry = true;
+                for (const auto& item : items)
+                {
+                    if (item.group == "save-name-cells")
+                    {
+                        ++names; nameSpan = nameSpan.isEmpty() ? item.box : nameSpan.getUnion (item.box);
+                        geometry &= item.box.getWidth() == 28 && item.box.getHeight() == 20;
+                    }
+                    if (item.group == "save-tags")
+                    {
+                        ++tags;
+                        if (std::find (tagRows.begin(), tagRows.end(), item.box.getY()) == tagRows.end()) tagRows.push_back (item.box.getY());
+                    }
+                    if (item.group == "save-metadata") { ++metadata; geometry &= item.box.getWidth() == 478; }
+                    if (item.group == "save-current") current = item.box;
+                    if (item.kind == LayoutItem::button && item.group == "keys" && item.box.getY() < 500)
+                    {
+                        if (item.id == "SAVE") save = item.box;
+                        if (item.id == "SAVE AS") saveAs = item.box;
+                        if (item.id == "CANCEL") cancel = item.box;
+                    }
+                }
+                geometry &= names == 16 && tags == 14 && tagRows.size() == 3 && metadata == 2
+                    && nameSpan.getWidth() == 478 && nameSpan.getCentreX() == 504
+                    && ! current.isEmpty() && ! save.isEmpty() && ! saveAs.isEmpty() && ! cancel.isEmpty()
+                    && save.getY() == saveAs.getY() && saveAs.getY() == cancel.getY()
+                    && save.getCentreX() == 424 && saveAs.getCentreX() == 504 && cancel.getCentreX() == 584
+                    && save.getY() - current.getBottom() >= 8 && save.getY() - current.getBottom() <= 16;
+                check (geometry, "Panel compact SAVE AS: unchanged 16 name cells, three tag rows, aligned metadata, centered action row and CURRENT padding");
+                auto action = [&] (const juce::String& label) {
+                    for (const auto& item : layoutItems())
+                        if (item.kind == LayoutItem::button && item.group == "keys"
+                            && item.id == label && item.box.getY() < 540)
+                        { click (item.box.getCentre()); return true; }
+                    return false;
+                };
+                typeView (*view, juce::String ("000 COMPACT").paddedRight (' ', 16));
+                const bool tagged = clickLabel (*view, "Bass");
+                const bool saved = action ("SAVE AS");
+                const auto file = manager.fileForName ("000 COMPACT");
+                PresetInfo info;
+                check (tagged && saved && ! hv->isSaving() && file.existsAsFile()
+                    && PresetManager::readInfo (file, info) && info.tags.contains ("Bass", true),
+                    "Panel compact SAVE AS actual name cells, tag click and centered save action");
+                const auto bytes = file.loadFileAsString();
+                hv->openSave(); paintView (*view);
+                const bool first = action ("SAVE AS");
+                check (first && hv->isSaving() && file.loadFileAsString() == bytes,
+                       "Panel compact SAVE AS collision first press protects file");
+                check (action ("CANCEL") && ! hv->isSaving() && file.loadFileAsString() == bytes,
+                       "Panel centered CANCEL preserves file");
+                setParameter (processor, partParameterId (0, "filter_cutoff"), 17.f);
+                hv->openSave(); paintView (*view);
+                check (action ("SAVE") && ! hv->isSaving() && file.loadFileAsString() != bytes
+                    && manager.presetFile (0) == file, "Panel centered SAVE overwrites only associated preset");
+            }
+        }
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Final personal UI targeted acceptance: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--extras-check")
     {
         using namespace ambika_plugin;

@@ -11,13 +11,17 @@ constexpr int lengths[]={96,72,64,48,36,32,24,16,12,8,6,4,3,2,1};
 enum Event { none, start, tick, stop, continue_at_30 };
 
 template<class Configure,class Render>
-int External(const char* path,Configure configure,Render render) {
+int External(const char* path,Configure configure,Render render,bool only_stepped_two=false) {
   int failures=0, rows=0;
   for(double rate:{44100.,48000.,96000.}) for(bool smooth:{false,true})
     for(int div=0;div<15;++div) for(int mask:{1,2,4,7}) {
       // All divisions together, plus individual LFOs at a representative
       // six-tick division and at the formerly broken single-tick division.
       if(mask!=7 && div!=10 && div!=14) continue;
+      if(only_stepped_two && (smooth || div!=13 || mask!=7)) continue;
+      // The existing 300 passing rows are retained. Focused recovery still
+      // enables LFO1, but only reports the six affected LFO2/3 rows.
+      const int witness=only_stepped_two ? (mask&6) : mask;
       configure(rate,mask,div,smooth);
       const int len=lengths[div], interval=int(std::lround(rate/48.));
       const double expected_ms=1000.*len*interval/rate;
@@ -43,7 +47,7 @@ int External(const char* path,Configure configure,Render render) {
           const Values v=advance(end-offset,quarter==1?tick:none);
           offset=end;
           ++points;
-          for(int i=0;i<3;++i) if(mask&(1<<i)) {
+          for(int i=0;i<3;++i) if(witness&(1<<i)) {
             const bool sweep=smooth || (mask&((1<<i)-1))==0 || len==1;
             // First pulse has no period estimate, so its phase is held.
             const double frac=sweep && k>0 ? double(end-1)/interval : 0.;
@@ -59,7 +63,9 @@ int External(const char* path,Configure configure,Render render) {
               if(!wraps[i]) first[i]=t;
               last[i]=t; ++wraps[i];
             }
-            if(k>0 && v[i]>128) progressed[i]=true;
+            // The intentionally stepped two-tick division has exactly
+            // two values: 0 and 128. It must not be required to exceed 128.
+            if(k>0 && v[i]>=128) progressed[i]=true;
             previous[i]=v[i];
           }
         }
@@ -70,7 +76,7 @@ int External(const char* path,Configure configure,Render render) {
       const Values stopped=advance(settle,stop), ignored=advance(interval*2,tick);
       const Values continued=advance(settle,continue_at_30);
       const Values spp=advance(settle,tick);
-      for(int i=0;i<3;++i) if(mask&(1<<i)) {
+      for(int i=0;i<3;++i) if(witness&(1<<i)) {
         const double measured=wraps[i]>1?(last[i]-first[i])/(wraps[i]-1):-1.;
         const bool dropout=held[i]==held2[i], stop_ok=stopped[i]==ignored[i];
         const int wanted=(30%len)*256/len;

@@ -20,7 +20,7 @@ template<class P> void UpdatePart(P& p,int refresh,bool host,double ticks) {
   else p.UpdateLfos(refresh);
 }
 
-int Pulse() {
+int Pulse(bool only_stepped_two=false) {
   auto e=std::make_unique<Engine>();
   auto configure=[&](double rate,int mask,int div,bool smooth) {
     e->Init(rate);
@@ -41,7 +41,7 @@ int Pulse() {
     Values v{};for(int i=0;i<3;++i)v[i]=e->voice(0).modulation_source(MOD_SRC_LFO_1+i);
     return v;
   };
-  return External("engine",configure,render);
+  return External("engine",configure,render,only_stepped_two);
 }
 
 int Envelopes() {
@@ -190,6 +190,7 @@ int PCM(const char* path) {
 int main(int argc,char** argv) {
   if(argc==3&&std::strcmp(argv[1],"--pcm")==0)return PCM(argv[2]);
   if(argc==2&&std::strcmp(argv[1],"--pulse")==0)return Pulse()?1:0;
+  if(argc==2&&std::strcmp(argv[1],"--pulse-stepped-two")==0)return Pulse(true)?1:0;
   if(argc==2&&std::strcmp(argv[1],"--envelopes")==0)return Envelopes()?1:0;
   int failures=Pulse()+Envelopes()+Internal();
   std::printf("COMPAT_VERDICT,%d,%s\n",failures,failures?"FAIL":"PASS");

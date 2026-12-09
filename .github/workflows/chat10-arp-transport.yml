@@ -1,0 +1,88 @@
+name: Chat 10 ARP host transport continuity
+on:
+  push:
+    branches: [qa/chat10-arp-transport-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp-transport-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  FROZEN: 374779c3b0f5610e8a610da73efd9760e0e41f75
+  PROBE: 3314b61a2acfecc845c3db6abbd6508e9866449a
+  CANDIDATE: f58f65c18721ed762d6029d3935e158d51def827
+jobs:
+  arpeggio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source identities and install native test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$PROBE"
+          test "$(git rev-parse "$PROBE^")" = "$FROZEN"
+          git diff --check "$FROZEN" HEAD
+          git diff --exit-code "$FROZEN" "$CANDIDATE" -- plugin/engine common/lfo.h
+          printf 'frozen=%s\nprobe=%s\ncandidate=%s\nworkflow=%s\n' "$FROZEN" "$PROBE" "$CANDIDATE" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: Measure unmodified production transport through actual processor
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$PROBE" -- plugin/source/PluginProcessor.cpp plugin/source/PluginProcessor.h
+          git diff --exit-code "$PROBE" -- plugin
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/baseline-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_ARP_TRANSPORT=1 "$bin" > evidence/baseline.csv 2>&1
+          rc=$?
+          set -e
+          printf 'baseline_exit=%s\n' "$rc" | tee evidence/baseline-status.txt
+          cat evidence/baseline.csv
+          test "$(grep -c '^ARP_BAR,' evidence/baseline.csv)" = 30
+          test "$(grep -c '^ARP_SEEK,' evidence/baseline.csv)" = 3
+      - name: Measure candidate and enforce before/after and genuine seeks
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$CANDIDATE" -- plugin/source/PluginProcessor.cpp plugin/source/PluginProcessor.h
+          git diff --exit-code "$CANDIDATE" -- plugin common/lfo.h
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/candidate-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_ARP_TRANSPORT=1 "$bin" > evidence/candidate.csv 2>&1
+          rc=$?
+          set -e
+          printf 'candidate_exit=%s\n' "$rc" | tee evidence/candidate-status.txt
+          cat evidence/candidate.csv
+          test "$(grep -c '^ARP_BAR,' evidence/candidate.csv)" = 30
+          test "$(grep -c '^ARP_SEEK,' evidence/candidate.csv)" = 3
+          for mode in continuous true-loop-samples-wrap true-loop-samples-continuous; do
+            test "$(grep -Ec "^ARP_BAR,[0-9]+,[0-9]+,$mode,.*PASS$" evidence/baseline.csv)" = 6
+          done
+          for mode in one-sample-bar-jitter sample-rebase-ppq-continuous; do
+            test "$(grep -Ec "^ARP_BAR,[0-9]+,[0-9]+,$mode,.*FAIL$" evidence/baseline.csv)" = 6
+          done
+          test "$(grep -c '^ARP_SEEK,.*PASS$' evidence/baseline.csv)" = 3
+          grep '^ARP_VERDICT,33,0,PASS$' evidence/candidate.csv
+          test "$rc" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-arp-transport-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

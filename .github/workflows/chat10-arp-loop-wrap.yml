@@ -1,0 +1,76 @@
+name: Chat 10 Renoise ARP loop-wrap qualification
+on:
+  push:
+    branches: [qa/chat10-arp-loop-fix-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp-loop-wrap-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 007d74c8cb45337000bd150e72b0885ff930beb7
+  CANDIDATE: b393b686b7c0adf04737faf2d60a94ff2b59bd4d
+jobs:
+  processor-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify exact baseline and candidate identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git diff --check "$BASE" HEAD
+          printf 'baseline=%s\ncandidate=%s\nqa=%s\n' "$BASE" "$CANDIDATE" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: Reproduce the captured Renoise loop on the original processor
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$BASE" -- plugin/source/PluginProcessor.cpp plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h
+          git diff --exit-code "$BASE" -- plugin/source/PluginProcessor.cpp plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/baseline-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_ARP_LOOP_WRAP=1 "$bin" > evidence/baseline-arp-loop.log 2>&1
+          rc=$?
+          set -e
+          printf 'baseline_exit=%s\n' "$rc" | tee evidence/baseline-status.txt
+          cat evidence/baseline-arp-loop.log
+          test "$rc" = 1
+          grep -F 'ARP_LOOP_WRAP: FAILED' evidence/baseline-arp-loop.log
+      - name: Verify loop-wrap preservation and seek controls on the corrected processor
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$CANDIDATE" -- plugin/source/PluginProcessor.cpp plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h
+          git diff --exit-code "$CANDIDATE" -- plugin
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/candidate-build.log
+          bin="$(find build -type f -name ambika_preset_test -executable -print -quit)"
+          test -n "$bin"
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_ARP_LOOP_WRAP=1 "$bin" > evidence/candidate-arp-loop.log 2>&1
+          rc=$?
+          set -e
+          printf 'candidate_exit=%s\n' "$rc" | tee evidence/candidate-status.txt
+          cat evidence/candidate-arp-loop.log
+          grep -F 'ARP_LOOP_WRAP: PASS (0 failures)' evidence/candidate-arp-loop.log
+          test "$rc" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-arp-loop-wrap-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

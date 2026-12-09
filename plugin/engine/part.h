@@ -183,7 +183,7 @@ class Part {
 
   // MIDI input.
   void NoteOn(uint8_t note, uint8_t velocity);
-  void NoteOff(uint8_t note);
+  void NoteOff(uint8_t note, bool preserve_pattern_note = false);
   void ControlChange(uint8_t controller, uint8_t value);
   void PitchBend(uint16_t pitch_bend);
   void Aftertouch(uint8_t note, uint8_t velocity);
@@ -228,12 +228,13 @@ class Part {
 
   // Transport. Start() puts the sequencers where they would be at a given
   // clock tick (24 per quarter note from the song start), so that the next
-  // Clock() is that tick. A confirmed host loop wrap may preserve ARP phase
-  // while re-anchoring the rhythm mask. Stop() lifts the sustain pedal and
-  // releases every note, held keys too (firmware Part::Stop).
+  // Clock() is that tick. A confirmed host loop wrap may preserve the active
+  // generated note (and ARP phase) while re-anchoring the sequencer grid.
+  // Stop() lifts the sustain pedal and releases every note, held keys too
+  // (firmware Part::Stop).
   // While the host transport is stopped the engine runs the clock free, as
   // the hardware's internal clock (see Engine::NoteOn).
-  void Start(uint32_t next_tick, bool preserve_arpeggiator = false);
+  void Start(uint32_t next_tick, bool preserve_generated_note = false);
   void Stop();
   // Keys held (sustained ones too).
   uint8_t num_pressed_keys() const { return pressed_keys_.size(); }

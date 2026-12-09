@@ -327,7 +327,7 @@ namespace ambika_plugin
                                    std::optional<MidiRootMailbox::Epoch> claimedRootEpoch = {});
 
 
-        void handleMidi (const juce::MidiMessage& message);
+        void handleMidi (const juce::MidiMessage& message, bool preservePatternNoteOff = false);
         // NRPN receive, as the hardware (controller/part.cc ControlChange):
         // CC99/98 select an 8-bit address, CC6 latches the value's top bit,
         // CC38 sets the value, CC96/97 step it. Audio-thread state, per part.

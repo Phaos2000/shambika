@@ -1524,13 +1524,13 @@ namespace ambika_plugin
             deliver ({ host->epoch, (uint8_t) host->bank, (uint8_t) host->slot, (uint8_t) host->parts });
     }
 
-    void AmbikaAudioProcessor::handleMidi (const juce::MidiMessage& message)
+    void AmbikaAudioProcessor::handleMidi (const juce::MidiMessage& message, bool preservePatternNoteOff)
     {
         const auto channel = (uint8_t) juce::jlimit (0, 15, message.getChannel() - 1);
         if (message.isNoteOn())
             engine->NoteOn (channel, (uint8_t) message.getNoteNumber(), message.getVelocity());
         else if (message.isNoteOff())
-            engine->NoteOff (channel, (uint8_t) message.getNoteNumber());
+            engine->NoteOff (channel, (uint8_t) message.getNoteNumber(), preservePatternNoteOff);
         else if (message.isPitchWheel())
             engine->PitchBend (channel, (uint16_t) message.getPitchWheelValue());
         else if (message.isProgramChange())
@@ -1990,9 +1990,68 @@ namespace ambika_plugin
         // Merge timestamped VST3 parameter points with MIDI at each sample
         // position. At equal offsets the accepted contract is bank, PROGRAM/
         // MULTI, ordinary automation, other MIDI, then notes.
+        // Renoise can emit a same-key Note Off/Note On pair at the exact
+        // loop boundary. In note-pattern mode the Note Off would clear the
+        // last held key and release the current pattern note before the next
+        // callback can re-anchor the sequencer. Identify only pairs located
+        // exactly at the host-declared PPQ loop boundary.
+        int loopBoundaryOffset = -1;
+        // These are cleared only on the rare block that actually contains a
+        // declared loop boundary, avoiding per-block audio-thread clearing.
+        std::array<uint8_t, 16 * 128> loopBoundaryNoteOff;
+        std::array<uint8_t, 16 * 128> loopBoundaryNoteOn;
+        if (playing && hostLooping && hostLoopPoints && hostTempo
+            && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
+        {
+            if (loopWrap)
+                loopBoundaryOffset = 0;
+            else
+            {
+                const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
+                const double rawOffset = (hostLoopPoints->ppqEnd - ppq) / ppqPerSample;
+                if (std::isfinite (rawOffset))
+                {
+                    const int offset = (int) std::llround (rawOffset);
+                    if (offset >= 0 && offset <= numSamples
+                        && std::abs (ppq + offset * ppqPerSample - hostLoopPoints->ppqEnd)
+                            <= 2.0 * ppqPerSample)
+                        loopBoundaryOffset = offset;
+                }
+            }
+            if (loopBoundaryOffset >= 0)
+            {
+                loopBoundaryNoteOff.fill (0);
+                loopBoundaryNoteOn.fill (0);
+                for (const auto metadata : midi)
+                {
+                    if (juce::jlimit (0, numSamples, metadata.samplePosition) != loopBoundaryOffset)
+                        continue;
+                    const auto candidate = metadata.getMessage();
+                    if (!candidate.isNoteOn() && !candidate.isNoteOff()) continue;
+                    const size_t key = (size_t) (candidate.getChannel() - 1) * 128
+                                     + (size_t) candidate.getNoteNumber();
+                    if (candidate.isNoteOff()) loopBoundaryNoteOff[key] = 1;
+                    else if (candidate.isNoteOn()) loopBoundaryNoteOn[key] = 1;
+                }
+            }
+        }
+
+        const auto isPatternLoopBoundaryNoteOff = [&] (const juce::MidiMessage& message, int position)
+        {
+            if (!message.isNoteOff() || position != loopBoundaryOffset) return false;
+            const size_t key = (size_t) (message.getChannel() - 1) * 128
+                             + (size_t) message.getNoteNumber();
+            return loopBoundaryNoteOff[key] && loopBoundaryNoteOn[key];
+        };
+
         int rendered = 0;
         auto handleClockOrMidi = [&] (const juce::MidiMessage& message, int position)
         {
+            if (isPatternLoopBoundaryNoteOff (message, position))
+            {
+                handleMidi (message, true);
+                return;
+            }
             if (message.isNoteOn())
                 noteOnThisBlock = true;
             if (midiClock.handle (message, sampleClock + position))
@@ -2093,12 +2152,23 @@ namespace ambika_plugin
                     handleClockOrMidi (message, position);
                 }
 
-                // 6. Notes see the completed bank/program/automation state.
+                // 6. A same-sample loop-boundary pair is applied Note Off
+                // first with pattern-note preservation, then Note On. This
+                // keeps event order deterministic even if the host reorders it.
+                for (auto it = groupBegin; it != groupEnd; ++it)
+                {
+                    const auto message = (*it).getMessage();
+                    if (isPatternLoopBoundaryNoteOff (message, position))
+                        handleMidi (message, true);
+                }
                 for (auto it = groupBegin; it != groupEnd; ++it)
                 {
                     const auto message = (*it).getMessage();
                     if (message.isNoteOn() || message.isNoteOff())
-                        handleClockOrMidi (message, position);
+                    {
+                        if (!isPatternLoopBoundaryNoteOff (message, position))
+                            handleClockOrMidi (message, position);
+                    }
                 }
 
                 midiIt = groupEnd;

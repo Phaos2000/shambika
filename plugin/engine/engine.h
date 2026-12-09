@@ -100,7 +100,7 @@ class Engine : private PartNoteSink {
 
   // MIDI input. channel is 0..15.
   void NoteOn(uint8_t channel, uint8_t note, uint8_t velocity);
-  void NoteOff(uint8_t channel, uint8_t note);
+  void NoteOff(uint8_t channel, uint8_t note, bool preserve_pattern_note = false);
   void ControlChange(uint8_t channel, uint8_t controller, uint8_t value);
   void PitchBend(uint8_t channel, uint16_t value);
   void ChannelPressure(uint8_t channel, uint8_t value);
@@ -143,10 +143,10 @@ class Engine : private PartNoteSink {
   // position in quarter notes at the start of the block. While it plays the
   // sequencers follow the song position. A genuine seek restarts them; a
   // confirmed loop wrap or a Note On in the preceding callback re-anchors
-  // their grid but preserves an already-held ARP note and melodic phase.
+  // their grid but preserves an active pattern note or held ARP note/phase.
   // While stopped the clock runs free at the tempo.
   void SetTransport(bool playing, double ppq_position, bool discontinuity = false,
-                    bool loop_wrap = false, bool preserve_arpeggiator = false);
+                    bool loop_wrap = false, bool preserve_generated_note = false);
   // External MIDI clock is event-driven: never interpolate missing pulses.
   void SetExternalClock(bool enabled);
   void ExternalClockStart(uint32_t next_tick = 0);

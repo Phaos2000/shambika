@@ -178,8 +178,8 @@ double Engine::GrooveRate(int64_t tick) const {
 }
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
-                           bool loop_wrap, bool preserve_arpeggiator) {
-  const bool preserve_arp = loop_wrap || preserve_arpeggiator;
+                           bool loop_wrap, bool preserve_generated_note) {
+  const bool preserve_note = loop_wrap || preserve_generated_note;
   const double ticks = ppq_position * 24.0;
   if (playing) {
     // Re-anchor at every host callback, not just at transport jumps.
@@ -196,7 +196,7 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
     next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
     for (uint8_t i = 0; i < kNumParts; ++i) {
       parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
-                      preserve_arp);
+                      preserve_note);
     }
   } else if (playing) {
     // A seek restarts all sequencers. A confirmed loop wrap repositions the
@@ -206,7 +206,7 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
       next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
       for (uint8_t i = 0; i < kNumParts; ++i) {
         parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
-                        preserve_arp);
+                        preserve_note);
       }
     }
   } else if (transport_playing_) {
@@ -573,7 +573,8 @@ void Engine::NoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
   }
 }
 
-void Engine::NoteOff(uint8_t channel, uint8_t note) {
+
+void Engine::NoteOff(uint8_t channel, uint8_t note, bool preserve_pattern_note) {
   channel &= 0x0f;
   note &= 0x7f;
   if (voice_mode_ != VOICE_MODE_PER_PART) {
@@ -591,14 +592,14 @@ void Engine::NoteOff(uint8_t channel, uint8_t note) {
     for (uint8_t i = 0; i < kNumParts; ++i) {
       if (parts_[i].sequencing() && mappings_[i].receive_channel(channel) &&
           mappings_[i].accept_note(note)) {
-        parts_[i].NoteOff(note);
+        parts_[i].NoteOff(note, preserve_pattern_note);
       }
     }
     return;
   }
   for (uint8_t i = 0; i < kNumParts; ++i) {
     if (mappings_[i].receive_channel(channel) && mappings_[i].accept_note(note)) {
-      parts_[i].NoteOff(note);
+      parts_[i].NoteOff(note, preserve_pattern_note);
     }
   }
 }

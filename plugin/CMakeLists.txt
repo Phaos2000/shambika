@@ -936,6 +936,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		set_tests_properties(ambika_arp_loop_wrap PROPERTIES ENVIRONMENT "SHAMBIKA_QA_ARP_LOOP_WRAP=1")
 		add_test(NAME ambika_arp_start_reset COMMAND ambika_preset_test)
 		set_tests_properties(ambika_arp_start_reset PROPERTIES ENVIRONMENT "SHAMBIKA_QA_ARP_START_RESET=1")
+		add_test(NAME ambika_pattern_loop_wrap COMMAND ambika_preset_test)
+		set_tests_properties(ambika_pattern_loop_wrap PROPERTIES ENVIRONMENT "SHAMBIKA_QA_PATTERN_LOOP_WRAP=1")
 
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")

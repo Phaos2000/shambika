@@ -629,11 +629,24 @@ void Part::Clock(bool host_clock) {
     return;
   }
 
+  // Preserve the actual interval before the legacy per-LFO reset. A
+  // one-tick cycle needs a full 65536 phase units, not the zero stored
+  // in the inherited 16-bit table. Apply this exception only to 1/96.
+  const uint16_t measured_tick_duration = midi_clock_tick_duration_;
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
       ++lfo_step_[i];
       if (lfo_step_[i] >= lfo_cycle_length_[i]) {
         lfo_step_[i] = 0;
+      }
+      if (lfo_cycle_length_[i] == 1) {
+        lfo_[i].set_phase(0);
+        const uint32_t step = measured_tick_duration
+            ? 65536u / measured_tick_duration : 0u;
+        lfo_[i].set_phase_increment(static_cast<uint16_t>(
+            step > 65535u ? 65535u : step));
+        if (!smooth_sync_lfos_) midi_clock_tick_duration_ = 0;
+        continue;
       }
       uint16_t increment = ResourcesManager::Lookup<uint16_t, uint8_t>(
           lfo_phase_increment_per_clock_tick, patch_.env_lfo[i].rate);

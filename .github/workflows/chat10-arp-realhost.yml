@@ -1,0 +1,85 @@
+name: Shambika ARP real-host diagnostic (NOT FOR RELEASE)
+on:
+  push:
+    branches: [qa/chat10-arp-realhost-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp-realhost-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  DIAGNOSTIC_BASE: 007d74c8cb45337000bd150e72b0885ff930beb7
+  DIAGNOSTIC_SOURCE: f5527bac8f19cf9c88dfc97cc38bfd3cf08fc6e7
+jobs:
+  windows-diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify diagnostic-only source and preserve product identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:DIAGNOSTIC_SOURCE){throw 'Wrong diagnostic source'}
+          if((git rev-parse "$env:DIAGNOSTIC_SOURCE^") -ne $env:DIAGNOSTIC_BASE){throw 'Wrong production parent'}
+          git diff --check $env:DIAGNOSTIC_BASE HEAD
+          if($LASTEXITCODE){throw 'Source diff failed'}
+          $allow=@('plugin/CMakeLists.txt','plugin/engine/arp_host_trace.h','plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          $changed=@(git diff --name-only $env:DIAGNOSTIC_BASE $env:DIAGNOSTIC_SOURCE)
+          if(Compare-Object ($allow|Sort-Object) ($changed|Sort-Object)){throw 'Unexpected diagnostic change inventory'}
+          New-Item -ItemType Directory -Path evidence -Force|Out-Null
+          [ordered]@{base=$env:DIAGNOSTIC_BASE;diagnostic_source=$env:DIAGNOSTIC_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='diagnostic only; same plugin class ID; never publish';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+      - name: Build only the diagnostic VST3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          function Invoke-Build($arguments,$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(2100000)){$p.Kill();throw "Diagnostic $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 80;Get-Content "evidence/$stem.stderr" -Tail 80;throw "Diagnostic $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=OFF','-DAMBIKA_ARP_HOST_TRACE=ON','-DAMBIKA_WAVE_ACCEPTANCE_COMPILE_ONLY=ON') 'configure'
+          if(!(Select-String -LiteralPath build/CMakeCache.txt -SimpleMatch 'AMBIKA_ARP_HOST_TRACE:BOOL=ON')){throw 'Trace flag missing'}
+          $wrapper='build/generated/juce_audio_plugin_client_VST3.cpp'
+          if(!(Select-String -LiteralPath $wrapper -SimpleMatch 'arp_trace::RawScope traceRawScope')){throw 'Raw context hook missing'}
+          if(!(Select-String -LiteralPath $wrapper -SimpleMatch 'raw.project_samples = c.projectTimeSamples')){throw 'Host timestamp capture missing'}
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') 'build'
+      - name: Stage diagnostic-only artifact and hash exact PE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          $module=Join-Path $bundle 'Contents/x86_64-win/Shambika.vst3'
+          if(!(Test-Path -LiteralPath $module -PathType Leaf)){throw 'Diagnostic module missing'}
+          New-Item -ItemType Directory -Path dist -Force|Out-Null
+          Copy-Item -LiteralPath $bundle -Destination dist -Recurse
+          $staged=(Resolve-Path 'dist/Shambika.vst3/Contents/x86_64-win/Shambika.vst3').Path
+          $hash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $staged).Hash.ToLowerInvariant() -ne $hash){throw 'Staged module mismatch'}
+          [ordered]@{production_base=$env:DIAGNOSTIC_BASE;diagnostic_source=$env:DIAGNOSTIC_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module_sha256=$hash;trace_enabled=$true;production_release=$false;native_renoise_capture=$false}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+          'DIAGNOSTIC ONLY. Same VST3 class identity as Shambika; do not ship. Close hosts before temporary substitution, retain exact installed production module and restore it after actual Renoise/REAPER capture.'|Set-Content dist/DIAGNOSTIC-NOT-FOR-RELEASE.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-ARP-realhost-diagnostic-windows-x64
+          path: |
+            dist/
+            evidence/package-receipt.json
+            evidence/source.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-ARP-realhost-diagnostic-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7

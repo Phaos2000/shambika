@@ -393,9 +393,9 @@ void Part::TouchClock() {
 }
 
 void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
-  // A host loop repositions the sequencer rhythm, but a held arpeggio must
-  // not be killed and restarted. Preserve its active note and melodic phase
-  // only when the part is actually arpeggiating held keys.
+  // A host loop or a one-callback transport restart repositions the
+  // sequencer rhythm, but a held arpeggio must not be killed and restarted.
+  // Preserve its active note and melodic phase only for held ARP keys.
   const bool keep_arpeggio = preserve_arpeggiator
       && settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR
       && pressed_keys_.size() != 0;

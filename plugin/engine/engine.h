@@ -142,10 +142,11 @@ class Engine : private PartNoteSink {
   // Host transport, once per audio block: whether it plays, and the song
   // position in quarter notes at the start of the block. While it plays the
   // sequencers follow the song position. A genuine seek restarts them; a
-  // confirmed loop wrap re-anchors their grid but preserves held ARP phase.
+  // confirmed loop wrap or a Note On in the preceding callback re-anchors
+  // their grid but preserves an already-held ARP note and melodic phase.
   // While stopped the clock runs free at the tempo.
   void SetTransport(bool playing, double ppq_position, bool discontinuity = false,
-                    bool loop_wrap = false);
+                    bool loop_wrap = false, bool preserve_arpeggiator = false);
   // External MIDI clock is event-driven: never interpolate missing pulses.
   void SetExternalClock(bool enabled);
   void ExternalClockStart(uint32_t next_tick = 0);

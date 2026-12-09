@@ -451,6 +451,100 @@ int main()
         return failures ? 1 : 0;
     }
 
+    // Renoise can deliver the first positive Note On while its host position
+    // still reports stopped, then report playing in the following callback.
+    // The transport start must re-anchor the clock without erasing that ARP.
+    if (std::getenv ("SHAMBIKA_QA_ARP_START_RESET") != nullptr)
+    {
+        struct Head final : juce::AudioPlayHead
+        {
+            double bpm = 125.0, ppq = 0.0;
+            juce::int64 sample = 0;
+            bool playing = false;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo position;
+                position.setBpm (bpm);
+                position.setPpqPosition (ppq);
+                position.setTimeInSamples (sample);
+                position.setIsPlaying (playing);
+                return position;
+            }
+        };
+
+        Head head;
+        AmbikaAudioProcessor p;
+        p.setPlayHead (&head);
+        p.setAllExtras (false);
+        for (int v = 0; v < kNumVoices; ++v)
+            set (p, voicePartId (v), 1.0f);
+        set (p, partChannelId (0), 1.0f);
+        set (p, "arp_mode", 1.0f);
+        set (p, "arp_direction", 0.0f);
+        set (p, "arp_octave", 1.0f);
+        set (p, "arp_pattern", 0.0f);
+        set (p, "arp_divider", 10.0f);
+        p.prepareToPlay (48000.0, 256);
+
+        auto render = [&] (juce::MidiBuffer& midi)
+        {
+            juce::AudioBuffer<float> audio (2, 256);
+            audio.clear();
+            p.processBlock (audio, midi);
+        };
+        auto totalTriggers = [&]
+        {
+            int total = 0;
+            for (int v = 0; v < kNumVoices; ++v)
+                total += p.voiceTriggers (v);
+            return total;
+        };
+
+        juce::MidiBuffer firstNote;
+        firstNote.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), 0);
+        render (firstNote);
+        const int gatesBeforeStart = p.arpGateCountForTimingTest();
+        const int triggersBeforeStart = totalTriggers();
+        check (gatesBeforeStart > 0,
+               "ARP start-reset: stopped-host Note On starts a free-running held arpeggio");
+
+        head.playing = true;
+        head.sample = 256;
+        head.ppq = 256.0 * 125.0 / (60.0 * 48000.0);
+        juce::MidiBuffer none;
+        render (none);
+        const int gatesAfterStart = p.arpGateCountForTimingTest();
+        const int triggersAfterStart = totalTriggers();
+        check (gatesAfterStart > 0,
+               "ARP start-reset: following host start preserves the active arpeggio gate");
+        check (triggersAfterStart == triggersBeforeStart,
+               "ARP start-reset: following host start does not retrigger the first ARP note");
+
+        // The same one-callback protection applies if the host's frame jumps
+        // forward immediately after another held key is delivered.
+        head.sample += 256;
+        head.ppq += 256.0 * 125.0 / (60.0 * 48000.0);
+        juce::MidiBuffer secondKey;
+        secondKey.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), 0);
+        render (secondKey);
+        const int triggersBeforeJump = totalTriggers();
+        head.sample += 2048;
+        head.ppq += 2048.0 * 125.0 / (60.0 * 48000.0);
+        render (none);
+        check (p.arpGateCountForTimingTest() > 0,
+               "ARP start-reset: forward host-frame jump preserves the active ARP note");
+        check (totalTriggers() == triggersBeforeJump,
+               "ARP start-reset: forward host-frame jump does not retrigger the active ARP note");
+
+        p.setPlayHead (nullptr);
+        p.releaseResources();
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("ARP_START_RESET: %s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
     // Focused compatibility regression: deliver actual MIDI realtime
     // messages through processBlock rather than calling engine pulse methods.
     if (std::getenv ("SHAMBIKA_QA_LFO_COMPAT") != nullptr)

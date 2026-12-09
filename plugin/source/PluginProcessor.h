@@ -434,6 +434,10 @@ namespace ambika_plugin
         double transportSampleRate = 0.0;
         double expectedHostPpq = 0.0, expectedHostPpqTolerance = 0.0;
         bool expectedHostPpqValid = false;
+        // A host may deliver a first Note On before its playing flag or
+        // transport frame settles. Preserve a held ARP through the following
+        // one-callback start/discontinuity re-anchor.
+        bool noteOnInPreviousBlock = false;
         int appliedVoiceMode = -1, appliedUnison = -1;
         juce::SmoothedValue<float> gainSmoothed;
 

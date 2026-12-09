@@ -178,7 +178,8 @@ double Engine::GrooveRate(int64_t tick) const {
 }
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
-                           bool loop_wrap) {
+                           bool loop_wrap, bool preserve_arpeggiator) {
+  const bool preserve_arp = loop_wrap || preserve_arpeggiator;
   const double ticks = ppq_position * 24.0;
   if (playing) {
     // Re-anchor at every host callback, not just at transport jumps.
@@ -194,7 +195,8 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
     song_ticks_ = ticks;
     next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
     for (uint8_t i = 0; i < kNumParts; ++i) {
-      parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_));
+      parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
+                      preserve_arp);
     }
   } else if (playing) {
     // A seek restarts all sequencers. A confirmed loop wrap repositions the
@@ -204,7 +206,7 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
       next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
       for (uint8_t i = 0; i < kNumParts; ++i) {
         parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
-                        loop_wrap);
+                        preserve_arp);
       }
     }
   } else if (transport_playing_) {

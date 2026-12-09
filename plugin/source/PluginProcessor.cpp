@@ -591,6 +591,7 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::releaseResources()
     {
+        noteOnInPreviousBlock = false;
         if (! finishOfflineProcessing())
             return;
         const juce::ScopedLock transaction (programTransaction);
@@ -631,6 +632,7 @@ namespace ambika_plugin
             sampleClock = 0;
             expectedHostSampleValid = false;
             expectedHostPpqValid = false;
+            noteOnInPreviousBlock = false;
             transportSampleRate = sampleRate;
             for (auto& values : appliedValues)
                 std::fill (values.begin(), values.end(), INT_MIN);
@@ -1722,6 +1724,7 @@ namespace ambika_plugin
     {
         juce::ScopedNoDenormals noDenormals;
         const int numSamples = buffer.getNumSamples();
+        bool noteOnThisBlock = false;
         if ((int) left.size() < numSamples)
         {
             left.resize ((size_t) numSamples);  // Only if the host breaks its own block size.
@@ -1747,6 +1750,7 @@ namespace ambika_plugin
                 clearVST3ParameterPoints();
                 buffer.clear();
                 midi.clear();
+                noteOnInPreviousBlock = false;
                 return; // Never fall back to the asynchronous message-thread loader.
             }
             activatePreparedMidiRenderNoAlloc();
@@ -1757,6 +1761,7 @@ namespace ambika_plugin
                 clearVST3ParameterPoints();
                 buffer.clear();
                 midi.clear();
+                noteOnInPreviousBlock = false;
                 return;
             }
         }
@@ -1786,6 +1791,7 @@ namespace ambika_plugin
                 clearVST3ParameterPoints();
                 buffer.clear();
                 midi.clear();
+                noteOnInPreviousBlock = false;
                 return;
             }
             if (prepared)
@@ -1922,7 +1928,11 @@ namespace ambika_plugin
         engine->SetClockGroove ((uint8_t) renderFrame.groove,
                                 (uint8_t) renderFrame.grooveDepth,
                                 (uint8_t) renderFrame.release);
-        engine->SetTransport (playing, ppq, discontinuity, loopWrap);
+        // A host can deliver a first Note On before its playing flag or
+        // transport frame settles. Protect that hit from the next callback's
+        // start/forward-jump reset, while still re-anchoring host clock state.
+        engine->SetTransport (playing, ppq, discontinuity, loopWrap,
+                              noteOnInPreviousBlock);
 
         const size_t stride = left.size();
         int writtenDirect = directMask;
@@ -1983,6 +1993,8 @@ namespace ambika_plugin
         int rendered = 0;
         auto handleClockOrMidi = [&] (const juce::MidiMessage& message, int position)
         {
+            if (message.isNoteOn())
+                noteOnThisBlock = true;
             if (midiClock.handle (message, sampleClock + position))
             {
                 if (! playing)
@@ -2208,6 +2220,7 @@ namespace ambika_plugin
                 currentSteps[(size_t) (p * 4 + k)].store (part.current_step ((uint8_t) k), std::memory_order_relaxed);
             currentSteps[(size_t) (p * 4 + 3)].store (part.current_rhythm_step(), std::memory_order_relaxed);
         }
+        noteOnInPreviousBlock = noteOnThisBlock;
     }
 
     juce::AudioProcessorEditor* AmbikaAudioProcessor::createEditor()

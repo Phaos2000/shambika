@@ -198,9 +198,18 @@ namespace ambika_plugin
         {
             if (! additionOffered (additionAt (i))) continue;
             const auto& info = additionInfo (additionAt (i));
+            const auto attributes = info.id == AdditionId::MixOnly
+                ? juce::AudioParameterBoolAttributes()
+                    .withStringFromValueFunction ([] (bool raw, int) { return raw ? juce::String ("Off") : juce::String ("On"); })
+                    .withValueFromStringFunction ([] (const juce::String& value) {
+                        const auto text = value.trim().toLowerCase();
+                        return ! (text == "on" || text == "true" || text == "yes" || text == "1");
+                    })
+                : juce::AudioParameterBoolAttributes();
             extras->addChild (std::make_unique<juce::AudioParameterBool> (
                 juce::ParameterID { additionHostId (info.id), 1 },
-                "Extra " + juce::String (info.label).toLowerCase(), info.defaultOn));
+                "Extra " + juce::String (info.label).toLowerCase(),
+                encodeAdditionFlag (info.id, info.defaultOn), attributes));
         }
         extras->addChild (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { kAllVoicesOnPart1Id, 1 }, "All Voices On Part 1", false));

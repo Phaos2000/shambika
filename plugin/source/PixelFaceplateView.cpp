@@ -926,6 +926,8 @@ namespace ambika_plugin
         {
             if (k.card >= 0)
                 return voiceCardNames()[page_model::offeredCard (i)];
+            if (engineIdOf (k.param->paramID) == "arp_mode" && i < 2)
+                return i == 0 ? "SEQ" : "ARP";
             const float raw = k.param->getNormalisableRange().start + (float) i;
             return shortValue (k.param->getText (k.param->convertTo0to1 (raw), 32));
         };
@@ -1023,11 +1025,6 @@ namespace ambika_plugin
             return AdditionId::Pan;
         if (engineId.startsWith ("yam_filter_"))
             return AdditionId::Yam;
-        for (int v = 0; v < kNumVoices; ++v)
-        {
-            if (id == voiceOutputId (v))
-                return AdditionId::OwnOutputs;
-        }
         // Values the hardware lacks: the YAM shapes and the pan mod target.
         const auto text = lower (p->getCurrentValueAsText());
         if ((engineId == "osc1_shape" || engineId == "osc2_shape") && text.startsWith ("yam_"))
@@ -1682,7 +1679,7 @@ namespace ambika_plugin
 
         // Voice cards.
         constexpr int cardY = kRowY[0], cardH = 106;
-        const bool ownOutputs = audioProcessor.extraOn (AdditionId::OwnOutputs);
+        const bool mixOnly = audioProcessor.extraOn (AdditionId::MixOnly);
         for (int v = 0; v < kNumVoices; ++v)
         {
             const int x = kLeft + v * (kRight - kLeft + kGap) / kNumVoices;
@@ -1709,8 +1706,8 @@ namespace ambika_plugin
             canvas.button (x + 3, by, 30, "EDIT", owner >= 0 && owner == edited, false);
             canvas.button (x + 35, by, 30, "MIX", ! ownOutput, false);
             canvas.button (x + 67, by, 30, "OWN", ownOutput, false);
-            if (! ownOutputs)
-                canvas.fill (x + 72, by + 9, 20, 1, MID);  // struck through: the extra is off
+            if (mixOnly)
+                canvas.fill (x + 72, by + 9, 20, 1, MID);  // stored OWN is temporarily overridden
             addHit ({ x + 2, by - 1, 32, Canvas::buttonHeight + 2 }, [this, owner]
             {
                 if (owner >= 0)
@@ -1721,8 +1718,8 @@ namespace ambika_plugin
             });
             const auto setOutput = [this, v] (bool own)
             {
-                if (own && ! audioProcessor.extraOn (AdditionId::OwnOutputs))
-                    return notify ("Turn on EXTRAS > OWN OUTS to give a voice its own output", true);
+                if (audioProcessor.extraOn (AdditionId::MixOnly))
+                    return notify ("MIX ONLY: stored routing kept. Turn it off to edit.", true);
                 if (auto* p = parameter (voiceOutputId (v)))
                 {
                     p->beginChangeGesture();
@@ -2132,7 +2129,7 @@ namespace ambika_plugin
         popupPanel (x0, y, w, h, "EXTRAS", summary);
 
         static const char* const shortNames[] = { "xtra", "pan", "pmod", "vmod", "unis", "yam",
-                                                   "rout", "outs", "gain", "", "whis", "lvl", "slfo" };
+                                                   "rout", "mix", "gain", "", "whis", "lvl", "slfo" };
         static_assert (std::size (shortNames) == 1 + kNumAdditions, "one slot per stable extras bit plus master");
         // The master switch is the BYPASS ALL key now, not a line; with no line
         // under focus the help shows what BYPASS ALL does.
@@ -2176,7 +2173,7 @@ namespace ambika_plugin
             // every key shows off (each keeps its switch, the help says so).
             if (focus.param == p)
                 described = &row;
-            canvas.button (x, ry, colW, row.label, on && master, false);
+            canvas.button (x, ry, colW, row.label, on && (master || row.id == AdditionId::MixOnly), false);
             const int tw = Canvas::width7 (row.label);
             layoutItem (LayoutItem::button, { x, ry, colW, Canvas::buttonHeight }, row.hostId, "extras-toggles",
                         { x + (colW >> 1) - (tw >> 1), ry + 5, tw, 7 });
@@ -2242,7 +2239,7 @@ namespace ambika_plugin
             {
                 const bool on = audioProcessor.extraSwitch (described->id);
                 text.add (lower (described->label) + ": " + (on ? "on" : "off")
-                          + (on && ! master ? " (bypassed)" : ""));
+                          + (on && ! master && described->id != AdditionId::MixOnly ? " (bypassed)" : ""));
                 text.addArray (wrap (lower (described->description), chars));
             }
             while (text.size() > descLines)

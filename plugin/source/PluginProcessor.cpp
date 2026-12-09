@@ -14,7 +14,7 @@ namespace ambika_plugin
 {
     namespace
     {
-        constexpr int kStateVersion = 5;  // 5: retired Shruthi host parameters.
+        constexpr int kStateVersion = 6;  // 6: independent MIX ONLY routing; legacy host ID/polarity retained.
 
         // juce::XmlDocument (and XmlElement's destructor, and
         // ValueTree::fromXml) recurse once per nested element: a session blob
@@ -274,8 +274,9 @@ namespace ambika_plugin
 
     uint32_t AmbikaAudioProcessor::extrasMask() const
     {
-        if (! extrasMasterOn())
-            return 0;
+        const bool master = extrasMasterOn();
+        if (! master)
+            return extraSwitch (AdditionId::MixOnly) ? additionBit (AdditionId::MixOnly) : 0u;
         uint32_t mask = 0;
         for (int i = 0; i < kNumAdditions; ++i)
             if (extraSwitch (additionAt (i)) && page_model::extraOffered (additionAt (i)))
@@ -285,7 +286,7 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setExtrasMaster (bool on) { setBoolParameter (kExtrasMasterId, on); }
 
-    void AmbikaAudioProcessor::setExtra (AdditionId id, bool on) { setBoolParameter (additionHostId (id), on); }
+    void AmbikaAudioProcessor::setExtra (AdditionId id, bool on) { setBoolParameter (additionHostId (id), encodeAdditionFlag (id, on)); }
 
     void AmbikaAudioProcessor::setAllExtras (bool on)
     {
@@ -991,15 +992,14 @@ namespace ambika_plugin
             for(size_t k=0; k<3; ++k) renderFrame.ranges[p][k] = choice(rangeBase+3*p+k);
         constexpr size_t extrasBase = rangeBase + 3*kNumParts;
         renderFrame.extras = 0;
-        if (raw(extrasBase) >= .5f)
+        const bool master = raw(extrasBase) >= .5f;
+        size_t index = extrasBase + 1;
+        for (int k=0; k<kNumAdditions; ++k)
         {
-            size_t index = extrasBase + 1;
-            for (int k=0; k<kNumAdditions; ++k)
-            {
-                const auto id = additionAt(k);
-                if (! additionOffered(id)) continue;
-                if (raw(index++) >= .5f) renderFrame.extras |= additionBit(id);
-            }
+            const auto id = additionAt(k);
+            if (! additionOffered(id)) continue;
+            const bool on = decodeAdditionFlag (id, raw(index++) >= .5f);
+            if (on && (master || id == AdditionId::MixOnly)) renderFrame.extras |= additionBit(id);
         }
         renderFrame.gainDb = (renderFrame.extras & additionBit(AdditionId::OutputGain))
             ? (outputGainParameter != nullptr ? outputGainParameter->convertFrom0to1 (preparedOutputGain)
@@ -1810,8 +1810,8 @@ namespace ambika_plugin
         }
         applyParameters();
 
-        // A voice set to "own output" plays there only while the host has
-        // that bus enabled; otherwise it stays in the main mix.
+        // OWN is hardware routing. MIX ONLY overrides the render mask,
+        // never the stored assignments. An unavailable bus falls back to MIX.
         int busMask = 0, directMask = 0;
         for (int v = 0; v < kNumVoices; ++v)
         {
@@ -1819,7 +1819,7 @@ namespace ambika_plugin
                                                                   && bus->getNumberOfChannels() > 0)
                 busMask |= 1 << v;
             if (renderFrame.outputs[(size_t) v] == 1
-                && (busMask & (1 << v)) && (renderFrame.extras & additionBit (AdditionId::OwnOutputs)))
+                && (busMask & (1 << v)) && !(renderFrame.extras & additionBit (AdditionId::MixOnly)))
                 directMask |= 1 << v;
         }
         engine->SetDirectOutputs ((uint8_t) directMask);
@@ -1879,7 +1879,7 @@ namespace ambika_plugin
             directMask = 0;
             for(int v=0;v<kNumVoices;++v)
                 if(renderFrame.outputs[(size_t)v]==1 && (busMask&(1<<v))
-                    && (renderFrame.extras&additionBit(AdditionId::OwnOutputs)))
+                    && !(renderFrame.extras&additionBit(AdditionId::MixOnly)))
                     directMask |= 1<<v;
             writtenDirect |= directMask;
             engine->SetDirectOutputs((uint8_t)directMask);
@@ -2260,6 +2260,16 @@ namespace ambika_plugin
                         child.setProperty ("value", on ? 1.0f : 0.0f, nullptr);
                         tree.appendChild (child, nullptr);
                     }
+                }
+                // Legacy projects with BYPASS ALL engaged were always mixed,
+                // even with OWN enabled. Preserve the audible routing by
+                // storing MIX ONLY explicitly, without rewriting voice choices.
+                if ((int) tree.getProperty ("stateVersion", 1) < 6)
+                {
+                    const auto master = tree.getChildWithProperty ("id", kExtrasMasterId);
+                    auto own = tree.getChildWithProperty ("id", kMixOnlyHostId);
+                    if (master.isValid() && own.isValid() && (float) master.getProperty ("value") < 0.5f)
+                        own.setProperty ("value", 0.0f, nullptr);
                 }
                 tree.removeProperty ("additions", nullptr);
                 // Older states also carry "editorZoomHalves" / "editorZoom"; the zoom

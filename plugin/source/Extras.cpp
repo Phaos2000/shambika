@@ -27,9 +27,9 @@ namespace ambika_plugin
                 { AdditionId::VoiceRouting, "voice_routing", "VOICE LAYOUT",
                   "Enables the ALL ON 1 voice layout option (all voices on part 1, every part omni). Off: INIT ALL splits the six voices between parts 1 and 2", false,
                   "Allow all six voices on Part 1" },
-                { AdditionId::OwnOutputs, "own_outputs", "OWN OUTS",
-                  "Allows individual voice audio outputs. Off: every voice goes to the main mix", false,
-                  "Separate audio outputs for voices" },
+                { AdditionId::MixOnly, "own_outputs", "MIX ONLY",
+                  "Forces all voices into the main stereo mix; stored OWN assignments are kept. Off: MIX/OWN routing works when the host bus is available. Independent of BYPASS ALL", false,
+                  "Force main mix; OWN assignments kept" },
                 { AdditionId::OutputGain, "output_gain", "OUT GAIN",
                   "Master volume. Off: 0 dB", false,
                   "Master volume. Off: 0 dB" },
@@ -87,7 +87,8 @@ namespace ambika_plugin
         ExtrasDefaults d;
         d.master = true;
         for (int i = 0; i < kNumAdditions; ++i)
-            d.flags[(size_t) i] = (ambika::plugin::kLegacyExtras & additionBit (additionAt (i))) != 0;
+            d.flags[(size_t) i] = additionAt (i) != AdditionId::MixOnly
+                && (ambika::plugin::kLegacyExtras & additionBit (additionAt (i))) != 0;
         return d;
     }
 
@@ -98,7 +99,7 @@ namespace ambika_plugin
         else if (hostId == kAllVoicesOnPart1Id)
             value = allVoicesOnPart1;
         else if (const auto id = additionOfHostId (hostId); id != AdditionId::Count && additionOffered (id))
-            value = flags[(size_t) id];
+            value = encodeAdditionFlag (id, flags[(size_t) id]);
         else
             return false;
         return true;
@@ -111,7 +112,22 @@ namespace ambika_plugin
                                ? ExtrasDefaults::legacy() : ExtrasDefaults();
         d.master = settings.getBoolValue (kExtrasMasterId, settings.getBoolValue ("additions", d.master));
         for (int i = 0; i < kNumAdditions; ++i)
-            if (additionOffered (additionAt (i))) d.flags[(size_t) i] = settings.getBoolValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
+        {
+            const auto id = additionAt (i);
+            if (! additionOffered (id) || id == AdditionId::MixOnly) continue;
+            d.flags[(size_t) i] = settings.getBoolValue (additionHostId (id), d.flags[(size_t) i]);
+        }
+        auto& mixOnly = d.flags[(size_t) AdditionId::MixOnly];
+        if (settings.containsKey (kMixOnlySettingsKey))
+            mixOnly = settings.getBoolValue (kMixOnlySettingsKey, false);
+        else if (settings.containsKey (kMixOnlyHostId) || settings.containsKey ("additions") || settings.containsKey (kExtrasMasterId))
+        {
+            // Old settings gated individual outputs through the master.
+            // Preserve their effective routing, including a bypassed master.
+            const bool oldOwn = settings.getBoolValue (kMixOnlyHostId,
+                settings.containsKey ("additions") && ! settings.containsKey (kExtrasMasterId));
+            mixOnly = ! (d.master && oldOwn);
+        }
         d.allVoicesOnPart1 = settings.getBoolValue ("allVoicesOnPart1", false);
         return d;
     }
@@ -120,7 +136,9 @@ namespace ambika_plugin
     {
         settings.setValue (kExtrasMasterId, d.master);
         for (int i = 0; i < kNumAdditions; ++i)
-            if (additionOffered (additionAt (i))) settings.setValue (additionHostId (additionAt (i)), d.flags[(size_t) i]);
+            if (additionOffered (additionAt (i)))
+                settings.setValue (additionHostId (additionAt (i)), encodeAdditionFlag (additionAt (i), d.flags[(size_t) i]));
+        settings.setValue (kMixOnlySettingsKey, d.flags[(size_t) AdditionId::MixOnly]);
         settings.removeValue (additionHostId (AdditionId::FourPoleModes));
         settings.setValue ("allVoicesOnPart1", d.allVoicesOnPart1);
         settings.removeValue ("additions");

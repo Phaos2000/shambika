@@ -153,7 +153,9 @@ namespace ambika_plugin::page_model
     juce::String extrasSummary (bool master, uint32_t switches)
     {
         switches &= kAllAdditionsMask;
-        if (! master || switches == 0)
+        if (! master)
+            return (switches & additionBit (AdditionId::MixOnly)) != 0 ? "MIX ONLY" : kHardwareButton;
+        if (switches == 0)
             return kHardwareButton;
         if (switches == kAllAdditionsMask)
             return kAllOnButton;

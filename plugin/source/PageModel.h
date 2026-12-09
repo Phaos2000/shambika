@@ -101,7 +101,7 @@ namespace ambika_plugin::page_model
     inline constexpr const char* kHardwareButton = "HARDWARE";
     inline constexpr const char* kAllOnButton = "ALL ON";
     inline constexpr const char* kBypassAllButton = "BYPASS ALL";
-    inline constexpr const char* kBypassAllHelp = "bypass all: turns off every extra temporarily. Switch bypass off to restore your settings.";
+    inline constexpr const char* kBypassAllHelp = "bypass all: temporarily bypasses enhancements; MIX ONLY routing stays as set. Switch bypass off to restore your settings.";
     inline constexpr const char* kSaveDefaultButton = "SAVE AS DEFAULT";
 
     // The EXTRAS summary: HARDWARE (the master off, or every switch

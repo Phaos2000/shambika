@@ -167,11 +167,6 @@ namespace ambika_plugin
                 return AdditionId::Pan;
             if (engineParameterId (id).startsWith ("yam_filter_"))
                 return AdditionId::Yam;
-            for (int v = 0; v < kNumVoices; ++v)
-            {
-                if (id == voiceOutputId (v))
-                    return AdditionId::OwnOutputs;
-            }
             return std::nullopt;
         }
 
@@ -1383,7 +1378,8 @@ namespace ambika_plugin
         {
             if (only >= 0 && i != only)
                 continue;
-            chip (gr, x, ty + 4, w, names[(size_t) i], active && i == current, false, ! active);
+            chip (gr, x, ty + 4, w, names[(size_t) i],
+                  (active || label == "OUTPUT") && i == current, false, ! active);
             Control c;
             c.kind = Kind::Chip;
             c.area = sc (x, ty + 2, w, 20);
@@ -2545,8 +2541,10 @@ namespace ambika_plugin
             const juce::String sec = "voice " + juce::String (i + 1);
             const Col cell { col.x, col.w, false };
             dropCell (gr, cell, v.top + kLine, parameter (voicePartId (i)), "PART", sec, voiceNote);
-            chipCell (gr, col, v.top + 2 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec, { "MIX", "OWN" }, voiceNote,
-                      audioProcessor.extraOn (AdditionId::OwnOutputs));
+            const bool mixOnly = audioProcessor.extraOn (AdditionId::MixOnly);
+            chipCell (gr, col, v.top + 2 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec, { "MIX", "OWN" },
+                      mixOnly ? juce::String ("MIX ONLY active; stored routing kept") : juce::String ("MIX or OWN (available host bus)"),
+                      ! mixOnly);
             const int stored = storedCardOf (i);
             const int card = page_model::cardOf (stored);
             auto* cardP = parameter (voiceCardId (i));
@@ -2715,15 +2713,11 @@ namespace ambika_plugin
         const auto& rows = page_model::extrasRows();
         const bool master = audioProcessor.extrasMasterOn();
         std::vector<ListLine> lines;
-        const auto toggle = [this] (juce::RangedAudioParameter* p, bool on)
+        const auto toggle = [this] (AdditionId id, bool on)
         {
-            return [this, p, on]
+            return [this, id, on]
             {
-                if (p == nullptr)
-                    return;
-                p->beginChangeGesture();
-                p->setValueNotifyingHost (on ? 1.0f : 0.0f);
-                p->endChangeGesture();
+                audioProcessor.setExtra (id, on);
                 dirty = true;
                 repaint();
             };
@@ -2752,17 +2746,16 @@ namespace ambika_plugin
         {
             if (row.id == AdditionId::Count || ! page_model::extraOffered (row.id))
                 continue;
-            auto* p = parameter (row.hostId);
-            const bool on = p != nullptr && p->getValue() >= 0.5f;
+            const bool on = audioProcessor.extraSwitch (row.id);
             ListLine l;
             l.name = upper (row.label);
             l.note = upper (row.lcdNote);
             l.description = row.description;
-            l.dim = ! master;
+            l.dim = ! master && row.id != AdditionId::MixOnly;
             l.choices = { { on ? "ON" : "OFF", on } };  // one switch per line (M97)
             l.toggle = true;
             l.packed = true;  // two to a row, so all of them fit above the key
-            l.actions = { toggle (p, ! on) };
+            l.actions = { toggle (row.id, ! on) };
             lines.push_back (l);
         }
         listPage (gr, "EXTRAS: PLUG-IN ADDITIONS, NOT ON THE HARDWARE", lines, "extras", 13);
@@ -3811,6 +3804,9 @@ namespace ambika_plugin
         if (p == nullptr)
             return;
         v = juce::jlimit (0.0f, 1.0f, v);
+        if (audioProcessor.extraOn (AdditionId::MixOnly))
+            for (int voice = 0; voice < kNumVoices; ++voice)
+                if (p->paramID == voiceOutputId (voice)) return;
         // A control the hardware lacks is locked while its EXTRA is off,
         // whichever way it is reached (DATA, wheel, keys) (UA-018).
         if (const auto addition = controlAddition (p); addition && ! audioProcessor.extraOn (*addition))
@@ -3909,6 +3905,8 @@ namespace ambika_plugin
         // A choice of 2-3 values gets chips: their names, else none.
         std::vector<juce::String> names;
         const int n = valueCount (p);
+        if (p != nullptr && n == 3 && engineIdOf (p) == "arp_mode")
+            return { "SEQ", "ARP", "PATTERN" };
         if (p != nullptr && dynamic_cast<const juce::AudioParameterFloat*> (p) == nullptr && n >= 2 && n <= 3)
             for (int i = 0; i < n; ++i)
                 names.push_back (upper (p->getText (p->convertTo0to1 (p->getNormalisableRange().start + (float) i), 16)));
@@ -5687,9 +5685,17 @@ namespace ambika_plugin
             scrollBar (sx, sw, stop, subRows, subTotal);
     }
 
+    namespace
+    {
+        constexpr int savePopupWidth = 500, savePopupX = (HardwarePanelView::kWidth - savePopupWidth) / 2;
+        constexpr int savePopupY = 156, saveContentWidth = 16 * 30 - 2;
+        constexpr int saveContentX = savePopupX + (savePopupWidth - saveContentWidth) / 2;
+        constexpr int saveNameY = savePopupY + 62, saveCurrentY = savePopupY + 241;
+    }
+
     juce::Rectangle<int> HardwarePanelView::saveCell (int i) const
     {
-        return sc (244 + 30 * i, 213, 28, 20);
+        return sc (saveContentX + 30 * i, saveNameY, 28, 20);
     }
 
     void HardwarePanelView::savePage (juce::Graphics& gr)
@@ -5700,16 +5706,26 @@ namespace ambika_plugin
         libraryScrollArea = {};
         libraryScrollTrack = {};
         libraryScrollThumb = {};
-        fill (gr, kPlate, 136, 156, 736, 336);
+        juce::StringArray errorLines;
+        if (saveError.isNotEmpty())
+        {
+            const auto message = upper (saveError);
+            constexpr int columns = saveContentWidth / 6;
+            for (int at = 0; at < message.length() && errorLines.size() < 8; at += columns)
+                errorLines.add (message.substring (at, at + columns));
+        }
+        const int actionY = saveCurrentY + 19 + errorLines.size() * 10;
+        const int popupHeight = actionY + 32 - savePopupY;
+        fill (gr, kPlate, savePopupX, savePopupY, savePopupWidth, popupHeight);
         key (gr, g.CX (13), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
-        frame (gr, kGrey, 136, 156, 736, 336);
-        fill (gr, stripInk ("OPTIONS"), 137, 157, 734, 15);
+        frame (gr, kGrey, savePopupX, savePopupY, savePopupWidth, popupHeight);
+        fill (gr, stripInk ("OPTIONS"), savePopupX + 1, savePopupY + 1, savePopupWidth - 2, 15);
         const juce::String title = saveMode == SaveMode::Multi    ? juce::String ("SAVE MULTI (ALL SIX PARTS)")
                                    : saveMode == SaveMode::Rename ? "RENAME " + upper (renameFile.getFileNameWithoutExtension())
                                                                   : juce::String ("SAVE ") + preset_sort::fullTypeLabel (saveObjectType()) + " / PART " + juce::String (savePart + 1);
-        text (gr, title, 144, 161, kLegend);
-        const int nx = 244, ny = 213;
-        text (gr, "NAME", 148, ny + 6, kLegend);
+        text (gr, title, saveContentX, savePopupY + 5, kLegend);
+        constexpr int nx = saveContentX, ny = saveNameY;
+        text (gr, "NAME", nx, ny - 11, kLegend);
         const auto letters = saveName.paddedRight (' ', 16).substring (0, 16);
         for (int i = 0; i < 16; ++i)
         {
@@ -5719,6 +5735,7 @@ namespace ambika_plugin
             Control c;
             c.area = saveCell (i);
             c.label = "letter " + juce::String (i + 1);
+            record (LayoutItem::cell, "save-name-cells", c.label, c.area, {}, {}, false);
             c.section = "save";
             c.nav = true;
             c.note = "wheel: the letter";
@@ -5741,20 +5758,26 @@ namespace ambika_plugin
 
         const auto& tags = PresetManager::standardTags();
         if (saveMode != SaveMode::Rename)  // a rename keeps the preset's tags
-            text (gr, "TAGS", 148, ny + 50, kLegend);
+            text (gr, "TAGS", nx, ny + 27, kLegend);
         for (int i = 0; i < tags.size() && i < 14 && saveMode != SaveMode::Rename; ++i)
         {
             const auto tag = tags[i];
             const bool on = saveTags.contains (tag);
-            const int x = nx + (i % 7) * 83, y = ny + 44 + (i / 7) * 24;
-            fill (gr, on ? kLegend : kBody, x, y, 79, 16);
+            constexpr int perRow = 5, tagW = 92, tagGap = 4;
+            const int row = i / perRow;
+            const int count = juce::jmin (perRow, juce::jmin (14, tags.size()) - row * perRow);
+            const int rowWidth = count * tagW + (count - 1) * tagGap;
+            const int x = nx + (saveContentWidth - rowWidth) / 2 + (i % perRow) * (tagW + tagGap);
+            const int y = ny + 38 + row * 20;
+            fill (gr, on ? kLegend : kBody, x, y, tagW, 16);
             if (! on)
-                frame (gr, kLit, x, y, 79, 16);
-            text (gr, upper (tag), x + 39, y + 5, on ? kPlate : kLegend, true);
+                frame (gr, kLit, x, y, tagW, 16);
+            text (gr, upper (tag), x + tagW / 2, y + 5, on ? kPlate : kLegend, true);
             Control c;
-            c.area = sc (x, y, 79, 16);
+            c.area = sc (x, y, tagW, 16);
+            record (LayoutItem::button, "save-tags", tag, c.area, {}, {}, false);
             if (isCursor (c.area))
-                frame (gr, kLegend, x - 2, y - 2, 83, 20);
+                frame (gr, kLegend, x - 2, y - 2, tagW + 4, 20);
             c.label = tag.toLowerCase();
             c.section = "save tag";
             c.nav = true;
@@ -5776,8 +5799,8 @@ namespace ambika_plugin
             for (int i = 0; i < 4; ++i)
             {
                 const auto mode = modes[i];
-                const Col col { nx + i * 104, 100, false };
-                const int sy = 182;
+                const Col col { nx + i * 120, 114, false };
+                const int sy = savePopupY + 21;
                 cellText (gr, col, sy, preset_sort::fullTypeLabel (preset_sort::scopeChoices[i]),
                           isCursor (sc (col.x, sy, col.w, kLine)), kLegend, mode == saveMode);
                 Control c;
@@ -5801,14 +5824,15 @@ namespace ambika_plugin
         {
             for (int i = 1; i <= 2; ++i)
             {
-                const int y = 313 + (i - 1) * 30;
+                const int y = savePopupY + 175 + (i - 1) * 38;
                 const juce::String label = i == 1 ? "EXTRA TAGS" : "AUTHOR";
                 const auto value = i == 1 ? saveExtraTags : saveAuthor;
-                text (gr, label, 148, y + 6, kLegend);
-                fill (gr, saveMetaField == i ? kField : kHeld, 244, y, 580, 20);
-                text (gr, (value + (saveMetaField == i ? "_" : "")).getLastCharacters (90), 250, y + 6, kLegend);
+                text (gr, label, nx, y - 11, kLegend);
+                fill (gr, saveMetaField == i ? kField : kHeld, nx, y, saveContentWidth, 20);
+                text (gr, (value + (saveMetaField == i ? "_" : "")).getLastCharacters ((saveContentWidth - 12) / 6), nx + 6, y + 6, kLegend);
                 Control c;
-                c.area = sc (148, y, 676, 20); c.label = label; c.section = "save"; c.nav = true;
+                c.area = sc (nx, y, saveContentWidth, 20); c.label = label; c.section = "save"; c.nav = true;
+                record (LayoutItem::cell, "save-metadata", label, c.area, {}, {}, false);
                 c.onClick = [this, i] { saveMetaField = i; dirty = true; repaint(); };
                 controls.push_back (c);
             }
@@ -5817,14 +5841,18 @@ namespace ambika_plugin
         if (saveMode != SaveMode::Rename)
         {
             const auto associated = preset_sort::currentInfo (presets, savePart, saveObjectType());
-            text (gr, page_model::fitValue ("CURRENT: " + upper (associated.name) + (preset_sort::currentModified (presets, savePart, saveObjectType()) ? "*" : ""), 75), nx, 374, kLegend);
-            key (gr, g.q (680), g.q (419), "SAVE", false, Led::None, [this] { if (saveCanOverwrite) saveCurrentObject(); }, "save", "save to the associated native file",
+            const auto current = page_model::fitValue ("CURRENT: " + upper (associated.name) + (preset_sort::currentModified (presets, savePart, saveObjectType()) ? "*" : ""), saveContentWidth / 6);
+            text (gr, current, nx, saveCurrentY, kLegend);
+            record (LayoutItem::text, "save-current", "CURRENT", sc (nx, saveCurrentY, saveContentWidth, 7), {}, {}, false);
+            key (gr, g.q (kWidth / 2 - 80), g.q (actionY), "SAVE", false, Led::None, [this] { if (saveCanOverwrite) saveCurrentObject(); }, "save", "save to the associated native file",
                  saveCanOverwrite);
         }
-        if (saveError.isNotEmpty()) text (gr, page_model::fitValue (upper (saveError), 100), 148, 394, kLegend);
-        key (gr, g.q (760), g.q (419), saveMode == SaveMode::Rename ? "RENAME" : (file == saveReplaceFile ? "REPLACE" : "SAVE AS"), false, Led::None, [this] { saveNow(); }, "save",
+        for (int i = 0; i < errorLines.size(); ++i)
+            text (gr, errorLines[i], nx, saveCurrentY + 12 + i * 10, kLegend);
+        const int actionCentre = kWidth / 2;
+        key (gr, g.q (actionCentre), g.q (actionY), saveMode == SaveMode::Rename ? "RENAME" : (file == saveReplaceFile ? "REPLACE" : "SAVE AS"), false, Led::None, [this] { saveNow(); }, "save",
              "save as: writes a named file");
-        key (gr, g.q (840), g.q (419), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
+        key (gr, g.q (actionCentre + 80), g.q (actionY), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
              "save", "cancel: nothing is written");
     }
 

@@ -798,10 +798,14 @@ namespace ambika_plugin
             if (auto* parameter = state.getParameter (id))
             {
                 bool extra = false;
-                const float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
+                float value = multi.hasProperty (id) ? parameter->convertTo0to1 ((float) multi.getProperty (id, 0))
                                     : id.endsWith ("_channel")    ? 0.0f
                                     : defaults.valueOf (id, extra) ? (extra ? 1.0f : 0.0f)
                                                                    : parameter->getDefaultValue();
+                if (id == kMixOnlyHostId && ! multi.hasProperty (kMixOnlyRoutingVersionKey)
+                    && (multi.hasProperty (kExtrasMasterId) || multi.hasProperty (kMixOnlyHostId))
+                    && ! (bool) multi.getProperty (kExtrasMasterId, defaults.master))
+                    value = 0.0f;  // old bypass forced MIX regardless of the saved OWN flag
                 result.emplace_back ((size_t) i, value);
             }
         }
@@ -1848,6 +1852,7 @@ namespace ambika_plugin
         }
         partsGuard.reset();
         auto* multi = new juce::DynamicObject();
+        multi->setProperty (kMixOnlyRoutingVersionKey, 1);
         for (const auto& id : multiParameterIds())
             if (auto* parameter = state.getParameter (id))
             {
@@ -2415,6 +2420,17 @@ namespace ambika_plugin
                         (size_t) ambika::plugin::NumParameters(), kNumParts, kNumVoices,
                         (size_t) AdditionId::FourPoleModes,
                         (int) tree.getProperty ("stateVersion", 1) < 5);
+                // The positional layout and raw OWN slot stay stable. Apply
+                // the same old-bypass migration to the reference snapshot,
+                // so clean multis remain clean and real edits stay dirty.
+                if (! currentMulti.snapshot.empty() && (int) tree.getProperty ("stateVersion", 1) < 6)
+                {
+                    const auto ids = multiParameterIds();
+                    const auto base = (size_t) kNumParts * (size_t) ambika::plugin::NumParameters();
+                    const int master = ids.indexOf (kExtrasMasterId), own = ids.indexOf (kMixOnlyHostId);
+                    if (master >= 0 && own >= 0 && currentMulti.snapshot[base + (size_t) master] == 0)
+                        currentMulti.snapshot[base + (size_t) own] = 0;
+                }
             }
             // Old projects did not store a multi baseline; retain their prior
             // behavior by using the restored instrument as the reference.

@@ -1896,12 +1896,12 @@ int main (int argc, char** argv)
             if (owner != nullptr)
                 owner->setValueNotifyingHost (owner->getValueForText (v == 1 ? "part 1" : "off"));
         }
-        // OWN OUTS is now opt-in, independently of a user's saved defaults.
+        // MIX ONLY has inverse logical text on the stable legacy host ID.
         auto* extras = findParameter (*plugin, "Extras");
-        auto* ownOuts = findParameter (*plugin, "Extra own outs");
-        check (extras != nullptr && ownOuts != nullptr, "EXTRAS and OWN OUTS parameters exist");
+        auto* mixOnly = findParameter (*plugin, "Extra mix only");
+        check (extras != nullptr && mixOnly != nullptr, "EXTRAS and MIX ONLY parameters exist");
         if (extras != nullptr) extras->setValueNotifyingHost (1.0f);
-        if (ownOuts != nullptr) ownOuts->setValueNotifyingHost (1.0f);
+        if (mixOnly != nullptr) mixOnly->setValueNotifyingHost (mixOnly->getValueForText ("Off"));
         voiceOutput->setValueNotifyingHost (1.0f);  // "own output"
 
         // Bus off: the voice falls back to the main mix.
@@ -1916,11 +1916,11 @@ int main (int argc, char** argv)
         plugin->setPlayConfigDetails (0, plugin->getTotalNumOutputChannels(), rate, blockSize);
         const int channels = plugin->getTotalNumOutputChannels();
         check (channels == 4, juce::String::formatted ("main + voice 1 = 4 channels (%d)", channels));
-        if (extras != nullptr) extras->setValueNotifyingHost (0.0f);
+        if (mixOnly != nullptr) mixOnly->setValueNotifyingHost (mixOnly->getValueForText ("On"));
         auto bypassed = playOnce (juce::jmax (channels, 2));
-        check (bypassed[0] > 1.0 && bypassed[1] < 1e-9,
-               "EXTRAS off keeps the voice on the main mix even when its bus is enabled");
-        if (extras != nullptr) extras->setValueNotifyingHost (1.0f);
+        check (bypassed[0] > 1.0 && bypassed[1] < 1e-9 && voiceOutput->getValue() == 1.0f,
+               "MIX ONLY keeps the voice on the main mix without changing its OWN assignment");
+        if (mixOnly != nullptr) mixOnly->setValueNotifyingHost (mixOnly->getValueForText ("Off"));
         auto routed = playOnce (juce::jmax (channels, 2));
         check (routed[1] > 1.0 && routed[0] < routed[1] * 1e-6,
                juce::String::formatted ("voice 1 plays on its own output only (main %.3g, voice %.3g)", routed[0], routed[1]));

@@ -24,7 +24,7 @@ namespace ambika_plugin
         Unison,
         Yam,
         VoiceRouting,
-        OwnOutputs,
+        MixOnly,  // stable legacy OWN OUTS slot; logical polarity is inverted
         OutputGain,
         FourPoleModes,
         TunedWhistle,
@@ -59,6 +59,16 @@ namespace ambika_plugin
     // Host parameter IDs: the master, each flag ("extras_<name>"), and the
     // voice layout option.
     inline constexpr const char* kExtrasMasterId = "extras";
+    // Preserve the old VST3 parameter ID AND its raw automation polarity.
+    // Raw 1 = allow OWN, raw 0 = force MIX. The editor and host text expose
+    // the inverse logical switch, MIX ONLY. No parameter indices move.
+    inline constexpr const char* kMixOnlyHostId = "extras_own_outputs";
+    inline constexpr const char* kMixOnlySettingsKey = "extras_mix_only";
+    inline constexpr const char* kMixOnlyRoutingVersionKey = "mix_only_routing_version";
+    inline constexpr bool encodeAdditionFlag (AdditionId id, bool on)
+    { return id == AdditionId::MixOnly ? ! on : on; }
+    inline constexpr bool decodeAdditionFlag (AdditionId id, bool raw)
+    { return encodeAdditionFlag (id, raw); }
     inline constexpr const char* kAllVoicesOnPart1Id = "multi_all_voices_on_part1";
     juce::String additionHostId (AdditionId id);
     // The flag a host ID belongs to, or Count.

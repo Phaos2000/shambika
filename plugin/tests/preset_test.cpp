@@ -164,7 +164,7 @@ namespace
             p->presets().setDirectory (dir.getChildFile ("live-oversampling"));
             p->setOversampling (2);
             p->setAllExtras (false);
-            p->setExtra (AdditionId::OwnOutputs, true);
+            p->setExtra (AdditionId::MixOnly, false);
             for (int v = 0; v < kNumVoices; ++v)
                 set (*p, voicePartId (v), v < 2 ? float (v + 1) : 0.0f);
             set (*p, partChannelId (0), 1.0f);
@@ -1984,7 +1984,7 @@ int main()
                "a new instance starts with every EXTRA off and bypass disengaged");
         bool hostDefaultsOff = true;
         for (const auto& id : extrasHostIds())
-            hostDefaultsOff = hostDefaultsOff && a.parameters().getParameter (id)->getDefaultValue() == (id == kExtrasMasterId ? 1.0f : 0.0f);
+            hostDefaultsOff = hostDefaultsOff && a.parameters().getParameter (id)->getDefaultValue() == (id == kExtrasMasterId || id == kMixOnlyHostId ? 1.0f : 0.0f);
         check (hostDefaultsOff, "EXTRAS host defaults off, master on");
         juce::PropertySet emptySettings;
         const auto freshDefaults = readExtrasDefaults (emptySettings);
@@ -1996,9 +1996,11 @@ int main()
         check (oldDefaults.master && oldDefaults.flags == ExtrasDefaults::legacy().flags,
                "old single-switch settings keep the historical enabled flags");
         oldSettings.setValue ("additions", false);
+        auto bypassDefaults = oldDefaults.flags;
+        bypassDefaults[(size_t) AdditionId::MixOnly] = true;
         check (! readExtrasDefaults (oldSettings).master &&
-               readExtrasDefaults (oldSettings).flags == oldDefaults.flags,
-               "old master-off settings retain historical switches");
+               readExtrasDefaults (oldSettings).flags == bypassDefaults,
+               "old master-off settings preserve effective main-only routing and other historical switches");
         a.setAllExtras (true);
         a.presets().initialiseAll();
         check (flags (a) == juce::String ("M").paddedRight ('0', 1 + kNumAdditions),
@@ -2021,8 +2023,8 @@ int main()
         set (a, additionHostId (AdditionId::Yam), 0.0f);
         check (! a.extraSwitch (AdditionId::Yam) && ! a.extraOn (AdditionId::Yam), "the host parameter switches the EXTRA");
         set (a, kExtrasMasterId, 0.0f);
-        check (! a.extrasMasterOn() && a.extrasMask() == 0 && a.extraSwitch (AdditionId::Unison),
-               "the master off turns every EXTRA off and keeps the switches");
+        check (! a.extrasMasterOn() && a.extrasMask() == additionBit (AdditionId::MixOnly) && a.extraSwitch (AdditionId::Unison),
+               "master bypass suspends enhancements, retains explicit MIX ONLY and all switches");
         check (a.parameters().getParameter (kExtrasMasterId)->getCurrentValueAsText() == "Off",
                "the master is an on/off host parameter");
         set (a, kExtrasMasterId, 1.0f);
@@ -3871,7 +3873,7 @@ int main()
             check(candidate.presets().saveMulti("Main only",{}, {}, {},false).wasOk()
                 && candidate.presets().assignMidiSlot(candidate.presets().multiFile(),26,1).wasOk(),
                 "PREPARED DIRECT: main-only MULTI");
-            candidate.setExtra(AdditionId::OwnOutputs,true);
+            candidate.setExtra(AdditionId::MixOnly,false);
             candidate.setExtra(AdditionId::OutputGain,true);
             set(candidate,voiceOutputId(0),1.f);
             check(candidate.presets().saveMulti("Direct",{}, {}, {},false).wasOk()

@@ -78,10 +78,10 @@ The hardware's encoder and its shortcut keys are not needed: every value has its
 On the hardware this is the voice allocation page (S6). Here the MULTI page shows all six voices and all six parts at once.
 panel| - (1) VOICES, PART: which part each voice belongs to (or off). A voice belongs to one part only: choosing a part takes it from its old one. Give a part more voices for more polyphony. A change stops the notes of the parts concerned.
 pixel| - (1) VOICE 1 to 6, PART: which part each voice belongs to (or off). A voice belongs to one part only: choosing a part takes it from its old one. Give a part more voices for more polyphony. A change stops the notes of the parts concerned.
-panel| - (2) OUTPUT: MIX sends the voice to the main output; OWN to its own output. OWN needs EXTRAS > OWN OUTS (greyed while that is off) and a host that has the plug-in's extra outputs enabled.
-pixel| - (2) MIX sends the voice to the main output; OWN to its own output. OWN needs EXTRAS > OWN OUTS (struck through while that is off) and a host that has the plug-in's extra outputs enabled. The two lights beside the voice's display show that it is playing and that it is on its own output.
+panel| - (2) OUTPUT: MIX sends the voice to the main output; OWN to its own output when the host bus is enabled. MIX ONLY overrides the stored assignment and locks the routing choices until it is off.
+pixel| - (2) MIX sends the voice to the main output; OWN to its own output when the host bus is enabled. MIX ONLY overrides the stored assignment (OWN struck through) and locks the routing choices until it is off. The two lights beside the voice's display show that it is playing and that it is on its own output.
 
-When OWN OUTS is off or the host has the voice's output bus disabled, that voice plays in the main mix. With OWN selected, OWN OUTS enabled and the bus active, the voice plays on its own output only. In the VST3, the optional buses are named Voice 1 to Voice 6. The standalone uses the main output only.
+Individual outputs are hardware functionality. MIX is the default assignment. EXTRAS > MIX ONLY forces all voices into the main stereo mix without changing those assignments. Turn it off to restore them. When a voice's host bus is disabled, it falls back to the main mix. With OWN selected, MIX ONLY off and the bus active, the voice plays on its own output only. In the VST3, the optional buses are named Voice 1 to Voice 6. The standalone uses the main output only.
 panel| - (3) FILTER: the filter card fitted to each voice (SVF, 4P or SMR4), with the SMR4 card's JUMPER (24 or 12 dB per octave). See FILTER.
 pixel| - (3) CARD: the filter card fitted to each voice (SVF, 4P or SMR4). The arrow beside the SMR4 card opens its jumper. See FILTER.
 panel| - (4) PARTS: the MIDI channel (omni or 1 to 16) and the lowest and highest key of each part. Several parts can share a channel: give them different key ranges for a split, the same range to layer.
@@ -245,8 +245,8 @@ equal (equal temperament), just, pythagorean, 1/4 eb, 1/4 e, 1/4 ea (those notes
 @ SEQUENCER
 # SEQ page
 ! seq
-panel| - (1) MODE: STEP SEQ (the step sequences run and you play the notes directly), ARPEGGIO (held keys are arpeggiated) or PATTERN (a held key plays the note pattern, transposed from C4).
-pixel| - (1) MODE: STPSQ (step sequencer: the step sequences run and you play the notes directly), ARP (held keys are arpeggiated) or PATT (a held key plays the note pattern, transposed from C4).
+panel| - (1) MODE: SEQ (the step sequences run and you play the notes directly), ARP (held keys are arpeggiated) or PATTERN (a held key plays the note pattern, transposed from C4).
+pixel| - (1) MODE: SEQ (step sequencer: the step sequences run and you play the notes directly), ARP (held keys are arpeggiated) or PATT (a held key plays the note pattern, transposed from C4).
 panel| - (2) DIRECTION, OCTAVE and PATTERN of the arpeggiator. Directions: up, down, up&down, played (in the order you pressed the keys), random, chord (the whole chord at each step). OCTAVE: how many octaves the arpeggio climbs, 1 to 4. PATTERN is the rhythm, one of 22, shown under the row.
 pixel| - (2) DIR, OCT and PATTERN of the arpeggiator. Directions: up, down, up&down, played (in the order you pressed the keys), random, chord (the whole chord at each step). OCT: how many octaves the arpeggio climbs, 1 to 4. PATTERN is the rhythm, one of 22, drawn in the ARP PATTERN box.
 panel| - (3) DIVIDER: the length of a step. 1/16 by default; use 1/12 for eighth-note triplets. Twelve such steps span four quarter-note beats.
@@ -262,7 +262,7 @@ panel| - (1) NOTES: the note of each step (a dash: a rest).
 panel| - (2) VELOCITY: its velocity.
 panel| - (3) GATE: click a step to cycle rest, note and tie. The light shows it: off for a rest, orange for a note, blue for a tie.
 
-Each part has its own divider and lengths, and all parts share the clock. The light above a step knob shows which step is playing. The selected arpeggio rhythm drives the MOD source arp in all three modes. In ARPEGGIO, ordered directions advance before the first note. RANDOM chooses a held note and octave. CHORD retriggers the held notes at their played pitches on the active rhythm steps. After changing MODE, play the keys again.
+Each part has its own divider and lengths, and all parts share the clock. The light above a step knob shows which step is playing. The selected arpeggio rhythm drives the MOD source arp in all three modes. In ARP, ordered directions advance before the first note. RANDOM chooses a held note and octave. CHORD retriggers the held notes at their played pitches on the active rhythm steps. After changing MODE, play the keys again.
 Past step 16 the light moves to the knob whose value the step borrows (see Lengths over 16).
 
 # Lengths over 16
@@ -351,12 +351,12 @@ To set cutoff to maximum, send CC99 = 0, CC98 = 16, CC6 = 0, then CC38 = 127 on 
 @ EXTRAS
 # EXTRAS
 ! extras
-- (1) HARDWARE switches every extra off. ALL ON enables every extra. Both release BYPASS ALL. BYPASS ALL suspends the extras and remembers their switches. Press it again to return to your choices. SAVE AS DEFAULT remembers the switches, bypass setting and voice layout for new instances.
+- (1) HARDWARE switches every extra off. ALL ON enables every extra. Both release BYPASS ALL. BYPASS ALL suspends the enhancements and remembers their switches; MIX ONLY remains as set, so bypassing effects cannot unexpectedly redirect audio. Press it again to return to your choices. SAVE AS DEFAULT remembers the switches, bypass setting and voice layout for new instances.
 - (2) One switch per extra:
 %EXTRAS%
 
-The project and native multis store the EXTRAS switches. Turning an extra off keeps the underlying parameter values. In the factory setup the individual extras start off. For the difference between starting a new instance and resetting all parts, see LIBRARY. Escape, a click outside the page or the EXTRAS key closes it.
-pixel| The strip shows HARDWARE, ALL ON, or how many extras are on. The box at the bottom explains the switch you touched last.
+The project and native multis store the EXTRAS switches. Turning an extra off keeps the underlying parameter values. In the factory setup the individual extras start off, including MIX ONLY. Older saved routing is migrated to preserve its audible output; the former OWN OUTS host automation ID and raw polarity remain compatible. For the difference between starting a new instance and resetting all parts, see LIBRARY. Escape, a click outside the page or the EXTRAS key closes it.
+pixel| The strip shows HARDWARE, ALL ON, or how many extras are on (MIX ONLY when the other extras are bypassed). The box at the bottom explains the switch you touched last.
 panel| The line at the top of the page explains the line under the mouse.
 
 @ OPTIONS

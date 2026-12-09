@@ -187,8 +187,15 @@ namespace ambika_plugin
         // kept while it is off. New instances and INIT ALL take the per-user
         // default, which only saveExtrasAsDefault() writes.
         bool extrasMasterOn() const { return rawExtrasMaster->load (std::memory_order_relaxed) >= 0.5f; }
-        bool extraSwitch (AdditionId id) const { const auto i = (size_t) id; return i < rawExtras.size() && rawExtras[i] != nullptr && rawExtras[i]->load (std::memory_order_relaxed) >= 0.5f; }
-        bool extraOn (AdditionId id) const { return extrasMasterOn() && extraSwitch (id) && page_model::extraOffered (id); }
+        bool extraSwitch (AdditionId id) const
+        {
+            const auto i = (size_t) id;
+            return i < rawExtras.size() && rawExtras[i] != nullptr
+                && decodeAdditionFlag (id, rawExtras[i]->load (std::memory_order_relaxed) >= 0.5f);
+        }
+        // Routing safety is explicit; bypassing enhancement DSP never changes it.
+        bool extraOn (AdditionId id) const
+        { return (id == AdditionId::MixOnly || extrasMasterOn()) && extraSwitch (id) && page_model::extraOffered (id); }
         uint32_t extrasMask() const;  // bit n = extraOn (AdditionId n)
         // Editor clicks: this instance only, as one host gesture each.
         void setExtrasMaster (bool on);

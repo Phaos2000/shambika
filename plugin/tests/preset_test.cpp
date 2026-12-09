@@ -633,6 +633,7 @@ int main()
 
             // Renoise emits this same-note off/on pair at the exact PPQ loop
             // boundary, 128 samples into this callback.
+            const int triggersBeforeBoundary = totalTriggers (p);
             juce::MidiBuffer boundary;
             boundary.addEvent (juce::MidiMessage::noteOff (1, 48), 128);
             boundary.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 128);
@@ -646,7 +647,9 @@ int main()
             const juce::String mode = monotonicSampleCounter ? "monotonic-sample" : "wrapped-project-sample";
 
             check (gatesAtBoundary > 0,
-                   "Pattern loop " + mode + ": same-sample boundary off/on does not release the active note");
+                   "Pattern loop " + mode + ": boundary note remains gated");
+            check (triggersAtBoundary == triggersBeforeBoundary,
+                   "Pattern loop " + mode + ": loop-boundary off/on does not retrigger the pattern note");
             check (gatesAfterWrap > 0,
                    "Pattern loop " + mode + ": transport re-anchor preserves the sounding pattern note");
             check (triggersAfterWrap == triggersAtBoundary,

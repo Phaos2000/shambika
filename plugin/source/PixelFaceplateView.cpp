@@ -2183,10 +2183,14 @@ namespace ambika_plugin
             layoutItems.back().onGrid = false;
         }
 
-        // SET ALL: four keys, a group of their own (kGap) right of the extras,
-        // from the same first row.
+        // SET ALL: a separate right-hand group. Use the existing first
+        // row for its heading; the four full-size actions fit below it.
         {
             const int kx = x0 + w - in - keyW;
+            canvas.text7c ("SET ALL", kx + (keyW >> 1),
+                           popRowY (0) + (Canvas::buttonHeight - 7) / 2, LT);
+            canvas.fill (kx - kGap / 2, popRowY (0) - 2, 1,
+                         descY - popRowY (0) - 2, MID);
             const std::function<void()> actions[] = {
                 [this]
                 {
@@ -2222,7 +2226,7 @@ namespace ambika_plugin
             }
             const bool lit[] = { ! anyOn, master && allOn, ! master, false };
             for (int i = 0; i < 4; ++i)
-                button (kx, popRowY (i), keyW, keys[i], lit[i], actions[i], false);
+                button (kx, popRowY (i + 1), keyW, keys[i], lit[i], actions[i], false);
         }
 
         // What the row under focus does, and what off means; with none, BYPASS ALL.

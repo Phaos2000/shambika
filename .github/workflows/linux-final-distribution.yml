@@ -1,0 +1,498 @@
+name: Final pulse Shambika 0.2.5 Linux distributions
+on:
+  push:
+    branches: [qa/025-linux-final-pulse-20261208]
+    paths: ['.github/workflows/linux-final-distribution.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: shambika-025-linux-final-374779c
+  cancel-in-progress: false
+jobs:
+  linux-x64:
+    name: Build and qualify exact Linux x86-64 distribution
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      SOURCE_SHA: 374779c3b0f5610e8a610da73efd9760e0e41f75
+      BASE_SHA: c763d402de61a3b70ac7d1c45b679ca31f0b5f8e
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 374779c3b0f5610e8a610da73efd9760e0e41f75
+          path: source
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Install x86-64 build and native-host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth x11-utils lilv-utils jalv jackd2 jack-tools libgtk-3-0t64 libasound2t64 libjack-jackd2-0 libfreetype6 libfontconfig1 libx11-6 libxcursor1 libxcomposite1 libxinerama1 libxrandr2 libxrender1 libcurl4t64 libgl1 unzip
+      - name: Verify canonical source, test-only correction and factory resource identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source/evidence
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+          frozen=b67a646a70acd023c53e41033538c8fb670919ac
+          git -C source merge-base --is-ancestor "$frozen" "$SOURCE_SHA"
+          git -C source diff --check "$frozen" "$SOURCE_SHA"
+          expected=$(printf '%s\n' common/lfo.h plugin/CMakeLists.txt plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/host_lfo_phase.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h plugin/source/PixelFaceplateView.cpp plugin/source/PluginProcessor.h plugin/tests/host_lfo_timing_cases.h plugin/tests/host_lfo_timing_test.cc plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc plugin/tests/preset_test.cpp | sort)
+          actual=$(git -C source diff --name-only "$frozen" "$SOURCE_SHA" | sort)
+          test "$expected" = "$actual"
+          git -C source diff --exit-code b165528b4a86e0ece26041f59ba07ff0d7b7b8d5 "$SOURCE_SHA" -- plugin/source/PixelFaceplateView.cpp plugin/tests/editor_snapshot.cpp
+          git -C source diff --exit-code 47d82db566272bac29193447041e5e824eee43b9 "$SOURCE_SHA" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/host_lfo_phase.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h plugin/source/PluginProcessor.h
+          oracle=d6501e9cb89826e3db08cd184ed3301cf106260e
+          pixel=21f50b2c58ab4a323e8276fc2f7972b66acbffcf
+          git -C source restore --source="$oracle" -- plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc
+          git -C source restore --source="$pixel" -- plugin/tests/editor_snapshot.cpp
+          test "$(git -C source diff --name-only HEAD | sort)" = "$(printf '%s\n' plugin/tests/editor_snapshot.cpp plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc | sort)"
+          git -C source diff --exit-code "$oracle" -- plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc
+          git -C source diff --exit-code "$pixel" -- plugin/tests/editor_snapshot.cpp
+          printf 'canonical=%s\nworkflow=%s\ncompat_oracle=%s\npixel_oracle=%s\nproduction_unchanged=true\n' "$SOURCE_SHA" "$GITHUB_SHA" "$oracle" "$pixel" | tee source/evidence/test-oracles.txt
+          git -C source diff --check
+          git -C source diff --exit-code "$BASE_SHA" "$SOURCE_SHA" -- controller/data/goldencard
+          old_tree=$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")
+          new_tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$old_tree" = "$new_tree"
+          if grep -R -n 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON' source/plugin/CMakeLists.txt source/plugin/engine source/plugin/source; then
+            echo 'Experimental ARM64 NEON must not be enabled in release package'; exit 1
+          fi
+          {
+            echo "source=$SOURCE_SHA"
+            echo "source_parent=$(git -C source rev-parse HEAD^)"
+            echo "factory_tree=$new_tree"
+            echo "factory_tree_unchanged_from_c763=$old_tree"
+            echo "architecture=$(uname -m)"
+            echo "compiler=$(g++ --version | head -1)"
+            echo "compile_jobs=2"
+            echo "compiler_priority=nice +5"
+            echo "experimental_arm64_neon=absent"
+          } | tee source/evidence/source-and-policy.txt
+      - name: Configure exact release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S source/plugin -B source/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_CPU_FAST_PATHS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee source/evidence/configure.log
+          grep -Fx 'AMBIKA_CPU_FAST_PATHS:BOOL=ON' source/build/CMakeCache.txt
+          cp source/build/CMakeCache.txt source/evidence/CMakeCache.txt
+          cp source/build/compile_commands.json source/evidence/compile_commands.json
+      - name: Build VST3, LV2, standalone and native test hosts (maximum two jobs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          nice -n 5 cmake --build source/build --config Release --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_LV2 AmbikaPlugin_Standalone ambika_preset_test ambika_plugin_host_test ambika_ui_test ambika_engine_test ambika_host_lfo_timing_test ambika_lfo_compat_test ambika_editor_snapshot 2>&1 | tee source/evidence/build.log
+          for exe in ambika_preset_test ambika_plugin_host_test ambika_ui_test; do
+            find source/build -type f -name "$exe" -print -quit | grep -q .
+          done
+      - name: Integrated LFO host clock, external MIDI and compatibility regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a ctest --test-dir source/build -C Release -R '^ambika_(host_lfo_timing|host_lfo_processor|engine_test|lfo_compat|lfo_compat_processor)$' --output-on-failure --no-tests=error --timeout 900 2>&1 | tee source/evidence/clock-engine-ctest.log
+          grep -F '100% tests passed, 0 tests failed out of 5' source/evidence/clock-engine-ctest.log
+      - name: Pixel SET ALL 100 percent targeted geometry and action regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source/evidence/pixel-set-all
+          exe=$(find source/build -type f -name ambika_editor_snapshot -executable -print -quit)
+          test -n "$exe"
+          xvfb-run -a "$exe" "$PWD/source/evidence/pixel-set-all" --pixel-set-all-layout | tee source/evidence/pixel-set-all/result.txt
+          grep -F 'Pixel SET ALL targeted acceptance: 0 failures' source/evidence/pixel-set-all/result.txt
+          sha256sum source/evidence/pixel-set-all/*.png > source/evidence/pixel-set-all/sha256.txt
+      - name: Both-theme preset safety and corrected rename navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset=$(find source/build -type f -name ambika_preset_test -print -quit)
+          xvfb-run -a -s "-screen 0 1920x1200x24" env SHAMBIKA_QA_RENAME_DELETE=1 "$preset" 2>&1 | tee source/evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' source/evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' source/evidence/preset-safety-both-themes.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$preset" 2>&1 | tee source/evidence/preset-regression.log
+          grep -F 'PASS: A-to-Y rename follows the same file to its new sorted row and scrolls it into view' source/evidence/preset-regression.log
+          grep -F 'PASS: Z-to-B rename scrolls upward to the new sorted row' source/evidence/preset-regression.log
+          grep -F 'OK (0 failures)' source/evidence/preset-regression.log
+      - name: Theme-specific editor layout and interaction regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir source/build -C Release -R '^(ambika_ui_release_layout|ambika_ui_release_interactions_(pixel|panel)_.*)$' --output-on-failure --timeout 180 2>&1 | tee source/evidence/ui-theme-regressions.log
+      - name: Assemble exact x86-64 package and record module identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=source/build/AmbikaPlugin_artefacts/Release
+          test -d "$root/VST3/Shambika.vst3"
+          test -d "$root/LV2/Shambika.lv2"
+          test -x "$root/Standalone/Shambika"
+          mkdir -p source/dist
+          cp source/LICENSE source/dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" source/dist/
+          vst=source/dist/Shambika.vst3/Contents/x86_64-linux/Shambika.so
+          lv2=source/dist/Shambika.lv2/libShambika.so
+          standalone=source/dist/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          new_tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$new_tree" = "$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")"
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*X86-64' | tee source/evidence/standalone-elf.txt
+          tar -C source/dist -czf source/Shambika-linux-x64-374779c.tar.gz .
+          {
+            echo "source=$SOURCE_SHA"
+            echo "archive=$(sha256sum source/Shambika-linux-x64-374779c.tar.gz | cut -d' ' -f1)"
+            echo "vst3=$(sha256sum "$vst" | cut -d' ' -f1)"
+            echo "lv2=$(sha256sum "$lv2" | cut -d' ' -f1)"
+            echo "standalone=$(sha256sum "$standalone" | cut -d' ' -f1)"
+            echo "factory_tree=$new_tree"
+          } | tee source/evidence/package-manifest.txt
+          sha256sum "$vst" "$lv2" "$standalone" source/Shambika-linux-x64-374779c.tar.gz > source/evidence/package-sha256.txt
+          mv source/dist source/staged-dist
+          mkdir source/dist
+          tar -xzf source/Shambika-linux-x64-374779c.tar.gz -C source/dist
+          diff -qr source/staged-dist source/dist
+          sha256sum -c source/evidence/package-sha256.txt | tee source/evidence/extracted-package-verification.txt
+      - name: Native VST3 editor, program mapping and immediate fresh-process state recall
+        shell: bash
+        run: |
+          set -euo pipefail
+          host=$(find source/build -type f -name ambika_plugin_host_test -print -quit)
+          bundle="$PWD/source/dist/Shambika.vst3"
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" 2>&1 | tee source/evidence/vst3-editor-smoke.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" --program-check 2>&1 | tee source/evidence/vst3-program-check.log
+          grep -F '128 numbered slots' source/evidence/vst3-program-check.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" --nrpn-state 2>&1 | tee source/evidence/vst3-immediate-recall.log
+          grep -F 'PASS: immediate reopen matches post-publication stereo samples' source/evidence/vst3-immediate-recall.log
+      - name: Strict VST3 and LV2 validation and metadata discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 -o source/pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -o -q source/pluginval.zip -d source/pluginval
+          pv=$(find source/pluginval -type f -name pluginval -executable -print -quit)
+          test -n "$pv"
+          args=(--strictness-level 10 --timeout-ms 1800000 --sample-rates 44100,48000,88200,96000,176400,192000 --block-sizes 16,32,64,128,256,512,1024,2048)
+          xvfb-run -a "$pv" "${args[@]}" --validate "$PWD/source/dist/Shambika.vst3" 2>&1 | tee source/evidence/pluginval-vst3.log
+          xvfb-run -a "$pv" "${args[@]}" --validate "$PWD/source/dist/Shambika.lv2" 2>&1 | tee source/evidence/pluginval-lv2.log
+          LV2_PATH="$PWD/source/dist" lv2info https://github.com/phaos2000/shambika 2>&1 | tee source/evidence/lv2-metadata.log
+      - name: Standalone startup and native LV2 editor/playback lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JACK_DEFAULT_SERVER=shambikaqa LV2_PATH="$PWD/source/dist"
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > source/evidence/jack-standalone.log 2>&1 &
+          jackpid=$!
+          trap 'kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do jack_lsp > source/evidence/jack-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          result=0
+          timeout 20s xvfb-run -a source/dist/Shambika > source/evidence/standalone-startup.log 2>&1 || result=$?
+          test "$result" = 124
+          echo 'PASS standalone remained alive for 20 seconds' | tee -a source/evidence/standalone-startup.log
+          kill "$jackpid" 2>/dev/null || true
+          wait "$jackpid" 2>/dev/null || true
+          trap - EXIT
+          Xvfb :98 -screen 0 1920x1200x24 -nolisten tcp > source/evidence/lv2-xvfb.log 2>&1 &
+          xpid=$!
+          jackpid=
+          pid=
+          trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "$jackpid" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:98
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > source/evidence/lv2-jack.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > source/evidence/lv2-jack-ports.log 2>&1 && break; sleep .25; done
+          for n in 1 2 3; do
+            name="ShambikaQA$n"
+            jalv.gtk3 -x -n "$name" -b 2048 https://github.com/phaos2000/shambika > "source/evidence/jalv-$n.log" 2>&1 &
+            pid=$!
+            visible=0; registered=0
+            for i in {1..30}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              xwininfo -root -tree > "source/evidence/jalv-$n-windows.log" 2>&1 || true
+              if grep -Eqi 'Shambika|Jalv' "source/evidence/jalv-$n-windows.log"; then visible=1; fi
+              jack_lsp > "source/evidence/jalv-$n-ports.log" 2>&1 || true
+              if grep -q "$name:" "source/evidence/jalv-$n-ports.log"; then registered=1; fi
+              if [ "$visible" = 1 ] && [ "$registered" = 1 ]; then break; fi
+              sleep 1
+            done
+            kill -0 "$pid"
+            test "$visible" = 1 && test "$registered" = 1
+            python3 - "$name" <<'PY'
+          import subprocess,sys
+          name=sys.argv[1]
+          ports=subprocess.check_output(["jack_lsp"],text=True).splitlines()
+          outputs=[p for p in ports if p.startswith(name+":") and "audio_out_" in p]
+          assert len(outputs)>=2,outputs
+          subprocess.run(["jack_connect",outputs[0],"system:playback_1"],check=True)
+          subprocess.run(["jack_connect",outputs[1],"system:playback_2"],check=True)
+          PY
+            jack_lsp -c > "source/evidence/jalv-$n-connections.log"
+            sleep 2
+            kill "$pid"
+            wait "$pid" || true
+            pid=
+          done
+          echo 'PASS x86-64 LV2 instantiate, playback-port connection and three editor lifecycles' | tee source/evidence/lv2-native-host-verdict.txt
+      - name: Finalize x86-64 evidence and upload private QA artifact
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p source/evidence
+          (cd source/evidence && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-0.2.5-linux-x64-374779c
+          path: |
+            source/Shambika-linux-x64-374779c.tar.gz
+            source/evidence/
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-0.2.5-linux-x64-374779c-logs
+          path: source/evidence/
+          if-no-files-found: ignore
+          retention-days: 30
+  linux-arm64:
+    name: Build and qualify exact Linux ARM64 distribution
+    needs: linux-x64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      SOURCE_SHA: 374779c3b0f5610e8a610da73efd9760e0e41f75
+      BASE_SHA: c763d402de61a3b70ac7d1c45b679ca31f0b5f8e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 374779c3b0f5610e8a610da73efd9760e0e41f75
+          path: source
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Install native ARM64 build and host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth x11-utils lilv-utils jalv jackd2 jack-tools
+      - name: Verify exact canonical source and unchanged factory resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source/evidence
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+          frozen=b67a646a70acd023c53e41033538c8fb670919ac
+          git -C source merge-base --is-ancestor "$frozen" "$SOURCE_SHA"
+          git -C source diff --check "$frozen" "$SOURCE_SHA"
+          expected=$(printf '%s\n' common/lfo.h plugin/CMakeLists.txt plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/host_lfo_phase.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h plugin/source/PixelFaceplateView.cpp plugin/source/PluginProcessor.h plugin/tests/host_lfo_timing_cases.h plugin/tests/host_lfo_timing_test.cc plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc plugin/tests/preset_test.cpp | sort)
+          actual=$(git -C source diff --name-only "$frozen" "$SOURCE_SHA" | sort)
+          test "$expected" = "$actual"
+          git -C source diff --exit-code b165528b4a86e0ece26041f59ba07ff0d7b7b8d5 "$SOURCE_SHA" -- plugin/source/PixelFaceplateView.cpp plugin/tests/editor_snapshot.cpp
+          git -C source diff --exit-code 47d82db566272bac29193447041e5e824eee43b9 "$SOURCE_SHA" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/host_lfo_phase.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h plugin/source/PluginProcessor.h
+          oracle=d6501e9cb89826e3db08cd184ed3301cf106260e
+          pixel=21f50b2c58ab4a323e8276fc2f7972b66acbffcf
+          git -C source restore --source="$oracle" -- plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc
+          git -C source restore --source="$pixel" -- plugin/tests/editor_snapshot.cpp
+          test "$(git -C source diff --name-only HEAD | sort)" = "$(printf '%s\n' plugin/tests/editor_snapshot.cpp plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc | sort)"
+          git -C source diff --exit-code "$oracle" -- plugin/tests/lfo_compat_cases.h plugin/tests/lfo_compat_test.cc
+          git -C source diff --exit-code "$pixel" -- plugin/tests/editor_snapshot.cpp
+          printf 'canonical=%s\nworkflow=%s\ncompat_oracle=%s\npixel_oracle=%s\nproduction_unchanged=true\n' "$SOURCE_SHA" "$GITHUB_SHA" "$oracle" "$pixel" | tee source/evidence/test-oracles.txt
+          git -C source diff --exit-code "$BASE_SHA" "$SOURCE_SHA" -- controller/data/goldencard
+          tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$tree" = "$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")"
+          if grep -R -n 'AMBIKA_EXPERIMENTAL_ARM64_SMR4_NEON' source/plugin/CMakeLists.txt source/plugin/engine source/plugin/source; then exit 1; fi
+          {
+            echo "source=$SOURCE_SHA"
+            echo "factory_tree=$tree"
+            echo "architecture=$(uname -m)"
+            echo "compiler=$(g++ --version | head -1)"
+            echo "compile_jobs=2"
+            echo "compiler_priority=nice +5"
+            echo "experimental_arm64_neon=absent"
+          } | tee source/evidence/source-and-policy.txt
+      - name: Configure and build ARM64 VST3, LV2, standalone and QA hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S source/plugin -B source/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_CPU_FAST_PATHS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee source/evidence/configure.log
+          grep -Fx 'AMBIKA_CPU_FAST_PATHS:BOOL=ON' source/build/CMakeCache.txt
+          nice -n 5 cmake --build source/build --config Release --parallel 2 --target AmbikaPlugin_VST3 AmbikaPlugin_LV2 AmbikaPlugin_Standalone ambika_preset_test ambika_plugin_host_test ambika_ui_test ambika_engine_test ambika_host_lfo_timing_test ambika_lfo_compat_test ambika_editor_snapshot 2>&1 | tee source/evidence/build.log
+          cp source/build/CMakeCache.txt source/evidence/CMakeCache.txt
+          cp source/build/compile_commands.json source/evidence/compile_commands.json
+      - name: Integrated LFO host clock, external MIDI and compatibility regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a ctest --test-dir source/build -C Release -R '^ambika_(host_lfo_timing|host_lfo_processor|engine_test|lfo_compat|lfo_compat_processor)$' --output-on-failure --no-tests=error --timeout 900 2>&1 | tee source/evidence/clock-engine-ctest.log
+          grep -F '100% tests passed, 0 tests failed out of 5' source/evidence/clock-engine-ctest.log
+      - name: Pixel SET ALL 100 percent targeted geometry and action regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source/evidence/pixel-set-all
+          exe=$(find source/build -type f -name ambika_editor_snapshot -executable -print -quit)
+          test -n "$exe"
+          xvfb-run -a "$exe" "$PWD/source/evidence/pixel-set-all" --pixel-set-all-layout | tee source/evidence/pixel-set-all/result.txt
+          grep -F 'Pixel SET ALL targeted acceptance: 0 failures' source/evidence/pixel-set-all/result.txt
+          sha256sum source/evidence/pixel-set-all/*.png > source/evidence/pixel-set-all/sha256.txt
+      - name: Both-theme preset safety and corrected rename navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          preset=$(find source/build -type f -name ambika_preset_test -print -quit)
+          xvfb-run -a -s "-screen 0 1920x1200x24" env SHAMBIKA_QA_RENAME_DELETE=1 "$preset" 2>&1 | tee source/evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PORTABLE_AND_THEME_VERDICT=PASS' source/evidence/preset-safety-both-themes.log
+          grep -Fx 'QA_PATCH_VERDICT=PASS' source/evidence/preset-safety-both-themes.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$preset" 2>&1 | tee source/evidence/preset-regression.log
+          grep -F 'PASS: A-to-Y rename follows the same file to its new sorted row and scrolls it into view' source/evidence/preset-regression.log
+          grep -F 'PASS: Z-to-B rename scrolls upward to the new sorted row' source/evidence/preset-regression.log
+          grep -F 'OK (0 failures)' source/evidence/preset-regression.log
+      - name: Theme-specific editor layout and interaction regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir source/build -C Release -R '^(ambika_ui_release_layout|ambika_ui_release_interactions_(pixel|panel)_.*)$' --output-on-failure --timeout 180 2>&1 | tee source/evidence/ui-theme-regressions.log
+      - name: Assemble exact ARM64 distribution and record module identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(git -C source rev-parse "$SOURCE_SHA:controller/data/goldencard")
+          test "$tree" = "$(git -C source rev-parse "$BASE_SHA:controller/data/goldencard")"
+          root=source/build/AmbikaPlugin_artefacts/Release
+          test -d "$root/VST3/Shambika.vst3" && test -d "$root/LV2/Shambika.lv2" && test -x "$root/Standalone/Shambika"
+          mkdir -p source/dist
+          cp source/LICENSE source/dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" source/dist/
+          vst=source/dist/Shambika.vst3/Contents/aarch64-linux/Shambika.so
+          lv2=source/dist/Shambika.lv2/libShambika.so
+          standalone=source/dist/Shambika
+          test -f "$vst" && test -f "$lv2" && test -x "$standalone"
+          readelf -h "$vst" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee source/evidence/vst3-elf.txt
+          readelf -h "$lv2" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee source/evidence/lv2-elf.txt
+          readelf -h "$standalone" | grep -E 'Class:.*ELF64|Machine:.*AArch64' | tee source/evidence/standalone-elf.txt
+          tar -C source/dist -czf source/Shambika-linux-arm64-374779c.tar.gz .
+          {
+            echo "source=$SOURCE_SHA"
+            echo "archive=$(sha256sum source/Shambika-linux-arm64-374779c.tar.gz | cut -d' ' -f1)"
+            echo "vst3=$(sha256sum "$vst" | cut -d' ' -f1)"
+            echo "lv2=$(sha256sum "$lv2" | cut -d' ' -f1)"
+            echo "standalone=$(sha256sum "$standalone" | cut -d' ' -f1)"
+            echo "factory_tree=$tree"
+          } | tee source/evidence/package-manifest.txt
+          sha256sum "$vst" "$lv2" "$standalone" source/Shambika-linux-arm64-374779c.tar.gz > source/evidence/package-sha256.txt
+          mv source/dist source/staged-dist
+          mkdir source/dist
+          tar -xzf source/Shambika-linux-arm64-374779c.tar.gz -C source/dist
+          diff -qr source/staged-dist source/dist
+          sha256sum -c source/evidence/package-sha256.txt | tee source/evidence/extracted-package-verification.txt
+      - name: Native ARM64 VST3 editor, program mapping and immediate state recall
+        shell: bash
+        run: |
+          set -euo pipefail
+          host=$(find source/build -type f -name ambika_plugin_host_test -print -quit)
+          bundle="$PWD/source/dist/Shambika.vst3"
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" 2>&1 | tee source/evidence/vst3-editor-smoke.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" --program-check 2>&1 | tee source/evidence/vst3-program-check.log
+          grep -F '128 numbered slots' source/evidence/vst3-program-check.log
+          xvfb-run -a -s "-screen 0 1920x1200x24" "$host" "$bundle" --nrpn-state 2>&1 | tee source/evidence/vst3-immediate-recall.log
+          grep -F 'PASS: immediate reopen matches post-publication stereo samples' source/evidence/vst3-immediate-recall.log
+      - name: LV2 metadata and standalone startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          LV2_PATH="$PWD/source/dist" lv2info https://github.com/phaos2000/shambika 2>&1 | tee source/evidence/lv2-metadata.log
+          export JACK_DEFAULT_SERVER=shambikaqa
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > source/evidence/jack-standalone.log 2>&1 &
+          jackpid=$!
+          trap 'kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do jack_lsp > source/evidence/jack-ports.log 2>&1 && break; sleep .25; done
+          kill -0 "$jackpid"
+          result=0
+          timeout 20s xvfb-run -a source/dist/Shambika > source/evidence/standalone-startup.log 2>&1 || result=$?
+          test "$result" = 124
+          echo 'PASS ARM64 standalone remained alive for 20 seconds' | tee -a source/evidence/standalone-startup.log
+          kill "$jackpid" 2>/dev/null || true
+          wait "$jackpid" 2>/dev/null || true
+          trap - EXIT
+      - name: Native ARM64 LV2 instantiate, playback and editor lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          Xvfb :98 -screen 0 1920x1200x24 -nolisten tcp > source/evidence/lv2-xvfb.log 2>&1 &
+          xpid=$!
+          jackpid=
+          pid=
+          trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; if [ -n "$jackpid" ]; then kill "$jackpid" 2>/dev/null || true; wait "$jackpid" 2>/dev/null || true; fi; kill "$xpid" 2>/dev/null || true' EXIT
+          export DISPLAY=:98 JACK_DEFAULT_SERVER=shambikaqa LV2_PATH="$PWD/source/dist"
+          for i in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep .25; done
+          jackd --name "$JACK_DEFAULT_SERVER" --no-realtime -d dummy -r 48000 -p 512 > source/evidence/lv2-jack.log 2>&1 &
+          jackpid=$!
+          for i in {1..30}; do jack_lsp > source/evidence/lv2-jack-ports.log 2>&1 && break; sleep .25; done
+          for n in 1 2 3; do
+            name="ShambikaQA$n"
+            jalv.gtk3 -x -n "$name" -b 2048 https://github.com/phaos2000/shambika > "source/evidence/jalv-$n.log" 2>&1 &
+            pid=$!
+            visible=0; registered=0
+            for i in {1..30}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              xwininfo -root -tree > "source/evidence/jalv-$n-windows.log" 2>&1 || true
+              if grep -Eqi 'Shambika|Jalv' "source/evidence/jalv-$n-windows.log"; then visible=1; fi
+              jack_lsp > "source/evidence/jalv-$n-ports.log" 2>&1 || true
+              if grep -q "$name:" "source/evidence/jalv-$n-ports.log"; then registered=1; fi
+              if [ "$visible" = 1 ] && [ "$registered" = 1 ]; then break; fi
+              sleep 1
+            done
+            kill -0 "$pid"
+            test "$visible" = 1 && test "$registered" = 1
+            python3 - "$name" <<'PY'
+          import subprocess,sys
+          name=sys.argv[1]
+          ports=subprocess.check_output(["jack_lsp"],text=True).splitlines()
+          outputs=[p for p in ports if p.startswith(name+":") and "audio_out_" in p]
+          assert len(outputs)>=2,outputs
+          subprocess.run(["jack_connect",outputs[0],"system:playback_1"],check=True)
+          subprocess.run(["jack_connect",outputs[1],"system:playback_2"],check=True)
+          PY
+            jack_lsp -c > "source/evidence/jalv-$n-connections.log"
+            sleep 2
+            kill "$pid"
+            wait "$pid" || true
+            pid=
+          done
+          echo 'PASS ARM64 LV2 instantiate, playback-port connection and three editor lifecycles' | tee source/evidence/lv2-native-host-verdict.txt
+      - name: Finalize ARM64 evidence and upload private QA artifact
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p source/evidence
+          (cd source/evidence && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-0.2.5-linux-arm64-374779c
+          path: |
+            source/Shambika-linux-arm64-374779c.tar.gz
+            source/evidence/
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-0.2.5-linux-arm64-374779c-logs
+          path: source/evidence/
+          if-no-files-found: ignore
+          retention-days: 30

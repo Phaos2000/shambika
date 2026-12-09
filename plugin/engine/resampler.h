@@ -51,6 +51,11 @@ class Resampler {
 
   // Input samples between the newest input and the next output (latency).
   int latency_in_input_samples() const { return half_width_; }
+  // The next input block's time relative to the host's next output sample,
+  // after removing the intentional SRC latency (Reset gives zero).
+  double input_frames_ahead_of_host() const {
+    return static_cast<double>(written_) - position_ - half_width_;
+  }
 
  private:
   // Shared mono/stereo kernel and accumulation order.

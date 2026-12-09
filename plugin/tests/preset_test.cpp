@@ -53,6 +53,8 @@ static double auditCommittedMegabytes() { return 0.0; }
 #include "PresetSort.h"
 #include "PageModel.h"
 
+#include "host_lfo_timing_cases.h"
+
 using namespace ambika_plugin;
 
 namespace
@@ -300,6 +302,60 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    // Focused synthetic DAW playhead qualification: identical timing oracle
+    // to the portable engine test, but run through the real processBlock.
+    if (std::getenv ("SHAMBIKA_QA_LFO_TIMING") != nullptr)
+    {
+        struct Head final : juce::AudioPlayHead {
+            double bpm = 120.0, ppq = 0.0;
+            juce::int64 sample = 0;
+            bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override {
+                PositionInfo p;
+                p.setBpm (bpm); p.setPpqPosition (ppq);
+                p.setTimeInSamples (sample); p.setIsPlaying (playing);
+                return p;
+            }
+        } head;
+        {
+            AmbikaAudioProcessor p;
+            p.setPlayHead (&head);
+            bool prepared = false;
+            auto configure = [&] (double rate,int mask,const lfo_qa::Divisions& divs,bool smooth) {
+                if (prepared) p.releaseResources();
+                p.setAllExtras (false);
+                p.setExtrasMaster (smooth);
+                p.setExtra (AdditionId::SmoothSyncLfos, smooth);
+                for (int i=0;i<3;++i) {
+                    auto prefix = "lfo" + juce::String(i+1);
+                    set (p,prefix+"_rate",float((mask & (1<<i)) ? divs[i] : ambika::kNumSyncedLfoRates+24));
+                    set (p,prefix+"_shape",float(ambika::LFO_WAVEFORM_RAMP));
+                    set (p,prefix+"_sync",float(ambika::LFO_SYNC_MODE_FREE));
+                }
+                p.prepareToPlay (rate,256);
+                prepared = true;
+            };
+            auto render = [&] (double bpm,double ppq,int64_t sample,bool,int n,bool playing) {
+                head.bpm=bpm; head.ppq=ppq; head.sample=sample; head.playing=playing;
+                juce::AudioBuffer<float> audio (2,n);
+                juce::MidiBuffer midi;
+                audio.clear();
+                p.processBlock (audio,midi);
+                lfo_qa::Values values{};
+                for (int i=0;i<3;++i) values[i]=p.lfoValueForTimingTest(i);
+                return values;
+            };
+            failures += lfo_qa::Run("processor",configure,render);
+            p.setPlayHead (nullptr);
+            if (prepared) p.releaseResources();
+        }
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        return failures == 0 ? 0 : 1;
+    }
 
     // QA-only deterministic Windows negative control: keep an open read handle
     // WITHOUT FILE_SHARE_DELETE, allowing JSON reads and destination writes,

@@ -43,7 +43,20 @@ class Lfo {
   uint8_t Render(uint8_t shape) {
     phase_ += phase_increment_;
     looped_ = phase_ < phase_increment_;
-    
+    return RenderWaveform(shape);
+  }
+
+  // The plug-in's DAW clock supplies absolute phase instead of predicting
+  // the next MIDI pulse. Keep the stock waveform/quantization and RNG.
+  uint8_t RenderAtPhase(uint8_t shape, uint16_t phase, bool looped) {
+    phase_ = phase;
+    phase_increment_ = 0;
+    looped_ = looped;
+    return RenderWaveform(shape);
+  }
+
+ private:
+  uint8_t RenderWaveform(uint8_t shape) {
     // Compute the LFO value.
     uint8_t value;
     switch (shape) {
@@ -82,6 +95,7 @@ class Lfo {
     return value;
   }
 
+ public:
   void set_phase(uint16_t phase) {
     looped_ = phase <= phase_;
     phase_ = phase;

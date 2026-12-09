@@ -69,6 +69,7 @@ void Engine::Init(double host_sample_rate) {
   ResetAllocation();
   lfo_refresh_cycle_ = 0;
   song_ticks_ = 0.0;
+  host_lfo_ticks_ = 0.0;
   next_tick_ = 0;
   transport_playing_ = false;
   external_clock_ = false;
@@ -178,6 +179,14 @@ double Engine::GrooveRate(int64_t tick) const {
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity) {
   const double ticks = ppq_position * 24.0;
+  if (playing) {
+    // Re-anchor at every host callback, not just at transport jumps.
+    // Account for native blocks already produced for the SRC, but do not
+    // change its latency, buffer contents, or the sequencer clock.
+    const double native_offset = resamplers_->left.input_frames_ahead_of_host();
+    host_lfo_ticks_ = ticks + native_offset * (tempo_bpm_ * 24.0 / 60.0)
+        / (kNativeSampleRate * oversampling_);
+  }
   if (playing && !transport_playing_) {
     // Start: the sequencers take their place at the song position.
     free_running_ = false;
@@ -688,7 +697,7 @@ void Engine::RenderControlBlock() {
     if (!in_song) {
       continue;
     }
-    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock();
+    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock(transport_playing_);
     if (free_running_) {
       // No key held anywhere for more than 4 beats (the hardware's default
       // clock release): the clock stops and the next key restarts it.
@@ -724,8 +733,10 @@ void Engine::RenderControlBlock() {
   }
   ++lfo_refresh_cycle_;
   for (uint8_t i = 0; i < kNumParts; ++i) {
-    parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1);
+    parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1, transport_playing_, host_lfo_ticks_);
   }
+  if (transport_playing_)
+    host_lfo_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;
 
   // Voicecards, each panned into the stereo mix.
   const int n = kAudioBlockSize * oversampling_;

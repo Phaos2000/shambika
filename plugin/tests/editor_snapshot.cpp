@@ -2027,6 +2027,105 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (requestedMode == "--pixel-set-all-layout")
+    {
+        using namespace ambika_plugin;
+        editor->setHostPixelScale (1.0f);
+        editor->setZoom (2, false);
+        processor.setAllExtras (false);
+        editor->showPage (page_model::kExtras);
+        auto check = [&] (bool ok, const char* what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what);
+            if (! ok) ++failures;
+        };
+        const auto shot = editor->paintedImage (2);
+        writePng (shot, dir.getChildFile ("pixel-extras-set-all-100.png"));
+        check (shot.getWidth() == 640 && shot.getHeight() == 400
+               && editor->rasterSize() == juce::Point<int> (640, 400),
+               "100% native raster and PNG dimensions (640x400)");
+        std::vector<LayoutItem> items;
+        editor->collectLayout (items);
+        const char* names[] = { page_model::kHardwareButton, page_model::kAllOnButton,
+                                page_model::kBypassAllButton, page_model::kSaveDefaultButton };
+        juce::Rectangle<int> actions[4];
+        int seen[4] = {}, toggleCount = 0, top = 400, right = 0, width = 0;
+        bool equal = true;
+        for (const auto& item : items)
+        {
+            if (item.kind != LayoutItem::button) continue;
+            if (item.group == "extras-toggles")
+            {
+                if (! toggleCount) width = item.box.getWidth();
+                ++toggleCount;
+                equal &= item.box.getWidth() == width && item.box.getHeight() == pixel::Canvas::buttonHeight;
+                top = juce::jmin (top, item.box.getY());
+                right = juce::jmax (right, item.box.getRight());
+            }
+            for (int i = 0; i < 4; ++i)
+                if (item.id == names[i]) { actions[i] = item.box; ++seen[i]; }
+        }
+        bool geometry = toggleCount > 0 && equal;
+        for (int i = 0; i < 4; ++i)
+            geometry &= seen[i] == 1 && actions[i].getWidth() == width
+                     && actions[i].getHeight() == pixel::Canvas::buttonHeight
+                     && actions[i].getX() == right + 6
+                     && actions[i].getY() == top + (i + 1) * 22;
+        check (geometry, "four unchanged full-size actions in separated column below heading");
+        if (geometry)
+        {
+            const auto& actual = editor->renderCanvas();
+            const int x = actions[0].getX(), textY = top + (pixel::Canvas::buttonHeight - 7) / 2;
+            pixel::Canvas expected (640, 400);
+            expected.fill (0, 0, 640, 400, pixel::D1);
+            expected.text7c ("SET ALL", x + (width >> 1), textY, pixel::LT);
+            bool heading = true;
+            int glyphPixels = 0;
+            for (int yy = textY; yy < textY + 7; ++yy)
+                for (int xx = x; xx < x + width; ++xx)
+                {
+                    heading &= actual.at (xx, yy) == expected.at (xx, yy);
+                    glyphPixels += expected.at (xx, yy) == pixel::LT;
+                }
+            check (heading && glyphPixels > 0, "SET ALL seven-pixel heading rendered above actions");
+            bool divider = true;
+            for (int yy = top - 2; yy < top + 6 * 22 - 4; ++yy)
+                divider &= actual.at (x - 3, yy) == pixel::MID;
+            check (divider, "one-pixel divider in existing six-pixel column gutter");
+            auto click = [&] (int i) {
+                const auto at = actions[i].getCentre();
+                editor->mouseDown (mouseAt (*editor, at, at, false));
+                editor->mouseUp (mouseAt (*editor, at, at, false));
+                editor->renderCanvas();
+            };
+            auto all = [&] (bool on) {
+                for (int i = 0; i < kNumAdditions; ++i)
+                    if (additionOffered (additionAt (i)) && processor.extraSwitch (additionAt (i)) != on)
+                        return false;
+                return true;
+            };
+            click (1);
+            check (processor.extrasMasterOn() && all (true), "ALL ON hit target");
+            writePng (editor->paintedImage (2), dir.getChildFile ("pixel-extras-all-on-100.png"));
+            click (2);
+            check (! processor.extrasMasterOn() && all (true), "BYPASS ALL hit target preserves switches");
+            writePng (editor->paintedImage (2), dir.getChildFile ("pixel-extras-bypassed-100.png"));
+            click (3);
+            const auto defaults = processor.extrasDefaults();
+            bool saved = ! defaults.master;
+            for (int i = 0; i < kNumAdditions; ++i)
+                saved &= defaults.flags[(size_t) i] == processor.extraSwitch (additionAt (i));
+            check (saved, "SAVE AS DEFAULT hit target (disposable settings)");
+            click (0);
+            check (processor.extrasMasterOn() && all (false), "HARDWARE hit target");
+        }
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Pixel SET ALL targeted acceptance: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--extras-check")
     {
         using namespace ambika_plugin;

@@ -1,0 +1,53 @@
+name: Chat 7 Pixel SET ALL targeted 100 percent
+on:
+  push:
+    branches: [qa/chat7-pixel-extras-layout-20261208]
+permissions:
+  contents: read
+concurrency:
+  group: chat7-pixel-set-all-layout
+  cancel-in-progress: false
+jobs:
+  pixel-set-all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Confirm isolated production correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "b165528b4a86e0ece26041f59ba07ff0d7b7b8d5"
+          test "$(git diff --name-only 9ddc0594c111944836fcd97b673a679c7a64f39f b165528b4a86e0ece26041f59ba07ff0d7b7b8d5)" = plugin/source/PixelFaceplateView.cpp
+          git diff --check 9ddc0594c111944836fcd97b673a679c7a64f39f HEAD
+          printf 'source=%s\nqa=%s\n' "b165528b4a86e0ece26041f59ba07ff0d7b7b8d5" "$(git rev-parse HEAD)" | tee evidence/source.txt
+      - name: Build only existing editor snapshot tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_editor_snapshot 2>&1 | tee evidence/build.log
+      - name: Targeted Pixel-only 100 percent geometry, rendering and relocated actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(find build -type f -name ambika_editor_snapshot -executable -print -quit)"
+          test -n "$exe"
+          xvfb-run -a "$exe" "$PWD/evidence" --pixel-set-all-layout | tee evidence/result.txt
+          grep -F 'Pixel SET ALL targeted acceptance: 0 failures' evidence/result.txt
+          sha256sum evidence/*.png > evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat7-pixel-set-all-100-percent
+          path: evidence/
+          retention-days: 30

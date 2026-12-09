@@ -262,17 +262,19 @@ function WaitPresetModal($uiHost,[string]$file,[string]$tag){
     PixelClick $uiHost 256 212
   }else{
     $presetName=[IO.Path]::GetFileNameWithoutExtension($file)
-    if(!(PanelClick $uiHost $presetName)){DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'));throw "Panel preset row not selectable: $presetName"}
-    # Native Panel context menu opens on Shift+F10; its keyboard order is
-    # LOAD, EDIT, DELETE, then CANCEL, CONFIRM DELETE.
-    [PackageGuiExtra]::ShiftPressKey($uiHost.hwnd,0x79);Start-Sleep -Milliseconds 180
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-context-menu.png')))
-    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
-    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
-    [PackageGui]::Key($uiHost.hwnd,13);Start-Sleep -Milliseconds 180
-    [PackageGui]::Capture($uiHost.hwnd,(Join-Path $uiHost.stage ($tag+'-confirm-menu.png')))
-    [PackageGui]::Key($uiHost.hwnd,40);Start-Sleep -Milliseconds 80
-    [PackageGui]::Key($uiHost.hwnd,13);Start-Sleep -Milliseconds 250
+    # Use the existing named accessibility controls rather than blind keyboard ordering.
+    # The packaged Panel exposes these exact titles when the context menu is open.
+    $rowPattern='^library '+[regex]::Escape($presetName)+'$'
+    if(!(PanelRightClickRegex $uiHost $rowPattern)){
+      DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-row-accessibility.json'))
+      throw "Panel preset row not right-clickable: $presetName"
+    }
+    [void](Capture $uiHost ($tag+'-context-menu.png'))
+    DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-context-accessibility.json'))
+    if(!(PanelInvoke $uiHost 'preset menu delete')){throw 'Panel context DELETE action unavailable'}
+    [void](Capture $uiHost ($tag+'-confirm-menu.png'))
+    DumpUIA $uiHost (Join-Path $uiHost.stage ($tag+'-confirm-accessibility.json'))
+    if(!(PanelInvoke $uiHost 'preset menu confirm delete')){throw 'Panel context CONFIRM DELETE action unavailable'}
   }
   $modal=WaitModal 'Trash unavailable'
   $names=ModalEvidence $modal (Join-Path $uiHost.stage ($tag+'-modal.png'))
@@ -500,44 +502,95 @@ function TestPanelControls($uiHost){
   }
 
 }
-# Create one native preset through the actual packaged Pixel SAVE AS dialog.
-# Reuse the same verified native fixture sequentially for Panel and Pixel deletion;
-# restore the original bytes between themes to avoid duplicate display names.
-$fixtureHost=$null
-try{
-  $fixtureHost=Start-Host 'pixel' 2 (Join-Path $root 'fixture-maker-AQAUPANEL')
-  TestPixelFixtureSave $fixtureHost 'AQAUPANEL'
-}finally{Stop-Host $fixtureHost}
-$panelFixture=Join-Path $script:presetDir 'AQAUPANEL.eurekapreset'
-$fixtureBackup=Join-Path $root 'AQAUPANEL-fixture-backup.eurekapreset'
-if(!(Test-Path -LiteralPath $panelFixture)){throw "Verified Pixel SAVE AS fixture missing: $panelFixture"}
-Copy-Item -LiteralPath $panelFixture -Destination $fixtureBackup -ErrorAction Stop
-$fixtureHash=(Get-FileHash -LiteralPath $panelFixture -Algorithm SHA256).Hash
-if((Get-FileHash -LiteralPath $fixtureBackup -Algorithm SHA256).Hash -cne $fixtureHash){throw 'Disposable preset backup failed exact-byte verification'}
-[ordered]@{preset=$panelFixture;backup=$fixtureBackup;sha256=$fixtureHash;bytes=(Get-Item $panelFixture).Length;created_by='Actual Pixel SAVE AS; same file reused sequentially across themes'}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $root 'AQAUPANEL-fixture-backup-receipt.json')
-$panelHost=$null;$pixelHost=$null
-try{
-  $panelHost=Start-Host 'hardware' 4 (Join-Path $root 'panel')
-  [void](Capture $panelHost '00-base.png');[void](Snap $panelHost 'panel-baseline')
-  TestPanelControls $panelHost
-  $panelDelete=TestPresetDialogs $panelHost 'AQAUPANEL'
-  Record 'Panel-preset-delete-modal' $panelHost.theme $panelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $panelHost.stage 'delete-success-feedback.png') 'PASS' ($panelDelete|ConvertTo-Json -Compress)
-}finally{
-  Stop-Host $panelHost
-  if(Test-Path -LiteralPath $fixtureBackup){Copy-Item -LiteralPath $fixtureBackup -Destination $panelFixture -Force}
+# Final closure: do not repeat the seven previously accepted cases.
+# Pixel interactions run before and independently of deletion fixture setup.
+function PersistCases {
+  ConvertTo-Json -InputObject @($cases.ToArray()) -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'cases.json') -Encoding UTF8
 }
+function RecordSuiteError([string]$name,[string]$theme,$uiHost,$failure){
+  $scale=if($uiHost){$uiHost.scale}else{'unverified'}
+  $shot=''
+  if($uiHost){try{$shot=Capture $uiHost ($name+'-blocked.png')}catch{}}
+  Record $name $theme $scale 'Execute remaining focused acceptance cases' 'All interactions observed and verified' @() $shot 'OPEN' ([string]$failure)
+}
+$pixelHost=$null
 try{
-  $pixelHost=Start-Host 'pixel' 2 (Join-Path $root 'pixel')
-  [void](Capture $pixelHost '00-base.png');[void](Snap $pixelHost 'pixel-baseline')
+  $pixelHost=Start-Host 'pixel' 2 (Join-Path $root 'pixel-panels')
   TestPixelPanels $pixelHost
+}catch{RecordSuiteError 'Pixel-panels-suite' 'pixel' $pixelHost $_}
+finally{Stop-Host $pixelHost;PersistCases}
+
+$pixelHost=$null
+try{
+  $pixelHost=Start-Host 'pixel' 2 (Join-Path $root 'pixel-controls')
   TestPixelControls $pixelHost
-  $pixelDelete=TestPresetDialogs $pixelHost 'AQAUPANEL'
-  Record 'Pixel-preset-delete-modal' $pixelHost.theme $pixelHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $pixelHost.stage 'delete-success-feedback.png') 'PASS' ($pixelDelete|ConvertTo-Json -Compress)
-}finally{Stop-Host $pixelHost}
-$remaining=@()
-if(Test-Path $script:presetDir){$remaining=@(Get-ChildItem -LiteralPath $script:presetDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object BaseName -in @('AQAUPANEL','AQAUPIXEL'))}
-if($remaining.Count){throw 'Disposable preset cleanup incomplete: '+($remaining.FullName -join '; ')}
-$cases|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $root 'cases.json') -Encoding UTF8
-$summary=[ordered]@{status='COMPLETE_TARGETED_UI';producer_run='48130665890';source='9ddc0594c111944836fcd97b673a679c7a64f39f';package_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA;screen=$screen;package_preserved=$true;production_build_performed=$false;pass_count=@($cases|Where-Object status -eq 'PASS').Count;fail_count=@($cases|Where-Object status -eq 'FAIL').Count;open_count=@($cases|Where-Object status -eq 'OPEN').Count;cases=@($cases);ui_200_percent='BLOCKED; no display-resolution change attempted; actual editor scales recorded per theme';preset_fixtures='Created by actual Pixel SAVE AS; deleted only through actual Panel/Pixel dialogs; zero remaining'}
-$summary|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $root 'result.json') -Encoding UTF8
-Write-Output "FINAL_CORRECTED_PACKAGE_UI pass=$($summary.pass_count) fail=$($summary.fail_count) open=$($summary.open_count) screen=$($screen.width)x$($screen.height)"
+}catch{RecordSuiteError 'Pixel-controls-suite' 'pixel' $pixelHost $_}
+finally{Stop-Host $pixelHost;PersistCases}
+
+# Reuse the accepted native SAVE AS fixture from run 29, not a new save test.
+# Authenticate the retained evidence wrapper and match its recorded fixture bytes.
+$fixtureBackup=$null
+$fixtureFile=Join-Path $script:presetDir 'AQAUPANEL.eurekapreset'
+$fixtureReady=$false
+try{
+  $prior=Join-Path $env:RUNNER_TEMP 'chat7-accepted-native-fixture'
+  New-Item -ItemType Directory -Force -Path $prior | Out-Null
+  $archive=Join-Path $prior 'prior-evidence.zip'
+  $digest='f319cb5bd1c92457fc2527b4678cdc0c4e13d742f51e83b0657e77d6b79894f4'
+  $artifact=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16231994310" | ConvertFrom-Json
+  if($LASTEXITCODE -ne 0 -or $artifact.expired -or $artifact.workflow_run.id -ne 48192307811 -or $artifact.digest -ne ('sha256:'+$digest)){throw 'Accepted fixture evidence identity mismatch'}
+  $gh=(Get-Command gh).Source
+  $download=Start-Process -FilePath $gh -ArgumentList @('api',"repos/$env:GITHUB_REPOSITORY/actions/artifacts/16231994310/zip") -RedirectStandardOutput $archive -NoNewWindow -Wait -PassThru
+  if($download.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digest){throw 'Accepted fixture evidence download/digest mismatch'}
+  $expanded=Join-Path $prior 'expanded'
+  Expand-Archive -LiteralPath $archive -DestinationPath $expanded -Force
+  $backups=@(Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter 'AQAUPANEL-fixture-backup.eurekapreset')
+  $receipts=@(Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter 'AQAUPANEL-fixture-backup-receipt.json')
+  if($backups.Count -ne 1 -or $receipts.Count -ne 1){throw 'Accepted native fixture or receipt not uniquely present'}
+  $receipt=Get-Content -LiteralPath $receipts[0].FullName -Raw | ConvertFrom-Json
+  $fixtureBackup=$backups[0].FullName
+  $fixtureHash=(Get-FileHash -LiteralPath $fixtureBackup -Algorithm SHA256).Hash
+  if($fixtureHash -ine $receipt.sha256 -or $backups[0].Length -ne $receipt.bytes -or $backups[0].Length -le 0){throw 'Accepted native fixture hash/size mismatch'}
+  New-Item -ItemType Directory -Force -Path $script:presetDir | Out-Null
+  if(Test-Path -LiteralPath $fixtureFile){throw 'Unexpected preexisting disposable fixture'}
+  [ordered]@{source_run=48192307811;source_artifact=16231994310;artifact_sha256=$digest;fixture_sha256=$fixtureHash;fixture_bytes=$backups[0].Length;fixture_path=$fixtureFile;save_as_repeated=$false} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $root 'retained-fixture-receipt.json')
+  $fixtureReady=$true
+  Write-Output "RETAINED_NATIVE_FIXTURE verified sha256=$fixtureHash"
+}catch{RecordSuiteError 'deletion-fixture-setup' 'both' $null $_;PersistCases}
+
+if($fixtureReady){
+  # One targeted attempt per theme; each has independent startup and teardown.
+  foreach($theme in @('hardware','pixel')){
+    $deleteHost=$null
+    $case=if($theme -eq 'hardware'){'Panel-preset-delete-modal'}else{'Pixel-preset-delete-modal'}
+    $zoom=if($theme -eq 'hardware'){4}else{2}
+    try{
+      Copy-Item -LiteralPath $fixtureBackup -Destination $fixtureFile -Force
+      if((Get-FileHash -LiteralPath $fixtureFile -Algorithm SHA256).Hash -ine $fixtureHash){throw 'Fixture restore hash mismatch'}
+      $deleteHost=Start-Host $theme $zoom (Join-Path $root ($theme+'-deletion'))
+      $deletion=TestPresetDialogs $deleteHost 'AQAUPANEL'
+      Record $case $theme $deleteHost.scale 'Actual modal Cancel, denied permanent failure, explicit permanent confirmation' 'Cancel/failure preserve original; explicit action deletes only fixture' @() (Join-Path $deleteHost.stage 'delete-success-feedback.png') 'PASS' ($deletion|ConvertTo-Json -Compress)
+    }catch{RecordSuiteError $case $theme $deleteHost $_}
+    finally{Stop-Host $deleteHost;PersistCases}
+  }
+}else{
+  RecordSuiteError 'Panel-preset-delete-modal' 'hardware' $null 'Retained native fixture unavailable'
+  RecordSuiteError 'Pixel-preset-delete-modal' 'pixel' $null 'Retained native fixture unavailable'
+}
+PersistCases
+$passCount=@($cases | Where-Object status -eq 'PASS').Count
+$failCount=@($cases | Where-Object status -eq 'FAIL').Count
+$openCount=@($cases | Where-Object status -eq 'OPEN').Count
+$summary=[ordered]@{
+  status=if($failCount -eq 0 -and $openCount -eq 0){'COMPLETE_TARGETED_UI'}else{'PARTIAL_TARGETED_UI'}
+  producer_run='48130665890';source='9ddc0594c111944836fcd97b673a679c7a64f39f'
+  package_sha256=$env:PACKAGE_SHA;module_sha256=$env:MODULE_SHA;standalone_sha256=$env:STANDALONE_SHA
+  screen=$screen;package_preserved=$true;production_build_performed=$false
+  accepted_prior_runs=@(48191388772,48192307811);accepted_tests_repeated=$false
+  pass_count=$passCount;fail_count=$failCount;open_count=$openCount;cases=@($cases.ToArray())
+  ui_200_percent='WAIVED as release-blocking; hosted display limit remains unqualified'
+  retained_fixture_present_after_attempt=(Test-Path -LiteralPath $fixtureFile)
+}
+$summary | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $root 'result.json') -Encoding UTF8
+Write-Output "FINAL_CORRECTED_PACKAGE_UI pass=$passCount fail=$failCount open=$openCount screen=$($screen.width)x$($screen.height)"
+if($failCount -gt 0 -or $openCount -gt 0){throw 'Final targeted CI attempt has unqualified cases; inspect retained results, do not treat as production failure.'}

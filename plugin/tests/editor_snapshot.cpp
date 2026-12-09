@@ -2028,6 +2028,141 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (requestedMode == "--panel-compact-save-400")
+    {
+        using namespace ambika_plugin;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
+        shell->switchTheme (themes::hardware);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell->view());
+        if (! panel) return 1;
+        panel->setHostPixelScale (1.f);
+        panel->setSizeQuarters (4, false);
+        auto& manager = processor.presets();
+        if (! check (manager.save (0, "000 ORIGINAL", {}, {}, {}, false).wasOk(), "disposable preset fixture")) return 1;
+        panel->showPage (3, 0);
+        panel->openSave();
+        paintView (*panel);
+        const auto full = panel->renderImage();
+        check (full.getWidth() == 1008 && full.getHeight() == 648, "actual Panel 100 percent raster");
+        writePng (full, dir.getChildFile ("panel-compact-save-400-full-100.png"));
+        const auto crop = full.getClippedImage ({ 304, 156, 400, 263 });
+        writePng (crop, dir.getChildFile ("panel-compact-save-400-100.png"));
+
+        const auto items = [&] {
+            paintView (*panel);
+            std::vector<LayoutItem> result;
+            panel->collectLayout (result);
+            return result;
+        };
+        std::vector<juce::Rectangle<int>> names, tags, meta;
+        std::vector<int> rows;
+        juce::Rectangle<int> current, save, saveAs, cancel;
+        bool geometry = true, labelPadding = true;
+        for (const auto& item : items())
+        {
+            if (item.group == "save-name-cells")
+                names.push_back (item.box);
+            if (item.group == "save-tags")
+            {
+                tags.push_back (item.box);
+                geometry &= item.box.getWidth() == 50 && item.box.getHeight() == 16;
+                const int textWidth = item.id.length() * 6 - 1;
+                labelPadding &= item.box.getWidth() - textWidth >= 8;
+                if (std::find (rows.begin(), rows.end(), item.box.getY()) == rows.end())
+                    rows.push_back (item.box.getY());
+            }
+            if (item.group == "save-metadata") meta.push_back (item.box);
+            if (item.group == "save-current") current = item.box;
+            if (item.kind == LayoutItem::button && item.group == "keys" && item.box.getY() < 500)
+            {
+                if (item.id == "SAVE") save = item.box;
+                if (item.id == "SAVE AS") saveAs = item.box;
+                if (item.id == "CANCEL") cancel = item.box;
+            }
+        }
+        geometry &= names.size() == 16 && tags.size() == 14 && rows.size() == 2 && meta.size() == 2;
+        for (size_t i = 0; i < names.size(); ++i)
+            geometry &= names[i] == juce::Rectangle<int> (313 + (int) i * 24, 212, 22, 20);
+        for (size_t i = 0; i < tags.size(); ++i)
+            geometry &= tags[i] == juce::Rectangle<int> (314 + (int) (i % 7) * 55, 250 + (int) (i / 7) * 20, 50, 16);
+        for (size_t i = 0; i < meta.size(); ++i)
+            geometry &= meta[i] == juce::Rectangle<int> (313, 304 + (int) i * 38, 382, 20);
+        geometry &= current == juce::Rectangle<int> (313, 369, 382, 7)
+            && ! save.isEmpty() && ! saveAs.isEmpty() && ! cancel.isEmpty()
+            && save.getCentreX() == 434 && saveAs.getCentreX() == 504 && cancel.getCentreX() == 574
+            && save.getY() == saveAs.getY() && saveAs.getY() == cancel.getY()
+            && save.getY() - current.getBottom() == 11;
+        check (geometry && labelPadding, "400px panel: 16 cells 22x20, seven equal 50px tags per row, aligned metadata, centered buttons, 11px CURRENT gap");
+        auto action = [&] (const juce::String& label) {
+            for (const auto& item : items())
+                if (item.kind == LayoutItem::button && item.group == "keys"
+                    && item.id == label && item.box.getY() < 540)
+                {
+                    const auto at = item.box.getCentre();
+                    panel->mouseDown (mouseAt (*panel, at, at, false));
+                    panel->mouseUp (mouseAt (*panel, at, at, false));
+                    paintView (*panel);
+                    return true;
+                }
+            return false;
+        };
+        // Verify relocated scope hit targets by writing disposable files of
+        // each selected type; leave PROGRAM as the final associated object.
+        bool scopes = true;
+        for (auto type : { StorageObjectType::Patch, StorageObjectType::Sequence, StorageObjectType::Multi })
+        {
+            if (! panel->isSaving()) { panel->openSave(); paintView (*panel); }
+            const auto label = preset_sort::fullTypeLabel (type);
+            scopes &= clickLabel (*panel, label);
+            const auto name = "000 " + label;
+            typeView (*panel, name.toUpperCase().paddedRight (' ', 16));
+            const auto expected = preset_sort::destination (manager, type, name.toUpperCase());
+            scopes &= action ("SAVE AS") && ! panel->isSaving() && expected.existsAsFile();
+            if (panel->isSaving()) { keyView (*panel, juce::KeyPress::escapeKey); }
+        }
+        check (scopes, "relocated PATCH, SEQUENCE and MULTI scope controls save the correct object types");
+        panel->openSave(); paintView (*panel);
+        check (clickLabel (*panel, "PROGRAM"), "relocated PROGRAM scope control");
+        typeView (*panel, juce::String ("000 COMPACT").paddedRight (' ', 16));
+        check (clickLabel (*panel, "letter 16"), "last name cell relocated hit target");
+        typeView (*panel, "Z");
+        bool allTags = true;
+        for (const auto& tag : PresetManager::standardTags())
+            allTags &= clickLabel (*panel, tag);
+        allTags &= clickLabel (*panel, "EXTRA TAGS");
+        typeView (*panel, "QA TAG");
+        allTags &= clickLabel (*panel, "AUTHOR");
+        typeView (*panel, "QA AUTHOR");
+        check (allTags && action ("SAVE AS") && ! panel->isSaving(), "all fourteen relocated tag controls, metadata fields and SAVE AS");
+        const auto associated = manager.presetFile (0);
+        PresetInfo info;
+        bool stored = associated.existsAsFile() && PresetManager::readInfo (associated, info)
+            && info.name == "000 COMPACT    Z" && info.author == "QA AUTHOR" && info.tags.contains ("QA TAG", true);
+        for (const auto& tag : PresetManager::standardTags()) stored &= info.tags.contains (tag, true);
+        check (stored, "name cell edit, all tags and metadata persisted in associated PROGRAM");
+        const auto bytes = associated.loadFileAsString();
+        panel->openSave(); paintView (*panel);
+        check (action ("SAVE AS") && panel->isSaving() && associated.loadFileAsString() == bytes,
+               "collision first press does not overwrite");
+        check (action ("CANCEL") && ! panel->isSaving() && associated.loadFileAsString() == bytes,
+               "centered CANCEL retains preset");
+        setParameter (processor, partParameterId (0, "filter_cutoff"), 17.f);
+        panel->openSave(); paintView (*panel);
+        check (action ("SAVE") && ! panel->isSaving() && associated.loadFileAsString() != bytes
+               && manager.presetFile (0) == associated, "centered SAVE updates associated preset");
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Panel 400px SAVE AS targeted acceptance: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--extras-check")
     {
         using namespace ambika_plugin;

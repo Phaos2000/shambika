@@ -193,6 +193,9 @@ void Part::TouchLfos() {
     if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
       lfo_cycle_length_[i] = ResourcesManager::Lookup<uint8_t, uint8_t>(
           midi_clock_tick_per_step, patch_.env_lfo[i].rate);
+      // The synchronized paths supply phase explicitly. A rate change must
+      // not leave the old free-running increment active before the first pulse.
+      lfo_[i].set_phase_increment(0);
     } else {
       uint8_t rate = patch_.env_lfo[i].rate - kNumSyncedLfoRates;
       if (rate > 127) {
@@ -403,14 +406,22 @@ void Part::Start(uint32_t next_tick) {
   }
   previous_generated_note_ = 0xff;
   TouchClock();
-  // Clock-synced LFOs restart with the song (the firmware resets lfo_step_):
-  // at tick 0 this is the firmware's 0, later ticks take the step they would
-  // have reached.
+  // The next pulse represents next_tick itself, not next_tick + 1.
+  // Clear the previous interval on Start/Continue/SPP/host discontinuity.
   TouchLfos();
+  midi_clock_tick_duration_ = 0;
+  pulse_period_ = 0;
+  pulse_seen_ = false;
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
-    lfo_step_[i] = static_cast<uint8_t>(next_tick % length);
+    const uint8_t next = static_cast<uint8_t>(next_tick % length);
+    lfo_step_[i] = static_cast<uint8_t>((next + length - 1) % length);
+    pulse_cycle_[i] = false;
+    pulse_offset_[i] = 0;
     host_lfo_[i].Reset();
+    if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
+      lfo_[i].set_phase(static_cast<uint16_t>((uint32_t(next) << 16) / length));
+    }
   }
   // Steps already played before next_tick, and where the next one falls.
   const uint32_t prescaler = midi_clock_prescaler_;
@@ -434,6 +445,15 @@ void Part::Start(uint32_t next_tick) {
 void Part::Stop() {
   // As the firmware: lifts the pedal and releases everything, held keys too.
   ReleaseAll();
+  pulse_seen_ = false;
+  pulse_period_ = 0;
+  midi_clock_tick_duration_ = 0;
+  for (uint8_t i = 0; i < kNumLfos; ++i) {
+    pulse_cycle_[i] = false;
+    pulse_offset_[i] = 0;
+    if (patch_.env_lfo[i].rate < kNumSyncedLfoRates)
+      lfo_[i].set_phase_increment(0);
+  }
 }
 
 void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {
@@ -622,38 +642,27 @@ void Part::Clock(bool host_clock) {
     ClockArpeggiator();
   }
 
-  // DAW-driven LFOs take their phase directly from the musical timeline.
-  // Real MIDI clock and the stopped-host internal clock retain stock behavior.
+  // DAW-driven LFOs take phase directly from the musical timeline.
   if (host_clock) {
     midi_clock_tick_duration_ = 0;
     return;
   }
 
+  // Only a real clock tick advances the pulse grid. Estimate its interval
+  // from the preceding two pulses; never guess the duration of the first.
+  pulse_period_ = pulse_seen_ ? midi_clock_tick_duration_ : 0;
+  pulse_seen_ = true;
+  midi_clock_tick_duration_ = 0;
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
-      ++lfo_step_[i];
-      if (lfo_step_[i] >= lfo_cycle_length_[i]) {
-        lfo_step_[i] = 0;
-      }
-      uint16_t increment = ResourcesManager::Lookup<uint16_t, uint8_t>(
-          lfo_phase_increment_per_clock_tick, patch_.env_lfo[i].rate);
-      uint16_t lfo_phase = increment * lfo_step_[i];
-      // Force the phase of the LFO to match the MIDI clock.
-      lfo_[i].set_phase(lfo_phase);
-      // Set the LFO increment so that, if the MIDI clock is regular, we will
-      // have reached the expected phase at the next clock tick.
-      // The firmware (controller/part.cc) resets the tick duration inside
-      // this loop, so every later synced LFO divides by zero; the AVR's
-      // unsigned 16-bit division returns 0xFFFF for that, and those LFOs then
-      // hold their phase and jump once per clock tick. The SMOOTH LFOS
-      // addition keeps the duration for every LFO instead.
-      uint16_t duration = midi_clock_tick_duration_;
-      if (smooth_sync_lfos_ && duration == 0) duration = 1;
-      lfo_[i].set_phase_increment(duration ? increment / duration : 0xffff);
-      if (!smooth_sync_lfos_) midi_clock_tick_duration_ = 0;
+      const uint8_t length = lfo_cycle_length_[i];
+      lfo_step_[i] = static_cast<uint8_t>((lfo_step_[i] + 1) % length);
+      pulse_offset_[i] = 0;
+      // Consume once at the next native control, not on every refresh of
+      // step zero. Multiple pulses in one control period coalesce.
+      pulse_cycle_[i] |= lfo_step_[i] == 0;
     }
   }
-  midi_clock_tick_duration_ = 0;
 }
 
 namespace {
@@ -815,8 +824,10 @@ void Part::InternalNoteOff(uint8_t note) {
 
 void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks) {
   Random::ScopedState random(*controller_rng_);
-  ++midi_clock_tick_duration_;
+  const uint16_t elapsed = midi_clock_tick_duration_;
+  if (midi_clock_tick_duration_ != UINT16_MAX) ++midi_clock_tick_duration_;
   if (num_allocated_voices_ == 0) {
+    for (uint8_t i = 0; i < kNumLfos; ++i) pulse_cycle_[i] = false;
     return;
   }
   bool first_synced = true;
@@ -825,9 +836,10 @@ void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks)
     if (shape >= LFO_WAVEFORM_LAST) {
       shape = LFO_WAVEFORM_TRIANGLE;
     }
-    const bool host_synced = host_clock && patch_.env_lfo[i].rate < kNumSyncedLfoRates;
+    const bool synced = patch_.env_lfo[i].rate < kNumSyncedLfoRates;
+    const bool host_synced = host_clock && synced;
     uint8_t new_lfo_value;
-    bool host_cycle_started = false;
+    bool cycle_started = false;
     if (host_synced) {
       const uint8_t length = lfo_cycle_length_[i];
       // A one-tick cycle must sweep even in hardware-step mode: holding
@@ -835,12 +847,27 @@ void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks)
       const bool sweep = first_synced || smooth_sync_lfos_ || length == 1;
       const auto phase = host_lfo_[i].Evaluate(host_ticks, length, sweep);
       first_synced = false;
-      host_cycle_started = phase.cycle_started;
+      cycle_started = phase.cycle_started;
       new_lfo_value = lfo_[i].RenderAtPhase(shape, phase.phase, phase.refresh_sample);
+    } else if (synced && pulse_seen_) {
+      const uint8_t length = lfo_cycle_length_[i];
+      const bool sweep = first_synced || smooth_sync_lfos_ || length == 1;
+      first_synced = false;
+      const uint32_t since = elapsed >= pulse_offset_[i] ? elapsed - pulse_offset_[i] : 0;
+      // Q16 fraction of one real pulse interval. Clamp below the next
+      // boundary during dropout; 65536 is a 32-bit quantity, not a uint16.
+      uint32_t fraction = 0;
+      if (sweep && pulse_period_)
+        fraction = since >= pulse_period_ ? 65535u : (since << 16) / pulse_period_;
+      const uint32_t step = lfo_step_[i] % length;
+      const uint16_t phase = static_cast<uint16_t>(((step << 16) + fraction) / length);
+      cycle_started = pulse_cycle_[i];
+      new_lfo_value = lfo_[i].RenderAtPhase(shape, phase, cycle_started);
     } else {
       if (host_clock) host_lfo_[i].Reset();
       new_lfo_value = lfo_[i].Render(shape);
     }
+    pulse_cycle_[i] = false;
     // In order to avoid flooding the voicecard with too many LFO messages,
     // LFO2 and LFO3 are refreshed at half the control rate. This makes LFO1
     // better for pseudo-audio rate modulation!
@@ -853,15 +880,9 @@ void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks)
       lfo_previous_values_[i] = new_lfo_value;
     }
     if (patch_.env_lfo[i].retrigger_mode == LFO_SYNC_MODE_MASTER) {
-      // Detect LFO cycle completion - by comparing the phase to the increment
-      // if the LFO is free running, or by looking the step index if the LFO
-      // is tied to the MIDI clock.
-      uint8_t lfo_looped = lfo_[i].looped();
-      if (host_synced) {
-        lfo_looped = host_cycle_started;
-      } else if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
-        lfo_looped = lfo_step_[i] == 0;
-      }
+      // One attack per real synchronized cycle crossing; free LFOs
+      // retain their original native oscillator wrap detection.
+      const bool lfo_looped = synced ? cycle_started : lfo_[i].looped();
       if (lfo_looped) {
         for (uint8_t j = 0; j < num_allocated_voices_; ++j) {
           voice(j).TriggerEnvelope(i, ATTACK);
@@ -876,6 +897,11 @@ void Part::RetriggerLfos() {
     if (patch_.env_lfo[i].retrigger_mode == LFO_SYNC_MODE_SLAVE) {
       lfo_[i].set_phase(0);
       lfo_step_[i] = 0;
+      if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
+        if (!pulse_seen_) lfo_step_[i] = lfo_cycle_length_[i] - 1;
+        pulse_offset_[i] = midi_clock_tick_duration_;
+        pulse_cycle_[i] = false;
+      }
       host_lfo_[i].Retrigger();
     }
   }

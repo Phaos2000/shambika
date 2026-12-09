@@ -12,6 +12,10 @@
 // voicecard_tx (SPI). Here the same calls go straight to VoiceCard objects.
 
 #include "part.h"
+#if defined(AMBIKA_ARP_HOST_TRACE)
+#include "arp_host_trace.h"
+namespace at = ambika::arp_trace;
+#endif
 
 #include <string.h>
 
@@ -393,6 +397,11 @@ void Part::TouchClock() {
 }
 
 void Part::Start(uint32_t next_tick) {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("part_start",{index_,next_tick,pressed_keys_.size(),previous_generated_note_,arp_step_,
+             arp_octave_,arp_direction_,settings_.arp_divider,settings_.arp_pattern,settings_.arp_octave});
+#endif
   // Release whatever the sequencers were playing.
   if (previous_generated_note_ != 0xff) {
     if (settings_.arp_direction == ARPEGGIO_DIRECTION_CHORD &&
@@ -443,6 +452,10 @@ void Part::Start(uint32_t next_tick) {
 }
 
 void Part::Stop() {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("part_stop",{index_,pressed_keys_.size(),previous_generated_note_,arp_step_,arp_octave_});
+#endif
   // As the firmware: lifts the pedal and releases everything, held keys too.
   ReleaseAll();
   pulse_seen_ = false;
@@ -457,6 +470,11 @@ void Part::Stop() {
 }
 
 void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("generated_on",{index_,note,velocity,arp_step_,arp_octave_,current_rhythm_step_,
+             pressed_keys_.size()});
+#endif
   if (!AcceptNote(note)) {
     return;  // As InternalNoteOn on the hardware, also when shared voices play it.
   }
@@ -468,6 +486,10 @@ void Part::GeneratedNoteOn(uint8_t note, uint8_t velocity) {
 }
 
 void Part::GeneratedNoteOff(uint8_t note) {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (note!=0xff && settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("generated_off",{index_,note,arp_step_,arp_octave_,current_rhythm_step_});
+#endif
   if (note == 0xff) {
     return;
   }
@@ -578,6 +600,11 @@ void Part::ClockArpeggiator() {
     }
   }
 
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("arp_step",{index_,current_rhythm_step_,has_arpeggiator_note,pressed_keys_.size(),
+             previous_generated_note_,arp_step_,arp_octave_,arp_direction_,settings_.arp_divider,settings_.arp_pattern});
+#endif
   arp_pattern_mask_ <<= 1;
   if (!arp_pattern_mask_) {
     arp_pattern_mask_ = 1;
@@ -585,6 +612,10 @@ void Part::ClockArpeggiator() {
 }
 
 void Part::StartArpeggio() {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  if (settings_.arp_mode==ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    at::push("arp_reset",{index_,arp_step_,arp_octave_,arp_direction_,pressed_keys_.size(),current_rhythm_step_});
+#endif
   if (arp_direction_ == 1) {
     arp_octave_ = 0;
     arp_step_ = 0;

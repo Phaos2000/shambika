@@ -18,6 +18,9 @@
 #include "StorageClipboard.h"
 #include "PluginParameterEventSink.h"
 #include "engine.h"
+#if defined(AMBIKA_ARP_HOST_TRACE)
+#include "arp_host_trace.h"
+#endif
 
 namespace ambika_plugin
 {
@@ -423,6 +426,12 @@ namespace ambika_plugin
         double transportSampleRate = 0.0;
         double expectedHostPpq = 0.0, expectedHostPpqTolerance = 0.0;
         bool expectedHostPpqValid = false;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        std::unique_ptr<ambika::arp_trace::Buffer> arpTrace;
+        uint64_t arpTraceBlock = 0;
+        bool arpTraceStarted = false;
+        void flushArpTrace();
+#endif
         int appliedVoiceMode = -1, appliedUnison = -1;
         juce::SmoothedValue<float> gainSmoothed;
 

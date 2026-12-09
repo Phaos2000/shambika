@@ -198,6 +198,10 @@ target_include_directories(ambika_engine SYSTEM PUBLIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/engine"
 	"${AMBIKA_ROOT}")
 set_target_properties(ambika_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+option(AMBIKA_ARP_HOST_TRACE "Non-shipping bounded real-host ARP diagnostic" OFF)
+if(AMBIKA_ARP_HOST_TRACE)
+  target_compile_definitions(ambika_engine PUBLIC AMBIKA_ARP_HOST_TRACE=1)
+endif()
 
 # The voicecard resources define a 2-byte stand-in for the LFO wavetables;
 # rename it so the controller's full table (controller_tables.cc) is used.
@@ -653,6 +657,37 @@ if(AMBIKA_BUILD_PLUGIN)
 		[=[                if (privateDataSize > 0
                     && ! setJucePrivateStateInformation (buffer + size, static_cast<int> (privateDataSize)))
                     return;]=])
+	# Diagnostic only: observe actual VST3 fields before JUCE normalizes them.
+	if(AMBIKA_ARP_HOST_TRACE)
+		shambika_patch_wrapper(
+			[=[#include "Vst3PrivateState.h"]=]
+			[=[#include "Vst3PrivateState.h"
+#include "arp_host_trace.h"]=])
+		shambika_patch_wrapper(
+			[=[        if (data.processContext != nullptr)
+        {
+            processContext = *data.processContext;]=]
+			[=[        ambika::arp_trace::RawScope traceRawScope;
+        auto& raw = ambika::arp_trace::raw;
+        raw.samples = data.numSamples;
+        raw.mode = data.processMode;
+        raw.events = data.inputEvents != nullptr ? data.inputEvents->getEventCount() : 0;
+        if (data.processContext != nullptr)
+        {
+            const auto& c = *data.processContext;
+            raw.present = true;
+            raw.state = c.state;
+            raw.rate = c.sampleRate;
+            raw.project_samples = c.projectTimeSamples;
+            if (c.state & Vst::ProcessContext::kContTimeValid) raw.continuous_samples = c.continousTimeSamples;
+            if (c.state & Vst::ProcessContext::kProjectTimeMusicValid) raw.ppq = c.projectTimeMusic;
+            if (c.state & Vst::ProcessContext::kBarPositionValid) raw.bar = c.barPositionMusic;
+            if (c.state & Vst::ProcessContext::kCycleValid) { raw.cycle_start = c.cycleStartMusic; raw.cycle_end = c.cycleEndMusic; }
+            if (c.state & Vst::ProcessContext::kTempoValid) raw.bpm = c.tempo;
+            if (c.state & Vst::ProcessContext::kTimeSigValid) { raw.numerator = c.timeSigNumerator; raw.denominator = c.timeSigDenominator; }
+            if (c.state & Vst::ProcessContext::kClockValid) raw.next_clock = c.samplesToNextClock;
+            processContext = *data.processContext;]=])
+	endif()
 	set(_vst3_generated "${AMBIKA_GENERATED_DIR}/juce_audio_plugin_client_VST3.cpp")
 	file(WRITE "${_vst3_generated}.tmp" "${_vst3_source}")
 	configure_file("${_vst3_generated}.tmp" "${_vst3_generated}" COPYONLY)
@@ -782,6 +817,10 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PluginParameterEventSink.h)
 
 	target_include_directories(AmbikaPlugin PRIVATE source)
+	if(AMBIKA_ARP_HOST_TRACE)
+		target_compile_definitions(AmbikaPlugin PUBLIC AMBIKA_ARP_HOST_TRACE=1)
+		target_include_directories(AmbikaPlugin_VST3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/engine")
+	endif()
 
 	if(AMBIKA_TEST_ISOLATED_PATHS)
     if(AMBIKA_TEST_DATA_ROOT STREQUAL "")

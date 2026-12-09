@@ -9,6 +9,12 @@
 #include <climits>
 #include <functional>
 #include <cmath>
+#if defined(AMBIKA_ARP_HOST_TRACE)
+#include <fstream>
+#include <iomanip>
+#include <locale>
+namespace at = ambika::arp_trace;
+#endif
 
 namespace ambika_plugin
 {
@@ -587,10 +593,50 @@ namespace ambika_plugin
         stopTimer();
         if (preparedRenderActive.load (std::memory_order_acquire))
             finishOfflineProcessing();
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        flushArpTrace();
+#endif
     }
+
+#if defined(AMBIKA_ARP_HOST_TRACE)
+    void AmbikaAudioProcessor::flushArpTrace()
+    {
+        if (! arpTrace || arpTrace->count == 0) return;
+        const juce::File dir ("D:\\000 software projects\\shambika-arp-realhost-20261209-evidence\\captures");
+        const auto host = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFileNameWithoutExtension();
+        const auto file = dir.getChildFile ("ARP-" + host + "-" + juce::Uuid().toString() + ".csv");
+        std::ofstream out (file.getFullPathName().toStdString(), std::ios::out | std::ios::trunc);
+        if (! out) return;
+        out.imbue (std::locale::classic());
+        out << "# diagnostic_base=007d74c8cb45337000bd150e72b0885ff930beb7,records=" << arpTrace->count
+            << ",dropped=" << arpTrace->dropped << "\n";
+        out << "kind,block,frame,segment,tick,native";
+        for (int k=0;k<12;++k) out << ",i" << k;
+        for (int k=0;k<8;++k) out << ",f" << k;
+        out << "\n" << std::setprecision(17);
+        for (size_t k=0;k<arpTrace->count;++k)
+        {
+            const auto& r=arpTrace->rows[k];
+            out << r.kind << ',' << r.block << ',' << r.frame << ',' << r.segment << ',' << r.tick << ',' << r.native;
+            for (auto v:r.i) out << ',' << v;
+            for (auto v:r.f) out << ',' << v;
+            out << '\n';
+        }
+        out.flush();
+        if (out.good())
+        {
+            arpTrace->count=0;
+            arpTrace->dropped=0;
+            arpTraceStarted=false;
+        }
+    }
+#endif
 
     void AmbikaAudioProcessor::releaseResources()
     {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        flushArpTrace();
+#endif
         if (! finishOfflineProcessing())
             return;
         const juce::ScopedLock transaction (programTransaction);
@@ -632,6 +678,15 @@ namespace ambika_plugin
             expectedHostSampleValid = false;
             expectedHostPpqValid = false;
             transportSampleRate = sampleRate;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+            if (!arpTrace && juce::File ("D:\\000 software projects\\shambika-arp-realhost-20261209-evidence\\captures").isDirectory())
+                arpTrace = std::make_unique<at::Buffer>();
+            if (arpTrace)
+            {
+                at::Scope scope(arpTrace.get(),arpTraceBlock++,0);
+                at::push("prepare",{samplesPerBlock},{sampleRate});
+            }
+#endif
             for (auto& values : appliedValues)
                 std::fill (values.begin(), values.end(), INT_MIN);
             appliedRawValid.fill (false);
@@ -1722,6 +1777,22 @@ namespace ambika_plugin
     {
         juce::ScopedNoDenormals noDenormals;
         const int numSamples = buffer.getNumSamples();
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        const auto& raw = at::raw;
+        arpTraceStarted = arpTraceStarted || (raw.present && (raw.state & 2u)) || !midi.isEmpty();
+        at::Scope traceScope(arpTraceStarted ? arpTrace.get() : nullptr,arpTraceBlock++,sampleClock);
+        at::push("raw",{raw.present,raw.state,raw.samples,raw.mode,raw.events,raw.project_samples,
+                 raw.continuous_samples,raw.numerator,raw.denominator,raw.next_clock,numSamples,isNonRealtime()},
+                 {raw.rate,raw.ppq,raw.bar,raw.cycle_start,raw.cycle_end,raw.bpm});
+        if (at::current.buffer)
+            for (const auto m:midi)
+                at::push("midi",{m.samplePosition,m.numBytes,m.numBytes>0?m.data[0]:0,
+                    m.numBytes>1?m.data[1]:0,m.numBytes>2?m.data[2]:0});
+        const auto tracePrevSample=expectedHostSample;
+        const auto tracePrevPpq=expectedHostPpq;
+        const auto tracePrevTolerance=expectedHostPpqTolerance;
+        const bool tracePrevSampleValid=expectedHostSampleValid, tracePrevPpqValid=expectedHostPpqValid;
+#endif
         if ((int) left.size() < numSamples)
         {
             left.resize ((size_t) numSamples);  // Only if the host breaks its own block size.
@@ -1838,6 +1909,13 @@ namespace ambika_plugin
         {
             if (auto position = host->getPosition())
             {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+                const auto traceBpm=position->getBpm(), tracePpq=position->getPpqPosition();
+                const auto traceSample=position->getTimeInSamples();
+                at::push("juce",{position->getIsPlaying(),position->getIsLooping(),bool(traceSample),
+                    traceSample?*traceSample:0,bool(tracePpq),bool(traceBpm)},
+                    {tracePpq?*tracePpq:0.,traceBpm?*traceBpm:0.});
+#endif
                 if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
                 {
                     engine->SetTempo (*bpm);
@@ -1890,6 +1968,12 @@ namespace ambika_plugin
         engine->SetClockGroove ((uint8_t) renderFrame.groove,
                                 (uint8_t) renderFrame.grooveDepth,
                                 (uint8_t) renderFrame.release);
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        at::push("decision",{playing,hostTempo,discontinuity,tracePrevSampleValid,tracePrevSample,
+                 tracePrevPpqValid,nextHostSampleValid,expectedHostSample,nextHostPpqValid,
+                 engine->external_clock(),engine->external_running()},
+                 {ppq,hostBpm,tracePrevPpq,tracePrevTolerance,expectedHostPpq,expectedHostPpqTolerance});
+#endif
         engine->SetTransport (playing, ppq, discontinuity);
 
         const size_t stride = left.size();
@@ -1913,6 +1997,9 @@ namespace ambika_plugin
         };
         auto renderTo = [&] (int from, int to)
         {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+            at::current.segment=sampleClock+from;
+#endif
             float* voiceOutputs[2 * kNumVoices];
             for (int c = 0; c < 2 * kNumVoices; ++c)
                 voiceOutputs[c] = voiceScratch.data() + (size_t) c * stride + (size_t) from;
@@ -1951,6 +2038,10 @@ namespace ambika_plugin
         int rendered = 0;
         auto handleClockOrMidi = [&] (const juce::MidiMessage& message, int position)
         {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+            at::current.segment=sampleClock+position;
+            at::current.tick=-1;
+#endif
             if (midiClock.handle (message, sampleClock + position))
             {
                 if (! playing)
@@ -2163,6 +2254,20 @@ namespace ambika_plugin
             writePair (getBusBuffer (buffer, false, kVoiceBusOffset + v), l, r);
         }
 
+#if defined(AMBIKA_ARP_HOST_TRACE)
+        if (at::current.buffer)
+        {
+            std::array<int64_t,12> gatesAndPitches{};
+            std::array<double,8> triggers{};
+            for(int v=0;v<kNumVoices;++v)
+            {
+                gatesAndPitches[2*v]=engine->voice(v).gate();
+                gatesAndPitches[2*v+1]=engine->voice(v).pitch_target();
+                triggers[v]=engine->voice_triggers(v);
+            }
+            at::push("voices",gatesAndPitches,triggers);
+        }
+#endif
         for (int v = 0; v < kNumVoices; ++v)
         {
             voiceLevels[(size_t) v].store (engine->voice_level (v), std::memory_order_relaxed);

@@ -297,6 +297,9 @@ class Engine : private PartNoteSink {
   uint8_t sustained_ = 0;             // Cards whose note-off waits for the pedal.
   uint8_t note_voices_[16 + kNumParts][128];  // Cards each held note plays, by slot.
   uint8_t lfo_refresh_cycle_ = 0;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  int64_t trace_native_block_ = 0;
+#endif
   double tempo_bpm_ = 120.0;
   double song_ticks_ = 0.0;   // Clock position in ticks (24 per quarter note).
   double host_lfo_ticks_ = 0.0;  // Next native input block on the DAW grid.

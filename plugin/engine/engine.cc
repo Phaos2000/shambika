@@ -1,6 +1,10 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "engine.h"
+#if defined(AMBIKA_ARP_HOST_TRACE)
+#include "arp_host_trace.h"
+namespace at = ambika::arp_trace;
+#endif
 #include "dsp_cpu.h"
 
 #if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
@@ -68,6 +72,9 @@ void Engine::Init(double host_sample_rate) {
   age_counter_ = 0;
   ResetAllocation();
   lfo_refresh_cycle_ = 0;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  trace_native_block_ = 0;
+#endif
   song_ticks_ = 0.0;
   host_lfo_ticks_ = 0.0;
   next_tick_ = 0;
@@ -179,6 +186,12 @@ double Engine::GrooveRate(int64_t tick) const {
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity) {
   const double ticks = ppq_position * 24.0;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  const int reason=playing ? (!transport_playing_ ? 1 : (discontinuity ? 2 :
+       (std::fabs(ticks-song_ticks_)>1.0 ? 3 : 0))) : (transport_playing_ ? 4 : 0);
+  at::push("engine_transport",{playing,transport_playing_,discontinuity,reason,next_tick_,
+           external_clock_,external_running_,free_running_},{ticks,song_ticks_,tempo_bpm_,host_lfo_ticks_});
+#endif
   if (playing) {
     // Re-anchor at every host callback, not just at transport jumps.
     // Account for native blocks already produced for the SRC, but do not
@@ -683,6 +696,9 @@ void Engine::AllSoundOff() {
 }
 
 void Engine::RenderControlBlock() {
+#if defined(AMBIKA_ARP_HOST_TRACE)
+  at::current.native=trace_native_block_++;
+#endif
   // Controller side: MIDI clock ticks for synced LFOs, then the part LFOs.
   const double control_rate = kNativeSampleRate / kAudioBlockSize;
   // Ticks due by the start of this block, then advance the clock.
@@ -693,6 +709,10 @@ void Engine::RenderControlBlock() {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
     const bool in_song = next_tick_ >= 0;
+#if defined(AMBIKA_ARP_HOST_TRACE)
+    at::current.tick=next_tick_;
+    at::push("clock",{next_tick_,transport_playing_,free_running_},{song_ticks_,host_lfo_ticks_});
+#endif
     ++next_tick_;
     if (!in_song) {
       continue;

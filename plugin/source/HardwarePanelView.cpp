@@ -5717,7 +5717,7 @@ namespace ambika_plugin
             for (int at = 0; at < message.length() && errorLines.size() < 8; at += columns)
                 errorLines.add (message.substring (at, at + columns));
         }
-        const int actionY = saveCurrentY + 18 + errorLines.size() * 10;
+        const int actionY = saveCurrentY + 23 + errorLines.size() * 10;
         // A Panel key's legend is below the sprite (2 * 16px, then a
         // 7px glyph and 2px lower plate padding). Leave 9px below the
         // complete legend, including when the action row moves for errors.

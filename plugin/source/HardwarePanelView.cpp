@@ -5687,15 +5687,18 @@ namespace ambika_plugin
 
     namespace
     {
-        constexpr int savePopupWidth = 500, savePopupX = (HardwarePanelView::kWidth - savePopupWidth) / 2;
-        constexpr int savePopupY = 156, saveContentWidth = 16 * 30 - 2;
+        // Compact Panel SAVE AS: derive every field from the same 16-cell span.
+        constexpr int savePopupWidth = 400, savePopupX = (HardwarePanelView::kWidth - savePopupWidth) / 2;
+        constexpr int saveNamePitch = 24, saveNameWidth = 22, saveNameHeight = 20;
+        constexpr int savePopupY = 156, saveContentWidth = 15 * saveNamePitch + saveNameWidth;
         constexpr int saveContentX = savePopupX + (savePopupWidth - saveContentWidth) / 2;
-        constexpr int saveNameY = savePopupY + 62, saveCurrentY = savePopupY + 241;
+        constexpr int saveNameY = savePopupY + 56, saveCurrentY = savePopupY + 213;
+        constexpr int saveActionPitch = 70;
     }
 
     juce::Rectangle<int> HardwarePanelView::saveCell (int i) const
     {
-        return sc (saveContentX + 30 * i, saveNameY, 28, 20);
+        return sc (saveContentX + saveNamePitch * i, saveNameY, saveNameWidth, saveNameHeight);
     }
 
     void HardwarePanelView::savePage (juce::Graphics& gr)
@@ -5714,7 +5717,7 @@ namespace ambika_plugin
             for (int at = 0; at < message.length() && errorLines.size() < 8; at += columns)
                 errorLines.add (message.substring (at, at + columns));
         }
-        const int actionY = saveCurrentY + 19 + errorLines.size() * 10;
+        const int actionY = saveCurrentY + 18 + errorLines.size() * 10;
         const int popupHeight = actionY + 32 - savePopupY;
         fill (gr, kPlate, savePopupX, savePopupY, savePopupWidth, popupHeight);
         key (gr, g.CX (13), g.CY (4), "SAVE", true, Led::On, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); }, {}, "close save window");
@@ -5730,8 +5733,9 @@ namespace ambika_plugin
         for (int i = 0; i < 16; ++i)
         {
             const bool cur = saveMetaField == 0 && i == saveCursor;
-            fill (gr, cur ? kLegend : kHeld, nx + 30 * i, ny, 28, 20);
-            text (gr, juce::String::charToString (letters[i]), nx + 30 * i + 12, ny + 6, cur ? kPlate : kLegend);
+            const int x = nx + saveNamePitch * i;
+            fill (gr, cur ? kLegend : kHeld, x, ny, saveNameWidth, saveNameHeight);
+            text (gr, juce::String::charToString (letters[i]), x + saveNameWidth / 2, ny + 6, cur ? kPlate : kLegend, true);
             Control c;
             c.area = saveCell (i);
             c.label = "letter " + juce::String (i + 1);
@@ -5763,7 +5767,7 @@ namespace ambika_plugin
         {
             const auto tag = tags[i];
             const bool on = saveTags.contains (tag);
-            constexpr int perRow = 5, tagW = 92, tagGap = 4;
+            constexpr int perRow = 7, tagW = 50, tagGap = 5;
             const int row = i / perRow;
             const int count = juce::jmin (perRow, juce::jmin (14, tags.size()) - row * perRow);
             const int rowWidth = count * tagW + (count - 1) * tagGap;
@@ -5799,12 +5803,14 @@ namespace ambika_plugin
             for (int i = 0; i < 4; ++i)
             {
                 const auto mode = modes[i];
-                const Col col { nx + i * 120, 114, false };
+                const int left = nx + i * saveContentWidth / 4, right = nx + (i + 1) * saveContentWidth / 4;
                 const int sy = savePopupY + 21;
+                const Col col { left + (right - left - 64) / 2, 64, true };
+                const auto area = sc (left, sy, right - left, kLine);
                 cellText (gr, col, sy, preset_sort::fullTypeLabel (preset_sort::scopeChoices[i]),
-                          isCursor (sc (col.x, sy, col.w, kLine)), kLegend, mode == saveMode);
+                          isCursor (area), kLegend, mode == saveMode);
                 Control c;
-                c.area = sc (col.x, sy, col.w, kLine);
+                c.area = area;
                 c.label = preset_sort::fullTypeLabel (preset_sort::scopeChoices[i]);
                 c.section = "save"; c.nav = true;
                 c.onClick = [this, mode] { if (mode != saveMode) openSaveAs (mode); };
@@ -5824,7 +5830,7 @@ namespace ambika_plugin
         {
             for (int i = 1; i <= 2; ++i)
             {
-                const int y = savePopupY + 175 + (i - 1) * 38;
+                const int y = savePopupY + 148 + (i - 1) * 38;
                 const juce::String label = i == 1 ? "EXTRA TAGS" : "AUTHOR";
                 const auto value = i == 1 ? saveExtraTags : saveAuthor;
                 text (gr, label, nx, y - 11, kLegend);
@@ -5844,7 +5850,7 @@ namespace ambika_plugin
             const auto current = page_model::fitValue ("CURRENT: " + upper (associated.name) + (preset_sort::currentModified (presets, savePart, saveObjectType()) ? "*" : ""), saveContentWidth / 6);
             text (gr, current, nx, saveCurrentY, kLegend);
             record (LayoutItem::text, "save-current", "CURRENT", sc (nx, saveCurrentY, saveContentWidth, 7), {}, {}, false);
-            key (gr, g.q (kWidth / 2 - 80), g.q (actionY), "SAVE", false, Led::None, [this] { if (saveCanOverwrite) saveCurrentObject(); }, "save", "save to the associated native file",
+            key (gr, g.q (kWidth / 2 - saveActionPitch), g.q (actionY), "SAVE", false, Led::None, [this] { if (saveCanOverwrite) saveCurrentObject(); }, "save", "save to the associated native file",
                  saveCanOverwrite);
         }
         for (int i = 0; i < errorLines.size(); ++i)
@@ -5852,7 +5858,7 @@ namespace ambika_plugin
         const int actionCentre = kWidth / 2;
         key (gr, g.q (actionCentre), g.q (actionY), saveMode == SaveMode::Rename ? "RENAME" : (file == saveReplaceFile ? "REPLACE" : "SAVE AS"), false, Led::None, [this] { saveNow(); }, "save",
              "save as: writes a named file");
-        key (gr, g.q (actionCentre + 80), g.q (actionY), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
+        key (gr, g.q (actionCentre + saveActionPitch), g.q (actionY), "CANCEL", false, Led::None, [this] { saving = false; cursorArea = {}; dirty = true; repaint(); },
              "save", "cancel: nothing is written");
     }
 

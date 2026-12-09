@@ -1832,12 +1832,19 @@ namespace ambika_plugin
         // is delivered in event order below, not pre-scanned from the future.
         // With neither source, the BPM knob/host tempo drives the internal clock.
         bool playing = false, hostTempo = false, discontinuity = false, nextHostSampleValid = false;
+        bool hostLooping = false, loopWrap = false;
         double ppq = 0.0, hostBpm = 0.0;
         bool nextHostPpqValid = false;
+        const double previousExpectedHostPpq = expectedHostPpq;
+        const double previousExpectedHostPpqTolerance = expectedHostPpqTolerance;
+        const bool previousExpectedHostPpqValid = expectedHostPpqValid;
+        juce::Optional<juce::AudioPlayHead::LoopPoints> hostLoopPoints;
         if (auto* host = getPlayHead())
         {
             if (auto position = host->getPosition())
             {
+                hostLooping = position->getIsLooping();
+                hostLoopPoints = position->getLoopPoints();
                 if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
                 {
                     engine->SetTempo (*bpm);
@@ -1876,6 +1883,31 @@ namespace ambika_plugin
                 }
             }
         }
+        // A loop wrap is not an arbitrary seek. Renoise reports the PPQ
+        // jump at the start of the block after the wrap, while the previous
+        // block's predicted PPQ can already be beyond loopEnd. Confirm that
+        // both positions straddle the host's declared loop points within one
+        // processing block. This remains valid with either project-relative
+        // or monotonic host sample counters.
+        if (playing && hostLooping && hostLoopPoints && hostTempo
+            && previousExpectedHostPpqValid
+            && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
+        {
+            const double loopStart = hostLoopPoints->ppqStart;
+            const double loopEnd = hostLoopPoints->ppqEnd;
+            const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
+            const double blockPpq = numSamples * ppqPerSample;
+            const double tolerance = std::max (previousExpectedHostPpqTolerance,
+                                               2.0 * ppqPerSample);
+            const double beforeWrap = previousExpectedHostPpq - loopEnd;
+            const double afterWrap = ppq - loopStart;
+            const bool withinBlock = beforeWrap >= -tolerance && afterWrap >= -tolerance
+                && beforeWrap <= blockPpq + tolerance && afterWrap <= blockPpq + tolerance;
+            const bool spansBlock = std::abs (beforeWrap + afterWrap - blockPpq) <= 2.0 * tolerance
+                || (std::abs (beforeWrap) <= tolerance && std::abs (afterWrap) <= tolerance);
+            loopWrap = std::isfinite (loopStart) && std::isfinite (loopEnd)
+                && loopEnd > loopStart && withinBlock && spansBlock;
+        }
         expectedHostSampleValid = nextHostSampleValid;
         expectedHostPpqValid = nextHostPpqValid;
         if (! hostTempo)
@@ -1890,7 +1922,7 @@ namespace ambika_plugin
         engine->SetClockGroove ((uint8_t) renderFrame.groove,
                                 (uint8_t) renderFrame.grooveDepth,
                                 (uint8_t) renderFrame.release);
-        engine->SetTransport (playing, ppq, discontinuity);
+        engine->SetTransport (playing, ppq, discontinuity, loopWrap);
 
         const size_t stride = left.size();
         int writtenDirect = directMask;

@@ -1,0 +1,124 @@
+name: Chat 10 targeted LFO compatibility
+on:
+  push:
+    branches: [qa/chat10-lfo-compat-20261208]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-lfo-compat
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  FROZEN: 9ddc0594c111944836fcd97b673a679c7a64f39f
+  ACCEPTED_HOST: 36d1044490219e68159ef0701eea86fc14a1e9a6
+  CANDIDATE: 47d82db566272bac29193447041e5e824eee43b9
+jobs:
+  engine-compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Exact frozen baseline and negative witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$ACCEPTED_HOST"
+          test "$(git rev-parse "$ACCEPTED_HOST^")" = "$FROZEN"
+          git diff --check "$FROZEN" HEAD
+          printf 'frozen=%s\naccepted_host=%s\ncandidate=%s\nqa=%s\n' "$FROZEN" "$ACCEPTED_HOST" "$CANDIDATE" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          sources=(common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h)
+          git restore --source="$FROZEN" -- "${sources[@]}"
+          git diff --exit-code "$FROZEN" -- "${sources[@]}"
+          cmake -S plugin -B build-engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build-engine --parallel 2 --target ambika_lfo_compat_test 2>&1 | tee evidence/baseline-build.log
+          build-engine/ambika_lfo_compat_test --pcm baseline-pcm.bin | tee evidence/baseline-pcm.log
+          set +e
+          build-engine/ambika_lfo_compat_test --pulse > evidence/baseline-pulse.csv 2>&1
+          pulse_rc=$?
+          build-engine/ambika_lfo_compat_test --envelopes > evidence/baseline-envelope.csv 2>&1
+          envelope_rc=$?
+          set -e
+          printf 'frozen pulse=%s envelope=%s\n' "$pulse_rc" "$envelope_rc" | tee evidence/baseline-status.txt
+          test "$pulse_rc" = 1
+          test "$envelope_rc" = 1
+          grep '^PULSE,engine,48000,1,1,1,1,.*FAIL' evidence/baseline-pulse.csv
+          grep '^MASTER,pulse,0,1,.*FAIL' evidence/baseline-envelope.csv
+      - name: Candidate pulse timing, master/slave envelope and PCM compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          sources=(common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h)
+          git restore --source="$CANDIDATE" -- "${sources[@]}"
+          git diff --exit-code "$CANDIDATE" -- plugin common/lfo.h
+          nice -n 5 cmake --build build-engine --parallel 2 --target ambika_lfo_compat_test 2>&1 | tee evidence/candidate-build.log
+          build-engine/ambika_lfo_compat_test --pcm candidate-pcm.bin | tee evidence/candidate-pcm.log
+          sha256sum baseline-pcm.bin candidate-pcm.bin | tee evidence/pcm-sha256.txt
+          wc -c baseline-pcm.bin candidate-pcm.bin | tee evidence/pcm-size.txt
+          cmp baseline-pcm.bin candidate-pcm.bin
+          grep '^FREE_PCM_VERDICT,63,0,PASS' evidence/baseline-pcm.log
+          grep '^FREE_PCM_VERDICT,63,0,PASS' evidence/candidate-pcm.log
+          echo 'PASS exact frozen/candidate stereo PCM and LFO modulation bytes' | tee evidence/pcm-verdict.txt
+          set +e
+          build-engine/ambika_lfo_compat_test > evidence/candidate-compat.csv 2>&1
+          result=$?
+          set -e
+          grep '^PULSE_VERDICT,engine,' evidence/candidate-compat.csv
+          grep '^ENVELOPE_VERDICT,' evidence/candidate-compat.csv
+          grep '^COMPAT_VERDICT,' evidence/candidate-compat.csv
+          grep '^PULSE_VERDICT,engine,306,0,PASS' evidence/candidate-compat.csv
+          grep '^ENVELOPE_VERDICT,0,PASS' evidence/candidate-compat.csv
+          test "$(grep -c '^INTERNAL,.*PASS' evidence/candidate-compat.csv)" = 18
+          test "$result" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-lfo-compat-engine
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
+  processor-compat:
+    needs: engine-compat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Build real processor test with existing native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          git diff --exit-code "$CANDIDATE" -- plugin common/lfo.h
+          git rev-parse HEAD "$CANDIDATE" > evidence/source.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_preset_test 2>&1 | tee evidence/build.log
+      - name: External MIDI through actual processor (not a replay of the host matrix)
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          xvfb-run -a env SHAMBIKA_QA_LFO_COMPAT=1 "$(find build -type f -name ambika_preset_test -executable -print -quit)" > evidence/processor-pulse.csv 2>&1
+          result=$?
+          set -e
+          grep '^PULSE_VERDICT,processor,' evidence/processor-pulse.csv
+          grep '^PULSE_VERDICT,processor,306,0,PASS' evidence/processor-pulse.csv
+          test "$result" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-lfo-compat-processor
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

@@ -21,6 +21,7 @@
 #include "avrlib/base.h"
 
 #include "common/lfo.h"
+#include "host_lfo_phase.h"
 #include "common/patch.h"
 #include "controller/note_stack.h"
 #include "controller/voice_allocator.h"
@@ -217,10 +218,11 @@ class Part {
 
   // Called once per control period (kControlRate samples at the native rate).
   // refresh_cycle alternates 0/1 so that LFO 2 and 3 update at half rate.
-  void UpdateLfos(uint8_t refresh_cycle);
+  void UpdateLfos(uint8_t refresh_cycle, bool host_clock = false,
+                  double host_ticks = 0.0);
 
   // Called on every MIDI clock tick (24 per quarter note).
-  void Clock();
+  void Clock(bool host_clock = false);
   void set_smooth_sync_lfos(bool on) { smooth_sync_lfos_ = on; }
   bool smooth_sync_lfos() const { return smooth_sync_lfos_; }
 
@@ -283,6 +285,7 @@ class Part {
   uint8_t ignore_note_off_messages_ = 0;
 
   Lfo lfo_[kNumLfos];
+  HostLfoPhase host_lfo_[kNumLfos];
   uint8_t lfo_step_[kNumLfos];
   uint8_t lfo_cycle_length_[kNumLfos];
   uint8_t lfo_previous_values_[kNumLfos];

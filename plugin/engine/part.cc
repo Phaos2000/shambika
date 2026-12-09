@@ -50,6 +50,7 @@ void Part::Init(VoiceCard* voices, uint8_t index, uint16_t* controller_rng) {
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     memset(static_cast<void*>(&lfo_[i]), 0, sizeof(Lfo));
     lfo_step_[i] = 0;
+    host_lfo_[i].Reset();
     lfo_cycle_length_[i] = 1;
     lfo_previous_values_[i] = 0;
   }
@@ -409,6 +410,7 @@ void Part::Start(uint32_t next_tick) {
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
     lfo_step_[i] = static_cast<uint8_t>(next_tick % length);
+    host_lfo_[i].Reset();
   }
   // Steps already played before next_tick, and where the next one falls.
   const uint32_t prescaler = midi_clock_prescaler_;
@@ -611,13 +613,20 @@ void Part::StepArpeggio() {
   }
 }
 
-void Part::Clock() {
+void Part::Clock(bool host_clock) {
   Random::ScopedState random(*controller_rng_);
   ++midi_clock_counter_;
   if (midi_clock_counter_ >= midi_clock_prescaler_) {
     midi_clock_counter_ = 0;
     ClockSequencer();
     ClockArpeggiator();
+  }
+
+  // DAW-driven LFOs take their phase directly from the musical timeline.
+  // Real MIDI clock and the stopped-host internal clock retain stock behavior.
+  if (host_clock) {
+    midi_clock_tick_duration_ = 0;
+    return;
   }
 
   for (uint8_t i = 0; i < kNumLfos; ++i) {
@@ -804,18 +813,34 @@ void Part::InternalNoteOff(uint8_t note) {
   }
 }
 
-void Part::UpdateLfos(uint8_t refresh_cycle) {
+void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks) {
   Random::ScopedState random(*controller_rng_);
   ++midi_clock_tick_duration_;
   if (num_allocated_voices_ == 0) {
     return;
   }
+  bool first_synced = true;
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     uint8_t shape = patch_.env_lfo[i].shape;
     if (shape >= LFO_WAVEFORM_LAST) {
       shape = LFO_WAVEFORM_TRIANGLE;
     }
-    uint8_t new_lfo_value = lfo_[i].Render(shape);
+    const bool host_synced = host_clock && patch_.env_lfo[i].rate < kNumSyncedLfoRates;
+    uint8_t new_lfo_value;
+    bool host_cycle_started = false;
+    if (host_synced) {
+      const uint8_t length = lfo_cycle_length_[i];
+      // A one-tick cycle must sweep even in hardware-step mode: holding
+      // its single phase would turn the 1/96 division into a DC value.
+      const bool sweep = first_synced || smooth_sync_lfos_ || length == 1;
+      const auto phase = host_lfo_[i].Evaluate(host_ticks, length, sweep);
+      first_synced = false;
+      host_cycle_started = phase.cycle_started;
+      new_lfo_value = lfo_[i].RenderAtPhase(shape, phase.phase, phase.refresh_sample);
+    } else {
+      if (host_clock) host_lfo_[i].Reset();
+      new_lfo_value = lfo_[i].Render(shape);
+    }
     // In order to avoid flooding the voicecard with too many LFO messages,
     // LFO2 and LFO3 are refreshed at half the control rate. This makes LFO1
     // better for pseudo-audio rate modulation!
@@ -832,7 +857,9 @@ void Part::UpdateLfos(uint8_t refresh_cycle) {
       // if the LFO is free running, or by looking the step index if the LFO
       // is tied to the MIDI clock.
       uint8_t lfo_looped = lfo_[i].looped();
-      if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
+      if (host_synced) {
+        lfo_looped = host_cycle_started;
+      } else if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
         lfo_looped = lfo_step_[i] == 0;
       }
       if (lfo_looped) {
@@ -849,6 +876,7 @@ void Part::RetriggerLfos() {
     if (patch_.env_lfo[i].retrigger_mode == LFO_SYNC_MODE_SLAVE) {
       lfo_[i].set_phase(0);
       lfo_step_[i] = 0;
+      host_lfo_[i].Retrigger();
     }
   }
 }

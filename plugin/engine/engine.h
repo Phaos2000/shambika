@@ -299,6 +299,7 @@ class Engine : private PartNoteSink {
   uint8_t lfo_refresh_cycle_ = 0;
   double tempo_bpm_ = 120.0;
   double song_ticks_ = 0.0;   // Clock position in ticks (24 per quarter note).
+  double host_lfo_ticks_ = 0.0;  // Next native input block on the DAW grid.
   int64_t next_tick_ = 0;     // Next tick to send to the parts.
   bool transport_playing_ = false;
   bool external_clock_ = false;

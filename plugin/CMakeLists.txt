@@ -347,6 +347,9 @@ if(BUILD_TESTING)
 	add_executable(ambika_engine_test tests/engine_test.cc)
 	target_link_libraries(ambika_engine_test PRIVATE ambika_engine)
 	add_test(NAME ambika_engine_test COMMAND ambika_engine_test)
+	add_executable(ambika_host_lfo_timing_test tests/host_lfo_timing_test.cc)
+	target_link_libraries(ambika_host_lfo_timing_test PRIVATE ambika_engine)
+	add_test(NAME ambika_host_lfo_timing COMMAND ambika_host_lfo_timing_test)
 	add_executable(ambika_wave_sequence_test tests/wave_sequence_test.cc)
 	target_link_libraries(ambika_wave_sequence_test PRIVATE ambika_engine)
 	add_test(NAME ambika_wave_sequence_test COMMAND ambika_wave_sequence_test)
@@ -890,6 +893,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_compile_definitions(ambika_preset_test PRIVATE
 			AMBIKA_TEST_ROOT_MAILBOX=1
 			AMBIKA_TEST_OVERSAMPLING=1
+			AMBIKA_TEST_LFO_TIMING=1
 			AMBIKA_PROGRAMS_DIR="${AMBIKA_ROOT}/controller/data/programs"
 			AMBIKA_TEST_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hardware-test-patches")
 		target_compile_definitions(ambika_preset_test PRIVATE
@@ -904,6 +908,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
 		add_test(NAME ambika_preset_test COMMAND ambika_preset_test)
+		add_test(NAME ambika_host_lfo_processor COMMAND ambika_preset_test)
+		set_tests_properties(ambika_host_lfo_processor PROPERTIES ENVIRONMENT "SHAMBIKA_QA_LFO_TIMING=1")
 
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")

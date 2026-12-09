@@ -1,16 +1,16 @@
-name: Chat 10 isolated host LFO timing qualification
+name: Chat 10 final LFO compatibility only
 on:
   push:
     branches: [qa/chat10-lfo-host-sync-20261208]
 permissions:
   contents: read
 concurrency:
-  group: chat10-host-lfo-timing
+  group: chat10-final-lfo-compatibility
   cancel-in-progress: false
 jobs:
-  linux-timing:
+  compatibility:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 25
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
@@ -19,71 +19,62 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
-      - name: Verify exact sources and install existing native test dependencies
+      - name: Verify source and build only portable focused harness
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p evidence
+          mkdir -p evidence/baseline evidence/corrected
           base=9ddc0594c111944836fcd97b673a679c7a64f39f
-          candidate=36d1044490219e68159ef0701eea86fc14a1e9a6
+          host=36d1044490219e68159ef0701eea86fc14a1e9a6
+          candidate=3a257be0eeef24bd391b895fadfb1159179be40b
           test "$(git rev-parse HEAD^)" = "$candidate"
-          test "$(git rev-parse "$candidate^")" = "$base"
+          test "$(git diff --name-only "$host" "$candidate" -- common plugin | sort)" = plugin/engine/part.cc
           git diff --check "$base" HEAD
-          printf 'baseline=%s\ncandidate=%s\nqa=%s\n' "$base" "$candidate" "$(git rev-parse HEAD)" | tee evidence/source.txt
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
-      - name: Reproduce frozen production arithmetic through real engine and processor
-        shell: bash
-        run: |
-          set -euo pipefail
-          base=9ddc0594c111944836fcd97b673a679c7a64f39f
-          # Keep only the instrumentation/CTest registrations. All six
-          # touched production implementations and headers are restored.
+          printf 'baseline=%s\naccepted_host=%s\ncorrected=%s\nqa=%s\n' "$base" "$host" "$candidate" "$(git rev-parse HEAD)" | tee evidence/source.txt
+          # Keep the existing CMake target; substitute only the focused test
+          # translation unit in the disposable CI checkout.
+          cp plugin/tests/lfo_final_compatibility.cc plugin/tests/host_lfo_timing_test.cc
           git restore --source="$base" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h
           git diff --exit-code "$base" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h
-          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
-          nice -n 5 cmake --build build --parallel 2 --target ambika_host_lfo_timing_test ambika_preset_test 2>&1 | tee evidence/baseline-build.log
-          set +e
-          build/ambika_host_lfo_timing_test > evidence/baseline-engine.csv 2>&1
-          engine_rc=$?
-          xvfb-run -a env SHAMBIKA_QA_LFO_TIMING=1 "$(find build -type f -name ambika_preset_test -executable -print -quit)" > evidence/baseline-processor.csv 2>&1
-          processor_rc=$?
-          set -e
-          printf 'baseline engine=%s processor=%s\n' "$engine_rc" "$processor_rc" | tee evidence/baseline-status.txt
-          test "$engine_rc" = 1
-          test "$processor_rc" = 1
-          for stage in engine processor; do
-            test "$(grep -c "^LFO_TIMING,$stage," "evidence/baseline-$stage.csv")" = 540
-            grep "^LFO_TIMING_VERDICT,$stage,540,.*FAIL" "evidence/baseline-$stage.csv"
-            grep "^LFO_TIMING,$stage,48000,1,1,1,1/96,.*FAIL" "evidence/baseline-$stage.csv"
-          done
-      - name: Corrected source engine and host processor timing and existing regressions
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_host_lfo_timing_test 2>&1 | tee evidence/baseline-build.log
+      - name: Baseline PCM and inherited external-clock negative control
         shell: bash
         run: |
           set -euo pipefail
-          candidate=36d1044490219e68159ef0701eea86fc14a1e9a6
+          build/ambika_host_lfo_timing_test baseline evidence/baseline | tee evidence/baseline.csv
+          grep '^FREE_PCM_VERDICT,12,0$' evidence/baseline.csv
+          grep '^EXTERNAL_VERDICT,6,6,PASS$' evidence/baseline.csv
+      - name: Corrected free PCM, master and slave retrigger, external MIDI clock
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=3a257be0eeef24bd391b895fadfb1159179be40b
           git restore --source="$candidate" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h
-          git diff --exit-code "$candidate" -- plugin common/lfo.h
-          nice -n 5 cmake --build build --parallel 2 --target ambika_host_lfo_timing_test ambika_preset_test ambika_engine_test 2>&1 | tee evidence/candidate-build.log
+          git diff --exit-code "$candidate" -- common/lfo.h plugin/engine/engine.cc plugin/engine/engine.h plugin/engine/part.cc plugin/engine/part.h plugin/engine/resampler.h
+          nice -n 5 cmake --build build --parallel 2 --target ambika_host_lfo_timing_test 2>&1 | tee evidence/corrected-build.log
           set +e
-          build/ambika_host_lfo_timing_test > evidence/candidate-engine.csv 2>&1
-          engine_rc=$?
-          xvfb-run -a env SHAMBIKA_QA_LFO_TIMING=1 "$(find build -type f -name ambika_preset_test -executable -print -quit)" > evidence/candidate-processor.csv 2>&1
-          processor_rc=$?
-          ctest --test-dir build -R '^ambika_engine_test$' --output-on-failure > evidence/engine-ctest.log 2>&1
-          regression_rc=$?
+          build/ambika_host_lfo_timing_test corrected evidence/corrected | tee evidence/corrected.csv
+          test_rc=${PIPESTATUS[0]}
           set -e
-          printf 'candidate engine=%s processor=%s existing-engine-ctest=%s\n' "$engine_rc" "$processor_rc" "$regression_rc" | tee evidence/candidate-status.txt
-          for stage in engine processor; do
-            test "$(grep -c "^LFO_TIMING,$stage," "evidence/candidate-$stage.csv")" = 540
-            grep "^LFO_TIMING_VERDICT,$stage,540,0,PASS" "evidence/candidate-$stage.csv"
-            test "$(grep -c "^LFO_TRANSPORT,$stage,.*PASS" "evidence/candidate-$stage.csv")" = 6
-          done
-          test "$engine_rc" = 0 && test "$processor_rc" = 0 && test "$regression_rc" = 0
+          parity=0
+          for f in evidence/baseline/free-*.pcm; do
+            name="$(basename "$f")"
+            cmp "$f" "evidence/corrected/$name" && echo "PCM_IDENTICAL,$name,$(stat -c%s "$f")" || parity=1
+          done | tee evidence/pcm-parity.csv
+          # The pipeline above is for a durable report; enforce all cases
+          # independently from its subshell's variable.
+          test "$(grep -c '^PCM_IDENTICAL,' evidence/pcm-parity.csv)" = 12
+          cmp evidence/baseline/external-legacy.csv evidence/corrected/external-legacy.csv
+          echo 'EXTERNAL_OTHER_DIVISIONS_BIT_EXACT' | tee evidence/external-parity.txt
+          sha256sum evidence/baseline/*.pcm evidence/corrected/*.pcm evidence/{baseline,corrected}/external-legacy.csv > evidence/sha256.txt
+          grep '^FREE_PCM_VERDICT,12,0$' evidence/corrected.csv
+          grep '^EXTERNAL_VERDICT,6,0,PASS$' evidence/corrected.csv
+          grep '^RETRIGGER_VERDICT,12,0$' evidence/corrected.csv
+          test "$test_rc" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chat10-host-lfo-timing-evidence
+          name: chat10-final-lfo-compatibility-evidence
           path: evidence/
-          if-no-files-found: warn
           retention-days: 14

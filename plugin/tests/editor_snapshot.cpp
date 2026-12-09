@@ -2028,6 +2028,253 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (requestedMode == "--rename-drag-usability")
+    {
+        using namespace ambika_plugin;
+        auto& manager = processor.presets();
+        // Test the shipped gesture behavior, not the old cursor-warp bypass.
+        // These are component events on a disposable hosted display, not OS input injection.
+        testNoCursorWarp = false;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            const bool pixel = theme == themes::pixel;
+            const juce::String prefix = pixel ? "Pixel: " : "Panel: ";
+            const auto folder = presetDir.getChildFile (pixel ? "pixel" : "panel");
+            if (! check (folder.createDirectory().wasOk(), prefix + "isolated fixture directory")) continue;
+            processor.setPresetFolder (folder);
+            processor.setEditedPart (0);
+            processor.setPresetSortOrder (0);
+            if (! fixtureIsolation (processor, presetDir, settingsFile)) { ++failures; continue; }
+            shell->switchTheme (pixel ? themes::hardware : themes::pixel, false);
+            shell->switchTheme (theme, false);
+            auto* view = shell->view();
+            view->setHostPixelScale (1.0f);
+            auto* pv = dynamic_cast<Editor*> (view);
+            auto* hv = dynamic_cast<HardwarePanelView*> (view);
+            if (! check (pixel ? pv != nullptr : hv != nullptr, prefix + "correct view")) continue;
+            libraryPage (*view);
+            auto shot = [&] (const juce::String& name) {
+                writePng (pixel ? pv->paintedImage (2) : hv->renderImage(),
+                          dir.getChildFile ((pixel ? "pixel-" : "panel-") + name + ".png"));
+            };
+            const auto& size = view->rasterSize();
+            if (! check (size == (pixel ? juce::Point<int> (640, 400) : juce::Point<int> (1008, 648)),
+                         prefix + "actual 100% editor raster")) continue;
+            auto key = [&] (int code, int modifiers = 0, juce::juce_wchar text = 0) {
+                view->keyPressed (juce::KeyPress (code, juce::ModifierKeys (modifiers), text));
+                paintView (*view);
+            };
+            const auto ctrl = juce::ModifierKeys::ctrlModifier;
+            const auto shift = juce::ModifierKeys::shiftModifier;
+            const auto selectAll = [&] { key ('A', ctrl, 'a'); };
+            auto event = [&] (juce::Point<int> at, juce::Point<int> down, bool moved,
+                              bool fine = false, int clicks = 1) {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent { juce::Desktop::getInstance().getMainMouseSource(),
+                    at.toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier
+                        | (fine ? juce::ModifierKeys::shiftModifier : 0)),
+                    juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                    juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
+                    juce::MouseInputSource::defaultTiltY, view, view, now, down.toFloat(), now, clicks, moved };
+            };
+            if (! check (manager.save (0, "000 Conflict", {}, "Other Author", "", false).wasOk(),
+                        prefix + "create collision sentinel")) continue;
+            const auto conflict = manager.presetFile (0);
+            const auto conflictBytes = conflict.loadFileAsString();
+            if (! check (manager.save (0, "000 Alpha", { "Pad" }, "QA Author", "", false).wasOk(),
+                        prefix + "create disposable native preset")) continue;
+            auto current = manager.presetFile (0);
+            auto allValues = [&] {
+                std::vector<float> values;
+                for (auto* p : processor.getParameters()) values.push_back (p->getValue());
+                return values;
+            };
+            auto open = [&] {
+                libraryPage (*view);
+                return clickLabel (*view, "EDIT");
+            };
+            auto apply = [&] (const juce::String& expected, const juce::String& why) {
+                const auto previous = current;
+                const auto before = allValues();
+                key (juce::KeyPress::returnKey);
+                const auto target = manager.fileForName (expected);
+                PresetInfo info;
+                const bool ok = target.existsAsFile() && (target == previous || ! previous.existsAsFile())
+                    && manager.presetFile (0) == target && PresetManager::readInfo (target, info)
+                    && info.name == expected && info.author == "QA Author"
+                    && info.tags.contains ("Pad", true) && allValues() == before
+                    && conflict.loadFileAsString() == conflictBytes;
+                if (ok) current = target; else key (juce::KeyPress::escapeKey);
+                return check (ok, prefix + why);
+            };
+            bool editOk = open();
+            if (editOk)
+            {
+                shot ("rename-open");
+                typeView (*view, "X");
+                editOk = apply ("000 AlphaX", "opening rename appends; existing name retained");
+            }
+            if (editOk && (editOk = open()))
+            {
+                key (juce::KeyPress::backspaceKey);
+                editOk = apply ("000 Alpha", "initial Backspace deletes last character only");
+            }
+            if (editOk && (editOk = open()))
+            {
+                key (juce::KeyPress::homeKey);
+                for (int i = 0; i < 4; ++i) key (juce::KeyPress::rightKey);
+                for (int i = 0; i < 5; ++i) key (juce::KeyPress::rightKey, shift);
+                shot ("keyboard-selection");
+                typeView (*view, "Beta");
+                editOk = apply ("000 Beta", "Home, Right and Shift+Right replace selected substring only");
+            }
+            const int x = pixel ? 340 : 596, y = pixel ? 140 : 187;
+            auto point = [&] (int index) { return juce::Point<int> (x + 6 * index, y); };
+            if (editOk && (editOk = open()))
+            {
+                auto at = point (4);
+                view->mouseDown (event (at, at, false)); view->mouseUp (event (at, at, false));
+                key (juce::KeyPress::deleteKey);
+                editOk = apply ("000 eta", "mouse positions caret; Delete removes character at caret");
+            }
+            if (editOk && (editOk = open()))
+            {
+                auto from = point (4), to = point (7);
+                view->mouseDown (event (from, from, false));
+                view->mouseDrag (event (to, from, true));
+                shot ("mouse-selection");
+                view->mouseUp (event (to, from, true));
+                typeView (*view, "Gamma");
+                editOk = apply ("000 Gamma", "mouse drag selects and replaces only intended characters");
+            }
+            if (editOk && (editOk = open()))
+            {
+                key (juce::KeyPress::endKey);
+                key (juce::KeyPress::leftKey, shift); key (juce::KeyPress::leftKey, shift);
+                typeView (*view, "XY");
+                editOk = apply ("000 GamXY", "End and Shift+Left preserve unselected prefix");
+            }
+            if (editOk && (editOk = open()))
+            {
+                selectAll(); typeView (*view, "000 Final");
+                editOk = apply ("000 Final", "Ctrl+A explicitly replaces full name");
+            }
+            if (editOk && (editOk = open()))
+            {
+                auto at = point (6);
+                view->mouseDown (event (at, at, false, false, 2));
+                view->mouseUp (event (at, at, false, false, 2));
+                view->mouseDoubleClick (event (at, at, false, false, 2));
+                typeView (*view, "Done");
+                editOk = apply ("000 Done", "double-click selects word for replacement");
+            }
+            if (editOk && (editOk = open()))
+            {
+                const auto original = current.loadFileAsString();
+                const auto before = allValues();
+                selectAll(); key (juce::KeyPress::backspaceKey); key (juce::KeyPress::returnKey);
+                check (current.existsAsFile() && current.loadFileAsString() == original
+                    && manager.presetFile (0) == current && allValues() == before,
+                    prefix + "empty-name validation retains original");
+                typeView (*view, "000 Conflict"); key (juce::KeyPress::returnKey);
+                check (current.existsAsFile() && current.loadFileAsString() == original
+                    && conflict.loadFileAsString() == conflictBytes && manager.presetFile (0) == current,
+                    prefix + "collision refused; both files and identity preserved");
+                selectAll(); typeView (*view, "000 Cancelled"); key (juce::KeyPress::escapeKey);
+                check (current.loadFileAsString() == original && ! manager.fileForName ("000 Cancelled").existsAsFile()
+                    && allValues() == before, prefix + "Escape discards draft without changing preset");
+            }
+            if (! editOk) { ++failures; key (juce::KeyPress::escapeKey); }
+            // Independent drag qualification, even if text workflow failed.
+            const auto show = [&] (int page) {
+                if (pixel) pv->showPage (page); else hv->showPage (page, 0);
+                paintView (*view);
+            };
+            auto dragCase = [&] (const juce::String& label, const juce::String& id, int page,
+                                  LayoutItem::Kind kind, bool horizontal, bool fixedPoint = false) {
+                show (page);
+                auto* p = processor.parameters().getParameter (id);
+                if (! check (p != nullptr, prefix + label + " parameter located")) return;
+                const auto range = p->getNormalisableRange();
+                const float unit = range.interval > 0.0f ? range.interval : 1.0f;
+                const int count = juce::roundToInt ((range.end - range.start) / unit) + 1;
+                const int initial = (count - 1) / 2;
+                p->setValueNotifyingHost (p->convertTo0to1 (range.start + initial * unit));
+                paintView (*view);
+                const auto before = allValues();
+                juce::Point<int> at;
+                std::vector<LayoutItem> items;
+                view->collectLayout (items);
+                if (fixedPoint) at = pixel ? juce::Point<int> (300, 131) : juce::Point<int> (470, 175);
+                else for (const auto& item : items)
+                    if (item.kind == kind && (item.id == id || item.id == "#" + id
+                        || partParameterId (0, item.id) == id)) at = item.box.getCentre();
+                if (! check (at != juce::Point<int>(), prefix + label + " rendered hit target")) return;
+                auto source = juce::Desktop::getInstance().getMainMouseSource();
+                const auto cursor = source.getScreenPosition();
+                knob_feel::Drag oracle;
+                oracle.begin (knob_feel::Kind::Smooth, count, initial);
+                auto actual = [&] { return juce::roundToInt ((p->convertFrom0to1 (p->getValue()) - range.start) / unit); };
+                auto visible = [&] { return ! source.isUnboundedMouseMovementEnabled()
+                    && source.getScreenPosition() == cursor; };
+                view->mouseDown (event (at, at, false));
+                bool ok = actual() == initial && visible();
+                int travelled = 0;
+                bool changedFine = false;
+                for (const auto step : { 1, 1, 10, 15, 10, 15, -12, 10 })
+                {
+                    const bool fine = travelled >= 27;
+                    const int last = actual();
+                    travelled += step;
+                    auto to = at + (horizontal ? juce::Point<int> (travelled, 0)
+                                              : juce::Point<int> (0, -travelled));
+                    view->mouseDrag (event (to, at, true, fine));
+                    const int expected = oracle.move ((float) step, fine);
+                    ok &= actual() == expected && visible();
+                    if (fine && actual() != last) changedFine = true;
+                }
+                const auto end = at + (horizontal ? juce::Point<int> (travelled, 0)
+                                                 : juce::Point<int> (0, -travelled));
+                const int final = actual();
+                view->mouseUp (event (end, at, true));
+                ok &= final == actual() && final != initial && changedFine && visible();
+                auto after = allValues();
+                for (size_t i = 0; i < before.size(); ++i)
+                    if (processor.getParameters()[(int) i] != p) ok &= before[i] == after[i];
+                check (ok, prefix + label + " normal/fine drag matches unchanged sensitivity and resolution; no hidden/warped pointer or other mutation");
+            };
+            dragCase ("cutoff knob", partParameterId (0, "filter_cutoff"), 0, LayoutItem::knob, false);
+            dragCase ("modulation amount bar", partParameterId (0, "mod1_amount"), 1, LayoutItem::bar, true, true);
+            dragCase ("clock amount value", kGrooveAmountId, 2, pixel ? LayoutItem::knob : LayoutItem::cell, false);
+        }
+        // Model-level viewport witness for a long existing name, kept off disk.
+        preset_edit::Draft draft;
+        PresetInfo longInfo;
+        longInfo.name = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        draft.begin (longInfo);
+        check (draft.caret == 26 && ! draft.hasSelection() && draft.visibleStart (0, 8) == 18,
+               "long existing name: caret at end, no selection, correct viewport");
+        draft.layoutField (0, { 0, 0, 64, 20 }, 6, 6, 8);
+        draft.pointerDown ({ 6 + 6 * 2, 10 }, false, false);
+        draft.pointerDrag ({ 6 + 6 * 5, 10 }); draft.pointerUp();
+        check (draft.selectionStart() == 20 && draft.selectionEnd() == 23,
+               "mouse selection maps to scrolled text indices");
+        draft.insert ("xyz");
+        check (draft.values[0] == "ABCDEFGHIJKLMNOPQRSTxyzXYZ" && ! draft.hasSelection(),
+               "long-name replacement preserves text outside selection");
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Rename and visible drag targeted acceptance: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--extras-check")
     {
         using namespace ambika_plugin;

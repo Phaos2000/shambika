@@ -1,0 +1,61 @@
+name: Chat 7 rename and visible drag targeted qualification
+on:
+  push:
+    branches: [qa/chat7-rename-drag-usability-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat7-rename-drag-usability
+  cancel-in-progress: false
+jobs:
+  targeted-editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Confirm exact canonical base and isolated usability correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "7304a91cdbe61665a1d56bb6517fb14a5b76d70c"
+          test "$(git rev-parse HEAD^^)" = "374779c3b0f5610e8a610da73efd9760e0e41f75"
+          git diff --check HEAD^^ HEAD
+          git diff --name-only HEAD^^ HEAD^ | tee evidence/changed-files.txt
+          test "$(git diff --name-only HEAD^^ HEAD^ | wc -l)" = 6
+          git diff --exit-code HEAD^^ HEAD^ -- plugin/source/PresetManager.cpp plugin/source/PresetManager.h plugin/source/KnobFeel.h
+          if grep -nE 'enableUnboundedMouseMovement|setScreenPosition|dragKnobCentre' plugin/source/{PixelFaceplateView,HardwarePanelView}.{cpp,h}; then exit 1; fi
+          printf 'base=%s\nsource=%s\nqa=%s\n' "$(git rev-parse HEAD^^)" "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" | tee evidence/source.txt
+      - name: Build only existing editor snapshot executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON 2>&1 | tee evidence/configure.log
+          nice -n 5 cmake --build build --parallel 2 --target ambika_editor_snapshot 2>&1 | tee evidence/build.log
+      - name: Both themes at 100 percent - preset rename and visible drag
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(find build -type f -name ambika_editor_snapshot -executable -print -quit)"
+          test -n "$exe"
+          set +e
+          xvfb-run -a "$exe" "$PWD/evidence" --rename-drag-usability 2>&1 | tee evidence/result.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          find evidence -maxdepth 1 -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > evidence/screenshots.sha256
+          test "$rc" = 0
+          grep -F 'Rename and visible drag targeted acceptance: 0 failures' evidence/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat7-rename-drag-usability-evidence
+          path: evidence/
+          retention-days: 30

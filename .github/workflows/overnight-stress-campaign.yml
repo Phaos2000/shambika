@@ -1,0 +1,299 @@
+name: Shambika 0.2.5 overnight Windows stress campaign
+on:
+  push:
+    branches: [qa/025-overnight-stress-20261210]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: shambika-025-overnight-stress
+  cancel-in-progress: false
+jobs:
+  wait-for-major-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      audit_conclusion: ${{ steps.audit.outputs.conclusion }
+    steps:
+      - name: Wait for existing comprehensive audit
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          expected="0a7331232543629c3b130893f729aaa18aee4872"
+          deadline=$(( $(date +%s) + 21000 ))
+          while true; do
+            run="$(gh api "repos/$repo/actions/runs/48496215343")"
+            jq -e --arg sha "$expected" '.id == 48496215343 and .head_sha == $sha and .head_branch == "qa/025-major-audit-windows-20261210" and .name == "Shambika 0.2.5 comprehensive Windows release audit"' <<<"$run" >/dev/null
+            status="$(jq -r '.status' <<<"$run")"
+            conclusion="$(jq -r '.conclusion // ""' <<<"$run")"
+            echo "Major audit status=$status conclusion=$conclusion"
+            if [[ "$status" == "completed" ]]; then
+              jobs="$(gh api "repos/$repo/actions/runs/48496215343/jobs?per_page=100")"
+              job="$(jq -c '.jobs[] | select(.id == 148979028443)' <<<"$jobs")"
+              [[ -n "$job" ]]
+              echo "Audit job conclusion=$(jq -r '.conclusion' <<<"$job")"
+              echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
+              break
+            fi
+            if (( $(date +%s) >= deadline )); then echo "Timed out waiting for major audit" >&2; exit 1; fi
+            sleep 60
+          done
+  stress-tests:
+    needs: wait-for-major-audit
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }
+      SHAMBIKA_PACKAGE_RUN: '48492040614'
+      SHAMBIKA_PACKAGE_WORKFLOW_SHA: '3fc40d0de25943a128a67350d67f93e22c2de14b'
+      SHAMBIKA_SOURCE: '09c641fff6ba2f1110c7fffe41658ea367508643'
+      SHAMBIKA_TREE: '103686d1877e75cbab1981d93a549542d7f443fe'
+      SHAMBIKA_ZIP_SHA256: 'eb4c10013ff26c5b7dd54fd88bf180dc77277c6e2039190a90f25b0ce0856dd8'
+      SHAMBIKA_VST3_SHA256: 'c446cbb354f96916aa1c0ee87833948e4f0e1b2bcbd9e156fbda94156e3f9fbf'
+      SHAMBIKA_EXE_SHA256: 'dbc62524ad4f6fefb39d85f1279113d6332691e6491709238de61d66cf94e7c3'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate and extract the exact approved Windows package
+        id: package
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          New-Item -ItemType Directory -Force evidence,incoming|Out-Null
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN"
+          if($LASTEXITCODE){throw 'Producer run API failed'}
+          $run=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          if($run.id -ne 48492040614 -or $run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or $run.head_branch -ne 'qa/025-final-r10-ui-windows-20261210' -or $run.path -ne '.github/workflows/final-r10-ui-windows.yml'){throw 'Producer run identity mismatch'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/jobs?per_page=100"
+          if($LASTEXITCODE){throw 'Producer jobs API failed'}
+          $jobs=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $job=@($jobs.jobs|Where-Object id -eq 148965028618)
+          if($job.Count -ne 1 -or $job[0].conclusion -ne 'success'){throw 'Producer job not successful'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/artifacts?per_page=100"
+          if($LASTEXITCODE){throw 'Artifact list API failed'}
+          $list=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $a=@($list.artifacts|Where-Object {$_.id -eq 16376366141 -and $_.name -ceq 'Shambika-025-final-r10-ui-windows-x64' -and !$_.expired})
+          if($a.Count -ne 1 -or $a[0].digest -cne 'sha256:65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact identity mismatch'}
+          $outer='incoming/package-artifact.zip';$err='incoming/package-download.stderr'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"repos/$env:GITHUB_REPOSITORY/actions/artifacts/16376366141/zip") -PassThru -RedirectStandardOutput $outer -RedirectStandardError $err
+          if(!$p.WaitForExit(120000)){$p.Kill();throw 'Package download timeout'}
+          if($p.ExitCode){Get-Content $err;throw 'Package artifact download failed'}
+          $oh=(Get-FileHash $outer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($oh -ne '65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact hash mismatch'}
+          Expand-Archive $outer incoming/outer
+          $receipts=@(Get-ChildItem incoming/outer -Recurse -File -Filter package-receipt.json)
+          $zips=@(Get-ChildItem incoming/outer -Recurse -File -Filter 'Shambika-0.2.5-alpha-windows-x64-final-r10-ui.zip')
+          if($receipts.Count -ne 1 -or $zips.Count -ne 1){throw 'Package receipt/ZIP missing or ambiguous'}
+          $receipt=Get-Content $receipts[0].FullName -Raw|ConvertFrom-Json
+          if($receipt.source -ne $env:SHAMBIKA_SOURCE -or $receipt.tree -ne $env:SHAMBIKA_TREE -or $receipt.r10_source -ne '2262411231057891b9b9133ced54412e1d8d7f19' -or $receipt.workflow_source -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or [string]$receipt.producer_run -ne $env:SHAMBIKA_PACKAGE_RUN -or $receipt.package_sha256 -ne $env:SHAMBIKA_ZIP_SHA256 -or $receipt.module_sha256 -ne $env:SHAMBIKA_VST3_SHA256 -or $receipt.standalone_sha256 -ne $env:SHAMBIKA_EXE_SHA256){throw 'Producer receipt mismatch'}
+          $zh=(Get-FileHash $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($zh -ne $env:SHAMBIKA_ZIP_SHA256){throw 'Inner ZIP hash mismatch'}
+          $package=Join-Path $PWD package;Expand-Archive $zips[0].FullName $package
+          $vst=Join-Path $package 'Shambika.vst3\Contents\x86_64-win\Shambika.vst3';$exe=Join-Path $package 'Shambika.exe'
+          if(!(Test-Path $vst) -or !(Test-Path $exe)){throw 'Packaged VST3 or standalone missing'}
+          $vh=(Get-FileHash $vst -Algorithm SHA256).Hash.ToLowerInvariant();$eh=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($vh -ne $env:SHAMBIKA_VST3_SHA256 -or $eh -ne $env:SHAMBIKA_EXE_SHA256){throw 'Packaged binary hash mismatch'}
+          function Assert-PE64($path){$f=[IO.File]::OpenRead($path);try{$b=[IO.BinaryReader]::new($f);if($b.ReadUInt16() -ne 0x5a4d){throw "Not PE $path"};$f.Position=0x3c;$o=$b.ReadInt32();$f.Position=$o;if($b.ReadUInt32() -ne 0x4550 -or $b.ReadUInt16() -ne 0x8664){throw "Not x64 PE $path"}}finally{$f.Dispose()}}
+          Assert-PE64 $vst;Assert-PE64 $exe
+          [ordered]@{run=48492040614;source=$env:SHAMBIKA_SOURCE;tree=$env:SHAMBIKA_TREE;workflow=$env:SHAMBIKA_PACKAGE_WORKFLOW_SHA;outer_artifact_sha256=$oh;package_sha256=$zh;vst3_sha256=$vh;standalone_sha256=$eh;receipt=$receipt}|ConvertTo-Json -Depth 6|Set-Content evidence/package-provenance.json
+          "SHAMBIKA_PACKAGE_DIR=$package" >> $env:GITHUB_ENV
+          "SHAMBIKA_VST3_PATH=$vst" >> $env:GITHUB_ENV
+          "SHAMBIKA_STANDALONE_PATH=$exe" >> $env:GITHUB_ENV
+      - name: Build host stress harness on hosted runner
+        id: harness
+        if: always() && steps.package.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $env:CL='/MP1'
+          function Build($args,$stem,$timeout=7200000){$p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $args -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr";if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal};if(!$p.WaitForExit($timeout)){$p.Kill();throw "$stem timeout"};if($p.ExitCode){Get-Content "evidence/$stem.stdout" -Tail 80;Get-Content "evidence/$stem.stderr" -Tail 80;throw "$stem failed"}}
+          Build @('-S','plugin','-B','harness-build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') 'configure' 900000
+          Build @('--build','harness-build','--config','Release','--target','ambika_plugin_host_test','--parallel','2') 'build'
+          $h=@(Get-ChildItem harness-build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
+          if($h.Count -ne 1){throw "Expected one host harness, found $($h.Count)"}
+          "SHAMBIKA_HOST_TEST=$($h[0].FullName)" >> $env:GITHUB_ENV
+          [ordered]@{path=$h[0].FullName;priority='BelowNormal';parallel=2;test_only_helper=$true;release_zip_unchanged=$true}|ConvertTo-Json|Set-Content evidence/harness.json
+      - name: Extended VST3 release stress scale 3
+        id: release-stress
+        if: always() && steps.package.outcome == 'success' && steps.harness.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $log='evidence/release-stress.log';$err='evidence/release-stress.stderr'
+          $args='"'+$env:SHAMBIKA_VST3_PATH+'" --release-stress 3'
+          $p=Start-Process -FilePath $env:SHAMBIKA_HOST_TEST -ArgumentList $args -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          if(!$p.WaitForExit(1200000)){$p.Kill();throw 'Release stress timeout'}
+          Get-Content $log -Tail 100
+          if($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -Pattern 'OK \(0 failures\)' -Quiet)){Get-Content $err -Tail 80;throw 'Extended VST3 release stress failed'}
+          [ordered]@{test='--release-stress 3';sample_rates=6;buffer_sizes=8;rate_buffer_combinations=48;scale=3;pass=$true}|ConvertTo-Json|Set-Content evidence/release-stress.json
+      - name: Thirty-minute VST3 realtime editor and memory soak
+        id: soak
+        if: always() && steps.package.outcome == 'success' && steps.harness.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $log='evidence/soak-1800.log';$err='evidence/soak-1800.stderr'
+          $args='"'+$env:SHAMBIKA_VST3_PATH+'" --soak 1800'
+          $p=Start-Process -FilePath $env:SHAMBIKA_HOST_TEST -ArgumentList $args -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          if(!$p.WaitForExit(1900000)){$p.Kill();throw '30-minute soak timeout'}
+          Get-Content $log -Tail 100
+          if($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -Pattern 'OK \(0 failures\)' -Quiet)){Get-Content $err -Tail 80;throw '30-minute VST3 soak failed'}
+          $windows=@(Get-Content $log|Where-Object {$_ -match '^\s*\d+,\s*[\d.]+,\s*[\d.]+,\s*[\d.]+$'})
+          if($windows.Count -lt 50){throw "Only $($windows.Count) soak windows"}
+          [ordered]@{test='--soak 1800';seconds=1800;measurement_windows=$windows.Count;audio='realtime paced';memory='working set';pass=$true}|ConvertTo-Json|Set-Content evidence/soak-summary.json
+      - name: Install REAPER in disposable runner
+        id: reaper-setup
+        if: always() && steps.package.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $PWD reaper-test;New-Item -ItemType Directory -Force $root|Out-Null
+          $installer=Join-Path $root reaper786_x64-install.exe
+          Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $installer
+          $sig=Get-AuthenticodeSignature $installer;if($sig.Status -ne 'Valid'){throw "REAPER installer signature $($sig.Status)"}
+          $install=Join-Path $root app;New-Item -ItemType Directory -Force $install|Out-Null
+          & 7z x -y "-o$install" $installer|Out-Host;if($LASTEXITCODE){throw 'REAPER extraction failed'}
+          $app=Get-ChildItem $install -Recurse -File -Filter reaper.exe|Select-Object -First 1
+          if(!$app){$null=Start-Process $installer -ArgumentList '/S' -Wait -PassThru;$app=Get-Item 'C:\Program Files\REAPER (x64)\reaper.exe' -ErrorAction SilentlyContinue}
+          if(!$app){throw 'REAPER executable unavailable'}
+          $vstDir=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:SHAMBIKA_VST3_PATH))
+          $cfg=Join-Path $root reaper.ini
+          @"
+          [REAPER]
+          vstpath64=$vstDir
+          vstpath=$vstDir
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@|Set-Content -Encoding ascii $cfg
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          [ordered]@{version=$app.VersionInfo.FileVersion;exe=$app.FullName;signature=$sig.Status;dummy_audio='48kHz/512'}|ConvertTo-Json|Set-Content evidence/reaper-setup.json
+      - name: Standalone startup and graceful close
+        id: standalone
+        if: always() && steps.package.outcome == 'success' && steps.reaper-setup.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .github/scripts/check-packaged-standalone.ps1 -PackageDir $env:SHAMBIKA_PACKAGE_DIR -ExpectedExeHash $env:SHAMBIKA_EXE_SHA256 -Evidence (Resolve-Path reaper-test)
+      - name: REAPER lifecycle MIDI save reopen bypass offline and editor stress
+        id: reaper-host
+        if: always() && steps.package.outcome == 'success' && steps.reaper-setup.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$env:REAPER_TEST_ROOT;$script=Join-Path $root torture.lua
+          @'
+          local r=reaper
+          local root=assert(os.getenv("REAPER_TEST_ROOT"))
+          local logfile=root.."/reaper-torture.log"
+          local function log(s)local f=assert(io.open(logfile,"a"));f:write(os.date("!%H:%M:%S")," ",s,"\n");f:close()end
+          local function check(b,msg)if not b then log("FAIL "..msg);error(msg)end end
+          local function later(sec,fn)local start=r.time_precise();local function wait()if r.time_precise()-start>=sec then fn()else r.defer(wait)end end;r.defer(wait)end
+          local function add(track)local i=r.TrackFX_AddByName(track,"VST3i: Shambika",false,-1);if i<0 then i=r.TrackFX_AddByName(track,"Shambika",false,-1)end;check(i>=0,"Shambika scan/insert");local ok,name=r.TrackFX_GetFXName(track,i,"");check(ok and name:find("Shambika",1,true),"wrong FX");return i end
+          log("START REAPER "..r.GetAppVersion());local ok,mode=r.GetAudioDeviceInfo("MODE");log("audio mode "..tostring(ok).." "..tostring(mode));check(ok and mode:find("Dummy",1,true),"dummy audio required")
+          check(r.CountTracks(0)==0,"fresh project required");r.InsertTrackAtIndex(0,true);local t=r.GetTrack(0,0);local i=add(t);log("PASS scan/instantiate");check(r.TrackFX_GetNumParams(t,i)>0,"no parameters")
+          for k=1,30 do r.TrackFX_Show(t,i,3);r.TrackFX_Show(t,i,2);check(r.TrackFX_Delete(t,i),"delete failed");i=add(t);if k%5==0 then log("PASS editor/insert/delete cycle "..k)end end
+          local item=r.CreateNewMIDIItemInProj(t,0,12,false);local take=r.GetActiveTake(item)
+          for k=0,95 do local st=r.MIDI_GetPPQPosFromProjTime(take,k*.10);local en=r.MIDI_GetPPQPosFromProjTime(take,k*.10+.17);r.MIDI_InsertNote(take,false,false,st,en,k%6,48+k%36,100,false)end
+          r.MIDI_Sort(take);local path=root.."/reaper-torture.rpp";r.TrackFX_SetParamNormalized(t,i,0,.37);local expected=r.TrackFX_GetParamNormalized(t,i,0);r.Main_SaveProjectEx(0,path,0);log("PASS save")
+          local ef=assert(io.open(root.."/expected.txt","w"));ef:write(tostring(expected));ef:close();log("PASS saved parameter");log("PASS PHASE1")
+          '@|Set-Content -Encoding utf8 $script
+          $reopen=Join-Path $root reopen.lua
+          @'
+          local r=reaper
+          local root=assert(os.getenv("REAPER_TEST_ROOT"))
+          local function log(s)local f=assert(io.open(root.."/reaper-torture.log","a"));f:write(os.date("!%H:%M:%S")," ",s,"\n");f:close()end
+          local function check(b,msg)if not b then log("FAIL "..msg);error(msg)end end
+          log("START fresh project restore");local ok,mode=r.GetAudioDeviceInfo("MODE");check(ok and mode:find("Dummy",1,true),"dummy audio required")
+          local t=r.GetTrack(0,0);check(t and r.TrackFX_GetCount(t)>0,"project restore FX");local ok,name=r.TrackFX_GetFXName(t,0,"");check(ok and name:find("Shambika",1,true),"restored FX name")
+          local f=assert(io.open(root.."/expected.txt","r"));local expected=tonumber(f:read("*a"));f:close();check(math.abs(r.TrackFX_GetParamNormalized(t,0,0)-expected)<.01,"parameter restore");log("PASS fresh project reload")
+          local function delay(sec,fn)local t0=r.time_precise();local function poll()if r.time_precise()-t0>=sec then fn()else r.defer(poll)end end;r.defer(poll)end
+          local results={}
+          local function probe(label,done)r.OnStopButton();delay(.5,function()r.SetEditCurPos(0,false,false);local started=r.time_precise();r.OnPlayButton();local function poll()local state=r.GetPlayState();if(state&1)==0 and r.time_precise()-started<5 then r.defer(poll);return end;local playing=(state&1)==1;local initial=r.GetPlayPosition();delay(.8,function()local pos=r.GetPlayPosition();local advanced=playing and pos>initial+.2;results[label]=advanced;log("PROBE "..label.." playing="..tostring(playing).." advanced="..tostring(advanced).." position="..pos);r.OnStopButton();delay(.5,done)end)end;r.defer(poll)end)end
+          delay(12,function()
+            probe("restored-enabled",function()r.TrackFX_SetEnabled(t,0,false);probe("bypassed",function()r.TrackFX_SetEnabled(t,0,true);probe("re-enabled",function()r.TrackFX_SetOffline(t,0,true);probe("offline",function()r.TrackFX_SetOffline(t,0,false);probe("re-online",function()check(r.TrackFX_Delete(t,0),"remove restored FX");probe("no-plugin",function()local i=r.TrackFX_AddByName(t,"VST3i: Shambika",false,-1);check(i>=0,"re-insert Shambika");probe("fresh-enabled",function()
+              check(results["restored-enabled"] and results["re-enabled"] and results["fresh-enabled"],"enabled playback did not advance");check(results["no-plugin"],"host transport unavailable")
+              r.SetEditCurPos(0,false,false);r.OnPlayButton();local start=r.time_precise();local peak=0;local cycles=0;local nextCycle=0;local shown=false
+              local function stress()local elapsed=r.time_precise()-start;local l=r.Track_GetPeakInfo(t,0);local rr=r.Track_GetPeakInfo(t,1);peak=math.max(peak,math.abs(l),math.abs(rr))
+                if elapsed>=nextCycle and cycles<30 then if shown then r.TrackFX_Show(t,i,2);shown=false;cycles=cycles+1 else r.TrackFX_Show(t,i,3);shown=true;r.TrackFX_SetParamNormalized(t,i,cycles%r.TrackFX_GetNumParams(t,i),(cycles%17)/16)end;nextCycle=elapsed+.12 end
+                if elapsed<9 then r.defer(stress);return end;local position=r.GetPlayPosition();r.TrackFX_Show(t,i,2);r.OnStopButton();log("STRESS position="..position.." peak="..peak.." editor cycles="..cycles);check(position>5,"transport did not advance");check(peak>.00001 and peak<100,"no finite output");check(cycles>=25,"insufficient editor cycles");check(r.TrackFX_Delete(t,i),"remove fresh FX");log("PASS COMPLETE")
+              end;r.defer(stress)
+            end)end)end)end)end)end)
+          end)
+          '@|Set-Content -Encoding utf8 $reopen
+          $exe=$env:REAPER_TEST_EXE;$cfg=Join-Path $root reaper.ini;$log=Join-Path $root reaper-torture.log
+          function Run-Phase($arguments,$marker){$p=Start-Process -FilePath $exe -ArgumentList $arguments -PassThru;try{$deadline=(Get-Date).AddSeconds(180);while(!$p.HasExited -and (Get-Date) -lt $deadline){if(Test-Path $log){if((Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern 'FAIL ' -Quiet)){break}};Start-Sleep -Seconds 1;$p.Refresh()};if(Test-Path $log){Get-Content $log};if(!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern 'FAIL ' -Quiet)){throw "REAPER phase did not reach $marker"}}finally{$p.Refresh();if(!$p.HasExited){Stop-Process -Id $p.Id -ErrorAction SilentlyContinue;$p.WaitForExit()}}}
+          $qcfg=[char]34+$cfg+[char]34;$common=@('-newinst','-nosplash','-ignoreerrors','-cfgfile',$qcfg)
+          Run-Phase ($common+@('-new',([char]34+$script+[char]34))) 'PASS PHASE1'
+          $project=Join-Path $root reaper-torture.rpp;if(!(Test-Path $project)){throw 'Missing saved torture project'}
+          Run-Phase ($common+@(([char]34+$project+[char]34),([char]34+$reopen+[char]34))) 'PASS COMPLETE'
+      - name: REAPER eight-instance project create save close reopen and playback stress
+        id: reaper-multi
+        if: always() && steps.package.outcome == 'success' && steps.reaper-setup.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$env:REAPER_TEST_ROOT;$exe=$env:REAPER_TEST_EXE;$cfg=Join-Path $root reaper.ini;$log=Join-Path $root reaper-session.log
+          Copy-Item -LiteralPath '.github/scripts/reaper_session.lua' -Destination (Join-Path $root session.lua)
+          $create=Join-Path $root create.lua;$reopen=Join-Path $root reopen.lua
+          'SESSION_PHASE="create"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")'|Set-Content -LiteralPath $create -Encoding utf8
+          'SESSION_PHASE="reopen"; dofile(assert(os.getenv("REAPER_TEST_ROOT")).."/session.lua")'|Set-Content -LiteralPath $reopen -Encoding utf8
+          function Run-Phase($arguments,$marker){$p=Start-Process -FilePath $exe -ArgumentList $arguments -PassThru;try{$deadline=(Get-Date).AddSeconds(240);while(!$p.HasExited -and (Get-Date) -lt $deadline){if(Test-Path $log){if((Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern 'FAIL ' -Quiet)){break}};Start-Sleep -Seconds 1;$p.Refresh()};if(Test-Path $log){Get-Content $log};if(!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch $marker -Quiet) -or (Select-String -Path $log -Pattern 'FAIL ' -Quiet)){throw "Eight-instance phase did not reach $marker"}}finally{$p.Refresh();if(!$p.HasExited){Stop-Process -Id $p.Id -ErrorAction SilentlyContinue;$p.WaitForExit()}}}
+          $qcfg=[char]34+$cfg+[char]34;$common=@('-newinst','-nosplash','-ignoreerrors','-cfgfile',$qcfg)
+          Run-Phase ($common+@('-new',([char]34+$create+[char]34))) 'PASS PHASE1'
+          $project=Join-Path $root reaper-session.rpp;if(!(Test-Path $project)){throw 'Missing eight-instance saved project'}
+          Run-Phase ($common+@(([char]34+$project+[char]34),([char]34+$reopen+[char]34))) 'PASS COMPLETE'
+      - name: Write final stress disposition
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          $result=[ordered]@{package='${{ steps.package.outcome }';harness='${{ steps.harness.outcome }';release_stress='${{ steps.release-stress.outcome }';soak_30m='${{ steps.soak.outcome }';reaper_setup='${{ steps.reaper-setup.outcome }';standalone='${{ steps.standalone.outcome }';reaper_host='${{ steps.reaper-host.outcome }';reaper_multi_instance='${{ steps.reaper-multi.outcome }';major_audit_conclusion='${{ needs.wait-for-major-audit.outputs.audit_conclusion }';canonical_source=$env:SHAMBIKA_SOURCE;canonical_tree=$env:SHAMBIKA_TREE;package_run=48492040614;package_sha256=$env:SHAMBIKA_ZIP_SHA256;reaper_audio='Dummy 48 kHz/512 frames';desktop_workload='none'}
+          $result|ConvertTo-Json -Depth 5|Set-Content evidence/stress-summary.json
+          $result|ConvertTo-Json -Depth 5
+      - name: Upload all stress logs and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-025-overnight-stress-evidence
+          path: |
+            evidence/
+            incoming/package-provenance.json
+            incoming/package-artifact.zip
+            reaper-test/*.log
+            reaper-test/*.rpp
+            reaper-test/*.json
+            reaper-test/reaper.ini
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Require all stress campaigns and package setup
+        if: always()
+        shell: pwsh
+        run: |
+          $outcomes=@('${{ steps.package.outcome }','${{ steps.harness.outcome }','${{ steps.release-stress.outcome }','${{ steps.soak.outcome }','${{ steps.reaper-setup.outcome }','${{ steps.standalone.outcome }','${{ steps.reaper-host.outcome }','${{ steps.reaper-multi.outcome }')
+          $bad=@($outcomes|Where-Object {$_ -ne 'success'})
+          if($bad.Count){throw "Stress campaign incomplete or failed: $($bad -join ', ')"}

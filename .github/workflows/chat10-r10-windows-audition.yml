@@ -1,0 +1,86 @@
+name: Chat 10 R10 Windows x64 personal audition build
+on:
+  push:
+    branches: [qa/chat10-host-clock-r10-windows-audition-20261210]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-clock-r10-windows-audition
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CANDIDATE: 2262411231057891b9b9133ced54412e1d8d7f19
+  TREE: 32ecd1f83743b776561224d6ff41bc66aa99d4a3
+jobs:
+  windows-vst3-test:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate the qualified R10 production tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:CANDIDATE){throw 'Unexpected workflow parent'}
+          if((git rev-parse "$env:CANDIDATE^{tree}") -ne $env:TREE){throw 'Unexpected R10 tree'}
+          if(Compare-Object @('.github/workflows/chat10-r10-windows-audition.yml') @(git diff --name-only $env:CANDIDATE HEAD)){throw 'Workflow-only scope mismatch'}
+          git diff --check $env:CANDIDATE HEAD
+          if($LASTEXITCODE){throw 'Whitespace failure'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{candidate_source=$env:CANDIDATE;candidate_tree=$env:TREE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;qualified_run=48474645658;scope='personal Windows x64 audition; not release';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+      - name: Compile the uninstrumented Windows VST3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $env:CL='/MP1'
+          function Invoke-Build([string[]]$arguments,[string]$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "Windows $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 100;Get-Content "evidence/$stem.stderr" -Tail 100;throw "Windows $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=OFF','-DAMBIKA_BUILD_PLUGIN=ON') configure
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') build
+          $projects=@(Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin_VST3.vcxproj')
+          if($projects.Count -ne 1){throw 'Expected one VST3 project'}
+          if(Select-String -LiteralPath $projects[0].FullName -Pattern 'AMBIKA_TEST_|AMBIKA_QA_|AMBIKA_DIAGNOSTIC_'){throw 'Test-only definition leaked into product'}
+          [ordered]@{parallel_jobs=2;priority='BelowNormal';build_testing=$false;test_instrumentation=$false;project=$projects[0].FullName}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Stage and hash the exact VST3 bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          $module=Join-Path $bundle 'Contents/x86_64-win/Shambika.vst3'
+          if(!(Test-Path -LiteralPath $module -PathType Leaf)){throw 'Windows x64 VST3 module missing'}
+          New-Item -ItemType Directory -Force dist|Out-Null
+          Copy-Item -LiteralPath $bundle -Destination dist -Recurse
+          $staged=(Resolve-Path 'dist/Shambika.vst3').Path
+          $rows=@(Get-ChildItem -LiteralPath $bundle -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $relative=$_.FullName.Substring($bundle.Length+1).Replace('\','/')
+            $hash=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $copy=Join-Path $staged $relative
+            if(!(Test-Path -LiteralPath $copy -PathType Leaf) -or (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw "Staging mismatch $relative"}
+            [ordered]@{relative_path=$relative;bytes=$_.Length;sha256=$hash}
+          })
+          if(!$rows.Count -or @(Get-ChildItem -LiteralPath $staged -Recurse -File).Count -ne $rows.Count){throw 'Bundle inventory mismatch'}
+          $rows|ConvertTo-Json -Depth 4|Set-Content evidence/bundle-manifest.json
+          $moduleHash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{candidate_source=$env:CANDIDATE;candidate_tree=$env:TREE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;qualified_run=48474645658;module_sha256=$moduleHash;module_relative_path='Shambika.vst3/Contents/x86_64-win/Shambika.vst3';bundle_files=$rows.Count;production_release=$false;installed_automatically=$false}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+          'PERSONAL TEST BUILD ONLY - R10; NOT A RELEASE. Source 2262411231057891b9b9133ced54412e1d8d7f19.'|Set-Content dist/TEST-BUILD-NOT-FOR-RELEASE.txt
+          Compress-Archive -Path (Join-Path (Resolve-Path dist).Path '*') -DestinationPath 'Shambika-R10-personal-test-windows-x64.zip' -CompressionLevel Optimal
+          [ordered]@{zip_sha256=(Get-FileHash 'Shambika-R10-personal-test-windows-x64.zip' -Algorithm SHA256).Hash.ToLowerInvariant();module_sha256=$moduleHash}|ConvertTo-Json|Set-Content evidence/archive-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-R10-personal-test-windows-x64
+          path: |
+            Shambika-R10-personal-test-windows-x64.zip
+            evidence/
+          if-no-files-found: error
+          retention-days: 14

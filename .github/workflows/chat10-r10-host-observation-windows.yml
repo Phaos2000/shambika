@@ -1,0 +1,123 @@
+name: Chat 10 R10 host observation ownership qualification
+on:
+  push:
+    branches: [qa/chat10-host-clock-r10-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-clock-r10
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 7f5fd47b7087df2c43d97fa777e4940c89ae4ff5
+  CANDIDATE: 2262411231057891b9b9133ced54412e1d8d7f19
+  TEST_SOURCE: 505821d96fa48649b1e7a6f5786f438b13058f06
+  PULSE_HASH: b19b03670b76594c9f1ea8fc107268d0425b5dd6447c4f7ef5e3480c091842dc
+jobs:
+  processor-ownership:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate source and build direct processor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE -or (git rev-parse "$env:TEST_SOURCE^") -ne $env:CANDIDATE -or (git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected lineage'}
+          if((git rev-parse "$env:CANDIDATE^{tree}") -ne '32ecd1f83743b776561224d6ff41bc66aa99d4a3'){throw 'Unexpected R10 tree'}
+          $prod=@('plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          $qa=@('plugin/tests/arp_clock_stress.h','plugin/tests/lfo_compat_cases.h','plugin/tests/preset_test.cpp')
+          if(Compare-Object ($prod|Sort-Object) (@(git diff --name-only $env:BASE $env:CANDIDATE)|Sort-Object)){throw 'Production scope mismatch'}
+          if(Compare-Object ($qa|Sort-Object) (@(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)|Sort-Object)){throw 'QA scope mismatch'}
+          git diff --check $env:BASE HEAD
+          if($LASTEXITCODE){throw 'Whitespace failure'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{baseline=$env:BASE;candidate=$env:CANDIDATE;tree=(git rev-parse "$env:CANDIDATE^{tree}");test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='direct processor QA only';parallel_jobs=2;priority='BelowNormal';private_fixture_uploaded=$false}|ConvertTo-Json|Set-Content evidence/source.json
+          $env:CL='/MP1'
+          function Build-Target([string[]]$arguments,[string]$name){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3600000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 100;Get-Content "evidence/$name.stderr" -Tail 100;throw "$name failed"}
+          }
+          Build-Target @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') configure
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test') build
+      - name: Paired transport gaps and existing processor regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe')
+          if($x.Count -ne 1){throw 'Expected exactly one direct processor executable'}
+          $PSNativeCommandUseErrorActionPreference=$false
+          $env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS='1'
+          & $x[0].FullName *> evidence/transport-gaps.log
+          $gapExit=$LASTEXITCODE
+          Remove-Item Env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS
+          $markers=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_VERDICT '})
+          Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_(FIRST|RESULT|VERDICT) '}
+          [ordered]@{exit=$gapExit;markers=$markers;sha256=(Get-FileHash evidence/transport-gaps.log -Algorithm SHA256).Hash;executable_sha256=(Get-FileHash $x[0].FullName -Algorithm SHA256).Hash}|ConvertTo-Json -Depth 4|Set-Content evidence/transport-gaps.json
+          ctest --test-dir build -C Release -V -R '^(ambika_host_lfo_processor|ambika_lfo_compat_processor|ambika_arp_loop_wrap|ambika_arp_start_reset|ambika_pattern_loop_wrap)$' *> evidence/processor-regressions.log
+          Set-Content evidence/processor-regressions.exit $LASTEXITCODE
+          Get-Content evidence/processor-regressions.log|Where-Object {$_ -match 'VERDICT|ARP_LOOP_WRAP:|ARP_START_RESET:|PATTERN_LOOP_WRAP:|tests passed'}
+          exit 0
+      - name: Requalify the complete R7 sequencer stress matrix on R10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe')
+          if($x.Count -ne 1){throw 'Expected exactly one direct processor executable'}
+          $PSNativeCommandUseErrorActionPreference=$false
+          $results=@()
+          foreach($mode in @('loops','masks','patterns')){
+            $env:SHAMBIKA_QA_ARP_CLOCK_STRESS=$mode
+            $path="evidence/stress-$mode.log"
+            & $x[0].FullName *> $path
+            $rc=$LASTEXITCODE
+            $rows=@(Get-Content $path|Where-Object {$_ -match '^ARP_STRESS_VERDICT '})
+            $cases=@(Get-Content $path|Where-Object {$_ -match '^ARP_STRESS_CASE '})
+            Write-Host "$mode exit=$rc $($rows -join '; ')"
+            $results += [ordered]@{mode=$mode;exit=$rc;markers=$rows;cases=$cases.Count;sha256=(Get-FileHash $path -Algorithm SHA256).Hash}
+          }
+          Remove-Item Env:SHAMBIKA_QA_ARP_CLOCK_STRESS
+          $results|ConvertTo-Json -Depth 6|Set-Content evidence/stress-results.json
+          exit 0
+      - name: Strict R10 qualification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $r=Get-Content evidence/transport-gaps.json -Raw|ConvertFrom-Json
+          $rows=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_RESULT '})
+          $controls=@($rows|Where-Object {$_ -match '^HOST_GAP_RESULT gap=0 .* PASS$'})
+          $controlValid=$rows.Count -eq 128 -and $controls.Count -eq 16 -and @($r.markers).Count -eq 1
+          $gapPass=$controlValid -and $r.exit -eq 0 -and $r.markers[0] -eq 'HOST_GAP_VERDICT cases=128 failed=0 control_failed=0 PASS'
+          $regression=[int](Get-Content evidence/processor-regressions.exit) -eq 0
+          $pulse=@(Get-Content evidence/processor-regressions.log|Where-Object {$_ -match '^\d+: PULSE,processor,'}|ForEach-Object {$_ -replace '^\d+: ','' -replace ',(PASS|FAIL)$',''})
+          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($pulse -join "`n")))).Replace('-','').ToLowerInvariant()
+          $externalEqual=$pulse.Count -eq 306 -and $hash -eq $env:PULSE_HASH
+          $s=@(Get-Content evidence/stress-results.json -Raw|ConvertFrom-Json)
+          $expected=@{loops=@(31,46316);masks=@(330,5760);patterns=@(25,15939)}
+          $stress=$s.Count -eq 3
+          foreach($item in $s){
+            if(!$expected.ContainsKey($item.mode)){$stress=$false;continue}
+            $n,$a=$expected[$item.mode]
+            $pattern="^ARP_STRESS_VERDICT mode=$($item.mode) cases=$n failed=0 expected=$a delivered=$a missing=0 duplicate=0 off_grid=0 silent=0 wrong_gate=0 wrong_step=0 unprobed=0 stop_fail=0 callbacks=\d+ frames=\d+ cycles=\d+ PASS$"
+            $stress=$stress -and $item.exit -eq 0 -and $item.cases -eq $n -and @($item.markers).Count -eq 1 -and $item.markers[0] -match $pattern
+          }
+          $passed=$gapPass -and $regression -and $externalEqual -and $stress
+          [ordered]@{valid_controls=$controlValid;cases=$rows.Count;host_gaps_pass=$gapPass;processor_regressions_pass=$regression;external_measurements_identical=$externalEqual;pulse_rows=$pulse.Count;pulse_hash=$hash;stress_386_pass=$stress;qualified=$passed;production_release=$false}|ConvertTo-Json|Set-Content evidence/qualification.json
+          Get-Content evidence/qualification.json
+          if(!$passed){throw 'R10 qualification not closed; retain diagnostic and regression evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r10-host-observation-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

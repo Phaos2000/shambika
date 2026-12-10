@@ -31,6 +31,7 @@ namespace ambika_plugin
         struct Style
         {
             bool pixel = false;
+            bool pixelHelp = false;
             int baseWidth = 640, baseHeight = 400;
             const pixel::Palette* palette = nullptr;  // pixel
             int headerStyle = 5;                      // pixel

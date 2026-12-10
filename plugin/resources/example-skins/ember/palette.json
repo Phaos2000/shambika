@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "accent": "#d48a32",
+  "accent_dim": "#392612",
+  "activity": "#70b6ef",
+  "text_on_accent": "#111317",
+  "dim_legend": "#99918a",
+  "tint_warm": "#6d3d1d",
+  "tint_cool": "#285a58",
+  "tint_slate": "#394c72",
+  "neutral_strip": "#4b4542",
+  "warning": "#d94a32",
+  "tint_sequence": "#59405f",
+  "tint_multi": "#355e6b",
+  "tint_config": "#642f25"
+}

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "PluginEditor.h"
+#include "PanelSkinManager.h"
 
 #include <algorithm>
 #include <climits>
@@ -112,6 +113,52 @@ namespace ambika_plugin
                 && AmbikaAudioProcessor::legacyUserSettingsFile().existsAsFile())
                 AmbikaAudioProcessor::legacyUserSettingsFile().copyFileTo (file);
         }
+
+        // The schema version distinguishes an old Pixel editor preference from
+        // the new user-selectable Pixel skin. Legacy test targets retain the
+        // former two-editor default; the shipped plug-in migrates to Panel.
+        juce::String readPanelSkinPreference()
+        {
+            auto settings = openUserSettings();
+           #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+            const auto stored = settings->getValue ("theme", "pixel");
+           #else
+            const auto stored = settings->getValue ("theme", "panel");
+           #endif
+            const int schema = settings->getIntValue ("themeSchemaVersion", 0);
+            juce::String selected;
+
+            if (schema < 1)
+            {
+               #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+                selected = stored == "hardware" ? juce::String ("hardware")
+                                                  : PanelSkinManager::canonicalPreference (stored);
+               #else
+                selected = (stored == "pixel" || stored == "hardware")
+                         ? juce::String ("panel") : PanelSkinManager::canonicalPreference (stored);
+               #endif
+                prepareUserSettings();
+                settings = openUserSettings();
+                settings->setValue ("theme", selected);
+                settings->setValue ("themeSchemaVersion", 1);
+            }
+            else
+            {
+               #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+                selected = stored == "hardware" ? juce::String ("hardware")
+                                                  : PanelSkinManager::canonicalPreference (stored);
+               #else
+                selected = PanelSkinManager::canonicalPreference (stored);
+               #endif
+                if (selected != stored)
+                {
+                    prepareUserSettings();
+                    settings = openUserSettings();
+                    settings->setValue ("theme", selected);
+                }
+            }
+            return selected;
+        }
     }
 
     juce::File AmbikaAudioProcessor::defaultUserSettingsFile()
@@ -180,15 +227,23 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::setTheme (const juce::String& id)
     {
-        const juce::String t = id == "hardware" ? "hardware" : "pixel";
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+        const auto t = id == "hardware" ? juce::String ("hardware")
+                                         : PanelSkinManager::canonicalPreference (id);
+       #else
+        const auto t = PanelSkinManager::canonicalPreference (id);
+       #endif
         if (themeSetting == t)
             return;
         themeSetting = t;
         prepareUserSettings();
         auto settings = openUserSettings();
         settings->setValue ("theme", t);
+        settings->setValue ("themeSchemaVersion", 1);
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
         if (! settings->containsKey ("showKnobValues"))
             showKnobValuesSetting = t == "hardware";
+       #endif
     }
 
     void AmbikaAudioProcessor::setShowKnobValues (bool show)
@@ -431,12 +486,18 @@ namespace ambika_plugin
           state (*this, nullptr, "AmbikaState", createParameterLayout()),
           engine (std::make_unique<ambika::plugin::Engine>())
     {
-        editorZoomFactor = juce::jlimit (2, 6, openUserSettings()->getIntValue ("editorZoomHalves", 4));
-        oversamplingSetting = openUserSettings()->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
-        displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
-        ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
-        themeSetting = openUserSettings()->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
-        showKnobValuesSetting = openUserSettings()->getBoolValue ("showKnobValues", themeSetting == "hardware");
+        auto settings = openUserSettings();
+        editorZoomFactor = juce::jlimit (2, 6, settings->getIntValue ("editorZoomHalves", 4));
+        oversamplingSetting = settings->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
+        displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
+        ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
+        themeSetting = readPanelSkinPreference();
+        settings = openUserSettings();
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+        showKnobValuesSetting = settings->getBoolValue ("showKnobValues", themeSetting == "hardware");
+       #else
+        showKnobValuesSetting = settings->getBoolValue ("showKnobValues", true);
+       #endif
         {
             // Older settings saved half steps (2, 3, 4) as "hardwareZoomHalves".
             const auto settings = openUserSettings();
@@ -2283,13 +2344,18 @@ namespace ambika_plugin
 
     juce::AudioProcessorEditor* AmbikaAudioProcessor::createEditor()
     {
-        // The colours and the theme are per-user settings: pick up a change
-        // another instance saved since this one started.
+        // Pixel colour overrides and the selected Panel skin are per-user
+        // settings: pick up changes another instance saved since this one started.
         auto settings = openUserSettings();
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
-        themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        themeSetting = readPanelSkinPreference();
+        settings = openUserSettings();
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
         showKnobValuesSetting = settings->getBoolValue ("showKnobValues", themeSetting == "hardware");
+       #else
+        showKnobValuesSetting = settings->getBoolValue ("showKnobValues", true);
+       #endif
         presetSortSetting = presetSortOf (*settings);
         defaultCardSetting = juce::jlimit (0, kNumVoiceCards - 1, settings->getIntValue ("defaultCard", 0));
         presetCardsSetting = settings->getBoolValue ("presetCards", false);

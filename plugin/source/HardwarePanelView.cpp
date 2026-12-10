@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <limits>
+#include <utility>
 
 #include "AmbikaImport.h"
 #include "ThemePalette.h"
@@ -25,15 +27,73 @@ namespace ambika_plugin
 {
     namespace
     {
-        // The theme's inks (index 0 is transparent); the roles come from the
-        // shared palette table (ThemePalette.h).
-        constexpr const palette::Theme& kTheme = palette::kHardware;
-        constexpr juce::uint32 kInks[25] = {
-            0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, kTheme.neutralStrip, kTheme.dimLegend,
-            0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, kTheme.accent, kTheme.warning,
-            kTheme.accentDim, kTheme.activity, kTheme.tintWarm, kTheme.tintCool, kTheme.tintSlate,
-            kTheme.tintSequence, kTheme.tintMulti, kTheme.tintConfig, 0xffb8bbc0,
-        };
+        std::array<juce::uint32, 25> inksFor (const PanelSkin& skin)
+        {
+            if (skin.renderer == PanelSkinRenderer::pixel)
+            {
+                const auto& p = skin.pixelColours;
+                return {
+                    0x00000000, p.argb (pixel::BLK), p.argb (pixel::D1), p.argb (pixel::D2),
+                    p.argb (pixel::D3), p.argb (pixel::MID), p.argb (pixel::LT), p.argb (pixel::MID),
+                    p.argb (pixel::WH), p.argb (pixel::WH), p.argb (pixel::NAVY), p.argb (pixel::VOFF),
+                    p.argb (pixel::VON), p.argb (pixel::LED_OFF), p.argb (pixel::GOLD), p.argb (pixel::LED_ON),
+                    p.argb (pixel::GOLD_DIM), p.argb (pixel::LED_ON), p.argb (pixel::TINT_WARM),
+                    p.argb (pixel::TINT_COOL), p.argb (pixel::TINT_SLATE), p.argb (pixel::TINT_SEQ),
+                    p.argb (pixel::TINT_MULTI), p.argb (pixel::NAVY), p.argb (pixel::KEY_EDGE)
+                };
+            }
+            const auto& t = skin.colours;
+            return {
+                0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e,
+                t.neutralStrip, t.dimLegend, 0xfff6f6f2, 0xffffffff, 0xff0b0f04,
+                0xff1b2607, 0xffb4e61e, 0xff3cdc3c, t.accent, t.warning, t.accentDim,
+                t.activity, t.tintWarm, t.tintCool, t.tintSlate, t.tintSequence,
+                t.tintMulti, t.tintConfig, 0xffb8bbc0
+            };
+        }
+
+        juce::Image pixelLedImage (const pixel::Palette& palette, bool on, int zoom)
+        {
+            pixel::Canvas art (8, 8);
+            art.led (0, 0, on);
+            return art.toImage (zoom, palette);
+        }
+
+        int pixelInkForColour (const pixel::Palette& palette, juce::Colour colour)
+        {
+            const int r = colour.getRed(), g = colour.getGreen(), b = colour.getBlue();
+            int bestInk = (int) pixel::WH;
+            int bestDistance = std::numeric_limits<int>::max();
+            for (int i = 0; i < (int) pixel::kNumInks; ++i)
+            {
+                const auto candidate = juce::Colour (palette.argb ((pixel::Ink) i));
+                const int dr = r - candidate.getRed();
+                const int dg = g - candidate.getGreen();
+                const int db = b - candidate.getBlue();
+                const int distance = dr * dr + dg * dg + db * db;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestInk = i;
+                }
+            }
+            return bestInk;
+        }
+
+        int pixelHeaderTint (const juce::String& title, int style)
+        {
+            if (style != 5)
+                return -1;
+            switch (palette::sectionOf (title, palette::NotesContext::pattern))
+            {
+                case palette::Section::warm:     return pixel::TINT_WARM;
+                case palette::Section::cool:     return pixel::TINT_COOL;
+                case palette::Section::slate:    return pixel::TINT_SLATE;
+                case palette::Section::sequence: return pixel::TINT_SEQ;
+                case palette::Section::multi:    return pixel::TINT_MULTI;
+                default:                         return -1;
+            }
+        }
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
                    kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
                    kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22, kTintConfig = 23,
@@ -252,14 +312,22 @@ namespace ambika_plugin
     };
 
     HardwarePanelView::HardwarePanelView (AmbikaAudioProcessor& p)
-        : audioProcessor (p)
+        : HardwarePanelView (p, PanelSkinManager::builtIn())
     {
-        static_assert (kNumInks == sizeof (kInks) / sizeof (kInks[0]), "Palette size mismatch");
-        for (int i = 0; i < kNumInks; ++i)
-            ink[i] = juce::Colour (kInks[i]);
+    }
+
+    HardwarePanelView::HardwarePanelView (AmbikaAudioProcessor& p, PanelSkin selectedSkin)
+        : audioProcessor (p), skin (std::move (selectedSkin))
+    {
+        jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+        if (skin.id == themes::pixel)
+            skin.pixelColours.setSkinTint (p.displayColour(), p.ledColour());
+        const auto colours = inksFor (skin);
+        for (size_t i = 0; i < colours.size(); ++i)
+            ink[i] = juce::Colour (colours[i]);
         setOpaque (true);
         setWantsKeyboardFocus (true);
-        setTitle ("Shambika hardware panel");
+        setTitle ("Shambika Panel");
         quarters = logicalQuarters = nearestSize (p.hardwareZoomQuarters());
         loadGeometry();
         rescan();
@@ -450,11 +518,32 @@ namespace ambika_plugin
         // activity and second states in blue, distinct for red-green colour
         // blindness (M101).
         sprites.ledOn = get ("ledorange");
-        sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (kTheme.activity));
+        sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (skin.colours.activity));
         sprites.gateNote = recolouredLed (sprites.ledOn, juce::Colour (0xfff4d34c));
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            const int zoom = g.big ? 3 : 2;
+            pixel::Canvas logo (160, 48);
+            const int markHeight = pixel::Canvas::logoHeight();
+            const int wordWidth = pixel::Canvas::logoWordWidth ("SHAMBIKA", 2);
+            logo.logoMark ((160 - markHeight) / 2, 0, skin.logoLook);
+            logo.logoWord ("SHAMBIKA", (160 - wordWidth) / 2, markHeight + 3, 2, skin.logoLook);
+            sprites.logo = logo.toImage (zoom, skin.pixelColours);
+
+            pixel::Canvas key (32, pixel::Canvas::buttonHeight);
+            key.button (0, 0, 32, {}, false, false);
+            sprites.key = key.toImage (zoom, skin.pixelColours)
+                              .rescaled (g.KW, g.KH, juce::Graphics::lowResamplingQuality);
+            sprites.keyDown = sprites.key;
+            sprites.ledOff = pixelLedImage (skin.pixelColours, false, zoom);
+            sprites.ledOn = pixelLedImage (skin.pixelColours, true, zoom);
+            sprites.ledActivity = sprites.ledOn;
+            sprites.ledRed = sprites.ledOn;
+            sprites.gateNote = sprites.ledOn;
+        }
         canvas = juce::Image (juce::Image::ARGB, g.W, g.H, false, juce::SoftwareImageType());
         dirty = true;
     }
@@ -713,6 +802,46 @@ namespace ambika_plugin
                               [complete] (const juce::FileChooser& fc) { complete (fc.getResults()); });
     }
 
+    void HardwarePanelView::chooseSkin()
+    {
+        jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+        const auto root = PanelSkinManager::userSkinsDirectory();
+        root.createDirectory();
+        juce::Component::SafePointer<HardwarePanelView> safe (this);
+        const ChooserCompletion complete = [safe, root] (const juce::Array<juce::File>& files)
+        {
+            if (safe == nullptr || files.isEmpty() || files[0] == juce::File())
+                return;
+
+            const auto result = PanelSkinManager::loadFromDirectory (files[0], root);
+            if (! result.valid)
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon,
+                    "Skin rejected", result.error + "\nThe built-in Panel has been restored.");
+                if (safe->onThemeRequest)
+                    safe->onThemeRequest (themes::panel);
+                return;
+            }
+
+            if (safe->onThemeRequest)
+                safe->onThemeRequest (result.skin.id);
+        };
+
+        if (testChooserResult) { testChooserResult (TestChooserKind::skin, complete); return; }
+        if (testNoFileChooser) { ++testSkinChooserRequests; return; }
+        chooser = std::make_unique<juce::FileChooser> ("Choose a Shambika Panel skin", root);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [complete] (const juce::FileChooser& fc) { complete (fc.getResults()); });
+    }
+
+    void HardwarePanelView::openSkinsFolder()
+    {
+        const auto root = PanelSkinManager::userSkinsDirectory();
+        root.createDirectory();
+        if (root.isDirectory())
+            root.revealToUser();
+    }
+
     void HardwarePanelView::loadAmbikaFile()
     {
         const int part = audioProcessor.editedPart();
@@ -878,6 +1007,17 @@ namespace ambika_plugin
     void HardwarePanelView::drawText (juce::Graphics& gr, const juce::String& s, int x, int y, juce::Colour colour,
                                       bool centred) const
     {
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            if (s.isEmpty())
+                return;
+            pixel::Canvas art (juce::jmax (1, pixel::Canvas::width7 (s)), 7);
+            art.text7 (s, 0, 0, pixelInkForColour (skin.pixelColours, colour));
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImageAt (image, centred ? x - image.getWidth() / 2 : x, y);
+            return;
+        }
+
         if (centred)
             x -= textWidth (s) >> 1;
         if (deferText)
@@ -934,6 +1074,27 @@ namespace ambika_plugin
         const juce::Rectangle<int> r { x0, y - g.PAD, pw,
                                       g.FH + 2 * g.PAD + (twoLines ? lineStep : 0) };
         auto face = ink[active ? kLegend : kGrey];
+
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            const int baseWidth = juce::jmax (1, un (pw));
+            const int baseHeight = juce::jmax (pixel::Canvas::buttonHeight, un (r.getHeight()));
+            pixel::Canvas art (baseWidth, baseHeight);
+            art.selectorWell (0, 0, baseWidth, baseHeight);
+            if (twoLines)
+            {
+                art.text7Box (first, 1, 1, baseWidth - 2, 7, active ? pixel::WH : pixel::MID);
+                art.text7Box (second, 1, baseHeight - 8, baseWidth - 2, 7, active ? pixel::WH : pixel::MID);
+            }
+            else
+                art.text7Box (first, 1, 1, baseWidth - 2, baseHeight - 2, active ? pixel::WH : pixel::MID);
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, r.getX(), r.getY(), r.getWidth(), r.getHeight(),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+            record (LayoutItem::plate, "plates", s, r,
+                    { cx - (tw >> 1), y, tw, g.FH + (twoLines ? lineStep : 0) }, {}, false);
+            return;
+        }
 
         if (page == page_model::kSeq && ! saving)
         {
@@ -1017,7 +1178,16 @@ namespace ambika_plugin
             v = range.second > range.first ? (float) (indexOf (p) - range.first) / (float) (range.second - range.first) : 0.0f;
         }
         const int frameIndex = juce::jlimit (0, kFrames - 1, juce::roundToInt (v * (kFrames - 1)));
-        gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas art (48, 48);
+            art.knob (24, 24, 15, v, ! fixed);
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, cx - g.HK, cy - g.HK, g.KN, g.KN,
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+            gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
         record (LayoutItem::knob, "knobs-" + sectionName, p != nullptr ? engineIdOf (p) : label, { cx - g.HK, cy - g.HK, g.KN, g.KN });
         Control c;
         if (compactY >= 0)
@@ -1137,8 +1307,19 @@ namespace ambika_plugin
             gr.drawImageAt (sprite (led), cx - g.LD / 2, y - g.U);
         // One face for every key: a selected key is never darker than the rest;
         // its LED (or the page it opened) says it is on (M78).
-        juce::ignoreUnused (down);
-        gr.drawImageAt (sprites.key, cx - g.KW / 2, y);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas art (32, pixel::Canvas::buttonHeight);
+            art.button (0, 0, 32, {}, down, false);
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, cx - g.KW / 2, y, g.KW, g.KH,
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+        {
+            juce::ignoreUnused (down);
+            gr.drawImageAt (sprites.key, cx - g.KW / 2, y);
+        }
         record (LayoutItem::button, "keys", label, { cx - g.KW / 2, y, sprites.key.getWidth(), sprites.key.getHeight() }, {}, {}, false);
         if (led != Led::None)
             record (LayoutItem::led, "leds", label, { cx - g.LD / 2, y - g.U, sprite (led).getWidth(), sprite (led).getHeight() }, {}, {}, false);
@@ -1202,7 +1383,21 @@ namespace ambika_plugin
 
     void HardwarePanelView::drawStatic (juce::Graphics& gr)
     {
-        // Plate: flat black with a lit edge; six screws.
+        if (skin.artwork.isValid())
+        {
+            gr.fillAll (ink[kPlate]);
+            gr.drawImage (skin.artwork, 0, 0, g.W, g.H,
+                          0, 0, skin.artwork.getWidth(), skin.artwork.getHeight(), false);
+            return;
+        }
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas plate (kWidth, kHeight);
+            plate.plate();
+            const auto image = plate.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImageAt (image, 0, 0);
+            return;
+        }
         gr.fillAll (ink[kPlate]);
         frame (gr, kLit, 0, 0, kWidth, kHeight);
         for (auto [x, y] : { std::pair { 4, 4 }, { 496, 4 }, { 988, 4 }, { 4, 628 }, { 496, 628 }, { 988, 628 } })
@@ -1223,7 +1418,17 @@ namespace ambika_plugin
         Box b { e1 (c0) + 2, y, 60 * n - 4, h, 0 };
         frame (gr, kGrey, b.x, b.y, b.w, b.h);
         const juce::String boxId = titles.size() > 0 ? titles.begin()->first : juce::String();
-        fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas band (b.w - 2, pixel::Canvas::bandHeight);
+            band.headerBand (0, 0, band.width(), pixel::Canvas::width7 (boxId), skin.headerStyle,
+                             pixelHeaderTint (boxId, skin.headerStyle));
+            const auto image = band.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (b.x + 1), g.q (b.y + 1), g.q (b.w - 2), g.q (15),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+            fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
         record (LayoutItem::frame, "frames", boxId, sc (b.x, b.y, b.w, b.h), sc (b.x + 1, b.y + 17, b.w - 2, b.h - 18));
         record (LayoutItem::frameHead, "frame-heads", boxId, sc (b.x + 1, b.y + 1, b.w - 2, 15), {}, {}, false);
         for (const auto& [title, c] : titles)
@@ -1338,13 +1543,33 @@ namespace ambika_plugin
     }
 
     void HardwarePanelView::chip (juce::Graphics& gr, int x, int y, int w, const juce::String& s, bool lit, bool inert,
-                                  bool dim) const
+                                   bool dim) const
     {
-        fill (gr, lit ? kAccent : kBody, x, y, w, 16);
-        record (LayoutItem::button, "chips-" + juce::String (w), s, sc (x, y, w, 16), {}, {}, false);
-        if (! lit)
-            frame (gr, kLit, x, y, w, 16);  // an unlit chip keeps its edge on a dark field (UA-023)
         const auto shown = page_model::fitValue (s, (w + 1) / 6);
+        record (LayoutItem::button, "chips-" + juce::String (w), s, sc (x, y, w, 16), {}, {}, false);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas art (w, pixel::Canvas::buttonHeight);
+            if (lit)
+                art.button (0, 0, w, shown, true, false);
+            else
+            {
+                art.selectorWell (0, 0, w, pixel::Canvas::buttonHeight);
+                art.text7Box (shown, 1, 1, w - 2, pixel::Canvas::buttonHeight - 2,
+                             (inert || dim) ? pixel::MID : pixel::LT);
+                if (inert)
+                    art.line (2, pixel::Canvas::buttonHeight / 2, w - 3,
+                              pixel::Canvas::buttonHeight / 2, pixel::MID);
+            }
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (x), g.q (y), g.q (w), g.q (16),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+            return;
+        }
+
+        fill (gr, lit ? kAccent : kBody, x, y, w, 16);
+        if (! lit)
+            frame (gr, kLit, x, y, w, 16);
         const int inkIndex = lit ? kPlate : (inert || dim) ? kGrey : kLegend;
         text (gr, shown, x + w / 2, y + 5, inkIndex, true);
         if (inert)
@@ -1391,14 +1616,25 @@ namespace ambika_plugin
         // A drop-down in a knob's place: a 48 x 16 chip with the value and the arrow.
         const int cx = un (g.CX (col)) + shift, cy = un (g.CY (row));
         const int x = cx - 24, y = cy - 8;
-        fill (gr, kBody, x, y, 48, 16);
         record (LayoutItem::listCell, "drop-knobs", p != nullptr ? engineIdOf (p) : label, sc (x, y, 48, 16), {}, {}, false);
+        if (skin.renderer == PanelSkinRenderer::pixel)
         {
-            // Five characters fit before the arrow: the shared abbreviation,
-            // cut only with a mark (UA-014); the LCD shows the whole value.
-            text (gr, page_model::fitValue (valueText (p), 5), x + 4, y + 5, kLegend);
+            pixel::Canvas art (48, pixel::Canvas::buttonHeight);
+            art.selectorWell (0, 0, 48, pixel::Canvas::buttonHeight);
+            const auto shown = page_model::fitValue (valueText (p), 5);
+            art.text7Box (shown, 2, 1, 35, pixel::Canvas::buttonHeight - 2, pixel::LT);
+            art.line (40, 7, 44, 7, pixel::MID);
+            art.line (42, 7, 42, 10, pixel::MID);
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (x), g.q (y), g.q (48), g.q (16),
+                          0, 0, image.getWidth(), image.getHeight(), false);
         }
-        arrow (gr, x + 38, y + 6, kGrey);
+        else
+        {
+            fill (gr, kBody, x, y, 48, 16);
+            text (gr, page_model::fitValue (valueText (p), 5), x + 4, y + 5, kLegend);
+            arrow (gr, x + 38, y + 6, kGrey);
+        }
         Control c;
         c.kind = Kind::DropDown;
         c.area = sc (x, y - 2, 48, 20);
@@ -1482,10 +1718,26 @@ namespace ambika_plugin
         // Text from 6 px in, 2 px clear of the arrow, the arrow 4 px clear of
         // the rule: seven characters in a 60 px cell (SHUFFLE, LIQUID, LP4).
         const int room = juce::jmax (1, (col.w - 18) / 6);
-        cellText (gr, { col.x, col.w + 8, false }, ty, page_model::fitValue (value, room), false, locked ? kGrey : inkIndex);
+        const auto shown = page_model::fitValue (value, room);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas art (col.w, pixel::Canvas::buttonHeight);
+            art.selectorWell (0, 0, col.w, pixel::Canvas::buttonHeight);
+            art.text7Box (shown, 2, 1, col.w - 16, pixel::Canvas::buttonHeight - 2,
+                          locked ? pixel::MID : pixel::LT);
+            art.line (col.w - 11, 7, col.w - 7, 7, pixel::MID);
+            art.line (col.w - 9, 7, col.w - 9, 10, pixel::MID);
+            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (col.x), g.q (ty + 4), g.q (col.w), g.q (16),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+        {
+            cellText (gr, { col.x, col.w + 8, false }, ty, shown, false, locked ? kGrey : inkIndex);
+            arrow (gr, col.x + col.w - 11, ty + 10, kGrey);
+        }
         if (isCursor (c.area))
             frame (gr, kLegend, col.x + 2, ty + 3, col.w - 4, 18);
-        arrow (gr, col.x + col.w - 11, ty + 10, kGrey);
         record (LayoutItem::listCell, "drop-cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (! locked)
             c.onClick = [this, id = engineIdOf (p), area = c.area] { openListFor (id); listOpener = area; };
@@ -1716,6 +1968,19 @@ namespace ambika_plugin
                 seqBars = true;
             }
         }
+        if (skin.renderer == PanelSkinRenderer::pixel && ! viewOn)
+        {
+            pixel::Canvas display (juce::jmax (1, un (W)), juce::jmax (1, un (H)));
+            juce::StringArray displayLines;
+            displayLines.add (lines[0]);
+            displayLines.add (lines[1]);
+            display.vfdBox (0, 0, display.width(), display.height(), displayLines, char_lcd::kColumns, 2);
+            display.frame (0, 0, display.width(), display.height(), pixel::D2);
+            const auto image = display.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, x0, y0, W, H, 0, 0, image.getWidth(), image.getHeight(), false);
+            return;
+        }
+
         const int tx = x0 + (W - (39 * g.CHX + 5 * g.DOT)) / 2, ty = y0 + (H - (g.CHY + 8 * g.DOT)) / 2;
         if (viewOn)
         {
@@ -1825,7 +2090,17 @@ namespace ambika_plugin
 
         // PART: six keys with an LED and a number plate, in two columns of three.
         frame (gr, kGrey, 26, 26, 148, 116);
-        fill (gr, stripInk ("PART"), 27, 27, 146, 15);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas band (146, pixel::Canvas::bandHeight);
+            band.headerBand (0, 0, band.width(), pixel::Canvas::width7 ("PART"), skin.headerStyle,
+                             pixelHeaderTint ("PART", skin.headerStyle));
+            const auto image = band.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (27), g.q (27), g.q (146), g.q (15),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+            fill (gr, stripInk ("PART"), 27, 27, 146, 15);
         text (gr, "PART", 32, 29, kLegend);
         const int edited = audioProcessor.editedPart();
         for (int n = 0; n < kNumParts; ++n)
@@ -1872,25 +2147,41 @@ namespace ambika_plugin
                        sprites.logo.getWidth(),
                        sprites.logo.getHeight() };
             c.label = "about";
+           #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
             c.note = "click: about; shift-click: scope; ctrl-click: pixel theme";
+           #else
+            c.note = "click: about; shift-click: scope";
+           #endif
             c.nav = true;
             c.onClick = [this]
             {
                 const auto mods = juce::ModifierKeys::getCurrentModifiers();
                 if (mods.isShiftDown())
                     setView (! viewOn);
+               #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
                 else if (mods.isCommandDown())
                 {
                     if (onDirectThemeRequest)
                         onDirectThemeRequest (themes::pixel);
                 }
+               #endif
                 else
                     showInfo (true);
             };
             controls.push_back (std::move (c));
         }
 
-        fill (gr, stripInk ("SETUP"), 807, 66, 174, 15);
+        if (skin.renderer == PanelSkinRenderer::pixel)
+        {
+            pixel::Canvas band (174, pixel::Canvas::bandHeight);
+            band.headerBand (0, 0, band.width(), pixel::Canvas::width7 ("SETUP"), skin.headerStyle,
+                             pixelHeaderTint ("SETUP", skin.headerStyle));
+            const auto image = band.toImage (g.big ? 3 : 2, skin.pixelColours);
+            gr.drawImage (image, g.q (807), g.q (66), g.q (174), g.q (15),
+                          0, 0, image.getWidth(), image.getHeight(), false);
+        }
+        else
+            fill (gr, stripInk ("SETUP"), 807, 66, 174, 15);
         text (gr, "SETUP", 812, 68, kLegend);
 
 
@@ -2884,6 +3175,7 @@ namespace ambika_plugin
             l.group = "VIEW";
             lines.push_back (l);
         }
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
         {
             ListLine l;
             l.name = "THEME";
@@ -2892,6 +3184,23 @@ namespace ambika_plugin
             l.actions = { [this] { if (onThemeRequest) onThemeRequest (themes::pixel); }, [] {} };
             lines.push_back (l);
         }
+       #else
+        {
+            ListLine l;
+            l.name = "PANEL SKIN";
+            l.note = "ACTIVE: " + upper (skin.name);
+            l.description = "Skins change visual treatment only. Panel keeps the same controls, geometry, labels and accessibility.";
+            l.choices = { { "PIXEL", skin.id == themes::pixel }, { "CHOOSE", false },
+                          { "FOLDER", false }, { "RESET", skin.id == themes::panel } };
+            l.actions = { [this] { if (onThemeRequest) onThemeRequest (themes::pixel); },
+                          [this] { chooseSkin(); }, [this] { openSkinsFolder(); },
+                          [this] { if (onThemeRequest) onThemeRequest (themes::panel); } };
+            l.choiceNotes = { "use the converted Pixel appearance in Panel",
+                              "choose a skin folder inside the user Skins directory",
+                              "open the user Skins directory", "restore the built-in Panel" };
+            lines.push_back (l);
+        }
+       #endif
         {
             ListLine l;
             l.name = "SIZE";
@@ -3655,21 +3964,44 @@ namespace ambika_plugin
                 const bool greyed = c < l.greyed.size() && l.greyed[c];
                 const int w = buttonW;
                 const bool filled = on && ! l.toggle;
-                fill (gr, filled ? kLegend : kBody, x, ty + 4, w, 16);
-                if (! filled)
-                    frame (gr, kLit, x, ty + 4, w, 16);
                 if (l.toggle)
                 {
+                    fill (gr, kBody, x, ty + 4, w, 16);
+                    frame (gr, kLit, x, ty + 4, w, 16);
                     // One switch per line: its LED says on; the white outline is
                     // only ever the cursor (M97).
                     gr.drawImageAt (sprite (on ? Led::On : Led::Off), g.q (x + 2 * in), g.q (ty + 8));
                     record (LayoutItem::led, sectionName + "-leds", l.name, { g.q (x + 2 * in), g.q (ty + 8), g.LD, g.LD }, {}, {}, false);
                     text (gr, on ? "ON" : "OFF", x + w / 2 + in, ty + 9, on && ! l.dim ? kLegend : kGrey, true);
                 }
+                else if (skin.renderer == PanelSkinRenderer::pixel)
+                {
+                    pixel::Canvas art (w, pixel::Canvas::buttonHeight);
+                    if (filled)
+                        art.button (0, 0, w, label, true, false);
+                    else
+                    {
+                        art.selectorWell (0, 0, w, pixel::Canvas::buttonHeight);
+                        art.text7Box (label, 1, 1, w - 2, pixel::Canvas::buttonHeight - 2,
+                                      (inert || greyed || l.dim) ? pixel::MID : pixel::LT);
+                        if (inert)
+                            art.line (2, pixel::Canvas::buttonHeight / 2, w - 3,
+                                      pixel::Canvas::buttonHeight / 2, pixel::MID);
+                    }
+                    const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+                    gr.drawImage (image, g.q (x), g.q (ty + 4), g.q (w), g.q (16),
+                                  0, 0, image.getWidth(), image.getHeight(), false);
+                }
                 else
-                    text (gr, label, x + w / 2, ty + 9, on ? kPlate : (inert || greyed || l.dim) ? kGrey : kLegend, true);
-                if (inert)
-                    strike (gr, x + in, ty + 11, w - 2 * in, kGrey);  // a size too large: struck through
+                {
+                    fill (gr, filled ? kLegend : kBody, x, ty + 4, w, 16);
+                    if (! filled)
+                        frame (gr, kLit, x, ty + 4, w, 16);
+                    text (gr, label, x + w / 2, ty + 9,
+                          on ? kPlate : (inert || greyed || l.dim) ? kGrey : kLegend, true);
+                    if (inert)
+                        strike (gr, x + in, ty + 11, w - 2 * in, kGrey);
+                }
                 record (LayoutItem::button, sectionName + "-buttons", lineSection + " " + label.toLowerCase(),
                         sc (x, ty + 4, w, 16), {}, {}, false);
                 Control ctl;
@@ -5012,7 +5344,14 @@ namespace ambika_plugin
         }
         stopHold();
         InfoOverlay::Style s;
-        s.pixel = false;
+        s.pixel = skin.renderer == PanelSkinRenderer::pixel;
+        s.pixelHelp = false;
+        if (s.pixel)
+        {
+            s.palette = &skin.pixelColours;
+            s.headerStyle = skin.headerStyle;
+            s.logoLook = skin.logoLook;
+        }
         s.baseWidth = kWidth;
         s.baseHeight = kHeight;
         s.ground = ink[kPlate];
@@ -5580,16 +5919,44 @@ namespace ambika_plugin
         // One entry line.
         const auto entry = [&] (int gx, int ty, int lineW, const juce::String& name, bool ticked, bool lit, bool opens)
         {
-            if (lit)
+            if (skin.renderer == PanelSkinRenderer::pixel)
             {
-                fill (gr, kLit, gx + 1, ty + 2, lineW - 2, kLine - 4);
-                fill (gr, kLegend, gx + 1, ty + 2, 2, kLine - 4);
+                pixel::Canvas art (lineW, pixel::Canvas::buttonHeight);
+                if (lit)
+                    art.button (0, 0, lineW, name, true, false);
+                else
+                {
+                    art.selectorWell (0, 0, lineW, pixel::Canvas::buttonHeight);
+                    art.text7Box (name, 16, 1, lineW - 28, pixel::Canvas::buttonHeight - 2,
+                                  pixel::LT);
+                }
+                if (ticked)
+                {
+                    art.line (5, 7, 7, 9, pixel::WH);
+                    art.line (7, 9, 11, 4, pixel::WH);
+                }
+                if (opens)
+                {
+                    art.line (lineW - 9, 5, lineW - 5, 9, pixel::MID);
+                    art.line (lineW - 5, 9, lineW - 9, 13, pixel::MID);
+                }
+                const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+                gr.drawImage (image, g.q (gx), g.q (ty + 2), g.q (lineW), g.q (kLine - 4),
+                              0, 0, image.getWidth(), image.getHeight(), false);
             }
-            if (ticked)
-                tick (gr, g.q (gx + 5), g.q (ty + 7), ink[kLegend]);
-            text (gr, name, gx + 16, ty + 9, kLegend);
-            if (opens)
-                text (gr, ">", gx + lineW - in - 5, ty + 9, lit ? kLegend : kGrey);
+            else
+            {
+                if (lit)
+                {
+                    fill (gr, kLit, gx + 1, ty + 2, lineW - 2, kLine - 4);
+                    fill (gr, kLegend, gx + 1, ty + 2, 2, kLine - 4);
+                }
+                if (ticked)
+                    tick (gr, g.q (gx + 5), g.q (ty + 7), ink[kLegend]);
+                text (gr, name, gx + 16, ty + 9, kLegend);
+                if (opens)
+                    text (gr, ">", gx + lineW - in - 5, ty + 9, lit ? kLegend : kGrey);
+            }
             record (LayoutItem::popupEntry, "list-entries", name, sc (gx, ty, lineW, kLine),
                     sc (gx + 16, ty + 9, width1 (name), 7));
         };

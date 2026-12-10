@@ -3,7 +3,10 @@
 #include "PluginEditor.h"
 
 #include "HardwarePanelView.h"
-#include "PixelFaceplateView.h"
+#include "PanelSkinManager.h"
+#if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+ #include "PixelFaceplateView.h"
+#endif
 #include "PluginProcessor.h"
 
 namespace ambika_plugin
@@ -15,7 +18,9 @@ namespace ambika_plugin
         setName ("Shambika");
         setTitle ("Shambika");
         setDescription ("Shambika by Phaos: a VST3 port of the Mutable Instruments Ambika, based on eureka. GPL v3.");
-        install (makeView (p.theme()));
+        auto initialView = makeView (p.theme());
+        p.setTheme (initialView->preferenceId());
+        install (std::move (initialView));
         startTimerHz (30);
     }
 
@@ -27,9 +32,15 @@ namespace ambika_plugin
 
     std::unique_ptr<ThemeView> AmbikaAudioProcessorEditor::makeView (const juce::String& id)
     {
-        if (id == themes::hardware)
-            return std::make_unique<HardwarePanelView> (audioProcessor);
-        return std::make_unique<PixelFaceplateView> (audioProcessor);
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+        if (id == themes::pixel)
+            return std::make_unique<PixelFaceplateView> (audioProcessor);
+       #endif
+
+        auto loaded = PanelSkinManager::load (id);
+        if (! loaded.valid)
+            return std::make_unique<HardwarePanelView> (audioProcessor, PanelSkinManager::builtIn());
+        return std::make_unique<HardwarePanelView> (audioProcessor, std::move (loaded.skin));
     }
 
     void AmbikaAudioProcessorEditor::install (std::unique_ptr<ThemeView> v)
@@ -67,11 +78,12 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::switchTheme (const juce::String& id, bool keepOptions)
     {
-        audioProcessor.setTheme (id);
-        if (current != nullptr && current->themeId() == audioProcessor.theme())
-            return;
+        // Always reload the selected package: a user may have edited its
+        // palette or optional artwork and then selected the same skin again.
+        auto nextView = makeView (id);
+        audioProcessor.setTheme (nextView->preferenceId());
         stopTimer();
-        install (makeView (audioProcessor.theme()));
+        install (std::move (nextView));
         if (keepOptions)
             current->showOptions();
         startTimerHz (30);

@@ -1,0 +1,86 @@
+name: Shambika Panel skins prototype QA
+
+on:
+  push:
+    branches:
+      - next-release/panel-skins-prototype-20261210
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: panel-skins-prototype-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows Panel skin qualification
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+    steps:
+      - name: Checkout isolated next-release prototype
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Verify frozen release isolation and Panel-only product target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '09c641fff6ba2f1110c7fffe41658ea367508643'
+          $mergeBase = (git merge-base $base HEAD).Trim()
+          if ($mergeBase -ne $base) { throw 'Prototype must descend directly from frozen 0.2.5 source.' }
+          git diff --check "$base..HEAD"
+          if ($LASTEXITCODE) { throw 'Whitespace or patch validation failed.' }
+          git diff --quiet $base HEAD -- .github/workflows/release-builds.yml .github/workflows/corrected-025-candidate.yml
+          if ($LASTEXITCODE) { throw 'A frozen 0.2.5 release workflow was modified.' }
+          if (!(Test-Path plugin/source/PixelFaceplateView.cpp)) { throw 'Legacy Pixel editor source was not preserved.' }
+          if (!(Test-Path plugin/resources/bundled-skins/pixel_manifest.json)) { throw 'Bundled Pixel skin manifest missing.' }
+          if (!(Test-Path plugin/resources/bundled-skins/pixel_palette.json)) { throw 'Bundled Pixel skin palette missing.' }
+          $cmake = Get-Content plugin/CMakeLists.txt -Raw
+          $product = [regex]::Match($cmake, 'target_sources\(AmbikaPlugin PRIVATE(?<body>.*?)\n\s*\)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+          if (!$product.Success) { throw 'Could not identify the product source list.' }
+          if ($product.Groups['body'].Value -match 'PixelFaceplateView') { throw 'The separate Pixel editor leaked into the product plug-in.' }
+          if ($product.Groups['body'].Value -notmatch 'PanelSkinManager.cpp') { throw 'PanelSkinManager is missing from the product plug-in.' }
+          if ($cmake -notmatch 'juce_add_binary_data\(ShambikaSkins') { throw 'Bundled Pixel user-skin data target missing.' }
+          if (($cmake | Select-String -Pattern 'AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1' -AllMatches).Matches.Count -ne 4) { throw 'Legacy Pixel test isolation is incomplete.' }
+
+      - name: Configure hosted Windows build
+        run: cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+
+      - name: Build product VST3, Panel skin tests and legacy Pixel UI test target
+        run: cmake --build build --config Release --parallel 2 --target AmbikaPlugin_VST3 ambika_panel_skin_test ambika_ui_test
+
+      - name: Run migration, package safety, state and visual invariance tests
+        run: ctest --test-dir build -C Release -R "^ambika_panel_skin$" --output-on-failure
+
+      - name: Refresh Panel Help screenshot and preserve adversarial review captures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'build/panel-skin-test-data'
+          $required = @('panel-options.png', 'panel-100.png', 'panel-200.png', 'pixel-100.png', 'pixel-200.png')
+          foreach ($name in $required) {
+            $path = Join-Path $root $name
+            if (!(Test-Path $path)) { throw "Panel skin test did not generate $name." }
+          }
+          New-Item -ItemType Directory -Force docs/review | Out-Null
+          Copy-Item (Join-Path $root 'panel-options.png') 'plugin/resources/help/panel-options.png' -Force
+          Copy-Item (Join-Path $root 'panel-100.png') 'docs/review/panel-100.png' -Force
+          Copy-Item (Join-Path $root 'panel-200.png') 'docs/review/panel-200.png' -Force
+          Copy-Item (Join-Path $root 'pixel-100.png') 'docs/review/pixel-100.png' -Force
+          Copy-Item (Join-Path $root 'pixel-200.png') 'docs/review/pixel-200.png' -Force
+          git add plugin/resources/help/panel-options.png docs/review/panel-100.png docs/review/panel-200.png docs/review/pixel-100.png docs/review/pixel-200.png
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Help and visual review screenshots are already current.'; exit 0 }
+          if ($LASTEXITCODE -ne 1) { throw 'Could not inspect generated screenshot changes.' }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Refresh Panel skin Help and visual review screenshots [skip ci]'
+          if ($LASTEXITCODE) { throw 'Could not commit generated screenshots.' }
+          git push origin 'HEAD:refs/heads/next-release/panel-skins-prototype-20261210'
+          if ($LASTEXITCODE) { throw 'Could not push generated screenshots to the prototype branch.' }

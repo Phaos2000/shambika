@@ -43,6 +43,11 @@ namespace ambika_plugin::pixel
         // stays indices, so only toImage changes; every other ink, GOLD (the
         // additions mark) included, never changes.
         void setTint (juce::uint32 displayOn, juce::uint32 ledOn);
+        // Replace every ink from a validated skin palette, then optionally
+        // apply the legacy display/LED colour overrides without resetting the
+        // other custom inks.
+        void setInks (const std::array<juce::uint32, kNumInks>& colours);
+        void setSkinTint (juce::uint32 displayOn, juce::uint32 ledOn);
         juce::uint32 displayTint() const { return tintedDisplay; }  // 0 = default
         juce::uint32 ledTint() const { return tintedLed; }
         int version() const { return changes; }  // changes whenever the inks do

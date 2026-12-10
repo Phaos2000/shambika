@@ -1120,6 +1120,7 @@ namespace ambika_plugin
         wheelBurst.end();
         InfoOverlay::Style s;
         s.pixel = true;
+        s.pixelHelp = true;
         s.baseWidth = canvasWidth;
         s.baseHeight = canvasHeight;
         s.palette = &palette;

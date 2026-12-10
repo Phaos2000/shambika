@@ -1,7 +1,7 @@
 #pragma once
 
-// Modified 2026 by Phaos: the editor is now a shell that holds one theme view
-// (the pixel faceplate, which used to be this class, or the hardware panel).
+// Modified 2026 by Phaos: the editor shell owns one Panel view. Visual skins
+// alter its appearance without creating another editor or control layout.
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -13,10 +13,10 @@ namespace ambika_plugin
 {
     class AmbikaAudioProcessor;
 
-    // The editor window: owns one ThemeView, gives it the whole area, drives
-    // it from one 30 Hz timer and takes the window size from it. A theme
-    // change is done later on the message thread (never inside the view's own
-    // handler): stop the timer, swap the view, resize, restart the timer.
+    // The editor window owns one ThemeView, gives it the whole area, drives
+    // it from one 30 Hz timer and takes the window size from it. A skin change
+    // is deferred to the message thread: stop the timer, swap the view, resize,
+    // and restart the timer.
     class AmbikaAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                              private juce::Timer
     {
@@ -29,8 +29,8 @@ namespace ambika_plugin
         bool keyPressed (const juce::KeyPress&) override;
 
         ThemeView* view() const { return current.get(); }
-        // Switches at once (tools and tests); the views ask through
-        // onThemeRequest, which switches asynchronously.
+        // Switches the per-user Panel skin. Views ask through onThemeRequest,
+        // which switches asynchronously.
         void switchTheme (const juce::String& id, bool keepOptions = true);
         // Off: every size counts as fitting (tests, so results do not depend
         // on the screen of the machine they run on).

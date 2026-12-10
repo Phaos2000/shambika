@@ -18,26 +18,32 @@
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "PresetEditPopup.h"
+#include "PanelSkinManager.h"
 #include "ThemeView.h"
 
 namespace ambika_plugin
 {
-    // The hardware theme: the Shambika front panel as indexed-colour sprites,
-    // 1008 x 648 at 1x: 16 columns of 60 px from x 24 and 5 rows of 120 px
-    // from y 24, every module a framed box on those lines with a 4 px gutter.
-    // It is drawn at 1x or 1.5x from the same rules; 2x is the 1x drawing
-    // with every pixel doubled, 0.75x the 1.5x drawing averaged 2:1. Row 0
-    // holds the PART keys, the display and DATA; row 4 PART SETUP and the
-    // page keys; rows 1-3 show the page. Discrete values are tables with one
-    // cursor (the white plate): click a cell, then drag, wheel or DATA;
-    // arrow keys move the cursor.
+    // Panel is the sole editor: 1008 x 648 at 1x, with 16 columns of 60 px
+    // and 5 rows of 120 px. Skins replace only visual treatment and optional
+    // decorative artwork; controls, geometry, hit targets and accessibility
+    // remain the same for every skin.
     class HardwarePanelView final : public ThemeView
     {
     public:
         explicit HardwarePanelView (AmbikaAudioProcessor&);
+        HardwarePanelView (AmbikaAudioProcessor&, PanelSkin);
         ~HardwarePanelView() override;
 
         juce::String themeId() const override { return themes::hardware; }
+        juce::String preferenceId() const override
+        {
+           #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
+            return skin.id == themes::panel ? juce::String (themes::hardware) : skin.id;
+           #else
+            return skin.id;
+           #endif
+        }
+        const PanelSkin& currentSkin() const { return skin; }
         juce::Point<int> preferredSize() const override;
         void tick() override;
 
@@ -322,6 +328,7 @@ namespace ambika_plugin
         void rescan();
 
         AmbikaAudioProcessor& audioProcessor;
+        PanelSkin skin;
         int quarters = 4;
         int logicalQuarters = 4;
         float hostPixelScale = 1.0f;
@@ -418,6 +425,8 @@ namespace ambika_plugin
         std::unique_ptr<juce::FileChooser> chooser;
         void importFiles();
         void choosePresetFolder();  // OPTIONS > PRESET FOLDER > CHOOSE
+        void chooseSkin();          // OPTIONS > PANEL SKIN > CHOOSE
+        void openSkinsFolder();     // OPTIONS > PANEL SKIN > FOLDER
         void deleteSelected();
 
         // The source or destination list: the engine id of the slot's parameter, or empty.

@@ -286,6 +286,33 @@ namespace ambika_plugin::pixel
 
     Palette::Palette() : inks (makeDefaultPalette()) {}
 
+    void Palette::setInks (const std::array<juce::uint32, kNumInks>& colours)
+    {
+        inks = colours;
+        tintedDisplay = tintedLed = 0;
+        ++changes;
+    }
+
+    void Palette::setSkinTint (juce::uint32 displayOn, juce::uint32 ledOn)
+    {
+        displayOn = displayOn == 0 ? 0 : (displayOn | 0xff000000);
+        ledOn = ledOn == 0 ? 0 : (ledOn | 0xff000000);
+        tintedDisplay = displayOn;
+        tintedLed = ledOn;
+        if (displayOn != 0)
+        {
+            inks[VON] = displayOn;
+            inks[VHALO] = shade (displayOn, 1.12f, 0.6f);
+            inks[VOFF] = shade (displayOn, 1.12f, 0.19f);
+        }
+        if (ledOn != 0)
+        {
+            inks[LED_ON] = ledOn;
+            inks[LED_OFF] = shade (ledOn, 1.09f, 0.35f);
+        }
+        ++changes;
+    }
+
     const Palette& Palette::standard()
     {
         static const Palette p;

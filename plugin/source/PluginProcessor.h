@@ -136,9 +136,9 @@ namespace ambika_plugin
         // to userSettingsFile() and every new instance opens at it.
         int editorZoomHalves() const { return editorZoomFactor.load(); }
         void setEditorZoomHalves (int halves);
-        // Editor theme ("pixel" or "hardware", see ThemeView.h) and the
-        // hardware panel's size in quarter steps (3 = 0.75x, 4, 6 or 8 = 2x): per-user settings
-        // like the zoom. Message thread only.
+        // Selected Panel skin id and the Panel's size in quarter steps
+        // (3 = 0.75x, 4, 6 or 8 = 2x): per-user settings, never project state.
+        // Legacy Pixel/Hardware preferences migrate once to the Panel skin schema.
         juce::String theme() const { return themeSetting; }
         void setTheme (const juce::String& id);
         bool showKnobValues() const { return showKnobValuesSetting; }
@@ -408,8 +408,13 @@ namespace ambika_plugin
         bool publishingEngineLatency = false;
         std::atomic<int> oversamplingSetting { 2 };  // applied factor for the editor and project state
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
+       #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
         juce::String themeSetting { "pixel" };
         bool showKnobValuesSetting = false;
+       #else
+        juce::String themeSetting { "panel" };
+        bool showKnobValuesSetting = true;
+       #endif
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;
         std::atomic<int> defaultCardSetting { 0 };

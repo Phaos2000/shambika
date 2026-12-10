@@ -1,9 +1,7 @@
 // Modified 2026 by Phaos: new file, part of Shambika.
 
-// The colour roles of both themes, in one table (M101 / Q127, round 4):
-// one accent per theme, a blue for note activity, and a tint per section
-// family. Both views build their inks from this, so a loadable theme later
-// replaces one table.
+// Semantic colour roles for the built-in Panel. Skins replace these roles
+// with data without replacing controls, geometry or interaction.
 
 #pragma once
 
@@ -35,6 +33,9 @@ namespace ambika_plugin::palette
         0xff474a50, 0xffd83a2a,
         0xff59436d, 0xff396475, 0xff602a27
     };
+    // Panel is the only built-in editor; keep the old constant as a source
+    // alias for tests and historical references.
+    constexpr Theme kPanel = kHardware;
 
     constexpr Theme kPixel {
         0xffd8b04a, 0xff5a4818, 0xff5ff0c8,

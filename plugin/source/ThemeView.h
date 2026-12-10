@@ -103,9 +103,10 @@ namespace ambika_plugin
     // request in testFolderChooserRequests and never opens a file chooser.
     inline bool testNoFileChooser = false;
     inline int testFolderChooserRequests = 0;
+    inline int testSkinChooserRequests = 0;
     // Test-only result injection: no native chooser is created. The completion
     // is the same SafePointer-protected callback used by the real chooser.
-    enum class TestChooserKind { folder, load, import };
+    enum class TestChooserKind { folder, load, import, skin };
     using ChooserCompletion = std::function<void (const juce::Array<juce::File>&)>;
     inline std::function<void (TestChooserKind, ChooserCompletion)> testChooserResult;
 }
@@ -123,6 +124,8 @@ namespace ambika_plugin
         ~ThemeView() override = default;
 
         virtual juce::String themeId() const = 0;
+        // The preference can identify a skin while the view remains Panel.
+        virtual juce::String preferenceId() const { return themeId(); }
         virtual juce::Point<int> preferredSize() const = 0;
         // A compensated view's local coordinates are its raster pixels; JUCE
         // transforms the child back to logical host coordinates exactly once.

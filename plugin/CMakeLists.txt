@@ -748,7 +748,12 @@ if(AMBIKA_BUILD_PLUGIN)
 		"${CMAKE_CURRENT_SOURCE_DIR}/resources/help/*.png")
 	juce_add_binary_data(ShambikaHelp HEADER_NAME ShambikaHelp.h NAMESPACE ShambikaHelp
 		SOURCES ${SHAMBIKA_HELP_FILES})
+	juce_add_binary_data(ShambikaSkins HEADER_NAME ShambikaSkins.h NAMESPACE ShambikaSkins
+		SOURCES
+			resources/bundled-skins/pixel_manifest.json
+			resources/bundled-skins/pixel_palette.json)
 	target_link_libraries(AmbikaPlugin PRIVATE ShambikaHelp)
+	target_link_libraries(AmbikaPlugin PRIVATE ShambikaSkins)
 
 	target_sources(AmbikaPlugin PRIVATE
 		source/AmbikaImport.cpp
@@ -767,8 +772,8 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PresetManager.h
 		source/PluginEditor.cpp
 		source/PluginEditor.h
-		source/PixelFaceplateView.cpp
-		source/PixelFaceplateView.h
+		source/PanelSkinManager.cpp
+		source/PanelSkinManager.h
 		source/HardwarePanelView.cpp
 		source/InfoOverlay.cpp
 		source/HardwarePanelView.h
@@ -898,6 +903,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/PanelSkinManager.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -919,11 +925,13 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_compile_definitions(ambika_preset_test PRIVATE
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
 			JUCE_WEB_BROWSER=0
-			JUCE_USE_CURL=0)
+			JUCE_USE_CURL=0
+			AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1)
 		target_link_libraries(ambika_preset_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
 			ShambikaHelp
+			ShambikaSkins
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -956,6 +964,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/PanelSkinManager.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -970,11 +979,13 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_compile_definitions(ambika_render_baseline PRIVATE
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
 			JUCE_WEB_BROWSER=0
-			JUCE_USE_CURL=0)
+			JUCE_USE_CURL=0
+			AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1)
 		target_link_libraries(ambika_render_baseline PRIVATE
 			EurekaFactory
 			ShambikaHardware
 			ShambikaHelp
+			ShambikaSkins
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -991,6 +1002,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/PanelSkinManager.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -1001,11 +1013,13 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
 			JUCE_MODAL_LOOPS_PERMITTED=1
 			JUCE_WEB_BROWSER=0
-			JUCE_USE_CURL=0)
+			JUCE_USE_CURL=0
+			AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1)
 		target_link_libraries(ambika_editor_snapshot PRIVATE
 			EurekaFactory
 			ShambikaHardware
 			ShambikaHelp
+			ShambikaSkins
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -1023,6 +1037,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/PanelSkinManager.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -1033,11 +1048,13 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
 			JUCE_MODAL_LOOPS_PERMITTED=1
 			JUCE_WEB_BROWSER=0
-			JUCE_USE_CURL=0)
+			JUCE_USE_CURL=0
+			AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1)
 		target_link_libraries(ambika_ui_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
 			ShambikaHelp
+			ShambikaSkins
 			ambika_engine
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
@@ -1101,5 +1118,44 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		# Off in the default run: it takes over 6 minutes per theme and size and
 		# still reports known layout faults. Run it with: ambika_ui_test --report
 		set_tests_properties(ambika_ui_test PROPERTIES DISABLED TRUE)
+
+		# Panel-only skin qualification. No legacy Pixel editor source or macro.
+		juce_add_console_app(ambika_panel_skin_test PRODUCT_NAME "ambika_panel_skin_test")
+		target_sources(ambika_panel_skin_test PRIVATE
+			tests/panel_skin_test.cpp
+			source/AmbikaImport.cpp
+			source/PixelGfx.cpp
+			source/PluginParameters.cpp
+			source/Extras.cpp
+			source/PageModel.cpp
+			source/Scope.cpp
+			source/PresetManager.cpp
+			source/PluginEditor.cpp
+			source/PanelSkinManager.cpp
+			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
+			source/CharLcd.cpp
+			source/PluginProcessor.cpp)
+		target_include_directories(ambika_panel_skin_test PRIVATE source)
+		target_compile_definitions(ambika_panel_skin_test PRIVATE
+			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
+			JUCE_MODAL_LOOPS_PERMITTED=1
+			JUCE_WEB_BROWSER=0
+			JUCE_USE_CURL=0
+			AMBIKA_TEST_ISOLATED_PATHS=1
+			"AMBIKA_TEST_DATA_ROOT=\"${CMAKE_CURRENT_BINARY_DIR}/panel-skin-test-data\""
+			"AMBIKA_PROGRAMS_DIR=\"${AMBIKA_ROOT}/controller/data/programs\""
+			"AMBIKA_EXAMPLE_SKINS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/resources/example-skins\"")
+		target_link_libraries(ambika_panel_skin_test PRIVATE
+			EurekaFactory
+			ShambikaHardware
+			ShambikaHelp
+			ShambikaSkins
+			ambika_engine
+			juce::juce_audio_utils
+			juce::juce_recommended_config_flags)
+		add_test(NAME ambika_panel_skin COMMAND ambika_panel_skin_test)
+		set_tests_properties(ambika_panel_skin PROPERTIES
+			TIMEOUT 180 RUN_SERIAL TRUE LABELS "ui;skins")
 	endif()
 endif()

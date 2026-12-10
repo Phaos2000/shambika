@@ -391,7 +391,7 @@ namespace ambika_plugin
 
     InfoOverlay::InfoOverlay (Style s, Mode m) : style (std::move (s)), shownMode (m)
     {
-        topics = parseHelp (helpText(), style.pixel);
+        topics = parseHelp (helpText(), style.pixelHelp);
         setWantsKeyboardFocus (true);
         setOpaque (m == Mode::Help);
     }
@@ -478,7 +478,7 @@ namespace ambika_plugin
                 }
                 case Block::Picture:
                 {
-                    auto image = picture (b.text, style.pixel);
+                    auto image = picture (b.text, style.pixelHelp);
                     if (! image.isValid())
                         break;
                     const int h = juce::roundToInt ((double) image.getHeight() * juce::jmin (1.0, (double) width / image.getWidth()));

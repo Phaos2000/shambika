@@ -145,8 +145,12 @@ class Engine : private PartNoteSink {
   // confirmed loop wrap or a Note On in the preceding callback re-anchors
   // their grid but preserves an already-held ARP note and melodic phase.
   // While stopped the clock runs free at the tempo.
+  // Confirmed loop endpoints identify ownership of the musical ticks that
+  // straddle a callback boundary. Unspecified/non-grid cycles use the usual
+  // PPQ re-anchor.
   void SetTransport(bool playing, double ppq_position, bool discontinuity = false,
-                    bool loop_wrap = false, bool preserve_arpeggiator = false);
+                    bool loop_wrap = false, bool preserve_arpeggiator = false,
+                    double loop_start_ppq = 0.0, double loop_end_ppq = 0.0);
   // External MIDI clock is event-driven: never interpolate missing pulses.
   void SetExternalClock(bool enabled);
   void ExternalClockStart(uint32_t next_tick = 0);

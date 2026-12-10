@@ -1843,6 +1843,7 @@ namespace ambika_plugin
         bool nextHostPpqValid = false;
         const double previousExpectedHostPpq = expectedHostPpq;
         const double previousExpectedHostPpqTolerance = expectedHostPpqTolerance;
+        const double previousExpectedHostPpqAdvance = expectedHostPpqAdvance;
         const bool previousExpectedHostPpqValid = expectedHostPpqValid;
         juce::Optional<juce::AudioPlayHead::LoopPoints> hostLoopPoints;
         if (auto* host = getPlayHead())
@@ -1879,7 +1880,8 @@ namespace ambika_plugin
                     if (hostTempo && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
                     {
                         const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
-                        expectedHostPpq = ppq + numSamples * ppqPerSample;
+                        expectedHostPpqAdvance = numSamples * ppqPerSample;
+                        expectedHostPpq = ppq + expectedHostPpqAdvance;
                         // Permit two samples of host timestamp rounding, not
                         // a whole MIDI tick. The previous block's tempo
                         // predicts the next position across a tempo change.
@@ -1902,17 +1904,21 @@ namespace ambika_plugin
             const double loopStart = hostLoopPoints->ppqStart;
             const double loopEnd = hostLoopPoints->ppqEnd;
             const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
-            const double blockPpq = numSamples * ppqPerSample;
+            // The previous predicted PPQ and the new PPQ describe the same
+            // point in time on opposite sides of the cycle. Their overshoots
+            // must match, not sum to one block (which only works at mid-block).
+            // Bound the crossing by the *previous* callback's advance.
+            const double blockPpq = previousExpectedHostPpqAdvance;
             const double tolerance = std::max (previousExpectedHostPpqTolerance,
                                                2.0 * ppqPerSample);
             const double beforeWrap = previousExpectedHostPpq - loopEnd;
             const double afterWrap = ppq - loopStart;
-            const bool withinBlock = beforeWrap >= -tolerance && afterWrap >= -tolerance
+            const bool withinBlock = blockPpq > 0.0
+                && beforeWrap >= -tolerance && afterWrap >= -tolerance
                 && beforeWrap <= blockPpq + tolerance && afterWrap <= blockPpq + tolerance;
-            const bool spansBlock = std::abs (beforeWrap + afterWrap - blockPpq) <= 2.0 * tolerance
-                || (std::abs (beforeWrap) <= tolerance && std::abs (afterWrap) <= tolerance);
+            const bool sameOvershoot = std::abs (beforeWrap - afterWrap) <= 2.0 * tolerance;
             loopWrap = std::isfinite (loopStart) && std::isfinite (loopEnd)
-                && loopEnd > loopStart && withinBlock && spansBlock;
+                && loopEnd > loopStart && withinBlock && sameOvershoot;
         }
         expectedHostSampleValid = nextHostSampleValid;
         expectedHostPpqValid = nextHostPpqValid;
@@ -1932,7 +1938,9 @@ namespace ambika_plugin
         // transport frame settles. Protect that hit from the next callback's
         // start/forward-jump reset, while still re-anchoring host clock state.
         engine->SetTransport (playing, ppq, discontinuity, loopWrap,
-                              noteOnInPreviousBlock);
+                              noteOnInPreviousBlock,
+                              loopWrap ? hostLoopPoints->ppqStart : 0.0,
+                              loopWrap ? hostLoopPoints->ppqEnd : 0.0);
 
         const size_t stride = left.size();
         int writtenDirect = directMask;

@@ -178,7 +178,8 @@ double Engine::GrooveRate(int64_t tick) const {
 }
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
-                           bool loop_wrap, bool preserve_arpeggiator) {
+                          bool loop_wrap, bool preserve_arpeggiator,
+                          double loop_start_ppq, double loop_end_ppq) {
   const bool preserve_arp = loop_wrap || preserve_arpeggiator;
   const double ticks = ppq_position * 24.0;
   if (playing) {
@@ -202,8 +203,34 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
     // A seek restarts all sequencers. A confirmed loop wrap repositions the
     // rhythm grid but preserves any active arpeggio note and melodic phase.
     if (loop_wrap || discontinuity || std::fabs(ticks - song_ticks_) > 1.0) {
+      int64_t reanchor_tick = static_cast<int64_t>(std::ceil(ticks - 1e-9));
+      // A tick at a grid-aligned cycle end is the corresponding cycle-start
+      // tick, not a separate event. The last callback can either deliver it
+      // or leave it pending in the native control-block scheduler. Carry that
+      // ownership across the wrap; rounding the new PPQ upward alone loses
+      // the pending tick whenever Renoise reports the wrap slightly late.
+      if (loop_wrap && loop_end_ppq > loop_start_ppq) {
+        const double start = loop_start_ppq * 24.0;
+        const double end = loop_end_ppq * 24.0;
+        const double start_rounded = std::round(start);
+        const double end_rounded = std::round(end);
+        if (std::isfinite(start) && std::isfinite(end) &&
+            start_rounded >= 0.0 && end_rounded <= UINT32_MAX &&
+            end_rounded > start_rounded &&
+            std::fabs(start - start_rounded) <= 1e-7 &&
+            std::fabs(end - end_rounded) <= 1e-7) {
+          const int64_t start_tick = static_cast<int64_t>(start_rounded);
+          const int64_t end_tick = static_cast<int64_t>(end_rounded);
+          const int64_t mapped = next_tick_ - (end_tick - start_tick);
+          // An ordinary confirmed wrap has the old clock at its cycle end
+          // (or at most one tick either side of the new host grid). Do not
+          // catch up stale ticks after a larger unrelated discontinuity.
+          if (next_tick_ >= end_tick - 1 && mapped <= reanchor_tick + 1)
+            reanchor_tick = mapped < start_tick ? start_tick : mapped;
+        }
+      }
       song_ticks_ = ticks;
-      next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
+      next_tick_ = reanchor_tick;
       for (uint8_t i = 0; i < kNumParts; ++i) {
         parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
                         preserve_arp);

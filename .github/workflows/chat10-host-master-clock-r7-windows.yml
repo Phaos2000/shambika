@@ -1,0 +1,200 @@
+name: Chat 10 R7 host-master-clock qualification
+on:
+  push:
+    branches: [qa/chat10-host-master-clock-r7-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-master-clock-r7-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+  CANDIDATE: 7a4a8a7007bdeb97a62e20bd1a8b2eb84bccafd1
+  TEST_SOURCE: 550b14cb4d576735ef44b777e83e10c39af5c95a
+jobs:
+  host-master-clock:
+    runs-on: windows-2022
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source and independent event oracle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE){throw 'Unexpected test parent'}
+          if((git rev-parse "$env:TEST_SOURCE^^") -ne $env:CANDIDATE){throw 'Unexpected architecture source'}
+          if((git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected R5 base'}
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_sequencer_clock.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          if(Compare-Object ($files|Sort-Object) (@(git diff --name-only $env:BASE $env:CANDIDATE)|Sort-Object)){throw 'Unexpected architecture scope'}
+          $tests=@('plugin/CMakeLists.txt','plugin/tests/arp170_replay.h','plugin/tests/host_sequencer_clock_test.cc','plugin/tests/preset_test.cpp')
+          if(Compare-Object ($tests|Sort-Object) (@(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)|Sort-Object)){throw 'Unexpected QA scope'}
+          git diff --check $env:BASE HEAD
+          if($LASTEXITCODE){throw 'Whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence,qa-executables|Out-Null
+          [ordered]@{baseline=$env:BASE;candidate=$env:CANDIDATE;test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;parallel_jobs=2;priority='BelowNormal';production_files=$files;test_files=$tests;private_project_data_uploaded=$false}|ConvertTo-Json|Set-Content evidence/source.json
+          $env:CL='/MP1'
+          function Run-CMake($argsList,$name){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $argsList -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 120;Get-Content "evidence/$name.stderr" -Tail 120;throw "$name failed"}
+          }
+          Run-CMake @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') 'configure'
+          Run-CMake @('--build','build','--config','Release','--parallel','2','--target','ambika_host_sequencer_clock_test') 'oracle-build'
+          $exe=(Get-ChildItem build -Recurse -File -Filter 'ambika_host_sequencer_clock_test.exe'|Select-Object -First 1).FullName
+          if(!$exe){throw 'Clock oracle executable missing'}
+          & $exe *> evidence/clock-oracle.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/clock-oracle.log -Tail 35
+          if($rc -ne 0 -or !(Select-String -LiteralPath evidence/clock-oracle.log -Pattern '^HOST_CLOCK_ORACLE: PASS')){throw 'Independent host-clock oracle failed'}
+      - name: Reproduce captured ARP failure on frozen R5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          git restore --source=$env:BASE -- $files
+          if($LASTEXITCODE){throw 'R5 restore failed'}
+          git diff --exit-code $env:BASE -- $files
+          if($LASTEXITCODE){throw 'Incorrect R5 production sources'}
+          # The new, unused host cursor header remains solely for the independent QA target.
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test') -PassThru -RedirectStandardOutput 'evidence/baseline-build.stdout' -RedirectStandardError 'evidence/baseline-build.stderr'
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(3000000)){$p.Kill();throw 'R5 build timed out'}
+          if($p.ExitCode -ne 0){Get-Content evidence/baseline-build.stdout -Tail 120;Get-Content evidence/baseline-build.stderr -Tail 120;throw 'R5 build failed'}
+          $bins=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe')
+          if($bins.Count -ne 1){throw 'Expected exactly one preset test executable'}
+          $exe=$bins[0].FullName
+          Copy-Item -LiteralPath $exe -Destination qa-executables/ambika_preset_test-r5.exe
+          $env:SHAMBIKA_QA_ARP170_REPLAY='capture'
+          & $exe *> evidence/baseline-capture.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/baseline-capture.log
+          $result=@(Select-String -LiteralPath evidence/baseline-capture.log -Pattern '^ARP170 RESULT')
+          $missing=@(Select-String -LiteralPath evidence/baseline-capture.log -Pattern '^ARP170 MISSING slot='|ForEach-Object {if($_.Line -match 'slot=(\d+)'){[int]$Matches[1]}})
+          $match=$rc -eq 1 -and $result.Count -eq 1 -and $result[0].Line -match 'expected=137 generated=135 missing=2 duplicate=0 off_grid=0' -and ($missing -join ',') -eq '32,112'
+          [ordered]@{exit=$rc;exact_trace_match=$match;missing_slots=$missing;result=$result[0].Line;test_exe_sha256=(Get-FileHash qa-executables/ambika_preset_test-r5.exe -Algorithm SHA256).Hash.ToLowerInvariant()}|ConvertTo-Json|Set-Content evidence/baseline-capture.json
+          $env:SHAMBIKA_QA_ARP170_REPLAY='isolation'
+          & $exe *> evidence/baseline-isolation.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/baseline-isolation.log
+          Set-Content evidence/baseline-isolation.exit $rc
+          Remove-Item Env:\SHAMBIKA_QA_ARP170_REPLAY
+          if($rc -ne 0){throw 'Baseline isolation fixture failed'}
+      - name: Compile R7 and test long and captured playback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          git restore --source=$env:CANDIDATE -- $files
+          if($LASTEXITCODE){throw 'R7 restore failed'}
+          git diff --exit-code $env:CANDIDATE -- $files
+          if($LASTEXITCODE){throw 'Wrong R7 production source'}
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test','ambika_host_lfo_timing_test','ambika_lfo_compat_test','ambika_engine_test') -PassThru -RedirectStandardOutput 'evidence/candidate-build.stdout' -RedirectStandardError 'evidence/candidate-build.stderr'
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(3000000)){$p.Kill();throw 'R7 build timed out'}
+          if($p.ExitCode -ne 0){Get-Content evidence/candidate-build.stdout -Tail 120;Get-Content evidence/candidate-build.stderr -Tail 120;throw 'R7 build failed'}
+          $bins=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe')
+          if($bins.Count -ne 1){throw 'Expected exactly one R7 preset test executable'}
+          $exe=$bins[0].FullName
+          Copy-Item -LiteralPath $exe -Destination qa-executables/ambika_preset_test-r7.exe
+          $results=@()
+          $allPass=$true
+          foreach($mode in @('capture','capture-monotonic','long','two-beat','continuous-short','continuous')){
+            $env:SHAMBIKA_QA_ARP170_REPLAY=$mode
+            & $exe *> "evidence/candidate-$mode.log"
+            $rc=$LASTEXITCODE
+            Get-Content "evidence/candidate-$mode.log"
+            $row=@(Select-String -LiteralPath "evidence/candidate-$mode.log" -Pattern '^ARP170 RESULT')
+            $expected=if($mode -eq 'two-beat'){404}elseif($mode -in @('long','continuous')){1616}else{137}
+            $pass=$rc -eq 0 -and $row.Count -eq 1 -and $row[0].Line -match "expected=$expected generated=$expected missing=0 duplicate=0 off_grid=0 silent_slots=0 audio_missing=0 rest_gate_blocks=0 "
+            $results+=@{mode=$mode;exit=$rc;pass=$pass;result=$row[0].Line}
+            $allPass=$allPass -and $pass
+          }
+          $env:SHAMBIKA_QA_ARP170_REPLAY='isolation'
+          & $exe *> evidence/candidate-isolation.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/candidate-isolation.log
+          Remove-Item Env:\SHAMBIKA_QA_ARP170_REPLAY
+          function PcmWitness($path){
+            @(Select-String -LiteralPath $path -Pattern '^CLOCK_ISOLATION_PCM domain=(\S+) frames=(\d+) pcm=([0-9a-f]{16}) energy=\S+ PASS$'|ForEach-Object {"$($_.Matches[0].Groups[1].Value):$($_.Matches[0].Groups[2].Value):$($_.Matches[0].Groups[3].Value)"})
+          }
+          $a=@(PcmWitness evidence/baseline-isolation.log)
+          $b=@(PcmWitness evidence/candidate-isolation.log)
+          $pcmPass=$rc -eq 0 -and $a.Count -eq 3 -and $b.Count -eq 3 -and !(Compare-Object $a $b)
+          $baseline=Get-Content evidence/baseline-capture.json -Raw|ConvertFrom-Json
+          [ordered]@{baseline_exact_trace_match=$baseline.exact_trace_match;candidate_replays=$results;unaffected_pcm_exact=$pcmPass;baseline_pcm=$a;candidate_pcm=$b;baseline_exe_sha256=$baseline.test_exe_sha256;candidate_exe_sha256=(Get-FileHash qa-executables/ambika_preset_test-r7.exe -Algorithm SHA256).Hash.ToLowerInvariant()}|ConvertTo-Json -Depth 7|Set-Content evidence/replay-results.json
+          if(!$allPass -or !$pcmPass -or !$baseline.exact_trace_match){throw 'Host-master-clock replay/PCM gate failed; retain every result'}
+      - name: Preserve existing ARP Pattern and LFO qualification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $exe=(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe'|Select-Object -First 1).FullName
+          $checks=@(
+            @{env='SHAMBIKA_QA_ARP_LOOP_WRAP';label='arp-loop';summary='ARP_LOOP_WRAP: PASS (0 failures)'},
+            @{env='SHAMBIKA_QA_ARP_START_RESET';label='arp-start-reset';summary='ARP_START_RESET: PASS (0 failures)'},
+            @{env='SHAMBIKA_QA_PATTERN_LOOP_WRAP';label='pattern-loop';summary='PATTERN_LOOP_WRAP: PASS (0 failures)'},
+            @{env='SHAMBIKA_QA_LFO_TIMING';label='lfo-timing';summary=''},
+            @{env='SHAMBIKA_QA_LFO_COMPAT';label='lfo-compat';summary=''}
+          )
+          $pass=$true
+          foreach($check in $checks){
+            [Environment]::SetEnvironmentVariable($check.env,'1')
+            & $exe *> "evidence/$($check.label).log"
+            $rc=$LASTEXITCODE
+            [Environment]::SetEnvironmentVariable($check.env,$null)
+            Get-Content "evidence/$($check.label).log" -Tail 25
+            if($rc -ne 0){$pass=$false}
+            if($check.summary -and !(Select-String -LiteralPath "evidence/$($check.label).log" -SimpleMatch $check.summary)){$pass=$false}
+          }
+          ctest --test-dir build -C Release -R '^(ambika_engine_test|ambika_host_lfo_timing|ambika_lfo_compat|ambika_host_sequencer_clock)$' --output-on-failure *> evidence/engine-regressions.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/engine-regressions.log
+          if($rc -ne 0 -or !$pass){throw 'Prior regression gate failed'}
+      - name: Build only the isolated Windows audition module
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') -PassThru -RedirectStandardOutput 'evidence/audition-build.stdout' -RedirectStandardError 'evidence/audition-build.stderr'
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(3000000)){$p.Kill();throw 'Audition build timed out'}
+          if($p.ExitCode -ne 0){Get-Content evidence/audition-build.stdout -Tail 120;Get-Content evidence/audition-build.stderr -Tail 120;throw 'Audition build failed'}
+          $project=Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin_VST3.vcxproj'|Select-Object -First 1
+          if(!$project -or (Select-String -LiteralPath $project.FullName -Pattern 'AMBIKA_HOST_TIMING_TRACE=1|AMBIKA_ARP_HOST_TRACE=1|AMBIKA_TEST_ARP_LOOP=1')){throw 'Diagnostic or test instrumentation leaked into audition'}
+          $module=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/Contents/x86_64-win/Shambika.vst3').Path
+          New-Item -ItemType Directory -Force audition|Out-Null
+          Copy-Item -LiteralPath $module -Destination audition/Shambika.vst3
+          $hash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash audition/Shambika.vst3 -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Audition hash mismatch'}
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module_sha256=$hash;test_only_audition=$true;production_release=$false;diagnostic_instrumentation=$false;parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/audition-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-host-master-clock-r7-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-host-master-clock-r7-qa-executables
+          path: qa-executables/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: chat10-host-master-clock-r7-windows-audition-only
+          path: audition/
+          if-no-files-found: error
+          retention-days: 14

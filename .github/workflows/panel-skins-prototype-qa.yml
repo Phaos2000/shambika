@@ -42,10 +42,12 @@ jobs:
           if (!(Test-Path plugin/resources/bundled-skins/pixel_manifest.json)) { throw 'Bundled Pixel skin manifest missing.' }
           if (!(Test-Path plugin/resources/bundled-skins/pixel_palette.json)) { throw 'Bundled Pixel skin palette missing.' }
           $cmake = Get-Content plugin/CMakeLists.txt -Raw
-          $product = [regex]::Match($cmake, 'target_sources\(AmbikaPlugin PRIVATE(?<body>.*?)\n\s*\)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
-          if (!$product.Success) { throw 'Could not identify the product source list.' }
-          if ($product.Groups['body'].Value -match 'PixelFaceplateView') { throw 'The separate Pixel editor leaked into the product plug-in.' }
-          if ($product.Groups['body'].Value -notmatch 'PanelSkinManager.cpp') { throw 'PanelSkinManager is missing from the product plug-in.' }
+          $sourceStart = $cmake.IndexOf('target_sources(AmbikaPlugin PRIVATE')
+          $sourceEnd = $cmake.IndexOf('target_include_directories(AmbikaPlugin', $sourceStart)
+          if ($sourceStart -lt 0 -or $sourceEnd -le $sourceStart) { throw 'Could not identify the product source list.' }
+          $product = $cmake.Substring($sourceStart, $sourceEnd - $sourceStart)
+          if ($product -match 'PixelFaceplateView') { throw 'The separate Pixel editor leaked into the product plug-in.' }
+          if ($product -notmatch 'PanelSkinManager.cpp') { throw 'PanelSkinManager is missing from the product plug-in.' }
           if ($cmake -notmatch 'juce_add_binary_data\(ShambikaSkins') { throw 'Bundled Pixel user-skin data target missing.' }
           if (($cmake | Select-String -Pattern 'AMBIKA_ENABLE_PIXEL_LEGACY_TESTS=1' -AllMatches).Matches.Count -ne 4) { throw 'Legacy Pixel test isolation is incomplete.' }
 

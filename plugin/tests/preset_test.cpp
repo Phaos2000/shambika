@@ -309,7 +309,7 @@ int main()
 
     if (const char* replay = std::getenv ("SHAMBIKA_QA_ARP170_REPLAY"))
     {
-        const int rc = runArp170Replay(replay);
+        const int rc = juce::String(replay) == "isolation" ? runArpClockIsolation() : runArp170Replay(replay);
         PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
         docs.deleteRecursively();
         dir.deleteRecursively();

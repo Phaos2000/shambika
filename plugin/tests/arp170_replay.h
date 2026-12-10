@@ -197,3 +197,87 @@ static int runArp170Replay(const char* mode)
     p.releaseResources();
     return failures?1:0;
 }
+
+// Differential DSP guard: the architecture may correct host ARP timing,
+// but it must not change unaffected direct-note, free-running or external
+// MIDI-clock playback. Run the same fixture against frozen R5 and R7.
+static int runArpClockIsolation()
+{
+    struct Head final : juce::AudioPlayHead
+    {
+        int64_t frame=0;
+        bool playing=false;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo p;
+            p.setBpm(120.0);
+            p.setTimeInSamples(frame);
+            p.setPpqPosition(double(frame)/24000.0);
+            p.setIsPlaying(playing);
+            p.setIsLooping(false);
+            return p;
+        }
+    };
+    constexpr int block=256, rate=48000, blocks=600;
+    for(int domain=0;domain<3;++domain)
+    {
+        Head head;
+        head.playing=domain==0;
+        AmbikaAudioProcessor p;
+        p.setPlayHead(&head);
+        p.setAllExtras(false);
+        for(int v=0;v<kNumVoices;++v)
+            set(p,voicePartId(v),v%2==0?1.0f:2.0f);
+        for(int part=0;part<kNumParts;++part)
+            set(p,partChannelId(part),float(part+1));
+        set(p,"arp_mode",domain?1.0f:0.0f);
+        set(p,"arp_direction",0.0f);
+        set(p,"arp_octave",1.0f);
+        set(p,"arp_pattern",0.0f);
+        set(p,"arp_divider",10.0f);
+        set(p,"part_polyphony",1.0f);
+        set(p,"part_volume",120.0f);
+        p.setOversampling(4);
+        p.prepareToPlay(rate,block);
+        juce::AudioBuffer<float> audio(2,block);
+        uint64_t hash=14695981039346656037ull;
+        double energy=0;
+        bool finite=true;
+        for(int n=0;n<blocks;++n)
+        {
+            head.frame=int64_t(n)*block;
+            juce::MidiBuffer midi;
+            if(domain==2)
+            {
+                if(n==0)midi.addEvent(juce::MidiMessage::midiStart(),0);
+                const int64_t next=(head.frame+999)/1000*1000;
+                if(next<head.frame+block)
+                    midi.addEvent(juce::MidiMessage::midiClock(),int(next-head.frame));
+            }
+            if(n==0||n==120||n==300)
+                midi.addEvent(juce::MidiMessage::noteOn(1,48,(juce::uint8)100),17);
+            if(n==100||n==240||n==500)
+                midi.addEvent(juce::MidiMessage::noteOff(1,48),31);
+            audio.clear();
+            p.processBlock(audio,midi);
+            for(int c=0;c<2;++c)
+                for(int s=0;s<block;++s)
+                {
+                    const float x=audio.getSample(c,s);
+                    finite=finite&&std::isfinite(x);
+                    energy+=double(x)*x;
+                    uint32_t bits=0;
+                    std::memcpy(&bits,&x,sizeof(bits));
+                    hash=(hash^bits)*1099511628211ull;
+                }
+        }
+        const char* name=domain==0?"host-direct":domain==1?"free-arp":"external-arp";
+        std::printf("CLOCK_ISOLATION_PCM domain=%s frames=%d pcm=%016llx energy=%.12g %s\n",
+            name,blocks*block,static_cast<unsigned long long>(hash),energy,
+            finite&&energy>1e-6?"PASS":"FAIL");
+        check(finite&&energy>1e-6,"Clock isolation produces finite nonzero PCM");
+        p.setPlayHead(nullptr);
+        p.releaseResources();
+    }
+    return failures?1:0;
+}

@@ -2030,7 +2030,7 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
-    if (requestedMode == "--panel-patt-layout-rd-a" || requestedMode == "--panel-patt-layout-rd-b")
+    if (requestedMode == "--panel-seq-patt-unified-rd")
     {
         using namespace ambika_plugin;
         auto check = [&] (bool ok, const juce::String& what) {
@@ -2045,8 +2045,6 @@ int main (int argc, char** argv)
         panel->setHostPixelScale (1.f);
         panel->setSizeQuarters (4, false);
         processor.setAllExtras (true);
-        const bool stacked = requestedMode.endsWith ("-b");
-        panel->setTestPatternLayout (stacked);
         processor.setShowKnobValues (true);
         const int part = processor.editedPart();
         const auto raw = dir.getChildFile ("raw");
@@ -2232,23 +2230,22 @@ int main (int argc, char** argv)
             return state == 0 ? yellow == 0 && blue == 0 : state == 1 ? yellow >= 4 && blue == 0 : yellow == 0 && blue == 40;
         };
         const auto divisionArea = find ("drop-cells", "arp_divider");
-        const auto validateLanes = [&] (bool show) {
+        const auto validateLanes = [&] (int sub, bool show) {
             processor.setShowKnobValues (show);
-            panel->showPage (page_model::kSeq, 1);
+            panel->showPage (page_model::kSeq, sub);
             const auto layout = items();
-            bool ok = true;
-            const int header = stacked ? 52 : 68;
-            const int laneH = stacked ? 106 : 98;
-            const int start = 146 + header + 4;
+            const auto image = panel->renderImage();
+            bool ok = true, colours = true;
+            constexpr int laneH = 106, start = 202;
             for (int lane = 0; lane < 2; ++lane)
             {
-                const auto prefix = juce::String (lane == 0 ? "pattern_note" : "pattern_velocity");
-                const auto group = juce::String (lane == 0 ? "knobs-note" : "knobs-velocity");
+                const auto prefix = juce::String (sub == 1 ? (lane == 0 ? "pattern_note" : "pattern_velocity") : (lane == 0 ? "seq1_step" : "seq2_step"));
+                const auto group = juce::String (sub == 1 ? (lane == 0 ? "knobs-note" : "knobs-velocity") : (lane == 0 ? "knobs-seq 1" : "knobs-seq 2"));
                 const int y = start + lane * (laneH + 4);
                 for (int n = 1; n <= 16; ++n)
                 {
                     const auto id = prefix + juce::String (n);
-                    const auto led = find ("patt-step-led", id), knob = find (group, id), hit = find ("patt-step-hit", id), label = find ("patt-step-label", id), value = find ("patt-step-value", id);
+                    const auto led = find ("sequencer-step-led", id), knob = find (group, id), hit = find ("sequencer-step-hit", id), label = find ("sequencer-step-label", id), value = find ("sequencer-step-value", id);
                     const int cx = 54 + 60 * (n - 1);
                     ok &= led == juce::Rectangle<int> (cx-4,y+20,8,8)
                         && knob == juce::Rectangle<int> (cx-24,y+30,48,48)
@@ -2256,20 +2253,75 @@ int main (int argc, char** argv)
                         && hit.getBottom() <= y+laneH-3
                         && label.getY() >= knob.getBottom()+2 && hit.contains (label)
                         && ! led.intersects (hit) && ! divisionArea.intersects (hit);
-                    if (show && stacked) ok &= ! value.isEmpty() && value.getY() >= label.getBottom()+3 && hit.contains(value);
+                    if (show) ok &= ! value.isEmpty() && value.getY() >= label.getBottom()+3 && hit.contains(value);
                     else ok &= value.isEmpty();
                     for (const auto& item : layout)
-                        if ((item.group == "patt-step-label" || item.group == "patt-step-value") && item.id == id)
+                        if ((item.group == "sequencer-step-label" || item.group == "sequencer-step-value") && item.id == id)
+                        {
                             ok &= item.box.contains (item.content);
-                    // The last column and first column cannot spill outside their frame.
+                            const bool isNumber = item.group == "sequencer-step-label";
+                            int correctInk = 0, otherInk = 0;
+                            for (int yy = item.content.getY(); yy < item.content.getBottom(); ++yy)
+                                for (int xx = item.content.getX(); xx < item.content.getRight(); ++xx)
+                                {
+                                    correctInk += pixelInk (image, xx, yy, isNumber ? 0xff8a8e95u : 0xfff6f6f2u);
+                                    otherInk += pixelInk (image, xx, yy, isNumber ? 0xfff6f6f2u : 0xff8a8e95u);
+                                }
+                            colours &= correctInk > 0 && otherInk == 0;
+                        }
                     ok &= hit.getX() >= 30 && hit.getRight() <= 978;
                 }
             }
-            check (ok, juce::String (show ? "readouts on" : "readouts off") + ": all 32 knobs, labels, optional values, LEDs and hit extents fit the separate lanes");
-            writePng (panel->renderImage(), dir.getChildFile (show ? "patt-readouts-on.png" : "patt-readouts-off.png"));
+            const auto page = juce::String (sub == 0 ? "SEQ" : "PATT");
+            const auto suffix = juce::String (show ? "readouts-on" : "readouts-off");
+            check (ok, page + " " + suffix + ": all 32 knobs, labels, optional values, LEDs and hit extents follow identical lane geometry");
+            check (colours, page + " " + suffix + ": actual glyph pixels use muted indices and bright readouts");
+            writePng (image, dir.getChildFile (page.toLowerCase() + "-" + suffix + ".png"));
         };
-        validateLanes (false);
-        validateLanes (true);
+        for (int sub : { 0, 1 })
+        {
+            validateLanes (sub, false);
+            validateLanes (sub, true);
+        }
+        // Verify the ten shared settings retain exact positions across pages,
+        // rather than only checking the originally reported divider.
+        const auto sharedSettings = [&] (int sub) {
+            panel->showPage (page_model::kSeq, sub);
+            std::vector<std::pair<juce::String, juce::Rectangle<int>>> settings;
+            for (const auto& item : items())
+                if ((item.kind == LayoutItem::cell || item.kind == LayoutItem::listCell || item.kind == LayoutItem::button)
+                    && item.box.getY() >= 148 && item.box.getBottom() <= 198
+                    && item.group != "cell-text")
+                    settings.emplace_back (item.group + "/" + item.id, item.box);
+            return settings;
+        };
+        const auto seqSettings = sharedSettings (0), pattSettings = sharedSettings (1);
+        check (! seqSettings.empty() && seqSettings == pattSettings, "shared settings geometry identical across pages");
+        panel->showPage (page_model::kSeq, 0);
+        auto* rhythm = param ("arp_pattern");
+        const auto keptRhythm = rhythm->getValue();
+        bool rhythmOkay = true;
+        for (int pattern = 0; pattern < (int) ambika::plugin::kNumArpeggiatorPatterns; ++pattern)
+        {
+            set ("arp_pattern", (float) pattern);
+            auto image = panel->renderImage();
+            const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[pattern];
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto area = find ("arp-rhythm-preview", juce::String (i + 1));
+                const int cx = 54 + 60 * i;
+                rhythmOkay &= area == juce::Rectangle<int> (cx-24,451,48,22);
+                int bright = 0;
+                if (area.isEmpty()) { rhythmOkay = false; continue; }
+                for (int y = area.getY()+2; y < area.getBottom()-2; ++y)
+                    for (int x = area.getX()+2; x < area.getRight()-2; ++x)
+                        bright += pixelInk (image, x, y, 0xfff6f6f2u);
+                rhythmOkay &= (bright > 0) == (((bits >> i) & 1u) != 0);
+            }
+        }
+        rhythm->setValueNotifyingHost (keptRhythm);
+        check (rhythmOkay, "all ARP rhythm masks render in the common sixteen-column third lane");
+        panel->showPage (page_model::kSeq, 1);
         bool disjoint = ! divisionArea.isEmpty();
         for (int n = 1; n <= 16; ++n)
         {
@@ -2325,7 +2377,7 @@ int main (int argc, char** argv)
         processor.releaseResources();
         presetDir.deleteRecursively();
         settingsFile.deleteFile();
-        std::printf ("Panel PATT layout R&D acceptance: %d failures\n", failures);
+        std::printf ("Panel unified SEQ/PATT R&D acceptance: %d failures\n", failures);
         return failures ? 1 : 0;
     }
 

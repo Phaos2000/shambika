@@ -998,7 +998,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::knob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
                                   const juce::String& label, const juce::String& sectionName,
-                                  const juce::String& fixedValue, const juce::String& note, int shift, int compactY, bool inlineReadout)
+                                  const juce::String& fixedValue, const juce::String& note, int shift, int compactY)
     {
         // A fixed value: the knob has no effect here, so it rests at its first
         // position with a grey legend and shows what applies instead.
@@ -1024,8 +1024,8 @@ namespace ambika_plugin
             const bool show = audioProcessor.showKnobValues() && p != nullptr;
             const auto shown = show ? upper (fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p)) : juce::String();
             const int labelY = g.q (compactY + 28), valueY = g.q (compactY + 40);
-            const auto caption = inlineReadout && show ? label + " " + shown : label;
-            const int bottom = show && ! inlineReadout ? g.q (compactY + 49) : g.q (compactY + 39);
+            const auto& caption = label;
+            const int bottom = show ? g.q (compactY + 49) : g.q (compactY + 39);
             c.area = { cx - g.HK, cy - g.HK, g.KN, bottom - (cy - g.HK) };
             const auto labelBox = juce::Rectangle<int> (cx - g.HK, labelY - g.PAD, g.KN, g.FH + 2 * g.PAD);
             if (isCursor (c.area))
@@ -1034,17 +1034,17 @@ namespace ambika_plugin
                 drawn.back().group = "knob-cursor-plate";
             }
             else
-                drawText (gr, caption, cx, labelY, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
-            record (LayoutItem::text, "patt-step-label", engineIdOf (p), labelBox,
+                drawText (gr, caption, cx, labelY, ink[kGrey], true);
+            record (LayoutItem::text, "sequencer-step-label", engineIdOf (p), labelBox,
                     { cx - textWidth (caption) / 2, labelY, textWidth (caption), g.FH }, {}, false);
-            if (show && ! inlineReadout)
+            if (show)
             {
                 drawText (gr, shown, cx, valueY, ink[fixed ? kGrey : kLegend], true);
-                record (LayoutItem::text, "patt-step-value", engineIdOf (p),
+                record (LayoutItem::text, "sequencer-step-value", engineIdOf (p),
                         { cx - g.HK, valueY, g.KN, g.FH },
                         { cx - textWidth (shown) / 2, valueY, textWidth (shown), g.FH }, {}, false);
             }
-            record (LayoutItem::cell, "patt-step-hit", engineIdOf (p), c.area, {}, {}, false);
+            record (LayoutItem::cell, "sequencer-step-hit", engineIdOf (p), c.area, {}, {}, false);
         }
         else
         {
@@ -2454,25 +2454,12 @@ namespace ambika_plugin
                 for (int b = 2 * (playing - 16); b < 2 * (playing - 16) + 2; ++b)
                     lit[b >> 4][b & 15] = true;
         }
-        const auto steps = [&] (int r, const juce::String& title, const juce::String& prefix, const juce::String& sec, int sequence)
-        {
-            box (gr, { { title, 0 } }, 0, 16, r);
-            for (int i = 0; i < 16; ++i)
-            {
-                knob (gr, i, r, partParameter (prefix + juce::String (i + 1)), juce::String (i + 1), sec);
-                if (sequence >= 0)
-                    gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (30));
-            }
-        };
-        // R&D only: both designs give the shared parameters exactly the same
-        // position and hit rectangle on SEQ and PATT. Never integrate this
-        // experiment without selecting and requalifying a single design.
-        const bool stacked = testStackedPatternLayout;
-        const int headerHeight = stacked ? 52 : 68;
+        // Shared two-row settings and fixed 16-column lane geometry.
+        // Both pages use the same renderer, label hierarchy and positions.
+        constexpr int headerHeight = 52, laneH = 106, laneTop = 202, centreOffset = 54;
+        constexpr int finalLaneTop = 422, finalLaneH = 80;
         const auto sharedBox = [&] (const juce::String& title, int c0, int n)
         {
-            if (! stacked)
-                return boxSpan (gr, { { title, c0 } }, c0, n, 146, headerHeight);
             Box b { e1 (c0) + 2, 146, 60 * n - 4, headerHeight, 148 };
             frame (gr, kGrey, b.x, b.y, b.w, b.h);
             record (LayoutItem::frame, "frames", title, sc (b.x, b.y, b.w, b.h),
@@ -2481,11 +2468,24 @@ namespace ambika_plugin
         };
         const auto tintedHeader = [&] (const Box& b, const std::vector<Col>& cols, const juce::String& title)
         {
-            if (! stacked) return;
             for (const auto& c : cols)
             {
                 const int x0 = juce::jmax (c.x + 1, b.x + 1), x1 = juce::jmin (c.x + c.w, b.x + b.w - 1);
                 fill (gr, stripInk (title), x0, b.top, x1 - x0, kLine);
+            }
+        };
+        const auto stepLane = [&] (int y, const juce::String& title, const juce::String& prefix,
+                                   const juce::String& sec, int sequence)
+        {
+            boxSpan (gr, { { title, 0 } }, 0, 16, y, laneH);
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto step = juce::String (i + 1);
+                const int cy = y + centreOffset;
+                knob (gr, i, 1, partParameter (prefix + step), step, sec, {}, {}, 0, cy);
+                const auto ledBox = sc (cx1 (i) - 4, cy - 34, 8, 8);
+                gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), ledBox.getX(), ledBox.getY());
+                record (LayoutItem::led, "sequencer-step-led", prefix + step, ledBox, {}, {}, false);
             }
         };
         const auto a = sharedBox ("ARPEGGIATOR", 0, 10);
@@ -2515,7 +2515,7 @@ namespace ambika_plugin
                                     { e1 (13), 60, true }, { e1 (14), 118, true } };
         field (gr, l, lc, l.top, 2, -1, true);
         tintedHeader (l, lc, "LENGTH");
-        const char* lheads[5] = { stacked ? "SEQ1 LEN" : "SEQ 1", stacked ? "SEQ2 LEN" : "SEQ 2", stacked ? "PATT LEN" : "NOTES", "BPM", "RAGA" };
+        const char* lheads[5] = { "SEQ1 LEN", "SEQ2 LEN", "PATT LEN", "BPM", "RAGA" };
         juce::RangedAudioParameter* lparams[5] = { partParameter ("seq1_length"), partParameter ("seq2_length"),
                                                    partParameter ("pattern_length"), parameter (kTempoId),
                                                    partParameter ("part_raga") };
@@ -2530,26 +2530,10 @@ namespace ambika_plugin
         }
         if (subPage == 1)
         {
-            const int laneH = stacked ? 106 : 98;
-            const int laneTop = 146 + headerHeight + 4;
-            const int centreOffset = 54;
-            const auto compactLane = [&] (int y, const juce::String& title, const juce::String& prefix, const juce::String& sec)
-            {
-                boxSpan (gr, { { title, 0 } }, 0, 16, y, laneH);
-                for (int i = 0; i < 16; ++i)
-                {
-                    const auto step = juce::String (i + 1);
-                    const int cy = y + centreOffset;
-                    knob (gr, i, 1, partParameter (prefix + step), step, sec, {}, {}, 0, cy, ! stacked);
-                    const auto ledBox = sc (cx1 (i) - 4, cy - 34, 8, 8);
-                    gr.drawImageAt (sprite (lit[2][i] ? Led::On : Led::Off), ledBox.getX(), ledBox.getY());
-                    record (LayoutItem::led, "patt-step-led", prefix + step, ledBox, {}, {}, false);
-                }
-            };
-            compactLane (laneTop, "NOTES", "pattern_note", "note");
-            compactLane (laneTop + laneH + 4, "VELOCITY", "pattern_velocity", "velocity");
-            constexpr int gateTop = 422, gateKeyY = gateTop + 35;
-            boxSpan (gr, { { "GATE", 0 } }, 0, 16, gateTop, 80);
+            stepLane (laneTop, "NOTES", "pattern_note", "note", 2);
+            stepLane (laneTop + laneH + 4, "VELOCITY", "pattern_velocity", "velocity", 2);
+            constexpr int gateKeyY = finalLaneTop + 35;
+            boxSpan (gr, { { "GATE", 0 } }, 0, 16, finalLaneTop, finalLaneH);
             for (int i = 0; i < 16; ++i)
             {
                 const juce::String step (i + 1);
@@ -2594,23 +2578,32 @@ namespace ambika_plugin
             }
             return;
         }
-        const int previewY = 146 + headerHeight + 4;
-        frame (gr, kGrey, a.x, previewY, a.w, 262 - previewY);
-        frame (gr, kGrey, l.x, previewY, l.w, 262 - previewY);
-        if (auto* p = partParameter ("arp_pattern"))
-        {
-            const int n = juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
-            const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[n];
-            juce::String shape;
-            for (int s = 0; s < 16; ++s)
-                shape << (((bits >> s) & 1u) != 0 ? "X" : ".");
-            text (gr, "PATTERN " + juce::String (n + 1) + ":  " + shape, a.x + 6, 146 + headerHeight + 13, kGrey);
-        }
-        text (gr, "CLICK A VALUE, THEN DRAG OR WHEEL", a.x + 6, 146 + headerHeight + 31, kGrey);
+        stepLane (laneTop, "SEQUENCE 1", "seq1_step", "seq 1", 0);
+        stepLane (laneTop + laneH + 4, "SEQUENCE 2", "seq2_step", "seq 2", 1);
 
-        text (gr, "STEPS PLAYED PER LANE", l.x + 6, 146 + headerHeight + 13, kGrey);
-        steps (2, "SEQUENCE 1", "seq1_step", "seq 1", 0);
-        steps (3, "SEQUENCE 2", "seq2_step", "seq 2", 1);
+        // The existing rhythm is a read-only preview, not sixteen new
+        // editable parameters. Show its bits at the same column centres as
+        // the gate lane, with muted indices and bright active symbols.
+        auto* rhythm = partParameter ("arp_pattern");
+        const int n = rhythm != nullptr
+            ? juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, juce::roundToInt (rhythm->convertFrom0to1 (rhythm->getValue())))
+            : 0;
+        const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[n];
+        const auto preview = boxSpan (gr, { { "ARP RHYTHM", 0 } }, 0, 16, finalLaneTop, finalLaneH);
+        const auto caption = "PATTERN " + juce::String (n + 1) + "  /  READ ONLY";
+        text (gr, caption, preview.x + preview.w - 6 - width1 (caption), preview.y + 5, kLegend);
+        for (int i = 0; i < 16; ++i)
+        {
+            const int cx = cx1 (i);
+            const bool on = ((bits >> i) & 1u) != 0;
+            const int markerY = finalLaneTop + 29;
+            fill (gr, kHeld, cx - 24, markerY, 48, 22);
+            frame (gr, kLit, cx - 24, markerY, 48, 22);
+            text (gr, on ? "X" : ".", cx, markerY + 8, on ? kLegend : kGrey, true);
+            text (gr, juce::String (i + 1), cx, finalLaneTop + 65, kGrey, true);
+            record (LayoutItem::text, "arp-rhythm-preview", juce::String (i + 1),
+                    sc (cx - 24, markerY, 48, 22), sc (cx - 2, markerY + 8, 5, 7), {}, false);
+        }
     }
 
     void HardwarePanelView::multiPage (juce::Graphics& gr)

@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -282,6 +283,8 @@ namespace
 #endif
 }
 
+#include "arp170_replay.h"
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -303,6 +306,16 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    if (const char* replay = std::getenv ("SHAMBIKA_QA_ARP170_REPLAY"))
+    {
+        const int rc = runArp170Replay(replay);
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        return rc;
+    }
 
     // Reproduce Renoise's actual VST3 loop contract: a 2-quarter-note
     // cycle at 125 BPM, PPQ wrapping inside a 256-sample block, and the

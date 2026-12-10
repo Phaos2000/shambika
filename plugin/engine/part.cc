@@ -414,23 +414,7 @@ void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
   }
   if (!keep_generated_note) previous_generated_note_ = 0xff;
   TouchClock();
-  // The next pulse represents next_tick itself, not next_tick + 1.
-  // Clear the previous interval on Start/Continue/SPP/host discontinuity.
-  TouchLfos();
-  midi_clock_tick_duration_ = 0;
-  pulse_period_ = 0;
-  pulse_seen_ = false;
-  for (uint8_t i = 0; i < kNumLfos; ++i) {
-    const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
-    const uint8_t next = static_cast<uint8_t>(next_tick % length);
-    lfo_step_[i] = static_cast<uint8_t>((next + length - 1) % length);
-    pulse_cycle_[i] = false;
-    pulse_offset_[i] = 0;
-    host_lfo_[i].Reset();
-    if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
-      lfo_[i].set_phase(static_cast<uint16_t>((uint32_t(next) << 16) / length));
-    }
-  }
+  ReanchorHostLfos(next_tick);
   // Steps already played before next_tick, and where the next one falls.
   const uint32_t prescaler = midi_clock_prescaler_;
   uint32_t step = next_tick / prescaler;
@@ -449,6 +433,26 @@ void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
   if (!keep_arpeggio) {
     arp_direction_ = settings_.arp_direction == ARPEGGIO_DIRECTION_DOWN ? -1 : 1;
     StartArpeggio();
+  }
+}
+
+void Part::ReanchorHostLfos(uint32_t next_tick) {
+  // The next pulse represents next_tick itself, not next_tick + 1.
+  // Clear the previous interval on Start/Continue/SPP/host discontinuity.
+  TouchLfos();
+  midi_clock_tick_duration_ = 0;
+  pulse_period_ = 0;
+  pulse_seen_ = false;
+  for (uint8_t i = 0; i < kNumLfos; ++i) {
+    const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
+    const uint8_t next = static_cast<uint8_t>(next_tick % length);
+    lfo_step_[i] = static_cast<uint8_t>((next + length - 1) % length);
+    pulse_cycle_[i] = false;
+    pulse_offset_[i] = 0;
+    host_lfo_[i].Reset();
+    if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
+      lfo_[i].set_phase(static_cast<uint16_t>((uint32_t(next) << 16) / length));
+    }
   }
 }
 
@@ -641,6 +645,25 @@ void Part::StepArpeggio() {
       }
     }
   }
+}
+
+void Part::ClockHost(uint64_t tick) {
+  Random::ScopedState random(*controller_rng_);
+  const uint32_t divider = midi_clock_prescaler_ ? midi_clock_prescaler_ : 1;
+  midi_clock_counter_ = static_cast<uint8_t>(tick % divider);
+  if (!midi_clock_counter_) {
+    // In a DAW, the actual musical grid owns rhythm and sequence phase.
+    // Never derive either from the number of callbacks since a reset.
+    const uint64_t step = tick / divider;
+    for (uint8_t i = 0; i < kNumSequences; ++i) {
+      const uint8_t length = settings_.sequence_length[i] ? settings_.sequence_length[i] : 1;
+      sequencer_step_[i] = static_cast<uint8_t>(step % length);
+    }
+    arp_pattern_mask_ = static_cast<uint16_t>(1u << (step % 16));
+    ClockSequencer();
+    ClockArpeggiator();
+  }
+  midi_clock_tick_duration_ = 0;
 }
 
 void Part::Clock(bool host_clock) {

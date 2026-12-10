@@ -22,6 +22,7 @@
 #include "analog.h"
 #include "part.h"
 #include "resampler.h"
+#include "host_sequencer_clock.h"
 #include "voice_card.h"
 
 namespace ambika {
@@ -146,7 +147,8 @@ class Engine : private PartNoteSink {
   // their grid but preserves an already-held ARP note and melodic phase.
   // While stopped the clock runs free at the tempo.
   void SetTransport(bool playing, double ppq_position, bool discontinuity = false,
-                    bool loop_wrap = false, bool preserve_arpeggiator = false);
+                    uint32_t loop_wraps = 0, bool preserve_arpeggiator = false,
+                    HostCycle cycle = {}, bool authoritative_position = false);
   // External MIDI clock is event-driven: never interpolate missing pulses.
   void SetExternalClock(bool enabled);
   void ExternalClockStart(uint32_t next_tick = 0);
@@ -301,9 +303,10 @@ class Engine : private PartNoteSink {
   uint8_t note_voices_[16 + kNumParts][128];  // Cards each held note plays, by slot.
   uint8_t lfo_refresh_cycle_ = 0;
   double tempo_bpm_ = 120.0;
-  double song_ticks_ = 0.0;   // Clock position in ticks (24 per quarter note).
-  double host_lfo_ticks_ = 0.0;  // Next native input block on the DAW grid.
-  int64_t next_tick_ = 0;     // Next tick to send to the parts.
+  double song_ticks_ = 0.0;   // Standalone/free-running clock only.
+  double host_lfo_ticks_ = 0.0;  // Native time anchored to the DAW each callback.
+  int64_t next_tick_ = 0;     // Standalone/free-running pulse cursor.
+  HostSequencerClock host_clock_;  // Exactly-once host grid event cursor.
   bool transport_playing_ = false;
   bool external_clock_ = false;
   bool external_running_ = false;

@@ -223,6 +223,8 @@ class Part {
 
   // Called on every MIDI clock tick (24 per quarter note).
   void Clock(bool host_clock = false);
+  void ClockHost(uint64_t tick);  // A host-grid event, not an inferred pulse count.
+  void ReanchorHostLfos(uint32_t next_tick);
   void set_smooth_sync_lfos(bool on) { smooth_sync_lfos_ = on; }
   bool smooth_sync_lfos() const { return smooth_sync_lfos_; }
 

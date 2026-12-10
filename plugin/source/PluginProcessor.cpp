@@ -1838,11 +1838,13 @@ namespace ambika_plugin
         // is delivered in event order below, not pre-scanned from the future.
         // With neither source, the BPM knob/host tempo drives the internal clock.
         bool playing = false, hostTempo = false, discontinuity = false, nextHostSampleValid = false;
-        bool hostLooping = false, loopWrap = false;
+        bool hostLooping = false;
+        uint32_t loopWraps = 0;
         double ppq = 0.0, hostBpm = 0.0;
         bool nextHostPpqValid = false;
         const double previousExpectedHostPpq = expectedHostPpq;
         const double previousExpectedHostPpqTolerance = expectedHostPpqTolerance;
+        const double previousExpectedHostPpqAdvance = expectedHostPpqAdvance;
         const bool previousExpectedHostPpqValid = expectedHostPpqValid;
         juce::Optional<juce::AudioPlayHead::LoopPoints> hostLoopPoints;
         if (auto* host = getPlayHead())
@@ -1879,7 +1881,8 @@ namespace ambika_plugin
                     if (hostTempo && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
                     {
                         const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
-                        expectedHostPpq = ppq + numSamples * ppqPerSample;
+                        expectedHostPpqAdvance = numSamples * ppqPerSample;
+                        expectedHostPpq = ppq + expectedHostPpqAdvance;
                         // Permit two samples of host timestamp rounding, not
                         // a whole MIDI tick. The previous block's tempo
                         // predicts the next position across a tempo change.
@@ -1902,18 +1905,33 @@ namespace ambika_plugin
             const double loopStart = hostLoopPoints->ppqStart;
             const double loopEnd = hostLoopPoints->ppqEnd;
             const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
-            const double blockPpq = numSamples * ppqPerSample;
+            const double blockPpq = previousExpectedHostPpqAdvance;
             const double tolerance = std::max (previousExpectedHostPpqTolerance,
                                                2.0 * ppqPerSample);
-            const double beforeWrap = previousExpectedHostPpq - loopEnd;
-            const double afterWrap = ppq - loopStart;
-            const bool withinBlock = beforeWrap >= -tolerance && afterWrap >= -tolerance
-                && beforeWrap <= blockPpq + tolerance && afterWrap <= blockPpq + tolerance;
-            const bool spansBlock = std::abs (beforeWrap + afterWrap - blockPpq) <= 2.0 * tolerance
-                || (std::abs (beforeWrap) <= tolerance && std::abs (afterWrap) <= tolerance);
-            loopWrap = std::isfinite (loopStart) && std::isfinite (loopEnd)
-                && loopEnd > loopStart && withinBlock && spansBlock;
+            const auto declared = ambika::plugin::HostCycle::FromPpq (loopStart, loopEnd);
+            // The same physical instant is expressed in two cycle coordinate
+            // systems. Count the complete cycle translations; do not guess
+            // from the location of a MIDI event or the host sample counter.
+            if (declared.valid() && blockPpq > 0.0 &&
+                previousExpectedHostPpq >= loopEnd - tolerance &&
+                previousExpectedHostPpq - blockPpq <= loopEnd + tolerance &&
+                ppq >= loopStart - tolerance && ppq <= loopEnd + tolerance)
+            {
+                const double length = loopEnd - loopStart;
+                const double wraps = std::round ((previousExpectedHostPpq - ppq) / length);
+                if (wraps >= 1.0 && wraps <= UINT32_MAX &&
+                    wraps <= std::ceil (blockPpq / length) + 1.0 &&
+                    std::abs (previousExpectedHostPpq - ppq - wraps * length) <= 2.0 * tolerance)
+                    loopWraps = static_cast<uint32_t> (wraps);
+            }
         }
+        // PPQ, not a possibly monotonic or rebased sample counter, owns
+        // musical continuity. A confirmed cycle is not a seek.
+        const bool authoritativePosition = playing && nextHostPpqValid
+            && previousExpectedHostPpqValid;
+        if (authoritativePosition)
+            discontinuity = loopWraps == 0 &&
+                std::abs (ppq - previousExpectedHostPpq) > previousExpectedHostPpqTolerance;
         expectedHostSampleValid = nextHostSampleValid;
         expectedHostPpqValid = nextHostPpqValid;
         if (! hostTempo)
@@ -1931,8 +1949,11 @@ namespace ambika_plugin
         // A host can deliver a first Note On before its playing flag or
         // transport frame settles. Protect that hit from the next callback's
         // start/forward-jump reset, while still re-anchoring host clock state.
-        engine->SetTransport (playing, ppq, discontinuity, loopWrap,
-                              noteOnInPreviousBlock);
+        const auto cycle = hostLooping && hostLoopPoints
+            ? ambika::plugin::HostCycle::FromPpq (hostLoopPoints->ppqStart, hostLoopPoints->ppqEnd)
+            : ambika::plugin::HostCycle{};
+        engine->SetTransport (playing, ppq, discontinuity, loopWraps,
+                              noteOnInPreviousBlock, cycle, authoritativePosition);
 
         const size_t stride = left.size();
         int writtenDirect = directMask;

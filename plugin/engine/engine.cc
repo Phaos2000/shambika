@@ -70,6 +70,7 @@ void Engine::Init(double host_sample_rate) {
   lfo_refresh_cycle_ = 0;
   song_ticks_ = 0.0;
   host_lfo_ticks_ = 0.0;
+  host_clock_.Reset(0.0, {});
   next_tick_ = 0;
   transport_playing_ = false;
   external_clock_ = false;
@@ -178,37 +179,46 @@ double Engine::GrooveRate(int64_t tick) const {
 }
 
 void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
-                           bool loop_wrap, bool preserve_arpeggiator) {
-  const bool preserve_arp = loop_wrap || preserve_arpeggiator;
-  const double ticks = ppq_position * 24.0;
+                           uint32_t loop_wraps, bool preserve_arpeggiator,
+                           HostCycle cycle, bool authoritative_position) {
+  if (!std::isfinite(ppq_position) || std::fabs(ppq_position) > 1.0e9)
+    playing = false;
+  const double ticks = playing ? ppq_position * 24.0 : 0.0;
+  const bool loop_wrap = loop_wraps != 0;
   if (playing) {
-    // Re-anchor at every host callback, not just at transport jumps.
-    // Account for native blocks already produced for the SRC, but do not
-    // change its latency, buffer contents, or the sequencer clock.
+    // One native timebase for the host-synchronized clock domains. This is
+    // the existing qualified LFO anchor, including the SRC native offset.
     const double native_offset = resamplers_->left.input_frames_ahead_of_host();
-    host_lfo_ticks_ = ticks + native_offset * (tempo_bpm_ * 24.0 / 60.0)
+    const double native_ticks = ticks + native_offset * (tempo_bpm_ * 24.0 / 60.0)
         / (kNativeSampleRate * oversampling_);
-  }
-  if (playing && !transport_playing_) {
-    // Start: the sequencers take their place at the song position.
-    free_running_ = false;
-    song_ticks_ = ticks;
-    next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
-    for (uint8_t i = 0; i < kNumParts; ++i) {
-      parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
-                      preserve_arp);
-    }
-  } else if (playing) {
-    // A seek restarts all sequencers. A confirmed loop wrap repositions the
-    // rhythm grid but preserves any active arpeggio note and melodic phase.
-    if (loop_wrap || discontinuity || std::fabs(ticks - song_ticks_) > 1.0) {
-      song_ticks_ = ticks;
-      next_tick_ = static_cast<int64_t>(std::ceil(ticks - 1e-9));
+    const bool start = !transport_playing_;
+    // Standalone engine callers do not supply a callback continuity
+    // observation. Retain their position-jump contract; the plugin always
+    // supplies the host's explicit continuity observation when available.
+    const bool legacy_seek = !authoritative_position && !loop_wrap &&
+        std::fabs(native_ticks - host_lfo_ticks_) > 1.0;
+    const bool explicit_reset = start || (discontinuity && !loop_wrap) ||
+        (!start && legacy_seek);
+    if (explicit_reset || !host_clock_.Observe(ticks, cycle, loop_wraps)) {
+      const bool previous_free_tick = start && free_running_ &&
+          preserve_arpeggiator && next_tick_ > 0 && ticks >= 0.0 && ticks < 1.0;
+      free_running_ = false;
+      host_clock_.Reset(ticks, cycle, previous_free_tick ? 1 :
+          std::numeric_limits<int64_t>::min());
+      const auto grid = HostSequencerClock::FirstAtOrAfter(ticks);
       for (uint8_t i = 0; i < kNumParts; ++i) {
-        parts_[i].Start(static_cast<uint32_t>(next_tick_ < 0 ? 0 : next_tick_),
-                        preserve_arp);
+        parts_[i].Start(static_cast<uint32_t>(grid < 0 ? 0 : grid),
+                        loop_wrap || preserve_arpeggiator);
       }
+    } else if (loop_wrap) {
+      // An ordinary cycle is not a sequencer restart. Keep held notes,
+      // melodic phase and the pending event cursor. Retain the existing
+      // host-LFO reset semantics independently of rhythm/event ownership.
+      const auto grid = HostSequencerClock::FirstAtOrAfter(ticks);
+      for (uint8_t i = 0; i < kNumParts; ++i)
+        parts_[i].ReanchorHostLfos(static_cast<uint32_t>(grid < 0 ? 0 : grid));
     }
+    host_lfo_ticks_ = native_ticks;
   } else if (transport_playing_) {
     // Stop is All Notes Off with the pedal lifted (firmware Multi::Stop).
     ReleaseAllocatedVoices((1 << kNumVoices) - 1);
@@ -691,7 +701,17 @@ void Engine::RenderControlBlock() {
   // Ticks due by the start of this block, then advance the clock.
   // With the host stopped the clock runs only while free-running
   // (firmware Multi::Clock with running_ set).
-  const bool clocked = !external_clock_ && (transport_playing_ || free_running_);
+  if (!external_clock_ && transport_playing_) {
+    // Only the host's anchored native time makes a host-grid event due.
+    // Consuming a grid event is independent of audio callback boundaries.
+    int64_t tick = 0;
+    while (host_clock_.PopDue(host_lfo_ticks_, tick)) {
+      if (tick < 0) continue;  // count-in, not part of the song
+      for (uint8_t i = 0; i < kNumParts; ++i)
+        parts_[i].ClockHost(static_cast<uint64_t>(tick));
+    }
+  }
+  const bool clocked = !external_clock_ && !transport_playing_ && free_running_;
   while (clocked && static_cast<double>(next_tick_) <= song_ticks_) {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
@@ -700,7 +720,7 @@ void Engine::RenderControlBlock() {
     if (!in_song) {
       continue;
     }
-    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock(transport_playing_);
+    for (uint8_t i = 0; i < kNumParts; ++i) parts_[i].Clock(false);
     if (free_running_) {
       // No key held anywhere for more than 4 beats (the hardware's default
       // clock release): the clock stops and the next key restarts it.
@@ -714,8 +734,8 @@ void Engine::RenderControlBlock() {
     }
   }
   double advance = tempo_bpm_ * 24.0 / 60.0 / control_rate;
-  if (external_clock_) {
-    // External pulses alone advance the sequencers and synced LFO phase.
+  if (external_clock_ || transport_playing_) {
+    // Neither clock domain advances the standalone accumulator.
   } else if (free_running_ && groove_amount_ != 0) {
     // The internal clock swings: each tick lasts as long as its groove step
     // (firmware tick_duration_table_), crossing tick boundaries exactly.

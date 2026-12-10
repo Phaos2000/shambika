@@ -435,6 +435,8 @@ namespace ambika_plugin
         double expectedHostPpq = 0.0, expectedHostPpqTolerance = 0.0;
         double expectedHostPpqAdvance = 0.0;
         bool expectedHostPpqValid = false;
+        double lastHostBpm = 0.0;
+        ambika::plugin::HostCycle lastHostCycle {};
         // A host may deliver a first Note On before its playing flag or
         // transport frame settles. Preserve a held ARP through the following
         // one-callback start/discontinuity re-anchor.

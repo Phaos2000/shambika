@@ -632,6 +632,8 @@ namespace ambika_plugin
             sampleClock = 0;
             expectedHostSampleValid = false;
             expectedHostPpqValid = false;
+            lastHostBpm = 0.0;
+            lastHostCycle = {};
             noteOnInPreviousBlock = false;
             transportSampleRate = sampleRate;
             for (auto& values : appliedValues)
@@ -1838,7 +1840,6 @@ namespace ambika_plugin
         // is delivered in event order below, not pre-scanned from the future.
         // With neither source, the BPM knob/host tempo drives the internal clock.
         bool playing = false, hostTempo = false, discontinuity = false, nextHostSampleValid = false;
-        bool hostLooping = false;
         uint32_t loopWraps = 0;
         double ppq = 0.0, hostBpm = 0.0;
         bool nextHostPpqValid = false;
@@ -1846,50 +1847,84 @@ namespace ambika_plugin
         const double previousExpectedHostPpqTolerance = expectedHostPpqTolerance;
         const double previousExpectedHostPpqAdvance = expectedHostPpqAdvance;
         const bool previousExpectedHostPpqValid = expectedHostPpqValid;
-        juce::Optional<juce::AudioPlayHead::LoopPoints> hostLoopPoints;
-        if (auto* host = getPlayHead())
+        const auto previousCycle = lastHostCycle;
+        ambika::plugin::HostCycle cycle{};
+        auto* host = getPlayHead();
+        const auto position = host ? host->getPosition()
+            : juce::Optional<juce::AudioPlayHead::PositionInfo>{};
+        if (position)
         {
-            if (auto position = host->getPosition())
+            if (position->getIsLooping())
             {
-                hostLooping = position->getIsLooping();
-                hostLoopPoints = position->getLoopPoints();
-                if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
+                if (auto points = position->getLoopPoints())
+                    cycle = ambika::plugin::HostCycle::FromPpq (points->ppqStart, points->ppqEnd);
+                if (!cycle.valid() && previousExpectedHostPpqValid && position->getIsPlaying())
+                    cycle = previousCycle;
+            }
+            if (auto bpm = position->getBpm(); bpm && std::isfinite (*bpm) && *bpm >= 1.0 && *bpm <= 1000.0)
+            {
+                hostBpm = *bpm;
+                hostTempo = true;
+            }
+            if (auto songPosition = position->getPpqPosition(); songPosition && std::isfinite (*songPosition)
+                && std::abs (*songPosition) <= 1.0e9 && position->getIsPlaying())
+            {
+                playing = true;
+                ppq = *songPosition;
+            }
+        }
+        else if (host && previousExpectedHostPpqValid)
+            cycle = previousCycle;
+
+        // An unavailable observation is not a transport Stop. Continue from
+        // the last reliable musical prediction only while the host remains
+        // attached and has not explicitly reported Stop. A newly reported
+        // valid PPQ remains authoritative, including a genuine seek.
+        if (!playing && host && (!position || position->getIsPlaying())
+            && previousExpectedHostPpqValid && std::isfinite (previousExpectedHostPpq))
+        {
+            ppq = previousExpectedHostPpq;
+            const double eps = ambika::plugin::HostSequencerClock::kGridEpsilon / 24.0;
+            // Only extrapolate a wrap on the previously observed active
+            // topology. A new loop edit cannot imply an earlier traversal.
+            if (cycle.valid() && cycle == previousCycle && ppq >= cycle.end / 24.0 - eps)
+            {
+                const double start = cycle.start / 24.0;
+                const double length = cycle.length() / 24.0;
+                double phase = std::fmod (ppq - start, length);
+                if (phase < 0.0) phase += length;
+                if (phase >= length - eps) phase = 0.0;
+                ppq = start + phase;
+            }
+            playing = std::abs (ppq) <= 1.0e9;
+        }
+        if (playing && !hostTempo && previousExpectedHostPpqValid)
+        {
+            hostBpm = lastHostBpm;
+            hostTempo = std::isfinite (hostBpm) && hostBpm >= 1.0 && hostBpm <= 1000.0;
+        }
+        if (hostTempo)
+            engine->SetTempo (hostBpm);
+        if (playing)
+        {
+            if (position)
+                if (auto sample = position->getTimeInSamples(); sample && *sample <= INT64_MAX - numSamples)
                 {
-                    engine->SetTempo (*bpm);
-                    hostBpm = *bpm;
-                    hostTempo = true;
+                    // Musical continuity outranks a rebased sample counter.
+                    const bool musicalContinuity = previousExpectedHostPpqValid
+                        && std::abs (ppq - previousExpectedHostPpq) <= previousExpectedHostPpqTolerance;
+                    discontinuity = expectedHostSampleValid && *sample != expectedHostSample
+                        && !musicalContinuity;
+                    expectedHostSample = *sample + numSamples;
+                    nextHostSampleValid = true;
                 }
-                if (auto songPosition = position->getPpqPosition(); songPosition && std::isfinite (*songPosition)
-                    && std::abs (*songPosition) <= 1.0e9 && position->getIsPlaying())
-                {
-                    playing = true;
-                    ppq = *songPosition;
-                    if (auto sample = position->getTimeInSamples(); sample && *sample <= INT64_MAX - numSamples)
-                    {
-                        // The sample counter may be rounded or rebased even
-                        // when musical time is continuous. Resetting on that
-                        // alone restarts the arpeggio's melody at bar edges.
-                        // Preserve genuine seeks/loop wraps: a discontinuous
-                        // PPQ position still goes through the existing reset.
-                        const bool musicalContinuity = expectedHostPpqValid
-                            && std::abs (ppq - expectedHostPpq) <= expectedHostPpqTolerance;
-                        discontinuity = expectedHostSampleValid && *sample != expectedHostSample
-                            && ! musicalContinuity;
-                        expectedHostSample = *sample + numSamples;
-                        nextHostSampleValid = true;
-                    }
-                    if (hostTempo && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
-                    {
-                        const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
-                        expectedHostPpqAdvance = numSamples * ppqPerSample;
-                        expectedHostPpq = ppq + expectedHostPpqAdvance;
-                        // Permit two samples of host timestamp rounding, not
-                        // a whole MIDI tick. The previous block's tempo
-                        // predicts the next position across a tempo change.
-                        expectedHostPpqTolerance = 2.0 * ppqPerSample;
-                        nextHostPpqValid = true;
-                    }
-                }
+            if (hostTempo && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
+            {
+                const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
+                expectedHostPpqAdvance = numSamples * ppqPerSample;
+                expectedHostPpq = ppq + expectedHostPpqAdvance;
+                expectedHostPpqTolerance = 2.0 * ppqPerSample;
+                nextHostPpqValid = true;
             }
         }
         // A loop wrap is not an arbitrary seek. Renoise reports the PPQ
@@ -1898,17 +1933,17 @@ namespace ambika_plugin
         // both positions straddle the host's declared loop points within one
         // processing block. This remains valid with either project-relative
         // or monotonic host sample counters.
-        if (playing && hostLooping && hostLoopPoints && hostTempo
+        if (playing && cycle.valid() && hostTempo
             && previousExpectedHostPpqValid
             && std::isfinite (transportSampleRate) && transportSampleRate > 0.0)
         {
-            const double loopStart = hostLoopPoints->ppqStart;
-            const double loopEnd = hostLoopPoints->ppqEnd;
+            const double loopStart = cycle.start / 24.0;
+            const double loopEnd = cycle.end / 24.0;
             const double ppqPerSample = hostBpm / (60.0 * transportSampleRate);
             const double blockPpq = previousExpectedHostPpqAdvance;
             const double tolerance = std::max (previousExpectedHostPpqTolerance,
                                                2.0 * ppqPerSample);
-            const auto declared = ambika::plugin::HostCycle::FromPpq (loopStart, loopEnd);
+            const auto declared = cycle;
             // The same physical instant is expressed in two cycle coordinate
             // systems. Count the complete cycle translations; do not guess
             // from the location of a MIDI event or the host sample counter.
@@ -1934,6 +1969,11 @@ namespace ambika_plugin
                 std::abs (ppq - previousExpectedHostPpq) > previousExpectedHostPpqTolerance;
         expectedHostSampleValid = nextHostSampleValid;
         expectedHostPpqValid = nextHostPpqValid;
+        lastHostBpm = playing && hostTempo ? hostBpm : 0.0;
+        lastHostCycle = playing && cycle.valid() &&
+            (ppq * 24.0 < cycle.end || (previousCycle == cycle &&
+             ppq * 24.0 <= cycle.end + ambika::plugin::HostSequencerClock::kGridEpsilon))
+            ? cycle : ambika::plugin::HostCycle{};
         if (! hostTempo)
             engine->SetTempo ((double) renderFrame.bpm);
         if (playing) midiClock.takePosition();
@@ -1949,9 +1989,6 @@ namespace ambika_plugin
         // A host can deliver a first Note On before its playing flag or
         // transport frame settles. Protect that hit from the next callback's
         // start/forward-jump reset, while still re-anchoring host clock state.
-        const auto cycle = hostLooping && hostLoopPoints
-            ? ambika::plugin::HostCycle::FromPpq (hostLoopPoints->ppqStart, hostLoopPoints->ppqEnd)
-            : ambika::plugin::HostCycle{};
         engine->SetTransport (playing, ppq, discontinuity, loopWraps,
                               noteOnInPreviousBlock, cycle, authoritativePosition);
 

@@ -125,7 +125,29 @@ jobs:
           [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
           $PSNativeCommandUseErrorActionPreference=$false
           $tests=@('ambika_engine_test','ambika_host_lfo_timing','ambika_host_lfo_processor','ambika_lfo_compat_processor','ambika_arp_loop_wrap','ambika_arp_start_reset','ambika_pattern_loop_wrap')
-          & ctest --test-dir build -C Release -V -R ('^('+($tests -join '|')+')      - name: Existing preset manager integration regression
+          & ctest --test-dir build -C Release -V -R ('^('+($tests -join '|')+')$') --timeout 900 *> evidence/clock-engine-ctest.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/clock-engine-ctest.log|Where-Object {$_ -match 'VERDICT|ARP_LOOP_WRAP:|ARP_START_RESET:|PATTERN_LOOP_WRAP:|tests passed|Passed '}
+          if($rc){throw 'Focused clock and engine regression failed'}
+          foreach($test in $tests){if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch $test)){throw "Test missing: $test"}}
+          if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch '0 tests failed out of 7')){throw 'Expected exactly seven focused CTests'}
+          $pulse=@(Get-Content evidence/clock-engine-ctest.log|Where-Object {$_ -match '^\d+: PULSE,processor,'}|ForEach-Object {$_ -replace '^\d+: ','' -replace ',(PASS|FAIL)$',''})
+          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($pulse -join [char]10)))).Replace('-','').ToLowerInvariant()
+          if($pulse.Count -ne 306 -or $hash -ne 'b19b03670b76594c9f1ea8fc107268d0425b5dd6447c4f7ef5e3480c091842dc'){throw 'R10 external MIDI timing witness differs'}
+          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe'|Where-Object FullName -match '\\Release\\')
+          if($x.Count -ne 1){throw 'Expected one native processor fixture'}
+          $env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS='1'
+          try{
+            & $x[0].FullName *> evidence/transport-gaps.log
+            $gapExit=$LASTEXITCODE
+          }finally{Remove-Item Env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS -ErrorAction SilentlyContinue}
+          $rows=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_RESULT '})
+          $controls=@($rows|Where-Object {$_ -match '^HOST_GAP_RESULT gap=0 .* PASS$'})
+          $markers=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_VERDICT '})
+          $markers|Write-Host
+          if($gapExit -ne 0 -or $rows.Count -ne 128 -or $controls.Count -ne 16 -or $markers.Count -ne 1 -or $markers[0] -ne 'HOST_GAP_VERDICT cases=128 failed=0 control_failed=0 PASS'){throw 'R10 host observation qualification failed'}
+          [ordered]@{focused_ctest=7;host_gaps=128;controls=16;external_pulse_rows=$pulse.Count;external_pulse_hash=$hash;accepted_stress_run='48474645658';stress_cases_reused=386;expected_events_reused=68015;native_lfo_loop_and_compat_reused='48471407909';pass=$true}|ConvertTo-Json -Depth 4|Set-Content evidence/focused-qualification.json
+      - name: Existing preset manager integration regression
         id: preset
         continue-on-error: true
         shell: pwsh
@@ -190,265 +212,6 @@ jobs:
         shell: pwsh
         run: |
           $r=[ordered]@{source=$env:CANONICAL_SOURCE;tree=$env:CANONICAL_TREE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;clock_engine='${{ steps.safety.outcome }}';preset_ctest='${{ steps.preset.outcome }}';package_state='${{ steps.package.outcome }}';help_source_reuse='${{ steps.help.outcome }}';r10_personal_acceptance='ACCEPTED_PRIOR_R10';final_package_personal_acceptance='OPEN';extended_160_case_qa='OPEN_UNEXECUTED';validators='${{ steps.validators.outcome }}';physical_asio='OPEN';reaper_physical_project='OPEN';package_ui_200_percent='OPEN'}
-          New-Item -ItemType Directory -Force evidence|Out-Null
-          $r|ConvertTo-Json|Set-Content evidence/terminal.json
-          $r|ConvertTo-Json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Shambika-025-final-r10-ui-windows-evidence
-          path: evidence/
-          if-no-files-found: error
-          retention-days: 30
-      - name: Require integrated qualification
-        if: always()
-        shell: pwsh
-        run: |
-          $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
-          if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}
-) --timeout 900 *> evidence/clock-engine-ctest.log
-          $rc=$LASTEXITCODE
-          Get-Content evidence/clock-engine-ctest.log|Where-Object {$_ -match 'VERDICT|ARP_LOOP_WRAP:|ARP_START_RESET:|PATTERN_LOOP_WRAP:|tests passed|Passed '}
-          if($rc){throw 'Focused clock and engine regression failed'}
-          foreach($test in $tests){if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch $test)){throw "Test missing: $test"}}
-          if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch '0 tests failed out of 7')){throw 'Expected exactly seven focused CTests'}
-          $pulse=@(Get-Content evidence/clock-engine-ctest.log|Where-Object {$_ -match '^\d+: PULSE,processor,'}|ForEach-Object {$_ -replace '^\d+: ','' -replace ',(PASS|FAIL)      - name: Existing preset manager integration regression
-        id: preset
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Remove-Item Env:\SHAMBIKA_QA_RENAME_DELETE -ErrorAction SilentlyContinue
-          & ctest --test-dir build -C Release -R '^ambika_preset_test$' --output-on-failure --timeout 600 2>&1 | Tee-Object evidence/preset-ctest.log
-          if($LASTEXITCODE){throw 'Preset CTest regression'}
-          'PASS integrated preset CTest' | Add-Content evidence/summary.txt
-      - name: Exact-package VST3 smoke and state round trip
-        id: package
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $tool=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
-          if($tool.Count -ne 1){throw 'Missing package QA host'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $receipt=Get-Content evidence/package-receipt.json -Raw|ConvertFrom-Json
-          if((Get-FileHash -LiteralPath $receipt.module).Hash -ine $receipt.module_sha256){throw 'Replacement package PE hash mismatch'}
-          foreach($mode in @('smoke','--nrpn-state')){
-            $args=@('"' + $bundle + '"')
-            if($mode -ne 'smoke'){$args+= $mode}
-            $label=$mode.TrimStart('-')
-            $p=Start-Process -FilePath $tool[0].FullName -ArgumentList $args -PassThru -RedirectStandardOutput "evidence/package-$label.log" -RedirectStandardError "evidence/package-$label.stderr"
-            if(!$p.WaitForExit(180000)){$p.Kill();throw "Package $label timeout"}
-            Get-Content "evidence/package-$label.log" -Tail 45
-            if($p.ExitCode -ne 0){throw "Package $label failed"}
-            if($label -eq 'nrpn-state' -and !(Select-String -LiteralPath "evidence/package-$label.log" -SimpleMatch 'PASS: immediate reopen matches post-publication stereo samples')){throw 'NRPN exact reopen witness missing'}
-          }
-          'PASS replacement-package VST3/state' | Add-Content evidence/summary.txt
-      - name: Reuse accepted unchanged editor and Help evidence
-        id: help
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          git diff --exit-code $env:FROZEN_PARENT HEAD -- plugin/resources/help plugin/source/HardwarePanelView.cpp plugin/source/PixelFaceplateView.cpp plugin/source/PresetEditPopup.h plugin/source/PageModel.cpp plugin/tests/editor_snapshot.cpp
-          if($LASTEXITCODE){throw 'Previously qualified UI or Help changed'}
-          [ordered]@{accepted_run='48367759685';source=$env:FROZEN_PARENT;scope='Unchanged UI and Help source; accepted evidence reused; not a fresh editor run'}|ConvertTo-Json|Set-Content evidence/reused-ui-help.json
-      - name: Exact package pluginval and standalone startup
-        id: validators
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Invoke-WebRequest 'https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip' -OutFile pluginval.zip
-          Expand-Archive pluginval.zip pv -Force
-          $pv=@(Get-ChildItem pv -Recurse -File -Filter pluginval.exe)
-          if($pv.Count -ne 1){throw 'No unique pluginval executable'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $p=Start-Process -FilePath $pv[0].FullName -ArgumentList @('--strictness-level','10','--timeout-ms','300000','--sample-rates','48000','--block-sizes','256,512','--validate',('"' + $bundle + '"')) -PassThru -RedirectStandardOutput evidence/pluginval.stdout -RedirectStandardError evidence/pluginval.stderr
-          if(!$p.WaitForExit(360000)){$p.Kill();throw 'pluginval timeout'}
-          if($p.ExitCode -ne 0){Get-Content evidence/pluginval.stdout -Tail 65;throw 'Exact package pluginval failed'}
-          $exe=(Resolve-Path package/Shambika.exe).Path
-          $p=Start-Process -FilePath $exe -PassThru
-          try{Start-Sleep -Seconds 12;$p.Refresh();if($p.HasExited){throw "Packaged standalone exited $($p.ExitCode)"}}finally{if(!$p.HasExited){$p.Kill();$p.WaitForExit()}}
-          'PASS replacement VST3 pluginval and standalone launch' | Add-Content evidence/summary.txt
-      - name: Record terminal scope-specific result
-        if: always()
-        shell: pwsh
-        run: |
-          $r=[ordered]@{source=$env:CANONICAL_SOURCE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;clock_engine='${{ steps.safety.outcome }}';preset_ctest='${{ steps.preset.outcome }}';package_state='${{ steps.package.outcome }}';help_source_reuse='${{ steps.help.outcome }}';musical_acceptance='OPEN';validators='${{ steps.validators.outcome }}';physical_asio='OPEN';reaper_physical_project='OPEN';package_ui_200_percent='OPEN'}
-          New-Item -ItemType Directory -Force evidence|Out-Null
-          $r|ConvertTo-Json|Set-Content evidence/terminal.json
-          $r|ConvertTo-Json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Shambika-025-final-r10-ui-windows-evidence
-          path: evidence/
-          if-no-files-found: error
-          retention-days: 30
-      - name: Require integrated qualification
-        if: always()
-        shell: pwsh
-        run: |
-          $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
-          if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}
-,''})
-          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($pulse -join "`n")))).Replace('-','').ToLowerInvariant()
-          if($pulse.Count -ne 306 -or $hash -ne 'b19b03670b76594c9f1ea8fc107268d0425b5dd6447c4f7ef5e3480c091842dc'){throw 'R10 external MIDI timing witness differs'}
-          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe'|Where-Object FullName -match '\\Release\\')
-          if($x.Count -ne 1){throw 'Expected one native processor fixture'}
-          $env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS='1'
-          try{
-            & $x[0].FullName *> evidence/transport-gaps.log
-            $gapExit=$LASTEXITCODE
-          }finally{Remove-Item Env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS -ErrorAction SilentlyContinue}
-          $rows=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_RESULT '})
-          $controls=@($rows|Where-Object {$_ -match '^HOST_GAP_RESULT gap=0 .* PASS      - name: Existing preset manager integration regression
-        id: preset
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Remove-Item Env:\SHAMBIKA_QA_RENAME_DELETE -ErrorAction SilentlyContinue
-          & ctest --test-dir build -C Release -R '^ambika_preset_test$' --output-on-failure --timeout 600 2>&1 | Tee-Object evidence/preset-ctest.log
-          if($LASTEXITCODE){throw 'Preset CTest regression'}
-          'PASS integrated preset CTest' | Add-Content evidence/summary.txt
-      - name: Exact-package VST3 smoke and state round trip
-        id: package
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $tool=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
-          if($tool.Count -ne 1){throw 'Missing package QA host'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $receipt=Get-Content evidence/package-receipt.json -Raw|ConvertFrom-Json
-          if((Get-FileHash -LiteralPath $receipt.module).Hash -ine $receipt.module_sha256){throw 'Replacement package PE hash mismatch'}
-          foreach($mode in @('smoke','--nrpn-state')){
-            $args=@('"' + $bundle + '"')
-            if($mode -ne 'smoke'){$args+= $mode}
-            $label=$mode.TrimStart('-')
-            $p=Start-Process -FilePath $tool[0].FullName -ArgumentList $args -PassThru -RedirectStandardOutput "evidence/package-$label.log" -RedirectStandardError "evidence/package-$label.stderr"
-            if(!$p.WaitForExit(180000)){$p.Kill();throw "Package $label timeout"}
-            Get-Content "evidence/package-$label.log" -Tail 45
-            if($p.ExitCode -ne 0){throw "Package $label failed"}
-            if($label -eq 'nrpn-state' -and !(Select-String -LiteralPath "evidence/package-$label.log" -SimpleMatch 'PASS: immediate reopen matches post-publication stereo samples')){throw 'NRPN exact reopen witness missing'}
-          }
-          'PASS replacement-package VST3/state' | Add-Content evidence/summary.txt
-      - name: Reuse accepted unchanged editor and Help evidence
-        id: help
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          git diff --exit-code $env:FROZEN_PARENT HEAD -- plugin/resources/help plugin/source/HardwarePanelView.cpp plugin/source/PixelFaceplateView.cpp plugin/source/PresetEditPopup.h plugin/source/PageModel.cpp plugin/tests/editor_snapshot.cpp
-          if($LASTEXITCODE){throw 'Previously qualified UI or Help changed'}
-          [ordered]@{accepted_run='48367759685';source=$env:FROZEN_PARENT;scope='Unchanged UI and Help source; accepted evidence reused; not a fresh editor run'}|ConvertTo-Json|Set-Content evidence/reused-ui-help.json
-      - name: Exact package pluginval and standalone startup
-        id: validators
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Invoke-WebRequest 'https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip' -OutFile pluginval.zip
-          Expand-Archive pluginval.zip pv -Force
-          $pv=@(Get-ChildItem pv -Recurse -File -Filter pluginval.exe)
-          if($pv.Count -ne 1){throw 'No unique pluginval executable'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $p=Start-Process -FilePath $pv[0].FullName -ArgumentList @('--strictness-level','10','--timeout-ms','300000','--sample-rates','48000','--block-sizes','256,512','--validate',('"' + $bundle + '"')) -PassThru -RedirectStandardOutput evidence/pluginval.stdout -RedirectStandardError evidence/pluginval.stderr
-          if(!$p.WaitForExit(360000)){$p.Kill();throw 'pluginval timeout'}
-          if($p.ExitCode -ne 0){Get-Content evidence/pluginval.stdout -Tail 65;throw 'Exact package pluginval failed'}
-          $exe=(Resolve-Path package/Shambika.exe).Path
-          $p=Start-Process -FilePath $exe -PassThru
-          try{Start-Sleep -Seconds 12;$p.Refresh();if($p.HasExited){throw "Packaged standalone exited $($p.ExitCode)"}}finally{if(!$p.HasExited){$p.Kill();$p.WaitForExit()}}
-          'PASS replacement VST3 pluginval and standalone launch' | Add-Content evidence/summary.txt
-      - name: Record terminal scope-specific result
-        if: always()
-        shell: pwsh
-        run: |
-          $r=[ordered]@{source=$env:CANONICAL_SOURCE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;clock_engine='${{ steps.safety.outcome }}';preset_ctest='${{ steps.preset.outcome }}';package_state='${{ steps.package.outcome }}';help_source_reuse='${{ steps.help.outcome }}';musical_acceptance='OPEN';validators='${{ steps.validators.outcome }}';physical_asio='OPEN';reaper_physical_project='OPEN';package_ui_200_percent='OPEN'}
-          New-Item -ItemType Directory -Force evidence|Out-Null
-          $r|ConvertTo-Json|Set-Content evidence/terminal.json
-          $r|ConvertTo-Json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Shambika-025-final-r10-ui-windows-evidence
-          path: evidence/
-          if-no-files-found: error
-          retention-days: 30
-      - name: Require integrated qualification
-        if: always()
-        shell: pwsh
-        run: |
-          $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
-          if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}
-})
-          $markers=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_VERDICT '})
-          $markers|Write-Host
-          if($gapExit -ne 0 -or $rows.Count -ne 128 -or $controls.Count -ne 16 -or $markers.Count -ne 1 -or $markers[0] -ne 'HOST_GAP_VERDICT cases=128 failed=0 control_failed=0 PASS'){throw 'R10 host observation qualification failed'}
-          [ordered]@{focused_ctest=7;host_gaps=128;controls=16;external_pulse_rows=$pulse.Count;external_pulse_hash=$hash;accepted_stress_run='48474645658';stress_cases_reused=386;expected_events_reused=68015;native_lfo_loop_and_compat_reused='48471407909';pass=$true}|ConvertTo-Json|Set-Content evidence/focused-qualification.json
-      - name: Existing preset manager integration regression
-        id: preset
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Remove-Item Env:\SHAMBIKA_QA_RENAME_DELETE -ErrorAction SilentlyContinue
-          & ctest --test-dir build -C Release -R '^ambika_preset_test$' --output-on-failure --timeout 600 2>&1 | Tee-Object evidence/preset-ctest.log
-          if($LASTEXITCODE){throw 'Preset CTest regression'}
-          'PASS integrated preset CTest' | Add-Content evidence/summary.txt
-      - name: Exact-package VST3 smoke and state round trip
-        id: package
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $tool=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
-          if($tool.Count -ne 1){throw 'Missing package QA host'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $receipt=Get-Content evidence/package-receipt.json -Raw|ConvertFrom-Json
-          if((Get-FileHash -LiteralPath $receipt.module).Hash -ine $receipt.module_sha256){throw 'Replacement package PE hash mismatch'}
-          foreach($mode in @('smoke','--nrpn-state')){
-            $args=@('"' + $bundle + '"')
-            if($mode -ne 'smoke'){$args+= $mode}
-            $label=$mode.TrimStart('-')
-            $p=Start-Process -FilePath $tool[0].FullName -ArgumentList $args -PassThru -RedirectStandardOutput "evidence/package-$label.log" -RedirectStandardError "evidence/package-$label.stderr"
-            if(!$p.WaitForExit(180000)){$p.Kill();throw "Package $label timeout"}
-            Get-Content "evidence/package-$label.log" -Tail 45
-            if($p.ExitCode -ne 0){throw "Package $label failed"}
-            if($label -eq 'nrpn-state' -and !(Select-String -LiteralPath "evidence/package-$label.log" -SimpleMatch 'PASS: immediate reopen matches post-publication stereo samples')){throw 'NRPN exact reopen witness missing'}
-          }
-          'PASS replacement-package VST3/state' | Add-Content evidence/summary.txt
-      - name: Reuse accepted unchanged editor and Help evidence
-        id: help
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          git diff --exit-code $env:FROZEN_PARENT HEAD -- plugin/resources/help plugin/source/HardwarePanelView.cpp plugin/source/PixelFaceplateView.cpp plugin/source/PresetEditPopup.h plugin/source/PageModel.cpp plugin/tests/editor_snapshot.cpp
-          if($LASTEXITCODE){throw 'Previously qualified UI or Help changed'}
-          [ordered]@{accepted_run='48367759685';source=$env:FROZEN_PARENT;scope='Unchanged UI and Help source; accepted evidence reused; not a fresh editor run'}|ConvertTo-Json|Set-Content evidence/reused-ui-help.json
-      - name: Exact package pluginval and standalone startup
-        id: validators
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Invoke-WebRequest 'https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip' -OutFile pluginval.zip
-          Expand-Archive pluginval.zip pv -Force
-          $pv=@(Get-ChildItem pv -Recurse -File -Filter pluginval.exe)
-          if($pv.Count -ne 1){throw 'No unique pluginval executable'}
-          $bundle=(Resolve-Path package/Shambika.vst3).Path
-          $p=Start-Process -FilePath $pv[0].FullName -ArgumentList @('--strictness-level','10','--timeout-ms','300000','--sample-rates','48000','--block-sizes','256,512','--validate',('"' + $bundle + '"')) -PassThru -RedirectStandardOutput evidence/pluginval.stdout -RedirectStandardError evidence/pluginval.stderr
-          if(!$p.WaitForExit(360000)){$p.Kill();throw 'pluginval timeout'}
-          if($p.ExitCode -ne 0){Get-Content evidence/pluginval.stdout -Tail 65;throw 'Exact package pluginval failed'}
-          $exe=(Resolve-Path package/Shambika.exe).Path
-          $p=Start-Process -FilePath $exe -PassThru
-          try{Start-Sleep -Seconds 12;$p.Refresh();if($p.HasExited){throw "Packaged standalone exited $($p.ExitCode)"}}finally{if(!$p.HasExited){$p.Kill();$p.WaitForExit()}}
-          'PASS replacement VST3 pluginval and standalone launch' | Add-Content evidence/summary.txt
-      - name: Record terminal scope-specific result
-        if: always()
-        shell: pwsh
-        run: |
-          $r=[ordered]@{source=$env:CANONICAL_SOURCE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;clock_engine='${{ steps.safety.outcome }}';preset_ctest='${{ steps.preset.outcome }}';package_state='${{ steps.package.outcome }}';help_source_reuse='${{ steps.help.outcome }}';musical_acceptance='OPEN';validators='${{ steps.validators.outcome }}';physical_asio='OPEN';reaper_physical_project='OPEN';package_ui_200_percent='OPEN'}
           New-Item -ItemType Directory -Force evidence|Out-Null
           $r|ConvertTo-Json|Set-Content evidence/terminal.json
           $r|ConvertTo-Json

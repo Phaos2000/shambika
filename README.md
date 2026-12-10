@@ -14,8 +14,8 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 ## What's new in 0.2.5
 
-- **Filter accuracy.** **At 4× oversampling, all three filter models matched their circuit references within 0.8% in output level at the tested points up to 8 kHz.** The largest differences were **0.43% for SVF, 0.16% for SMR4, and 0.77% for Ambika 4P**. Recordings of real Ambika hardware also guided the tuning. In the official 4P demo, the model’s median spectral slope was just **0.041 dB per octave** from the recording.
 - **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings. The experimental Shruthi modes are planned for a separate Shruthi plug-in.
+- **Filter accuracy.** **At 4× oversampling, all three filter models matched their circuit references within 0.8% in output level at the tested points up to 8 kHz.** The largest differences were **0.43% for SVF, 0.16% for SMR4, and 0.77% for Ambika 4P**. Recordings of real Ambika hardware also guided the tuning. In the official 4P demo, the model’s median spectral slope was just **0.041 dB per octave** from the recording.
 - **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock.
 - **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
 - **Interface.** Redesigned Panel’s SEQ/PATT and SAVE AS, separated Pixel’s EXTRAS global actions under SET ALL, and added built-in Help. Both themes are included.

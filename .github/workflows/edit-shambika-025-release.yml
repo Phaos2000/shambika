@@ -1,0 +1,19 @@
+name: Update Shambika 0.2.5 release metadata
+on:
+  push:
+    branches: [relay-shambika-025-latest-notes-20261210]
+    paths: ['.github/workflows/edit-shambika-025-release.yml']
+permissions:
+  contents: write
+jobs:
+  edit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Update notes and mark existing verified release Latest
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        run: bash .github/edit-shambika-025-release.sh

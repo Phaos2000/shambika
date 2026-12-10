@@ -12,6 +12,18 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 **Current release:** [Alpha 0.2.4 (Revised)](https://github.com/Phaos2000/shambika/releases/tag/v0.2.4-alpha-win-r2).
 
+## What's new in 0.2.5
+
+- **Filter accuracy.** In the 0.2.5 small-signal tests, the largest errors against schematic-derived responses at tested points up to 8 kHz were **0.111 dB (SVF)**, **0.044 dB (SMR4)** and **0.123 dB (Ambika 4P)**. All 304 separate signed-response and firmware DAC checks also passed. These are circuit-model comparisons, not measurements of physical voicecards.
+- **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings.
+- **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock. The improvement varies with the patch, card and host setup.
+- **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
+- **Interface.** Updated the Panel step editors, preset library and built-in Help. Both Panel and Pixel are included.
+
+[0.2.5 SVF and SMR4 tests](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/plugin/tests/filter_bench.cc) · [Ambika 4P reference test](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/plugin/tests/ambika_4p_reference_test.cc) · [0.2.5 manual and card setup](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/README.md#filter-cards-and-init)
+
+*Screenshots below are from 0.2.5.*
+
 <p align="center">
   <img src="docs/images/screenshot-panel-synth.png" alt="Panel theme" width="960">
   <br><b>Panel theme</b>
@@ -25,7 +37,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 - Six voices assignable to six parts, with individual MIDI channels and keyboard ranges.
 - Ambika oscillators and wavetables, three envelopes, four LFOs, a 14-slot modulation matrix and four modulation modifiers.
-- SVF and SMR4 filter models, including the SMR4 two-pole option.
+- Native Ambika filter models: SVF low-pass, band-pass and high-pass; Ambika 4P low-pass; and SMR4 with a two- or four-pole low-pass jumper.
 - Arpeggiator, step sequences up to 32 steps, alternate tunings, groove and clock synchronisation.
 - Stereo panning, additional voice allocation modes, unison and separate voice outputs.
 - 128 built-in Ambika factory programs and import of original Ambika files.
@@ -44,23 +56,15 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 ## Hardware-model accuracy
 
-The SVF and SMR4 work reconstructs the original Mutable Instruments circuit schematics, including the firmware's VCA control table, nominal cutoff tracking and circuit-modelled resonance. Development measurements from December 2026 show:
-
-- **SVF:** maximum small-signal magnitude-response error of **0.112 dB** in the original circuit-reference regression.
-- **SMR4:** maximum error of **0.050 dB** in the same regression suite.
-- **304/304** schematic, firmware DAC and signed-response checks passed.
-- A separate frequency sweep across five SVF/SMR4 modes found a worst-case difference of **0.132 dB across 243 measurements**.
-- **Sustained SVF self-oscillation** at maximum resonance; the original Eureka SVF core decays under the same test conditions.
+The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. A wider 4P test grid extending to 16 kHz measured a worst-case magnitude error of 0.422 dB.
 
 <p align="center">
-  <img src="docs/hardware-modeling/circuit-response.webp" alt="Shambika's measured magnitude responses practically overlap the original Ambika SVF and SMR4 circuit equations." width="900">
+  <img src="docs/hardware-modeling/circuit-response.webp" alt="Development comparison of the SVF and SMR4 model responses with their nominal circuit equations" width="900">
 </p>
 
-Performance work has also reduced render-thread CPU cycles by **54.85%** in a controlled six-voice SVF/SMR4 benchmark (240 configurations, 720 paired renders with bit-identical audio).
+An earlier controlled six-voice SVF/SMR4 development benchmark used **54.85% fewer render-thread CPU cycles** than its pre-optimisation baseline, with bit-identical audio in 720 paired renders. That figure is for the tested engine workload, not whole-DAW CPU or a 0.2.4 vs 0.2.5 comparison.
 
-These are development test results, not a claim that the currently downloadable alpha contains every change. The frequency-response comparison uses schematic-derived reference equations, not direct measurements of a physical voicecard. Physical hardware recordings are being used to refine nonlinear behaviour; 4P, 4PM and Polivoks work is ongoing.
-
-[Read the detailed hardware-modeling and performance results, including the measurement data and test methodology.](docs/hardware-modeling/README.md)
+[Hardware-model measurements and benchmark methodology](docs/hardware-modeling/README.md)
 
 ## Installing
 
@@ -74,11 +78,11 @@ Shambika has a different plug-in ID from eureka! and does not automatically repl
 
 ## Getting started
 
-- Play MIDI channel 1. By default, voices 1, 3 and 5 belong to part 1; voices 2, 4 and 6 belong to part 2 on channel 2. Use **OPTIONS > voices > ALL ON 1** with the routing extra enabled for six voices on part 1.
+- Play MIDI channel 1. By default, voices 1, 3 and 5 belong to part 1; voices 2, 4 and 6 belong to part 2 on channel 2. Use **OPTIONS > VOICE LAYOUT > ALL ON 1** in Panel or **OPTIONS > VOICES > ALL ON 1** in Pixel with the routing extra enabled for six voices on part 1.
 - Select **LIBRARY**, then double-click a factory program or select it and press **LOAD**.
 - Edit the selected part on **SYNTH**, **MOD** or **SEQ**. Use **MULTI** for voice assignments, MIDI channels and keyboard ranges.
 - Drag knobs to change values. Panel offers optional knob-value readouts; Pixel shows the last-touched parameter in its display.
-- Switch between Panel and Pixel from the theme controls. Clicking the Panel logo switches directly to Pixel; Shift-click toggles the scope. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
+- Switch between Panel and Pixel from the theme controls. In 0.2.5, click the logo for About. In Panel, Ctrl-click switches directly to Pixel and Shift-click toggles the scope. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
 - Click **SAVE** to update the current writable PROGRAM. Shift-click **SAVE**, or choose **SAVE AS** in the library, to open the storage dialog and choose PATCH, SEQUENCE, PROGRAM or MULTI. If the current PROGRAM has no writable file, SAVE opens the dialog instead.
 
 ## Presets and Ambika files
@@ -120,23 +124,20 @@ Optional features can be disabled individually or together. Turning them off pre
 | Extra | Function |
 |---|---|
 | PAN / PAN MOD | Stereo positioning and modulation |
-| VOICING / UNISON | Shared voice allocation and up to six voices per note |
+| VOICING / GLOBAL UNISON | Shared voice allocation and up to six eligible voices per note |
 | YAM | Additional oscillator shapes |
-| ROUTING | All voices on part 1 when initialising |
+| VOICE LAYOUT | All voices on part 1 when initialising |
 | OWN OUTS | Separate voice outputs in supporting hosts |
 | OUT GAIN | Master output gain |
-| WHISTLE | Tunes SMR4 self-oscillation (off by default) |
-| LEVEL MATCH | Compensates for differences in self-oscillation levels (on by default) |
+| RESO TUNE | Tunes SMR4 and 4P self-oscillation to the cutoff frequency |
+| LEVEL MATCH | Optional level balancing for SVF low-pass, SMR4 and 4P; off by default in 0.2.5 |
 
 Disabling EXTRAS favours the original hardware's behaviour, but does not guarantee identical results. The switches are saved with projects and Shambika multis. **SAVE AS DEFAULT** sets the preferences for new instances.
 
 ## Known limitations
 
-- CPU usage remains high, particularly with several active voices.
 - The filter and VCA models have not been calibrated against physical voicecards.
-- The unfinished 4P filter card is hidden.
-- NRPN receive is not implemented.
-- This fork has been tested on Windows; macOS builds have not been verified.
+- See the release page for available downloads. The 0.2.5 notes above do not change the currently published version.
 
 ## Building from source
 

@@ -1,0 +1,97 @@
+name: Chat 10 host-grid LFO exact boundary qualification R9
+on:
+  push:
+    branches: [qa/chat10-host-clock-r9-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-clock-r9
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: b50b5428cdff8f3d63e038d2054ff42acd0bcea0
+  CANDIDATE: 7f5fd47b7087df2c43d97fa777e4940c89ae4ff5
+  TEST_SOURCE: f1ab5bc6b880c7f145aec868bd668dd288e70ba8
+  PULSE_HASH: 16fca06d0905be67eb02925843af479c4f29b1d7184f9e00382136ca2998eba7
+jobs:
+  native-lfo-boundary:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate scope and build engine only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE -or (git rev-parse "$env:TEST_SOURCE^") -ne $env:CANDIDATE -or (git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected lineage'}
+          $prod=@('plugin/engine/host_sequencer_clock.h')
+          $qa=@('plugin/CMakeLists.txt','plugin/tests/host_lfo_loop_test.cc','plugin/tests/lfo_compat_cases.h','plugin/tests/lfo_compat_test.cc')
+          if(Compare-Object $prod @(git diff --name-only $env:BASE $env:CANDIDATE)){throw 'Production scope mismatch'}
+          if(Compare-Object ($qa|Sort-Object) (@(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)|Sort-Object)){throw 'QA scope mismatch'}
+          git diff --check $env:BASE HEAD
+          if($LASTEXITCODE){throw 'Whitespace failure'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{baseline=$env:BASE;candidate=$env:CANDIDATE;tree=(git rev-parse "$env:CANDIDATE^{tree}");test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='engine only';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+          $env:CL='/MP1'
+          function Build-Target([string[]]$arguments,[string]$name){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(1800000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 100;Get-Content "evidence/$name.stderr" -Tail 100;throw "$name failed"}
+          }
+          Build-Target @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=OFF') configure
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_host_lfo_loop_test','ambika_lfo_compat_test','ambika_host_lfo_timing_test','ambika_engine_test') build
+      - name: Execute native boundary, replay, and compatibility checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          function Run-Case([string]$name,[string]$label,[string]$marker) {
+            $x=@(Get-ChildItem build -Recurse -File -Filter "$name.exe")
+            if($x.Count -ne 1){throw "Expected one $name executable"}
+            $path="evidence/$label.log"
+            $PSNativeCommandUseErrorActionPreference=$false
+            & $x[0].FullName *> $path
+            $rc=$LASTEXITCODE
+            $rows=@(Get-Content -LiteralPath $path|Where-Object {$_ -match $marker})
+            Write-Host "$label exit=$rc $($rows -join '; ')"
+            [ordered]@{label=$label;exit=$rc;markers=$rows;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;executable_sha256=(Get-FileHash -LiteralPath $x[0].FullName -Algorithm SHA256).Hash}
+          }
+          $r=@()
+          $r+=Run-Case ambika_host_lfo_loop_test candidate-loop '^LFO_(LOOP|BOUNDARY)_VERDICT '
+          $r+=Run-Case ambika_lfo_compat_test candidate-compat '^COMPAT_VERDICT,'
+          $r+=Run-Case ambika_host_lfo_timing_test candidate-host-timing '^LFO_TIMING_VERDICT,engine,'
+          $r|ConvertTo-Json -Depth 6|Set-Content evidence/results.json
+          $PSNativeCommandUseErrorActionPreference=$false
+          ctest --test-dir build -C Release -R '^ambika_engine_test$' --output-on-failure *> evidence/engine-regression.log
+          Set-Content evidence/engine-regression.exit $LASTEXITCODE
+          exit 0
+      - name: Strict R9 decision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $r=@(Get-Content evidence/results.json -Raw|ConvertFrom-Json)
+          $rows=@(Get-Content evidence/candidate-compat.log|Where-Object {$_ -match '^PULSE,'})
+          $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($rows -join "`n")))).Replace('-','').ToLowerInvariant()
+          $externalEqual=$rows.Count -eq 306 -and $hash -eq $env:PULSE_HASH
+          $boundary=$r.Count -eq 3 -and @($r[0].markers|Where-Object {$_ -eq 'LFO_BOUNDARY_VERDICT cases=10 failed=0 PASS'}).Count -eq 1
+          $loop=$r.Count -eq 3 -and @($r[0].markers|Where-Object {$_ -eq 'LFO_LOOP_VERDICT cases=24 failed=0 controls=1613476 expected_master_attacks=96960 envelope_errors=0 phase_errors=0 PASS'}).Count -eq 1
+          $compat=$r.Count -eq 3 -and @($r[1].markers).Count -eq 1 -and $r[1].markers[0] -eq 'COMPAT_VERDICT,0,PASS'
+          $timing=$r.Count -eq 3 -and @($r[2].markers).Count -eq 1 -and $r[2].markers[0] -eq 'LFO_TIMING_VERDICT,engine,540,0,PASS'
+          $engine=[int](Get-Content evidence/engine-regression.exit) -eq 0
+          $passed=$boundary -and $loop -and $compat -and $timing -and $externalEqual -and $engine -and @($r|Where-Object {$_.exit -ne 0}).Count -eq 0
+          [ordered]@{boundary=$boundary;native_loop=$loop;compatibility=$compat;host_timing=$timing;external_clock_rows_identical=$externalEqual;pulse_rows=$rows.Count;pulse_hash=$hash;engine_regression=$engine;qualified=$passed;production_release=$false}|ConvertTo-Json|Set-Content evidence/qualification.json
+          Get-Content evidence/qualification.json
+          if(!$passed){throw 'R9 native gate failed; retain evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r9-native-lfo-boundary-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

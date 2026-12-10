@@ -1,0 +1,84 @@
+name: Chat 10 R9 processor transport observation qualification
+on:
+  push:
+    branches: [qa/chat10-r9-transport-gaps-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-r9-processor-transport
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CANDIDATE: 7f5fd47b7087df2c43d97fa777e4940c89ae4ff5
+  TEST_SOURCE: 56a4a4a823577286000e8ec38398cc55dd519b20
+jobs:
+  processor-transport:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate R9 and build only direct processor qualification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE -or (git rev-parse "$env:TEST_SOURCE^") -ne $env:CANDIDATE){throw 'Unexpected lineage'}
+          if((git rev-parse "$env:CANDIDATE^{tree}") -ne '2c19105c764ec58192f883e4a4628ada5161951b'){throw 'Unexpected R9 tree'}
+          if(Compare-Object @('plugin/tests/preset_test.cpp') @(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)){throw 'QA scope mismatch'}
+          git diff --check $env:CANDIDATE HEAD
+          if($LASTEXITCODE){throw 'Whitespace failure'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{candidate=$env:CANDIDATE;tree=(git rev-parse "$env:CANDIDATE^{tree}");test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='direct processor QA only';parallel_jobs=2;priority='BelowNormal';private_fixture_uploaded=$false}|ConvertTo-Json|Set-Content evidence/source.json
+          $env:CL='/MP1'
+          function Build-Target([string[]]$arguments,[string]$name){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3600000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 100;Get-Content "evidence/$name.stderr" -Tail 100;throw "$name failed"}
+          }
+          Build-Target @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') configure
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test') build
+      - name: Run paired missing-field diagnostic and existing processor gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_preset_test.exe')
+          if($x.Count -ne 1){throw 'Expected exactly one direct processor executable'}
+          $PSNativeCommandUseErrorActionPreference=$false
+          $env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS='1'
+          & $x[0].FullName *> evidence/transport-gaps.log
+          $gapExit=$LASTEXITCODE
+          Remove-Item Env:SHAMBIKA_QA_HOST_TRANSPORT_GAPS
+          $summary=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_VERDICT '})
+          Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_(FIRST|RESULT|VERDICT) '}
+          [ordered]@{exit=$gapExit;markers=$summary;sha256=(Get-FileHash evidence/transport-gaps.log -Algorithm SHA256).Hash;executable_sha256=(Get-FileHash $x[0].FullName -Algorithm SHA256).Hash}|ConvertTo-Json -Depth 4|Set-Content evidence/transport-gaps.json
+          ctest --test-dir build -C Release -V -R '^(ambika_host_lfo_processor|ambika_lfo_compat_processor|ambika_arp_loop_wrap|ambika_arp_start_reset|ambika_pattern_loop_wrap)$' *> evidence/processor-regressions.log
+          Set-Content evidence/processor-regressions.exit $LASTEXITCODE
+          Get-Content evidence/processor-regressions.log -Tail 25
+          exit 0
+      - name: Strict processor decision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $r=Get-Content evidence/transport-gaps.json -Raw|ConvertFrom-Json
+          $rows=@(Get-Content evidence/transport-gaps.log|Where-Object {$_ -match '^HOST_GAP_RESULT '})
+          $controls=@($rows|Where-Object {$_ -match '^HOST_GAP_RESULT gap=0 .* PASS$'})
+          $controlValid=$rows.Count -eq 36 -and $controls.Count -eq 6 -and @($r.markers).Count -eq 1
+          $gapPass=$controlValid -and $r.exit -eq 0 -and $r.markers[0] -eq 'HOST_GAP_VERDICT cases=36 failed=0 control_failed=0 PASS'
+          $regression=[int](Get-Content evidence/processor-regressions.exit) -eq 0
+          $passed=$gapPass -and $regression
+          [ordered]@{valid_controls=$controlValid;cases=$rows.Count;host_gaps_pass=$gapPass;processor_regressions_pass=$regression;qualified=$passed;production_release=$false}|ConvertTo-Json|Set-Content evidence/qualification.json
+          Get-Content evidence/qualification.json
+          if(!$passed){throw 'Processor qualification not closed; retain diagnostic and regression evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r9-processor-transport-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

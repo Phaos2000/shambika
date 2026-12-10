@@ -1,0 +1,195 @@
+name: Shambika 0.2.5 exact-package REAPER single-host recovery
+on:
+  push:
+    branches: [qa/relay-shambika-025-reaper-recovery-20261210]
+    paths:
+      - '.github/workflows/relay-shambika-025-reaper-recovery.yml'
+      - '.github/scripts/relay-shambika-025-reaper-recovery.lua'
+      - '.github/scripts/relay-shambika-025-reaper-recovery.ps1'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: relay-shambika-025-single-reaper-recovery
+  cancel-in-progress: false
+jobs:
+  single-reaper:
+    if: github.repository == 'Phaos2000/shambika' && github.ref == 'refs/heads/qa/relay-shambika-025-reaper-recovery-20261210'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SHAMBIKA_SOURCE: '09c641fff6ba2f1110c7fffe41658ea367508643'
+      SHAMBIKA_TREE: '103686d1877e75cbab1981d93a549542d7f443fe'
+      SHAMBIKA_PACKAGE_RUN: '48492040614'
+      SHAMBIKA_PACKAGE_WORKFLOW_SHA: '3fc40d0de25943a128a67350d67f93e22c2de14b'
+      SHAMBIKA_ZIP_SHA256: 'eb4c10013ff26c5b7dd54fd88bf180dc77277c6e2039190a90f25b0ce0856dd8'
+      SHAMBIKA_VST3_SHA256: 'c446cbb354f96916aa1c0ee87833948e4f0e1b2bcbd9e156fbda94156e3f9fbf'
+      SHAMBIKA_EXE_SHA256: 'dbc62524ad4f6fefb39d85f1279113d6332691e6491709238de61d66cf94e7c3'
+      LUA_SCRIPT: '.github/scripts/relay-shambika-025-reaper-recovery.lua'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Authenticate and extract the exact approved Windows package
+        id: package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          New-Item -ItemType Directory -Force evidence,incoming|Out-Null
+          $canonical=& gh api "repos/$env:GITHUB_REPOSITORY/git/commits/$env:SHAMBIKA_SOURCE" --jq '.tree.sha'
+          if($LASTEXITCODE -or ($canonical -join '') -cne $env:SHAMBIKA_TREE){throw 'Canonical repository tree mismatch'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN"
+          if($LASTEXITCODE){throw 'Producer run API failed'}
+          $run=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          if($run.id -ne 48492040614 -or $run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or $run.head_branch -ne 'qa/025-final-r10-ui-windows-20261210' -or $run.path -ne '.github/workflows/final-r10-ui-windows.yml' -or $run.workflow_id -ne 448030904 -or $run.repository.id -ne 1465888541 -or $run.head_repository.id -ne 1465888541){throw 'Producer run identity mismatch'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/jobs?per_page=100"
+          if($LASTEXITCODE){throw 'Producer jobs API failed'}
+          $jobs=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $job=@($jobs.jobs|Where-Object id -eq 148965028618)
+          if($job.Count -ne 1 -or $job[0].conclusion -ne 'success' -or $job[0].run_id -ne 48492040614 -or $job[0].head_sha -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA){throw 'Producer job not successful'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/artifacts?per_page=100"
+          if($LASTEXITCODE){throw 'Artifact list API failed'}
+          $list=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $a=@($list.artifacts|Where-Object {$_.id -eq 16376366141 -and $_.name -ceq 'Shambika-025-final-r10-ui-windows-x64' -and !$_.expired})
+          if($a.Count -ne 1 -or $a[0].workflow_run.id -ne 48492040614 -or $a[0].workflow_run.head_sha -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or $a[0].digest -cne 'sha256:65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact identity mismatch'}
+          $outer='incoming/package-artifact.zip';$err='incoming/package-download.stderr'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"repos/$env:GITHUB_REPOSITORY/actions/artifacts/16376366141/zip") -PassThru -RedirectStandardOutput $outer -RedirectStandardError $err
+          if(!$p.WaitForExit(120000)){$p.Kill();throw 'Package download timeout'}
+          if($p.ExitCode){Get-Content $err;throw 'Package artifact download failed'}
+          $oh=(Get-FileHash $outer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($oh -ne '65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact hash mismatch'}
+          Expand-Archive $outer incoming/outer
+          $receipts=@(Get-ChildItem incoming/outer -Recurse -File -Filter package-receipt.json)
+          $zips=@(Get-ChildItem incoming/outer -Recurse -File -Filter 'Shambika-0.2.5-alpha-windows-x64-final-r10-ui.zip')
+          if($receipts.Count -ne 1 -or $zips.Count -ne 1){throw 'Package receipt/ZIP missing or ambiguous'}
+          $receipt=Get-Content $receipts[0].FullName -Raw|ConvertFrom-Json
+          if($receipt.source -ne $env:SHAMBIKA_SOURCE -or $receipt.tree -ne $env:SHAMBIKA_TREE -or $receipt.r10_source -ne '2262411231057891b9b9133ced54412e1d8d7f19' -or $receipt.workflow_source -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or [string]$receipt.producer_run -ne $env:SHAMBIKA_PACKAGE_RUN -or $receipt.package_sha256 -ne $env:SHAMBIKA_ZIP_SHA256 -or $receipt.module_sha256 -ne $env:SHAMBIKA_VST3_SHA256 -or $receipt.standalone_sha256 -ne $env:SHAMBIKA_EXE_SHA256){throw 'Producer receipt mismatch'}
+          $zh=(Get-FileHash $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($zh -ne $env:SHAMBIKA_ZIP_SHA256){throw 'Inner ZIP hash mismatch'}
+          $package=Join-Path $PWD package;Expand-Archive $zips[0].FullName $package
+          $vst=Join-Path $package 'Shambika.vst3\Contents\x86_64-win\Shambika.vst3';$exe=Join-Path $package 'Shambika.exe'
+          if(!(Test-Path $vst) -or !(Test-Path $exe)){throw 'Packaged VST3 or standalone missing'}
+          $vh=(Get-FileHash $vst -Algorithm SHA256).Hash.ToLowerInvariant();$eh=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($vh -ne $env:SHAMBIKA_VST3_SHA256 -or $eh -ne $env:SHAMBIKA_EXE_SHA256){throw 'Packaged binary hash mismatch'}
+          function Assert-PE64($path){$f=[IO.File]::OpenRead($path);try{$b=[IO.BinaryReader]::new($f);if($b.ReadUInt16() -ne 0x5a4d){throw "Not PE $path"};$f.Position=0x3c;$o=$b.ReadInt32();$f.Position=$o;if($b.ReadUInt32() -ne 0x4550 -or $b.ReadUInt16() -ne 0x8664){throw "Not x64 PE $path"}}finally{$f.Dispose()}}
+          Assert-PE64 $vst;Assert-PE64 $exe
+          [ordered]@{run=48492040614;source=$env:SHAMBIKA_SOURCE;tree=$env:SHAMBIKA_TREE;workflow=$env:SHAMBIKA_PACKAGE_WORKFLOW_SHA;outer_artifact_sha256=$oh;package_sha256=$zh;vst3_sha256=$vh;standalone_sha256=$eh;receipt=$receipt}|ConvertTo-Json -Depth 6|Set-Content evidence/package-provenance.json
+          "SHAMBIKA_PACKAGE_DIR=$package" >> $env:GITHUB_ENV
+          "SHAMBIKA_VST3_PATH=$vst" >> $env:GITHUB_ENV
+          "SHAMBIKA_STANDALONE_PATH=$exe" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Validate the exact ReaScript with Lua 5.4 before launching REAPER
+        id: syntax
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          # PyPI's published SHA256 for the CPython 3.12 Windows x86-64 wheel.
+          'lupa==2.6 --hash=sha256:c735a1ce8ee60edb0fe71d665f1e6b7c55c6021f1d340eb8c865952c602cd36f' |
+            Set-Content -Encoding ascii evidence\lua-syntax-requirement.txt
+          & python -m pip --isolated --disable-pip-version-check install --no-deps --no-cache-dir --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r evidence\lua-syntax-requirement.txt
+          if ($LASTEXITCODE) { throw 'Pinned Lua syntax engine could not be installed' }
+          @'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from lupa.lua54 import LuaRuntime
+
+          path = Path(os.environ["LUA_SCRIPT"])
+          raw = path.read_bytes()
+          lua = LuaRuntime()
+          compile_only = lua.eval("function(s,n) local f,e=load(s,n,'t'); if not f then error(e) end; return true end")
+          assert lua.eval("_VERSION") == "Lua 5.4"
+          assert compile_only(raw.decode("utf-8"), "@" + path.as_posix()) is True
+          receipt = {"result": "PASS", "lua": "Lua 5.4", "script": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
+          Path("evidence/lua-syntax.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+          print(receipt)
+          '@ | & python -
+          if ($LASTEXITCODE) { throw 'Lua syntax gate failed' }
+      - name: Prepare REAPER 7.86 in the hosted sandbox
+        id: reaper-setup
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $root=Join-Path $PWD 'reaper-test'
+          [void][IO.Directory]::CreateDirectory($root)
+          $installer=Join-Path $root 'reaper786_x64-install.exe'
+          $uri='https://www.reaper.fm/files/7.x/reaper786_x64-install.exe'
+          Invoke-WebRequest -Uri $uri -OutFile $installer -TimeoutSec 120
+          $sig=Get-AuthenticodeSignature -LiteralPath $installer
+          if ($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(?i)cockos') {
+            throw "REAPER installer signature or publisher mismatch: $($sig.Status)"
+          }
+          $install=Join-Path $root 'app'
+          [void][IO.Directory]::CreateDirectory($install)
+          & 7z x -y "-o$install" $installer | Out-Host
+          if($LASTEXITCODE){throw 'REAPER extraction failed'}
+          $apps=@(Get-ChildItem -LiteralPath $install -Recurse -File -Filter 'reaper.exe')
+          if($apps.Count -ne 1){throw 'Expected one extracted REAPER executable; no system-install fallback'}
+          $app=$apps[0]
+          $version=$app.VersionInfo
+          if($version.FileMajorPart -ne 7 -or $version.FileMinorPart -ne 86){
+            throw "Unexpected extracted host version: $($version.FileVersion)"
+          }
+          $vstDir=$env:SHAMBIKA_PACKAGE_DIR
+          $cfg=Join-Path $root 'reaper.ini'
+          @"
+          [REAPER]
+          vstpath64=$vstDir
+          vstpath=$vstDir
+          audiocfgopen=0
+          audiocloseinactive=0
+          audioclosestop=0
+          numrecent=0
+          newprojdo=0
+          verchk=0
+          [audioconfig]
+          mode=4
+          dummy_srate=48000
+          dummy_blocksize=512
+          "@ | Set-Content -LiteralPath $cfg -Encoding ascii
+          "REAPER_TEST_ROOT=$root" >> $env:GITHUB_ENV
+          "REAPER_TEST_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          [ordered]@{
+            version=$version.FileVersion; exe=$app.FullName; installer_url=$uri
+            installer_sha256=(Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+            exe_sha256=(Get-FileHash -LiteralPath $app.FullName).Hash.ToLowerInvariant()
+            signature=$sig.Status.ToString(); signer=$sig.SignerCertificate.Subject; dummy_audio='48 kHz / 512'
+          } | ConvertTo-Json | Set-Content -LiteralPath evidence\reaper-setup.json -Encoding utf8
+      - name: Run the single-instance torture and fresh-process recall
+        id: reaper-host
+        run: |
+          & .github/scripts/relay-shambika-025-reaper-recovery.ps1 -Lua $env:LUA_SCRIPT -Evidence evidence
+      - name: Record terminal disposition
+        if: always()
+        run: |
+          [void][IO.Directory]::CreateDirectory((Join-Path $PWD 'evidence'))
+          [ordered]@{
+            package='${{ steps.package.outcome }}'; syntax='${{ steps.syntax.outcome }}'; reaper_setup='${{ steps.reaper-setup.outcome }}'; reaper_host='${{ steps.reaper-host.outcome }}'
+            workflow_run=$env:GITHUB_RUN_ID; workflow_attempt=$env:GITHUB_RUN_ATTEMPT; workflow_head=$env:GITHUB_SHA
+            canonical_source=$env:SHAMBIKA_SOURCE; canonical_tree=$env:SHAMBIKA_TREE; package_run=$env:SHAMBIKA_PACKAGE_RUN
+            package_sha256=$env:SHAMBIKA_ZIP_SHA256; vst3_sha256=$env:SHAMBIKA_VST3_SHA256; standalone_sha256=$env:SHAMBIKA_EXE_SHA256
+            scope='Hosted Windows exact-package single REAPER host only; no build, no eight-instance rerun, no ASIO'
+          } | ConvertTo-Json | Set-Content -LiteralPath evidence\workflow-terminal.json -Encoding utf8
+      - name: Upload single-host recovery evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Shambika-025-Relay-single-REAPER-recovery
+          path: |
+            evidence/
+            reaper-test/reaper-torture.log
+            reaper-test/reaper-torture.rpp
+            reaper-test/expected.txt
+            reaper-test/reaper.ini
+          if-no-files-found: error
+          retention-days: 30

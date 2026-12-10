@@ -64,6 +64,8 @@ The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schem
 
 An earlier controlled six-voice SVF/SMR4 engine benchmark used **54.85% fewer render-thread CPU cycles** than its pre-optimisation baseline, with bit-identical audio in 720 paired renders.
 
+**Special thanks to MZD for providing hardware test recordings.**
+
 [Hardware-model measurements and benchmark methodology](docs/hardware-modeling/README.md)
 
 ## Installing

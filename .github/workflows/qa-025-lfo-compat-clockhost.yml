@@ -1,0 +1,111 @@
+name: Shambika 0.2.5 targeted Windows LFO compatibility
+on:
+  push:
+    branches: [qa/relay-shambika-025-lfo-recovery-20261210]
+    paths: [.github/workflows/qa-025-lfo-compat-clockhost.yml]
+permissions:
+  contents: read
+concurrency:
+  group: shambika-025-lfo-compat-clockhost
+  cancel-in-progress: false
+env:
+  CANONICAL_SOURCE: 09c641fff6ba2f1110c7fffe41658ea367508643
+  CANONICAL_TREE: 103686d1877e75cbab1981d93a549542d7f443fe
+  R10_SOURCE: 2262411231057891b9b9133ced54412e1d8d7f19
+  R10_ORACLE: 505821d96fa48649b1e7a6f5786f438b13058f06
+jobs:
+  targeted-windows-lfo-compat:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          path: source
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify frozen source, reproduce audit initializer, and apply sole new test delta
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $evidence = Join-Path $env:RUNNER_TEMP 'shambika-r10-lfo-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $workflow = '.github/workflows/qa-025-lfo-compat-clockhost.yml'
+          if ((git rev-parse HEAD) -cne $env:CANONICAL_SOURCE -or (git rev-parse 'HEAD^{tree}') -cne $env:CANONICAL_TREE) { throw 'Frozen source mismatch' }
+          if (@(git status --porcelain).Count -ne 0) { throw 'Frozen checkout is not clean' }
+          if ((git rev-parse "$env:GITHUB_SHA^") -cne $env:CANONICAL_SOURCE) { throw 'QA workflow parent must be frozen production' }
+          $workflowScope = @(git diff --name-only $env:CANONICAL_SOURCE $env:GITHUB_SHA)
+          if ($LASTEXITCODE -or $workflowScope.Count -ne 1 -or $workflowScope[0] -cne $workflow) { throw 'Workflow commit changes more than the QA workflow' }
+          $qa = $env:R10_ORACLE
+          $paths = @('plugin/tests/arp_clock_stress.h','plugin/tests/lfo_compat_cases.h','plugin/tests/preset_test.cpp')
+          if ((git rev-parse "$qa^") -cne $env:R10_SOURCE) { throw 'Accepted R10 oracle parent mismatch' }
+          $oracleScope = @(git diff --name-only $env:R10_SOURCE $qa)
+          if ($LASTEXITCODE -or (Compare-Object ($paths | Sort-Object) ($oracleScope | Sort-Object))) { throw 'Accepted oracle scope mismatch' }
+          git diff --exit-code $env:R10_SOURCE HEAD -- $paths
+          if ($LASTEXITCODE) { throw 'Canonical pre-oracle content mismatch' }
+          git restore --source=$qa --staged --worktree -- $paths
+          if ($LASTEXITCODE) { throw 'Could not replay original audit initializer' }
+          $initializedScope = @(git diff --name-only HEAD)
+          if ($LASTEXITCODE -or (Compare-Object ($paths | Sort-Object) ($initializedScope | Sort-Object))) { throw 'Unexpected initializer scope' }
+          git diff --exit-code $qa -- $paths
+          if ($LASTEXITCODE) { throw 'Initialized oracle differs from original audit' }
+          if ((git rev-parse ':plugin/tests/lfo_compat_cases.h') -cne '9878d60238f01ed4778dc1d8d7ba88a3bb964cf6') { throw 'Audited pulse oracle mismatch' }
+          $test = 'plugin/tests/lfo_compat_test.cc'
+          git -c core.autocrlf=false checkout-index --force -- $test
+          if ($LASTEXITCODE) { throw 'Could not refresh exact test preimage' }
+          $pre = git hash-object --no-filters -- $test
+          if ($LASTEXITCODE -or $pre -cne '25e97f87a2c105b54354535b099a5327991e1cda') { throw 'Test preimage mismatch' }
+          $patch = Join-Path $evidence 'lfo-compat-clockhost.patch'
+          [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String('ZGlmZiAtLWdpdCBhL3BsdWdpbi90ZXN0cy9sZm9fY29tcGF0X3Rlc3QuY2MgYi9wbHVnaW4vdGVzdHMvbGZvX2NvbXBhdF90ZXN0LmNjCi0tLSBhL3BsdWdpbi90ZXN0cy9sZm9fY29tcGF0X3Rlc3QuY2MKKysrIGIvcGx1Z2luL3Rlc3RzL2xmb19jb21wYXRfdGVzdC5jYwpAQCAtMTEsNyArMTEsMTMgQEAKIHVzaW5nIG5hbWVzcGFjZSBsZm9fY29tcGF0OwogCiAvLyBUaGUgc2FtZSBwcm9iZSBjYW4gYmUgYnVpbHQgYWdhaW5zdCB0aGUgZnJvemVuIFBhcnQgQVBJIGFuZCB0aGUgbmV3IG9uZS4KLXRlbXBsYXRlPGNsYXNzIFA+IHZvaWQgQ2xvY2tQYXJ0KFAmIHAsYm9vbCBob3N0KSB7Cit0ZW1wbGF0ZTxjbGFzcyBQPiB2b2lkIENsb2NrUGFydChQJiBwLGJvb2wgaG9zdCx1aW50NjRfdCBwcm9qZWN0X3RpY2spIHsKKyAgaWYgY29uc3RleHByKHJlcXVpcmVzIHsgcC5DbG9ja0hvc3QocHJvamVjdF90aWNrKTsgfSkgeworICAgIGlmKGhvc3QpIHsKKyAgICAgIHAuQ2xvY2tIb3N0KHByb2plY3RfdGljayk7CisgICAgICByZXR1cm47CisgICAgfQorICB9CiAgIGlmIGNvbnN0ZXhwcihyZXF1aXJlcyB7IHAuQ2xvY2soaG9zdCk7IH0pIHAuQ2xvY2soaG9zdCk7CiAgIGVsc2UgcC5DbG9jaygpOwogfQpAQCAtNjksNyArNzUsNyBAQAogICAgIGZvcihpbnQgbj0wO248dG90YWw7KytuKSB7CiAgICAgICBjb25zdCBib29sIHB1bHNlPW48YWN0aXZlICYmIG4lMjA9PTA7CiAgICAgICBpZihwdWxzZSkgewotICAgICAgICBDbG9ja1BhcnQocGFydCxob3N0KTsKKyAgICAgICAgQ2xvY2tQYXJ0KHBhcnQsaG9zdCxuLzIwKTsKICAgICAgICAgZm9yKGludCBpPTA7aTwzOysraSkgaWYoKG4vMjApJWxlbmd0aHNbZGl2c1tpXV09PTApIHsKICAgICAgICAgICByZWZlcmVuY2UuVHJpZ2dlckVudmVsb3BlKGksQVRUQUNLKTsrK3RyaWdnZXJzW2ldOwogICAgICAgICB9CkBAIC0xMDUsNyArMTExLDcgQEAKICAgICBwYXJ0LlNldFBhdGNoKHApO3BhcnQuc2V0X3Ntb290aF9zeW5jX2xmb3Moc21vb3RoKTtwYXJ0LlN0YXJ0KDApOwogICAgIFZhbHVlcyBiZWZvcmV7fSxyZXNldHt9LGFmdGVye307CiAgICAgZm9yKGludCBuPTA7bjw9MTAxOysrbikgewotICAgICAgaWYobiUyMD09MClDbG9ja1BhcnQocGFydCxob3N0KTsKKyAgICAgIGlmKG4lMjA9PTApQ2xvY2tQYXJ0KHBhcnQsaG9zdCxuLzIwKTsKICAgICAgIGlmKG49PTY1KXBhcnQuUGxheVZvaWNlKDAsNjAsMTAwLDApOwogICAgICAgVXBkYXRlUGFydChwYXJ0LG4mMSxob3N0LG4vMjAuKTsKICAgICAgIGlmKG49PTYzfHxuPT02NXx8bj09MTAxKSBmb3IoaW50IGk9MDtpPDM7KytpKSB7Cg=='))
+          $patchHash = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($patchHash -cne 'e1cb4f31a9f2da715027422e07692855ae38972abc92efe4a34226a5a1e2a5bc') { throw 'Patch hash mismatch' }
+          git apply --check --whitespace=error -- $patch
+          if ($LASTEXITCODE) { throw 'Patch applicability failed' }
+          git apply --whitespace=error -- $patch
+          if ($LASTEXITCODE) { throw 'Patch application failed' }
+          $changed = @(git diff --name-only)
+          if ($LASTEXITCODE -or $changed.Count -ne 1 -or $changed[0] -cne $test) { throw 'New source overlay is not exactly one test file' }
+          git diff --check
+          if ($LASTEXITCODE) { throw 'Overlay diff has errors' }
+          $post = git hash-object --no-filters -- $test
+          if ($LASTEXITCODE -or $post -cne 'c261e29984d65b799a81624130abafe749d1b5a3') { throw 'Test postimage mismatch' }
+          [ordered]@{run=$env:GITHUB_RUN_ID;workflow_commit=$env:GITHUB_SHA;canonical_source=$env:CANONICAL_SOURCE;canonical_tree=$env:CANONICAL_TREE;original_audit_run='48496215343';original_audit_job='148979028443';original_oracle=$qa;original_oracle_paths=$paths;new_overlay_paths=$changed;source_preimage=$pre;source_postimage=$post;patch_sha256=$patchHash;product_build_disabled=$true} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $evidence 'source-and-overlay.json')
+      - name: Build and run only the standalone LFO compatibility test
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $env:CL='/MP1'
+          $evidence = Join-Path $env:RUNNER_TEMP 'shambika-r10-lfo-evidence'
+          $build = Join-Path $env:RUNNER_TEMP 'shambika-r10-lfo-build'
+          $flags = @('AMBIKA_ENABLE_AVX2_BATCH','AMBIKA_CPU_FAST_PATHS','AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC','AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC')
+          $flagArgs = $flags | ForEach-Object { '-D' + $_ + '=ON' }
+          & cmake -S plugin -B $build -G 'Visual Studio 17 2022' -A x64 -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF @flagArgs *> (Join-Path $evidence 'configure.log')
+          if ($LASTEXITCODE) { throw "Configure failed ($LASTEXITCODE)" }
+          foreach ($flag in $flags) {
+            if (!(Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -SimpleMatch ($flag + ':BOOL=ON'))) { throw "Production engine flag mismatch: $flag" }
+          }
+          if (!(Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -SimpleMatch 'AMBIKA_BUILD_PLUGIN:BOOL=OFF')) { throw 'Product build was not disabled' }
+          & cmake --build $build --config Release --target ambika_lfo_compat_test --parallel 2 *> (Join-Path $evidence 'build.log')
+          if ($LASTEXITCODE) { throw "Target build failed ($LASTEXITCODE)" }
+          $binary = @(Get-ChildItem -LiteralPath $build -Recurse -File -Filter 'ambika_lfo_compat_test.exe')
+          if ($binary.Count -ne 1) { throw 'Exactly one focused executable was not built' }
+          $rawLog = Join-Path $evidence 'ctest-targeted.log'
+          & ctest --test-dir $build -C Release --no-tests=error -R '^ambika_lfo_compat$' --verbose --parallel 1 --timeout 900 *> $rawLog
+          $exit = $LASTEXITCODE
+          Get-Content -LiteralPath $rawLog | Where-Object { $_ -match 'MASTER,|SLAVE,|VERDICT|ambika_lfo_compat|tests passed' }
+          [ordered]@{run=$env:GITHUB_RUN_ID;test='ambika_lfo_compat';target='ambika_lfo_compat_test';executable_sha256=(Get-FileHash -LiteralPath $binary[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant();ctest_exit=$exit;engine_flags=$flags;parallel_build_jobs=2;priority='BelowNormal';product_built=$false} | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $evidence 'target-result.json')
+          if ($exit) { throw "Targeted LFO compatibility failed ($exit)" }
+          if (!(Select-String -LiteralPath $rawLog -SimpleMatch 'COMPAT_VERDICT,0,PASS')) { throw 'Target output lacks explicit full compatibility PASS' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-r10-lfo-compat-clockhost-evidence
+          path: ${{ runner.temp }}/shambika-r10-lfo-evidence/
+          if-no-files-found: error

@@ -1,0 +1,120 @@
+name: Chat 10 shared host-grid LFO event qualification R8
+on:
+  push:
+    branches: [qa/chat10-host-master-clock-r8-lfo-events-recovery-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-host-master-clock-r8-lfo-events
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: 7a4a8a7007bdeb97a62e20bd1a8b2eb84bccafd1
+  CANDIDATE: b50b5428cdff8f3d63e038d2054ff42acd0bcea0
+  TEST_SOURCE: e19c3725cccfd8f320c12716db0e47da66891c1f
+jobs:
+  native-lfo-events:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source and configure engine-only qualification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE -or (git rev-parse "$env:TEST_SOURCE^") -ne $env:CANDIDATE -or (git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected production or test lineage'}
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_sequencer_clock.h','plugin/engine/part.cc','plugin/engine/part.h')
+          $tests=@('plugin/CMakeLists.txt','plugin/tests/host_lfo_loop_test.cc','plugin/tests/lfo_compat_cases.h','plugin/tests/lfo_compat_test.cc')
+          if(Compare-Object ($files|Sort-Object) (@(git diff --name-only $env:BASE $env:CANDIDATE)|Sort-Object)){throw 'Production scope mismatch'}
+          if(Compare-Object ($tests|Sort-Object) (@(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)|Sort-Object)){throw 'QA scope mismatch'}
+          git diff --check $env:BASE HEAD
+          if($LASTEXITCODE){throw 'Whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{baseline=$env:BASE;candidate=$env:CANDIDATE;test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='native engine only; no release build';parallel_jobs=2;priority='BelowNormal';files=$files;tests=$tests}|ConvertTo-Json|Set-Content evidence/source.json
+          @'
+          function Build-Target([string[]]$arguments,[string]$name){
+            $env:CL='/MP1'
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(1800000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 100;Get-Content "evidence/$name.stderr" -Tail 100;throw "$name failed"}
+          }
+          function Run-Case([string]$name,[string]$label,[string]$marker) {
+            $x=@(Get-ChildItem build -Recurse -File -Filter "$name.exe")
+            if($x.Count -ne 1){throw "Expected one $name executable"}
+            $path="evidence/$label.log"
+            $PSNativeCommandUseErrorActionPreference=$false
+            & $x[0].FullName *> $path
+            $rc=$LASTEXITCODE
+            $rows=@(Select-String -LiteralPath $path -Pattern $marker)
+            $summary=if($rows.Count -eq 1){$rows[0].Line}else{'Missing or ambiguous marker'}
+            Write-Host "$label exit=$rc $summary"
+            [ordered]@{label=$label;exit=$rc;marker_valid=($rows.Count -eq 1);summary=$summary;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          '@ | Set-Content evidence/qa-helpers.ps1
+          . ./evidence/qa-helpers.ps1
+          Build-Target @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=OFF') configure
+          exit 0
+      - name: R7 baseline and corrected external-clock oracle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./evidence/qa-helpers.ps1
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_sequencer_clock.h','plugin/engine/part.cc','plugin/engine/part.h')
+          git restore --source=$env:BASE -- $files
+          if($LASTEXITCODE){throw 'Baseline restore failed'}
+          git diff --exit-code $env:BASE -- $files
+          if($LASTEXITCODE){throw 'Baseline mismatch'}
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_host_lfo_loop_test','ambika_lfo_compat_test') baseline-build
+          $r=@()
+          $r+=Run-Case ambika_host_lfo_loop_test baseline-loop '^LFO_LOOP_VERDICT '
+          $r+=Run-Case ambika_lfo_compat_test baseline-compat '^COMPAT_VERDICT,'
+          $r|ConvertTo-Json -Depth 5|Set-Content evidence/baseline-results.json
+          exit 0
+      - name: R8 shared event ownership and native phase verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./evidence/qa-helpers.ps1
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_sequencer_clock.h','plugin/engine/part.cc','plugin/engine/part.h')
+          git restore --source=$env:CANDIDATE -- $files
+          if($LASTEXITCODE){throw 'R8 restore failed'}
+          git diff --exit-code $env:CANDIDATE -- $files
+          if($LASTEXITCODE){throw 'Candidate mismatch'}
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_host_lfo_loop_test','ambika_lfo_compat_test','ambika_host_lfo_timing_test','ambika_engine_test') candidate-build
+          $r=@()
+          $r+=Run-Case ambika_host_lfo_loop_test candidate-loop '^LFO_LOOP_VERDICT '
+          $r+=Run-Case ambika_lfo_compat_test candidate-compat '^COMPAT_VERDICT,'
+          $r+=Run-Case ambika_host_lfo_timing_test candidate-host-timing '^LFO_TIMING_VERDICT,engine,'
+          $r|ConvertTo-Json -Depth 5|Set-Content evidence/candidate-results.json
+          $PSNativeCommandUseErrorActionPreference=$false
+          ctest --test-dir build -C Release -R '^ambika_engine_test$' --output-on-failure *> evidence/engine-regression.log
+          Set-Content evidence/engine-regression.exit $LASTEXITCODE
+          exit 0
+      - name: Strict differential decision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $a=@(Get-Content evidence/baseline-results.json -Raw|ConvertFrom-Json)
+          $b=@(Get-Content evidence/candidate-results.json -Raw|ConvertFrom-Json)
+          $negative=$a.Count -eq 2 -and $a[0].marker_valid -and $a[0].exit -eq 1 -and $a[0].summary -match '^LFO_LOOP_VERDICT cases=24 failed=[1-9]\d* .* FAIL$'
+          $oracleFixed=$a.Count -eq 2 -and $a[1].marker_valid -and $a[1].exit -eq 0 -and $a[1].summary -eq 'COMPAT_VERDICT,0,PASS'
+          $baselineRows=@(Select-String -LiteralPath evidence/baseline-compat.log -Pattern '^PULSE,'|ForEach-Object {$_.Line})
+          $candidateRows=@(Select-String -LiteralPath evidence/candidate-compat.log -Pattern '^PULSE,'|ForEach-Object {$_.Line})
+          $externalEqual=$baselineRows.Count -eq 306 -and $candidateRows.Count -eq 306 -and !(Compare-Object $baselineRows $candidateRows -SyncWindow 0)
+          $candidatePass=$b.Count -eq 3 -and @($b|Where-Object {$_.exit -ne 0 -or !$_.marker_valid}).Count -eq 0 -and $b[0].summary -match '^LFO_LOOP_VERDICT cases=24 failed=0 .* envelope_errors=0 phase_errors=0 PASS$'
+          $passed=$negative -and $oracleFixed -and $externalEqual -and $candidatePass -and [int](Get-Content evidence/engine-regression.exit) -eq 0
+          [ordered]@{baseline_reproduces_lfo_loop_error=$negative;external_progression_oracle_corrected=$oracleFixed;external_clock_rows_identical=$externalEqual;candidate_native_loop_pass=$candidatePass;qualified=$passed;production_release=$false}|ConvertTo-Json|Set-Content evidence/qualification.json
+          Get-Content evidence/qualification.json
+          if(!$passed){throw 'Native LFO event gate failed; retain all evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r8-native-lfo-events-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

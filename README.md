@@ -14,11 +14,11 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 ## What's new in 0.2.5
 
-- **Filter accuracy.** In small-signal tests up to 8 kHz, all three filters’ output levels stayed within **1.5%** of their schematic-derived circuit responses. The largest differences were **1.3% for SVF**, **0.51% for SMR4**, and **1.42% for Ambika 4P**. We also used recordings of real hardware to guide filter tuning. The percentages come from the circuit tests.
+- **Filter accuracy.** **At 4× oversampling, all three filter models matched their circuit references within 0.8% in output level at the tested points up to 8 kHz.** The largest differences were **0.43% for SVF, 0.16% for SMR4, and 0.77% for Ambika 4P**. Recordings of real Ambika hardware also guided the tuning. In the official 4P demo, the model’s median spectral slope was just **0.041 dB per octave** from the recording.
 - **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings. The experimental Shruthi modes are planned for a separate Shruthi plug-in.
 - **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock. The improvement varies with the patch, card and host setup.
 - **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
-- **Interface.** Updated the Panel step editors, preset library and built-in Help. Both Panel and Pixel are included.
+- **Interface.** Redesigned Panel’s SEQ/PATT and SAVE AS, separated Pixel’s EXTRAS global actions under SET ALL, and added built-in Help. Both themes are included.
 
 [0.2.5 SVF and SMR4 tests](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/plugin/tests/filter_bench.cc) · [Ambika 4P reference test](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/plugin/tests/ambika_4p_reference_test.cc) · [0.2.5 manual and card setup](https://github.com/Phaos2000/shambika/blob/09c641fff6ba2f1110c7fffe41658ea367508643/README.md#filter-cards-and-init)
 
@@ -56,7 +56,7 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 ## Hardware-model accuracy
 
-The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. A wider 4P test grid extending to 16 kHz stayed within 5% of the circuit reference (0.422 dB at worst).
+The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. At 4×, the wider Ambika 4P grid stayed within 1.45% of the circuit reference through its highest tested frequency (about 13 kHz). The standard 2× regression through 8 kHz had maximum level errors of 0.11129 dB for SVF, 0.04389 dB for SMR4 and 0.12260 dB for 4P. In the cited 4P recording comparison, the model’s resonance peak was 2.42 dB more prominent; the recording is not a calibrated electrical transfer measurement.
 
 <p align="center">
   <img src="docs/hardware-modeling/circuit-response.webp" alt="Development comparison of the SVF and SMR4 model responses with their nominal circuit equations" width="900">

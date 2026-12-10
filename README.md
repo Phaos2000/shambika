@@ -14,7 +14,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 ## What's new in 0.2.5
 
-- **Filter accuracy.** In the 0.2.5 small-signal tests, the largest errors against schematic-derived responses at tested points up to 8 kHz were **0.111 dB (SVF)**, **0.044 dB (SMR4)** and **0.123 dB (Ambika 4P)**. All 304 separate signed-response and firmware DAC checks also passed. Hardware test recordings also informed the filter calibration work; the dB figures above come from the schematic-reference tests.
+- **Filter accuracy.** In small-signal tests up to 8 kHz, all three filters’ output levels stayed within **1.5%** of their schematic-derived circuit responses. The largest differences were **1.3% for SVF**, **0.51% for SMR4**, and **1.42% for Ambika 4P**. We also used recordings of real hardware to guide filter tuning. The percentages come from the circuit tests.
 - **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings. The experimental Shruthi modes are planned for a separate Shruthi plug-in.
 - **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock. The improvement varies with the patch, card and host setup.
 - **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
@@ -56,7 +56,7 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 ## Hardware-model accuracy
 
-The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. A wider 4P test grid extending to 16 kHz measured a worst-case magnitude error of 0.422 dB.
+The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. A wider 4P test grid extending to 16 kHz stayed within 5% of the circuit reference (0.422 dB at worst).
 
 <p align="center">
   <img src="docs/hardware-modeling/circuit-response.webp" alt="Development comparison of the SVF and SMR4 model responses with their nominal circuit equations" width="900">

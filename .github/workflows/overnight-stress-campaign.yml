@@ -13,12 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
-      audit_conclusion: ${{ steps.audit.outputs.conclusion }
+      audit_conclusion: ${{ steps.audit.outputs.conclusion }}
     steps:
       - name: Wait for existing comprehensive audit
         id: audit
         env:
-          GH_TOKEN: ${{ github.token }
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -47,7 +47,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 360
     env:
-      GH_TOKEN: ${{ github.token }
+      GH_TOKEN: ${{ github.token }}
       SHAMBIKA_PACKAGE_RUN: '48492040614'
       SHAMBIKA_PACKAGE_WORKFLOW_SHA: '3fc40d0de25943a128a67350d67f93e22c2de14b'
       SHAMBIKA_SOURCE: '09c641fff6ba2f1110c7fffe41658ea367508643'
@@ -272,7 +272,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force evidence|Out-Null
-          $result=[ordered]@{package='${{ steps.package.outcome }';harness='${{ steps.harness.outcome }';release_stress='${{ steps.release-stress.outcome }';soak_30m='${{ steps.soak.outcome }';reaper_setup='${{ steps.reaper-setup.outcome }';standalone='${{ steps.standalone.outcome }';reaper_host='${{ steps.reaper-host.outcome }';reaper_multi_instance='${{ steps.reaper-multi.outcome }';major_audit_conclusion='${{ needs.wait-for-major-audit.outputs.audit_conclusion }';canonical_source=$env:SHAMBIKA_SOURCE;canonical_tree=$env:SHAMBIKA_TREE;package_run=48492040614;package_sha256=$env:SHAMBIKA_ZIP_SHA256;reaper_audio='Dummy 48 kHz/512 frames';desktop_workload='none'}
+          $result=[ordered]@{package='${{ steps.package.outcome }}';harness='${{ steps.harness.outcome }}';release_stress='${{ steps.release-stress.outcome }}';soak_30m='${{ steps.soak.outcome }}';reaper_setup='${{ steps.reaper-setup.outcome }}';standalone='${{ steps.standalone.outcome }}';reaper_host='${{ steps.reaper-host.outcome }}';reaper_multi_instance='${{ steps.reaper-multi.outcome }}';major_audit_conclusion='${{ needs.wait-for-major-audit.outputs.audit_conclusion }}';canonical_source=$env:SHAMBIKA_SOURCE;canonical_tree=$env:SHAMBIKA_TREE;package_run=48492040614;package_sha256=$env:SHAMBIKA_ZIP_SHA256;reaper_audio='Dummy 48 kHz/512 frames';desktop_workload='none'}
           $result|ConvertTo-Json -Depth 5|Set-Content evidence/stress-summary.json
           $result|ConvertTo-Json -Depth 5
       - name: Upload all stress logs and provenance
@@ -294,6 +294,6 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $outcomes=@('${{ steps.package.outcome }','${{ steps.harness.outcome }','${{ steps.release-stress.outcome }','${{ steps.soak.outcome }','${{ steps.reaper-setup.outcome }','${{ steps.standalone.outcome }','${{ steps.reaper-host.outcome }','${{ steps.reaper-multi.outcome }')
+          $outcomes=@('${{ steps.package.outcome }}','${{ steps.harness.outcome }}','${{ steps.release-stress.outcome }}','${{ steps.soak.outcome }}','${{ steps.reaper-setup.outcome }}','${{ steps.standalone.outcome }}','${{ steps.reaper-host.outcome }}','${{ steps.reaper-multi.outcome }}')
           $bad=@($outcomes|Where-Object {$_ -ne 'success'})
           if($bad.Count){throw "Stress campaign incomplete or failed: $($bad -join ', ')"}

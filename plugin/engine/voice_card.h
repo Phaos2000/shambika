@@ -199,6 +199,9 @@ class VoiceCard {
   uint8_t gate() const { return gate_; }
   // Counts envelope retriggers (wraps), so the editor can flash on each note.
   uint8_t trigger_count() const { return trigger_count_; }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  void set_trace_voice_index(uint8_t index) { trace_voice_index_ = index; }
+#endif
   // The note being played (7.7 fixed point: MIDI note * 128), and the value
   // of a modulation source. For tests.
   int16_t pitch_target() const { return pitch_target_; }
@@ -221,6 +224,9 @@ class VoiceCard {
   bool pan_on_ = true;
   bool pan_mod_on_ = true;
   uint8_t trigger_count_ = 0;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  uint8_t trace_voice_index_ = 0xff;
+#endif
   YamOscillator yam_1_;  // Used instead of osc_1_ / osc_2_ for YAM shapes.
   YamOscillator yam_2_;
   SubOscillator sub_osc_;

@@ -438,8 +438,6 @@ namespace ambika_plugin
 #if defined(AMBIKA_HOST_TIMING_TRACE)
         std::unique_ptr<ambika::host_timing_trace::Buffer> hostTimingTrace;
         std::atomic<bool> hostTimingTraceCapture { false };
-        std::atomic<bool> hostTimingTraceFlushPending { false };
-        std::atomic<bool> hostTimingTraceFlushing { false };
         bool hostTimingTraceHasStarted = false; // audio thread only
         uint64_t hostTimingTraceBlock = 0;       // audio thread only
         int64_t hostTimingTraceStartFrame = -1;  // audio thread only

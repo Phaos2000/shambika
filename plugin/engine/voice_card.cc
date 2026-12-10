@@ -16,6 +16,10 @@
 
 #include "voice_card.h"
 #include "parameters.h"
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+#include "host_timing_trace.h"
+namespace htt = ambika::host_timing_trace;
+#endif
 
 #include <string.h>
 
@@ -208,12 +212,18 @@ void VoiceCard::ResetAllControllers() {
 }
 
 void VoiceCard::TriggerEnvelope(uint8_t stage) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("voice_env_all", {trace_voice_index_, stage, gate_, trigger_count_, pitch_target_, vca()});
+#endif
   for (uint8_t i = 0; i < kNumEnvelopes; ++i) {
     TriggerEnvelope(i, stage);
   }
 }
 
 void VoiceCard::TriggerEnvelope(uint8_t index, uint8_t stage) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("voice_env_one", {trace_voice_index_, index, stage, gate_, trigger_count_});
+#endif
   envelope_[index].Trigger(stage);
 }
 
@@ -229,6 +239,9 @@ void VoiceCard::Trigger(uint16_t note, uint8_t velocity, uint8_t legato) {
     modulation_sources_[MOD_SRC_RANDOM] = Random::state_msb();
     osc_2_.Reset();
   }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("voice_trigger", {trace_voice_index_, note, velocity, legato, part_.legato, gate_, trigger_count_, vca(), !part_.legato || !legato});
+#endif
   if (pitch_value_ == 0 || (part_.legato && !legato)) {
     pitch_value_ = pitch_target_;
   }
@@ -247,6 +260,9 @@ void VoiceCard::Trigger(uint16_t note, uint8_t velocity, uint8_t legato) {
 }
 
 void VoiceCard::Release() {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("voice_release", {trace_voice_index_, gate_, trigger_count_, pitch_target_, vca()});
+#endif
   gate_ = 0;
   TriggerEnvelope(RELEASE);
 }

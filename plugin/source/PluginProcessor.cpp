@@ -593,7 +593,6 @@ namespace ambika_plugin
         stopTimer();
 #if defined(AMBIKA_HOST_TIMING_TRACE)
         hostTimingTraceCapture.store (false, std::memory_order_release);
-        hostTimingTraceFlushPending.store (true, std::memory_order_release);
         flushHostTimingTrace();
 #endif
         if (preparedRenderActive.load (std::memory_order_acquire))
@@ -603,35 +602,22 @@ namespace ambika_plugin
 #if defined(AMBIKA_HOST_TIMING_TRACE)
     void AmbikaAudioProcessor::flushHostTimingTrace()
     {
-        if (! hostTimingTrace)
-            return;
-        bool expected = false;
-        if (! hostTimingTraceFlushing.compare_exchange_strong (
-                expected, true, std::memory_order_acq_rel))
+        // Only flush during the host's quiescent lifecycle.
+        if (! hostTimingTrace || hostTimingTrace->count == 0)
             return;
 
-        if (hostTimingTrace->count == 0)
-        {
-            hostTimingTraceFlushPending.store (false, std::memory_order_release);
-            hostTimingTraceFlushing.store (false, std::memory_order_release);
-            return;
-        }
-
-        const juce::File dir ("D:\\000 software projects\\shambika-arp-realhost-20261209-evidence\\captures");
+        const juce::File dir ("D:\\000 software projects\\shambika-arp-dropout-170-20261209-evidence\\captures");
         dir.createDirectory();
         const auto host = juce::File::getSpecialLocation (
             juce::File::currentExecutableFile).getFileNameWithoutExtension();
         const auto file = dir.getChildFile (
-            "TIMING-" + host + "-" + juce::Uuid().toString() + ".csv");
+            "ARP170-" + host + "-" + juce::Uuid().toString() + ".csv");
         std::ofstream out (file.getFullPathName().toStdString(), std::ios::out | std::ios::trunc);
         out.imbue (std::locale::classic());
         if (! out)
-        {
-            hostTimingTraceFlushing.store (false, std::memory_order_release);
             return;
-        }
 
-        out << "# diagnostic_only=1,source=ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069,records="
+        out << "# diagnostic_only=1,trace_schema=arp170-r1,production_base=ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069,records="
             << hostTimingTrace->count << ",dropped=" << hostTimingTrace->dropped << "\n";
         out << "kind,block,frame,segment,native";
         for (int k = 0; k < 12; ++k) out << ",i" << k;
@@ -651,16 +637,13 @@ namespace ambika_plugin
         {
             hostTimingTrace->count = 0;
             hostTimingTrace->dropped = 0;
-            hostTimingTraceFlushPending.store (false, std::memory_order_release);
         }
-        hostTimingTraceFlushing.store (false, std::memory_order_release);
     }
 #endif
     void AmbikaAudioProcessor::releaseResources()
     {
 #if defined(AMBIKA_HOST_TIMING_TRACE)
         hostTimingTraceCapture.store (false, std::memory_order_release);
-        hostTimingTraceFlushPending.store (true, std::memory_order_release);
         flushHostTimingTrace();
 #endif
         noteOnInPreviousBlock = false;
@@ -696,10 +679,9 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
 #if defined(AMBIKA_HOST_TIMING_TRACE)
-        hostTimingTrace = std::make_unique<htt::Buffer>();
         hostTimingTraceCapture.store (false, std::memory_order_release);
-        hostTimingTraceFlushPending.store (false, std::memory_order_release);
-        hostTimingTraceFlushing.store (false, std::memory_order_release);
+        flushHostTimingTrace();
+        hostTimingTrace = std::make_unique<htt::Buffer>();
         hostTimingTraceHasStarted = false;
         hostTimingTraceBlock = 0;
         hostTimingTraceStartFrame = -1;
@@ -1563,10 +1545,6 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::timerCallback()
     {
-#if defined(AMBIKA_HOST_TIMING_TRACE)
-        if (hostTimingTraceFlushPending.load (std::memory_order_acquire))
-            flushHostTimingTrace();
-#endif
         if (offlineTransitionPending.load (std::memory_order_acquire)
             || preparedRenderActive.load (std::memory_order_acquire))
             return;
@@ -1830,6 +1808,10 @@ namespace ambika_plugin
             hostTimingTraceBlock++, sampleClock);
         if (timingTraceActive)
         {
+            const auto& raw = htt::raw;
+            htt::push("raw", {raw.present, raw.state, raw.samples, raw.mode, raw.events,
+                raw.project_samples, raw.continuous_samples, raw.numerator, raw.denominator,
+                raw.next_clock}, {raw.rate, raw.ppq, raw.bar, raw.cycle_start, raw.cycle_end, raw.bpm});
             int midiCount = 0;
             for (const auto metadata : midi) ++midiCount;
             const double internalRate = ambika::plugin::Engine::kNativeSampleRate * engine->oversampling();
@@ -1847,7 +1829,7 @@ namespace ambika_plugin
                 htt::push("midi_in",
                     {metadata.samplePosition, raw != nullptr ? raw[0] : 0,
                      message.getChannel(), message.getNoteNumber(),
-                     static_cast<int64_t>(message.getVelocity() * 127.0f + 0.5f),
+                     static_cast<int64_t>(message.getVelocity()),
                      sampleClock, engine->latency_samples(), engine->oversampling()},
                     {});
             }
@@ -2077,6 +2059,7 @@ namespace ambika_plugin
         // start/forward-jump reset, while still re-anchoring host clock state.
 #if defined(AMBIKA_HOST_TIMING_TRACE)
         htt::current.segment = sampleClock;
+        htt::current.native = -1;
 #endif
         engine->SetTransport (playing, ppq, discontinuity, loopWrap,
                               noteOnInPreviousBlock);
@@ -2145,6 +2128,7 @@ namespace ambika_plugin
         {
 #if defined(AMBIKA_HOST_TIMING_TRACE)
             htt::current.segment = sampleClock + position;
+            htt::current.native = -1;
             if (message.isNoteOn() || message.isNoteOff())
             {
                 const double ahead = engine->input_frames_ahead_of_host();
@@ -2153,7 +2137,7 @@ namespace ambika_plugin
                 htt::push("midi_dispatch",
                     {position, message.getRawDataSize() > 0 ? message.getRawData()[0] : 0,
                      message.getChannel(), message.getNoteNumber(),
-                     static_cast<int64_t>(message.getVelocity() * 127.0f + 0.5f),
+                     static_cast<int64_t>(message.getVelocity()),
                      static_cast<int64_t>(engine->render_control_block_count()),
                      engine->latency_samples(), engine->oversampling()},
                     {ahead, aheadHost, getSampleRate(), internalRate});
@@ -2316,11 +2300,8 @@ namespace ambika_plugin
         sampleClock += numSamples;
 #if defined(AMBIKA_HOST_TIMING_TRACE)
         if (timingTraceActive && hostTimingTraceStartFrame >= 0
-            && sampleClock - hostTimingTraceStartFrame >= static_cast<int64_t>(getSampleRate() * 12.0))
-        {
+            && sampleClock - hostTimingTraceStartFrame >= static_cast<int64_t>(getSampleRate() * 32.0))
             hostTimingTraceCapture.store (false, std::memory_order_release);
-            hostTimingTraceFlushPending.store (true, std::memory_order_release);
-        }
 #endif
         if (prepared)
             publishPreparedRender();
@@ -2394,6 +2375,30 @@ namespace ambika_plugin
                 currentSteps[(size_t) (p * 4 + k)].store (part.current_step ((uint8_t) k), std::memory_order_relaxed);
             currentSteps[(size_t) (p * 4 + 3)].store (part.current_rhythm_step(), std::memory_order_relaxed);
         }
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+        if (timingTraceActive)
+        {
+            std::array<int64_t, 12> voiceState {};
+            for (int v = 0; v < kNumVoices; ++v)
+            {
+                voiceState[(size_t)v] = engine->voice(v).gate();
+                voiceState[(size_t)v + kNumVoices] = engine->voice(v).trigger_count();
+            }
+            double peakL = 0.0, peakR = 0.0, sumL = 0.0, sumR = 0.0;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const double l = left[(size_t)i], r = right[(size_t)i];
+                peakL = std::max(peakL, std::abs(l));
+                peakR = std::max(peakR, std::abs(r));
+                sumL += l*l;
+                sumR += r*r;
+            }
+            htt::current.segment = sampleClock - numSamples;
+            htt::current.native = -1;
+            htt::push("audio_out", voiceState, {peakL, peakR, sumL, sumR,
+                static_cast<double>(numSamples), static_cast<double>(directMask)});
+        }
+#endif
         noteOnInPreviousBlock = noteOnThisBlock;
     }
 

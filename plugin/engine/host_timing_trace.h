@@ -9,6 +9,21 @@
 
 namespace ambika::host_timing_trace {
 
+struct RawContext {
+  bool present = false;
+  uint32_t state = 0;
+  int32_t samples = 0, mode = 0, events = 0;
+  int64_t project_samples = 0, continuous_samples = 0;
+  int32_t numerator = 0, denominator = 0, next_clock = 0;
+  double rate = 0, ppq = 0, bar = 0, cycle_start = 0, cycle_end = 0, bpm = 0;
+};
+inline thread_local RawContext raw;
+struct RawScope {
+  RawContext previous = raw;
+  RawScope() { raw = {}; }
+  ~RawScope() { raw = previous; }
+};
+
 struct Record {
   const char* kind = nullptr;
   uint64_t block = 0;
@@ -20,7 +35,7 @@ struct Record {
 };
 
 struct Buffer {
-  static constexpr std::size_t capacity = 65536;
+  static constexpr std::size_t capacity = 131072;
   std::unique_ptr<Record[]> rows = std::make_unique<Record[]>(capacity);
   std::size_t count = 0;
   std::size_t dropped = 0;

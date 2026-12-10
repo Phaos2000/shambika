@@ -40,6 +40,9 @@ void Engine::Init(double host_sample_rate) {
   controller_rng_ = 0x21;
   for (uint8_t i = 0; i < kNumVoices; ++i) {
     voices_[i].Init();
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+    voices_[i].set_trace_voice_index(i);
+#endif
     // Each voicecard's free-running voice LFO is out of phase with the
     // others on the hardware (separate clocks, booted apart); fixed, spread
     // start phases keep renders repeatable.
@@ -712,6 +715,9 @@ void Engine::RenderControlBlock() {
   // With the host stopped the clock runs only while free-running
   // (firmware Multi::Clock with running_ set).
   const bool clocked = !external_clock_ && (transport_playing_ || free_running_);
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  const bool traceTickDue = clocked && static_cast<double>(next_tick_) <= song_ticks_;
+#endif
   while (clocked && static_cast<double>(next_tick_) <= song_ticks_) {
     // Ticks before the song start (a count-in) do not clock the parts:
     // Start() set them up for tick 0.
@@ -833,7 +839,7 @@ void Engine::RenderControlBlock() {
   }
   resamplers_->left.PushStereo(resamplers_->right, block_left_, block_right_, n);
 #if defined(AMBIKA_HOST_TIMING_TRACE)
-  htt::push("control",
+  if (traceTickDue) htt::push("control",
       {static_cast<int64_t>(traceBlock), static_cast<int64_t>(next_tick_),
        transport_playing_, free_running_, external_clock_, oversampling_,
        latency_samples_, direct_mask_},

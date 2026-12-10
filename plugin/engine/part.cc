@@ -220,6 +220,9 @@ void Part::NoteOn(uint8_t note, uint8_t velocity) {
     return;
   }
   pressed_keys_.NoteOn(note, velocity);
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_key_on", {index_, note, velocity, pressed_keys_.size(), settings_.arp_mode, previous_generated_note_, midi_clock_counter_});
+#endif
   if (!sequencing()) {
     // Sequencer and arpeggiator are off, we directly trigger the note.
     InternalNoteOn(note, velocity);
@@ -239,6 +242,9 @@ void Part::NoteOff(uint8_t note) {
     return;
   }
   pressed_keys_.NoteOff(note);
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_key_off", {index_, note, pressed_keys_.size(), settings_.arp_mode, previous_generated_note_, midi_clock_counter_});
+#endif
   if (!sequencing()) {
     // Sequencer and arpeggiator are off, we directly kill the note.
     InternalNoteOff(note);
@@ -329,6 +335,9 @@ void Part::Aftertouch(uint8_t velocity) {
 }
 
 void Part::AllSoundOff() {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_all_sound_off", {index_, settings_.arp_mode, pressed_keys_.size(), previous_generated_note_, midi_clock_counter_});
+#endif
   if (polyphony_mode_ == POLYPHONY_MONO) {
     mono_allocator_.Clear();
   } else {
@@ -342,6 +351,9 @@ void Part::AllSoundOff() {
 }
 
 void Part::AllNotesOff() {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_all_notes_off", {index_, settings_.arp_mode, pressed_keys_.size(), previous_generated_note_, midi_clock_counter_, ignore_note_off_messages_});
+#endif
   if (ignore_note_off_messages_) {
     return;
   }
@@ -406,6 +418,9 @@ void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
   const bool keep_pattern_note = has_held_generated_note
       && settings_.arp_mode == ARP_SEQUENCER_MODE_NOTE;
   const bool keep_generated_note = keep_arpeggio || keep_pattern_note;
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_start", {index_, next_tick, preserve_arpeggiator, keep_arpeggio, keep_pattern_note, previous_generated_note_, pressed_keys_.size(), settings_.arp_mode, midi_clock_counter_, midi_clock_prescaler_, arp_step_, arp_octave_});
+#endif
   if (!keep_generated_note && previous_generated_note_ != 0xff) {
     if (settings_.arp_direction == ARPEGGIO_DIRECTION_CHORD &&
         settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR) {
@@ -457,6 +472,9 @@ void Part::Start(uint32_t next_tick, bool preserve_arpeggiator) {
 }
 
 void Part::Stop() {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  htt::push("part_stop", {index_, settings_.arp_mode, pressed_keys_.size(), previous_generated_note_, midi_clock_counter_});
+#endif
   // As the firmware: lifts the pedal and releases everything, held keys too.
   ReleaseAll();
   pulse_seen_ = false;
@@ -567,6 +585,10 @@ void Part::ClockArpeggiator() {
   }
   // Update the gate value in the modulation matrix.
   WriteModulationToAllVoices(MOD_SRC_ARP_STEP, has_arpeggiator_note);
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  if (settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR)
+    htt::push("arp_step", {index_, current_rhythm_step_, has_arpeggiator_note, pressed_keys_.size(), previous_generated_note_, arp_step_, arp_octave_, arp_pattern_mask_, pattern, settings_.arp_divider, midi_clock_prescaler_, num_allocated_voices_});
+#endif
 
   // Trigger notes only if the arp is on, and if keys are pressed.
   if (settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR) {
@@ -666,6 +688,10 @@ void Part::StepArpeggio() {
 }
 
 void Part::Clock(bool host_clock) {
+#if defined(AMBIKA_HOST_TIMING_TRACE)
+  if (settings_.arp_mode == ARP_SEQUENCER_MODE_ARPEGGIATOR || settings_.arp_mode == ARP_SEQUENCER_MODE_NOTE)
+    htt::push("part_clock", {index_, midi_clock_counter_, midi_clock_prescaler_, settings_.arp_mode, pressed_keys_.size(), previous_generated_note_, arp_pattern_mask_, host_clock});
+#endif
   Random::ScopedState random(*controller_rng_);
   ++midi_clock_counter_;
   if (midi_clock_counter_ >= midi_clock_prescaler_) {

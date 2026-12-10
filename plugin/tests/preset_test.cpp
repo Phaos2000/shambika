@@ -284,6 +284,7 @@ namespace
 }
 
 #include "arp170_replay.h"
+#include "arp_clock_stress.h"
 
 int main()
 {
@@ -306,6 +307,16 @@ int main()
     auto& presets = processor.presets();
     presets.setDirectory (dir);
     presets.setUseTrash (false);
+
+    if (const char* stress = std::getenv ("SHAMBIKA_QA_ARP_CLOCK_STRESS"))
+    {
+        const int rc = arp_stress::Run(stress);
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        return rc;
+    }
 
     if (const char* replay = std::getenv ("SHAMBIKA_QA_ARP170_REPLAY"))
     {

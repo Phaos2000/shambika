@@ -1,0 +1,161 @@
+name: Shambika 0.2.5 comprehensive Windows release audit
+on:
+  push:
+    branches: [qa/025-major-audit-windows-20261210]
+permissions:
+  contents: read
+concurrency:
+  group: shambika-025-major-audit-windows
+  cancel-in-progress: false
+env:
+  FROZEN_PARENT: 2262411231057891b9b9133ced54412e1d8d7f19
+  CANONICAL_SOURCE: 09c641fff6ba2f1110c7fffe41658ea367508643
+  CANONICAL_TREE: 103686d1877e75cbab1981d93a549542d7f443fe
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+jobs:
+  comprehensive-audit:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate frozen source and all accepted production corrections
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          if((git rev-parse HEAD) -cne $env:CANONICAL_SOURCE -or (git rev-parse 'HEAD^{tree}') -cne $env:CANONICAL_TREE){throw 'Canonical production identity mismatch'}
+          if((git rev-parse 'HEAD^') -cne 'd0d329c2f7ce69d43294efae55985ba4ca1cc9d1' -or (git rev-parse 'HEAD^^') -cne $env:FROZEN_PARENT){throw 'Final UI/R10 ancestry mismatch'}
+          $allowed=@('plugin/resources/help/help.txt','plugin/resources/help/panel-clock.png','plugin/resources/help/panel-multi.png','plugin/resources/help/panel-seq.png','plugin/resources/help/panel-seq2.png','plugin/source/HardwarePanelView.cpp','plugin/source/HardwarePanelView.h','plugin/tools/help_shots.py')
+          $changed=@(git diff --name-only $env:FROZEN_PARENT HEAD)
+          if(Compare-Object ($allowed|Sort-Object) ($changed|Sort-Object)){throw "Unexpected production delta: $($changed -join ', ') "}
+          git diff --exit-code $env:FROZEN_PARENT HEAD -- plugin/engine plugin/source/PluginProcessor.cpp plugin/source/PluginProcessor.h plugin/source/PluginParameters.cpp plugin/source/PixelFaceplateView.cpp common/lfo.h
+          if($LASTEXITCODE){throw 'Accepted R10 processor/synchronization code changed'}
+          git diff --exit-code 7f5fd47b7087df2c43d97fa777e4940c89ae4ff5 HEAD -- plugin/engine common/lfo.h
+          if($LASTEXITCODE){throw 'Accepted R9 native engine clock code changed'}
+          git diff --check $env:FROZEN_PARENT HEAD
+          if($LASTEXITCODE){throw 'Production diff whitespace error'}
+          $diagnosticMergeBase=(git merge-base f42e57d282631b96453a7cc4204c4c1f858a9f4f HEAD).Trim()
+          if($LASTEXITCODE -ne 0){throw 'Unable to verify diagnostic ancestry'}
+          if($diagnosticMergeBase -eq 'f42e57d282631b96453a7cc4204c4c1f858a9f4f'){throw 'Diagnostic instrumentation is an ancestor of production'}
+          if(Select-String -Path plugin/source/HardwarePanelView.cpp,plugin/source/HardwarePanelView.h -Pattern 'setTestPatternLayout|testStackedPatternLayout|inlineReadout'){throw 'Discarded UI experiment leaked into production'}
+          if(Select-String -LiteralPath plugin/resources/help/help.txt -SimpleMatch 'If that fails, deletion can be permanent.'){throw 'Stale Help fallback wording'}
+          $help=[ordered]@{'panel-clock.png'='cd37c7587d811639f814194d9eefbb187f3b3109cb93cc74e8a2504ccb9e2ded';'panel-multi.png'='dc131a93ad0a6971fc651116e967abceb6832face7f1eeede8d49902f1818ec6';'panel-seq.png'='1344f26ba1051f4affd1c1a0a2a1fea55863e58223e6aef9a9d4709683fa1013';'panel-seq2.png'='98c01c385d41ca90bafaf3a958abc7b75878f1249b400f34b98716236adb9889'}
+          foreach($key in $help.Keys){if((Get-FileHash -LiteralPath (Join-Path plugin/resources/help $key) -Algorithm SHA256).Hash -ine $help[$key]){throw "Accepted Help asset mismatch: $key"}}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          [ordered]@{canonical_source=$env:CANONICAL_SOURCE;canonical_tree=$env:CANONICAL_TREE;r10_source=$env:FROZEN_PARENT;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;changed_files=$changed;diagnostic_excluded=$true;discarded_ui_experiments_excluded=$true;r10_specialist_run='48474645658';r10_audition_run='48476494860';r9_native_engine_run='48471407909';chat7_final_ui_run='48488824683';previous_final_windows_run='48492040614';help_sha256=$help}|ConvertTo-Json -Depth 6|Set-Content evidence/source.json
+      - name: Apply only the accepted R10 test oracle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $qa='505821d96fa48649b1e7a6f5786f438b13058f06'
+          $paths=@('plugin/tests/arp_clock_stress.h','plugin/tests/lfo_compat_cases.h','plugin/tests/preset_test.cpp')
+          if((git rev-parse "$qa^") -cne $env:FROZEN_PARENT){throw 'R10 test oracle parent mismatch'}
+          if(Compare-Object ($paths|Sort-Object) (@(git diff --name-only $env:FROZEN_PARENT $qa)|Sort-Object)){throw 'R10 test oracle scope mismatch'}
+          git diff --exit-code $env:FROZEN_PARENT HEAD -- $paths
+          if($LASTEXITCODE){throw 'Canonical test files changed unexpectedly'}
+          git restore --source=$qa --staged --worktree -- $paths
+          if($LASTEXITCODE){throw 'Could not apply accepted R10 test-only oracle'}
+          if(Compare-Object ($paths|Sort-Object) (@(git diff --name-only HEAD)|Sort-Object)){throw 'Unexpected QA overlay scope'}
+          git diff --exit-code $qa -- $paths
+          if($LASTEXITCODE){throw 'R10 QA oracle content mismatch'}
+          [ordered]@{canonical=$env:CANONICAL_SOURCE;test_source=$qa;test_only_files=$paths;production_unchanged=$true;specialist_run='48474645658'}|ConvertTo-Json|Set-Content evidence/test-oracle.json
+      - name: Configure full native, VST3, standalone and test matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $env:CL='/MP1'
+          function Invoke-Build([string[]]$arguments,[string]$stem,[int]$limit=7200000){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit($limit)){$p.Kill();throw "$stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 120;Get-Content "evidence/$stem.stderr" -Tail 120;throw "$stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') 'configure' 900000
+          foreach($flag in @('AMBIKA_ENABLE_AVX2_BATCH','AMBIKA_CPU_FAST_PATHS','AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC','AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC')){
+            if(!(Select-String -LiteralPath build/CMakeCache.txt -SimpleMatch ($flag+':BOOL=ON'))){throw "Release build flag differs: $flag"}
+            "$flag=ON"|Add-Content evidence/native-build-flags.txt
+          }
+          Invoke-Build @('--build','build','--config','Release','--parallel','2') 'build-all' 7200000
+          $projects=@(Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin*.vcxproj')
+          if(!$projects.Count){throw 'No product project files generated'}
+          foreach($proj in $projects){if(Select-String -LiteralPath $proj.FullName -Pattern 'AMBIKA_TEST_|AMBIKA_QA_|AMBIKA_DIAGNOSTIC_'){throw "Test-only definition leaked into product project: $($proj.Name)"}}
+          [ordered]@{all_default_targets_built=$true;parallel_jobs=2;priority='BelowNormal';build_testing=$true;product_projects_checked=$projects.Count;test_only_definitions_in_product=$false}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Inventory and run every enabled CTest on the frozen candidate
+        id: ctest
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $PSNativeCommandUseErrorActionPreference=$false
+          & ctest --test-dir build -C Release -N *> evidence/ctest-inventory.log
+          if($LASTEXITCODE){throw 'CTest inventory failed'}
+          & ctest --test-dir build -C Release --output-on-failure --parallel 1 --timeout 900 *> evidence/ctest-full.log
+          $rc=$LASTEXITCODE
+          Get-Content evidence/ctest-full.log|Where-Object {$_ -match 'Test #[0-9]+:|Passed |Failed |Skipped |100% tests passed|tests failed out of|Total Test time|Not Run'}
+          $summary=@(Get-Content evidence/ctest-full.log|Where-Object {$_ -match '^\d+% tests passed|^100% tests passed|tests failed out of|^Total Test time'})
+          $inventory=Get-Content evidence/ctest-inventory.log -Raw
+          $total=if($inventory -match 'Total Tests: (\d+)'){[int]$Matches[1]}else{0}
+          $passed=@(Get-Content evidence/ctest-full.log|Where-Object {$_ -match '^\s*\d+/\d+ Test #\d+: .* Passed'})
+          $failed=@(Get-Content evidence/ctest-full.log|Where-Object {$_ -match '^\s*\d+/\d+ Test #\d+: .* Failed'})
+          $notRun=@(Get-Content evidence/ctest-full.log|Where-Object {$_ -match 'Not Run'})
+          [ordered]@{registered_tests=$total;passed=$passed.Count;failed=$failed.Count;not_run=$notRun.Count;exit_code=$rc;summary=$summary;serial_execution=$true;pass=($rc -eq 0)}|ConvertTo-Json -Depth 4|Set-Content evidence/ctest-summary.json
+          if($rc -ne 0){throw 'One or more enabled CTests failed'}
+      - name: Render the complete factory bank and five stress variants
+        id: factory
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $x=@(Get-ChildItem build -Recurse -File -Filter 'ambika_render_baseline.exe')
+          if($x.Count -ne 1){throw 'Expected one factory render baseline executable'}
+          $work=Join-Path (Resolve-Path build).Path 'audit-factory-renders'
+          New-Item -ItemType Directory -Force $work|Out-Null
+          $p=Start-Process -FilePath $x[0].FullName -ArgumentList @('audit-factory-renders') -WorkingDirectory (Resolve-Path build).Path -PassThru -RedirectStandardOutput evidence/factory-render.stdout -RedirectStandardError evidence/factory-render.stderr
+          if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+          if(!$p.WaitForExit(1800000)){$p.Kill();throw 'Factory render baseline timed out'}
+          if($p.ExitCode -ne 0){Get-Content evidence/factory-render.stdout -Tail 80;throw 'Factory render baseline failed'}
+          $output=Get-Content evidence/factory-render.stdout -Raw
+          if($output -notmatch 'rendered 128 programs, 5 variants each, 0 non-finite or silent'){throw "Factory render coverage mismatch: $output"}
+          $manifest=Join-Path $work 'manifest.txt'
+          if(!(Test-Path -LiteralPath $manifest)){throw 'Factory render manifest missing'}
+          $rows=@(Get-Content -LiteralPath $manifest)
+          if($rows.Count -ne 128){throw "Expected 128 factory manifest rows, found $($rows.Count)"}
+          $manifestHash=(Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{factory_programs=128;variants_per_program=5;non_finite_or_silent=0;manifest_rows=$rows.Count;manifest_sha256=$manifestHash;note='Health render, not a bit-exact golden comparison'}|ConvertTo-Json|Set-Content evidence/factory-render-summary.json
+          Get-ChildItem -LiteralPath $work -Filter '*.f32'|Remove-Item -Force
+          Copy-Item -LiteralPath $manifest -Destination evidence/factory-render-manifest.txt
+          'PASS: 128 factory programs x 5 variants; zero non-finite or silent outputs'|Add-Content evidence/summary.txt
+      - name: Record audit disposition and reused specialist evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $ctest='${{ steps.ctest.outcome }}'
+          $factory='${{ steps.factory.outcome }}'
+          $source=Get-Content evidence/source.json -Raw|ConvertFrom-Json
+          $r=[ordered]@{canonical_source=$env:CANONICAL_SOURCE;canonical_tree=$env:CANONICAL_TREE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;build='${{ job.status }}';full_ctest=$ctest;factory_render=$factory;prior_r10_stress='ACCEPTED_REUSED_386_CASES_68015_EVENTS';prior_r10_personal_audition='ACCEPTED';prior_chat7_ui='ACCEPTED_REUSED_RUN_48488824683';prior_help_hashes='VERIFIED';extended_160_case_qa='NOT_RETRIEVABLE_NOT_RUN';wave_sequence_creator_host_fixture='NOT_PRESENT_IN_CANONICAL_REPOSITORY_NOT_RUN';physical_asio='REUSED_PRIOR_USER_ACCEPTANCE_NOT_REPEATED';reaper_recall='REUSED_PRIOR_USER_ACCEPTANCE_NOT_REPEATED';macos_linux='NOT_STARTED';publication='NOT_STARTED'}
+          if(Test-Path evidence/ctest-summary.json){$r.ctest_summary=Get-Content evidence/ctest-summary.json -Raw|ConvertFrom-Json}
+          if(Test-Path evidence/factory-render-summary.json){$r.factory_summary=Get-Content evidence/factory-render-summary.json -Raw|ConvertFrom-Json}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          $r|ConvertTo-Json -Depth 6|Set-Content evidence/audit-terminal.json
+          $r|ConvertTo-Json -Depth 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-major-release-audit-windows-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require full audit gates
+        if: always()
+        shell: pwsh
+        run: |
+          $outcomes=@('${{ steps.ctest.outcome }}','${{ steps.factory.outcome }}')
+          if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'Major release audit failed or incomplete'}

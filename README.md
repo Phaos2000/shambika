@@ -14,7 +14,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 ## What's new in 0.2.5
 
-- **Filter accuracy.** In the 0.2.5 small-signal tests, the largest errors against schematic-derived responses at tested points up to 8 kHz were **0.111 dB (SVF)**, **0.044 dB (SMR4)** and **0.123 dB (Ambika 4P)**. All 304 separate signed-response and firmware DAC checks also passed. These are circuit-model comparisons, not measurements of physical voicecards.
+- **Filter accuracy.** In the 0.2.5 small-signal tests, the largest errors against schematic-derived responses at tested points up to 8 kHz were **0.111 dB (SVF)**, **0.044 dB (SMR4)** and **0.123 dB (Ambika 4P)**. All 304 separate signed-response and firmware DAC checks also passed. Hardware test recordings also informed the filter calibration work; the dB figures above come from the schematic-reference tests.
 - **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings.
 - **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock. The improvement varies with the patch, card and host setup.
 - **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
@@ -136,7 +136,7 @@ Disabling EXTRAS favours the original hardware's behaviour, but does not guarant
 
 ## Known limitations
 
-- The filter and VCA models have not been calibrated against physical voicecards.
+- The schematic tests do not quantify unit-to-unit variation or nonlinear accuracy across physical voicecards.
 - See the release page for available downloads. The 0.2.5 notes above do not change the currently published version.
 
 ## Building from source

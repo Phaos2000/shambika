@@ -59,7 +59,9 @@ int External(const char* path,Configure configure,Render render) {
               if(!wraps[i]) first[i]=t;
               last[i]=t; ++wraps[i];
             }
-            if(k>0 && v[i]>128) progressed[i]=true;
+            // A two-step hardware ramp reaches exactly 128, never >128.
+            // Require observed upward motion, not a particular peak value.
+            if(k>0 && previous[i]>=0 && v[i]>previous[i]) progressed[i]=true;
             previous[i]=v[i];
           }
         }

@@ -11,7 +11,10 @@ using namespace ambika::plugin;
 using namespace lfo_compat;
 
 // The same probe can be built against the frozen Part API and the new one.
-template<class P> void ClockPart(P& p,bool host) {
+template<class P> void ClockPart(P& p,bool host,uint64_t tick) {
+  if(host) {
+    if constexpr(requires { p.ClockHost(tick); }) { p.ClockHost(tick); return; }
+  }
   if constexpr(requires { p.Clock(host); }) p.Clock(host);
   else p.Clock();
 }
@@ -69,7 +72,7 @@ int Envelopes() {
     for(int n=0;n<total;++n) {
       const bool pulse=n<active && n%20==0;
       if(pulse) {
-        ClockPart(part,host);
+        ClockPart(part,host,static_cast<uint64_t>(n/20));
         for(int i=0;i<3;++i) if((n/20)%lengths[divs[i]]==0) {
           reference.TriggerEnvelope(i,ATTACK);++triggers[i];
         }
@@ -105,7 +108,7 @@ int Envelopes() {
     part.SetPatch(p);part.set_smooth_sync_lfos(smooth);part.Start(0);
     Values before{},reset{},after{};
     for(int n=0;n<=101;++n) {
-      if(n%20==0)ClockPart(part,host);
+      if(n%20==0)ClockPart(part,host,static_cast<uint64_t>(n/20));
       if(n==65)part.PlayVoice(0,60,100,0);
       UpdatePart(part,n&1,host,n/20.);
       if(n==63||n==65||n==101) for(int i=0;i<3;++i) {

@@ -1,0 +1,81 @@
+name: Chat 7 final SEQ/PATT release-candidate UI qualification
+on:
+  push:
+    branches: [qa/chat7-final-seq-patt-20261210]
+permissions:
+  contents: read
+concurrency:
+  group: chat7-final-seq-patt
+  cancel-in-progress: false
+jobs:
+  final-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Gate A - exact isolated UI source and unchanged R10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git rev-parse HEAD^)" = "d0d329c2f7ce69d43294efae55985ba4ca1cc9d1"
+          test "$(git rev-parse HEAD^^)" = "2262411231057891b9b9133ced54412e1d8d7f19"
+          test "$(git diff --name-only HEAD^^ HEAD^ | sort)" = "$(printf '%s\n' plugin/resources/help/help.txt plugin/source/HardwarePanelView.cpp plugin/source/HardwarePanelView.h plugin/tools/help_shots.py)"
+          git diff --check HEAD^^ HEAD
+          git diff --exit-code HEAD^^ HEAD -- plugin/engine plugin/source/PluginProcessor.cpp plugin/source/PluginProcessor.h plugin/source/PluginParameters.cpp plugin/source/PixelFaceplateView.cpp common/lfo.h
+          ! grep -E 'setTestPatternLayout|testStackedPatternLayout|inlineReadout' plugin/source/HardwarePanelView.{cpp,h}
+          printf 'source=%s\nqa=%s\nr10=%s\n' "d0d329c2f7ce69d43294efae55985ba4ca1cc9d1" "$(git rev-parse HEAD)" "2262411231057891b9b9133ced54412e1d8d7f19" | tee evidence/source.txt
+      - name: Compile only the editor snapshot harness (no package build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth python3-pil fonts-dejavu-core
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=ON > evidence/configure.log 2>&1 || { tail -80 evidence/configure.log; exit 1; }
+          nice -n 5 cmake --build build --parallel 2 --target ambika_editor_snapshot > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+      - name: Gates B through F - raster, parameter isolation, full hit regions, gate/LCD and rhythm preview
+        shell: bash
+        run: |
+          set -uo pipefail
+          exe="$(find build -type f -name ambika_editor_snapshot -executable -print -quit)"
+          test -n "$exe" || exit 1
+          rc=0
+          xvfb-run -a "$exe" "$PWD/evidence" --panel-seq-patt-final 2>&1 | tee evidence/result.txt || rc=1
+          test "$rc" = 0 && grep -F 'Panel final SEQ/PATT acceptance: 0 failures' evidence/result.txt
+      - name: Actual renders and affected Help illustration regeneration
+        if: always()
+        shell: bash
+        run: |
+          if test ! -f evidence/raw/panel-seq.png || test ! -f evidence/raw/panel-seq-2.png || test ! -f evidence/raw/panel-multi.png; then exit 0; fi
+          /usr/bin/python3 - <<'PY'
+          import importlib.util, pathlib, hashlib, base64
+          spec = importlib.util.spec_from_file_location("help_shots","plugin/tools/help_shots.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          out=pathlib.Path("evidence/help")
+          out.mkdir(exist_ok=True)
+          mod.make("panel", {k:mod.PANEL[k] for k in ("seq","seq2","multi","clock")}, pathlib.Path("evidence/raw"), out)
+          def emit(kind,p):
+              d=p.read_bytes()
+              print(kind+"_ASSET",p.name,len(d),hashlib.sha256(d).hexdigest())
+              encoded=base64.b64encode(d).decode()
+              for i in range(0,len(encoded),2048):
+                  print(kind+"_CHUNK",p.name,i//2048,encoded[i:i+2048])
+          for p in sorted(out.glob("*.png")): emit("HELP",p)
+          for n in ("seq-readouts-on.png","patt-readouts-on.png","seq-readouts-off.png","patt-readouts-off.png","panel-patt-final-100.png","panel-gate-3-tie.png"):
+              p=pathlib.Path("evidence")/n
+              if p.is_file(): emit("RENDER",p)
+          PY
+          find evidence -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > evidence/screenshots.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat7-final-seq-patt-evidence
+          path: evidence/
+          retention-days: 30

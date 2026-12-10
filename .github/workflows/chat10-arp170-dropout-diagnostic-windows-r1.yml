@@ -1,0 +1,93 @@
+name: Chat 10 ARP170 dropout diagnostic Windows x64
+on:
+  push:
+    branches: [qa/chat10-arp170-dropout-diagnostic-windows-r1-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: chat10-arp170-dropout-diagnostic-windows-r1-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+  CANDIDATE: 0cd972e45825217d232374b7501ec55538bc1155
+jobs:
+  windows-vst3-diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify frozen production lineage and diagnostic-only source scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:CANDIDATE){throw 'Unexpected workflow parent'}
+          if((git rev-parse "$env:CANDIDATE^") -ne 'f42e57d282631b96453a7cc4204c4c1f858a9f4f'){throw 'Unexpected previous diagnostic parent'}
+          if((git rev-parse "$env:CANDIDATE^^") -ne $env:BASE){throw 'Unexpected frozen R5 production base'}
+          $allow=@('plugin/CMakeLists.txt','plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_timing_trace.h','plugin/engine/part.cc','plugin/engine/voice_card.cc','plugin/engine/voice_card.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          $changed=@(git diff --name-only $env:BASE $env:CANDIDATE)
+          if(Compare-Object ($allow|Sort-Object) ($changed|Sort-Object)){throw "Unexpected candidate source inventory: $($changed -join ', ')"}
+          git diff --check $env:BASE $env:CANDIDATE
+          if($LASTEXITCODE){throw 'Candidate source whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;scope='Diagnostic-only Windows x64 VST3; no synthesis changes; not a release';diagnostic_option='AMBIKA_BUILD_HOST_TIMING_TRACE=ON';parallel_jobs=2;priority='BelowNormal'}|ConvertTo-Json|Set-Content evidence/source.json
+      - name: Build diagnostic VST3 at reduced priority
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          function Invoke-Build($arguments,$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "Windows $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 100;Get-Content "evidence/$stem.stderr" -Tail 100;throw "Windows $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=OFF','-DAMBIKA_BUILD_HOST_TIMING_TRACE=ON') 'configure'
+          $cache=Get-Content build/CMakeCache.txt -Raw
+          if(!$cache.Contains('AMBIKA_BUILD_HOST_TIMING_TRACE:BOOL=ON')){throw 'Host timing trace CMake option is not enabled'}
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3') 'build'
+          $project=Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin_VST3.vcxproj'|Select-Object -First 1
+          if(!$project){throw 'VST3 product project missing'}
+          if(!(Select-String -LiteralPath $project.FullName -SimpleMatch 'AMBIKA_HOST_TIMING_TRACE=1')){throw 'Host timing trace compile definition missing from VST3 target'}
+          if(Select-String -LiteralPath $project.FullName -SimpleMatch 'AMBIKA_TEST_ARP_LOOP'){throw 'Test-only ARP instrumentation leaked into product VST3'}
+          [ordered]@{parallel_jobs=2;priority='BelowNormal';diagnostic_option='AMBIKA_BUILD_HOST_TIMING_TRACE=ON';trace_compile_definition=$true;test_only_arp_instrumentation_in_product=$false;project=$project.FullName}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Package and verify separately identified diagnostic VST3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=(Resolve-Path 'build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          $module=Join-Path $bundle 'Contents/x86_64-win/Shambika.vst3'
+          if(!(Test-Path -LiteralPath $module -PathType Leaf)){throw 'Windows x64 VST3 module missing'}
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath $bundle -Destination dist -Recurse
+          $staged=(Resolve-Path 'dist/Shambika.vst3/Contents/x86_64-win/Shambika.vst3').Path
+          $hash=(Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Staged VST3 hash mismatch'}
+          @'
+          DIAGNOSTIC BUILD ONLY - NOT A RELEASE
+          Source: 0cd972e45825217d232374b7501ec55538bc1155
+          Frozen production source: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+          Diagnostic only: raw host transport, MIDI, ticks, ARP steps, voice events,
+          and callback output energy. No production correction is included.
+          It captures the first 32 seconds of real-time MIDI activity and writes on host close to:
+          D:\000 software projects\shambika-arp-dropout-170-20261209-evidence\captures
+          Do not publish, tag, or use as the production release.
+          '@ | Set-Content dist/DIAGNOSTIC-BUILD-NOT-FOR-RELEASE.txt
+          [ordered]@{production_base=$env:BASE;candidate_source=$env:CANDIDATE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;module_sha256=$hash;module_relative_path='Shambika.vst3/Contents/x86_64-win/Shambika.vst3';diagnostic_only=$true;production_release=$false;installed_automatically=$false}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+          Compress-Archive -Path (Join-Path (Resolve-Path dist).Path '*') -DestinationPath 'Shambika-ARP170-Dropout-Diagnostic-Windows-x64.zip' -CompressionLevel Optimal
+          if(!(Test-Path -LiteralPath 'Shambika-ARP170-Dropout-Diagnostic-Windows-x64.zip')){throw 'Diagnostic ZIP missing'}
+          [ordered]@{zip_sha256=(Get-FileHash 'Shambika-ARP170-Dropout-Diagnostic-Windows-x64.zip' -Algorithm SHA256).Hash.ToLowerInvariant();module_sha256=$hash}|ConvertTo-Json|Set-Content evidence/archive-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Shambika-ARP170-Dropout-Diagnostic-Windows-x64
+          path: |
+            Shambika-ARP170-Dropout-Diagnostic-Windows-x64.zip
+            evidence/
+          if-no-files-found: error
+          retention-days: 14

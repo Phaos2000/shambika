@@ -4,7 +4,7 @@
 
 <p align="center"><b>A six-part hybrid polysynth plug-in, based on the Mutable Instruments Ambika.</b></p>
 
-Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.com/Milkman8008/eureka-vst). It uses the original Ambika voicecard synthesis code and models of its analogue filters.
+Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.com/Milkman8008/eureka-vst). Shambika runs the original Ambika firmware and accurately models its analogue filter cards.
 
 **Hardware-model accuracy is the defining purpose of Shambika.** The goal is to reproduce the Ambika's hybrid architecture as faithfully as possible: its original digital voicecard firmware and the behaviour of its analogue filter and VCA circuits, rather than merely approximate the character of the instrument.
 

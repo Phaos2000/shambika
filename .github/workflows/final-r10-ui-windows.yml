@@ -39,8 +39,9 @@ jobs:
           if($LASTEXITCODE){throw 'Accepted native R9 engine source changed'}
           git diff --check $env:FROZEN_PARENT HEAD
           if($LASTEXITCODE){throw 'UI whitespace failure'}
-          git merge-base --is-ancestor f42e57d282631b96453a7cc4204c4c1f858a9f4f HEAD
-          if($LASTEXITCODE -ne 1){throw 'Diagnostic exclusion not established'}
+          $diagnosticMergeBase=(git merge-base f42e57d282631b96453a7cc4204c4c1f858a9f4f HEAD).Trim()
+          if($LASTEXITCODE -ne 0){throw 'Unable to verify diagnostic ancestry'}
+          if($diagnosticMergeBase -eq 'f42e57d282631b96453a7cc4204c4c1f858a9f4f'){throw 'Diagnostic commit is an ancestor of production'}
           if(Select-String -Path plugin/source/HardwarePanelView.cpp,plugin/source/HardwarePanelView.h -Pattern 'setTestPatternLayout|testStackedPatternLayout|inlineReadout'){throw 'Discarded UI experiment leaked'}
           if(Select-String -LiteralPath plugin/resources/help/help.txt -SimpleMatch 'If that fails, deletion can be permanent.'){throw 'Stale Help fallback wording'}
           $help=[ordered]@{'panel-clock.png'='cd37c7587d811639f814194d9eefbb187f3b3109cb93cc74e8a2504ccb9e2ded';'panel-multi.png'='dc131a93ad0a6971fc651116e967abceb6832face7f1eeede8d49902f1818ec6';'panel-seq.png'='1344f26ba1051f4affd1c1a0a2a1fea55863e58223e6aef9a9d4709683fa1013';'panel-seq2.png'='98c01c385d41ca90bafaf3a958abc7b75878f1249b400f34b98716236adb9889'}

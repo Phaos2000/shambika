@@ -247,20 +247,20 @@ equal (equal temperament), just, pythagorean, 1/4 eb, 1/4 e, 1/4 ea (those notes
 ! seq
 panel| - (1) MODE: SEQ (the step sequences run and you play the notes directly), ARP (held keys are arpeggiated) or PATTERN (a held key plays the note pattern, transposed from C4).
 pixel| - (1) MODE: SEQ (step sequencer: the step sequences run and you play the notes directly), ARP (held keys are arpeggiated) or PATT (a held key plays the note pattern, transposed from C4).
-panel| - (2) DIRECTION, OCTAVE and PATTERN of the arpeggiator. Directions: up, down, up&down, played (in the order you pressed the keys), random, chord (the whole chord at each step). OCTAVE: how many octaves the arpeggio climbs, 1 to 4. PATTERN is the rhythm, one of 22, shown under the row.
+panel| - (2) DIRECTION, OCTAVE and PATTERN of the arpeggiator. Directions: up, down, up&down, played (in the order you pressed the keys), random, chord (the whole chord at each step). OCTAVE: how many octaves the arpeggio climbs, 1 to 4. PATTERN is the rhythm, one of 22, shown in the read-only ARP PATTERN preview at the bottom of SEQ.
 pixel| - (2) DIR, OCT and PATTERN of the arpeggiator. Directions: up, down, up&down, played (in the order you pressed the keys), random, chord (the whole chord at each step). OCT: how many octaves the arpeggio climbs, 1 to 4. PATTERN is the rhythm, one of 22, drawn in the ARP PATTERN box.
 panel| - (3) DIVIDER: the length of a step. 1/16 by default; use 1/12 for eighth-note triplets. Twelve such steps span four quarter-note beats.
 pixel| - (3) STEP: the length of a step. 1/16 by default; use 1/12 for eighth-note triplets. Twelve such steps span four quarter-note beats.
-panel| - (4) LENGTH: steps in SEQ 1, SEQ 2 and the note pattern (NOTES), 1 to 32. BPM and RAGA share the box.
+panel| - (4) SEQ1 LEN, SEQ2 LEN and PATT LEN: steps in the three lanes, 1 to 32. BPM and RAGA share the settings table. These settings, MODE and DIVIDER are in the same places on SEQ and PATT.
 pixel| - (4) LENGTH: steps in SEQ 1, SEQ 2 and the note pattern (PATT), 1 to 32.
 - (5) SEQUENCE 1 and 2: one knob per step, 0 to 255. Patch seq. 1 and seq. 2 anywhere in the MOD page.
 pixel| - (6) PATTERN: the note pattern. Drag a knob for the note, click its name for rest, note or tie (T), and drag the bar under it for velocity.
 pixel| The CLOCK box (BPM) and the SCALE box (RAGA) sit at the top right.
 panel| Press SEQ again (its PATT legend lights) for the note pattern:
 panel| ! seq2
-panel| - (1) NOTES: the note of each step (a dash: a rest).
+panel| - (1) NOTES: the note of each step (a dash: a rest). As on SEQ, the step number and value use two distinct light colours.
 panel| - (2) VELOCITY: its velocity.
-panel| - (3) GATE: click a step to cycle rest, note and tie. The light shows it: off for a rest, orange for a note, blue for a tie.
+panel| - (3) GATE: click a step to cycle rest, note and tie. Rest is unlit, a note is a yellow dot, and a tie is a blue horizontal bar. The LCD names the step and its current gate state. DIVIDER is the same per-part step length as on SEQ; edit it on either page.
 
 Each part has its own divider and lengths, and all parts share the clock. The light above a step knob shows which step is playing. The selected arpeggio rhythm drives the MOD source arp in all three modes. In ARP, ordered directions advance before the first note. RANDOM chooses a held note and octave. CHORD retriggers the held notes at their played pitches on the active rhythm steps. After changing MODE, play the keys again.
 Past step 16 the light moves to the knob whose value the step borrows (see Lengths over 16).
@@ -278,7 +278,7 @@ The hardware follows MIDI clock when its BPM is set to ext. The plug-in decides 
 - Otherwise, MIDI clock can drive the instrument if the input delivers realtime messages, for example through a standalone MIDI input. Use host transport for VST3. Start resets the sequence. Continue uses a preceding Song Position Pointer, or restarts at the beginning if no position is pending. If external pulses drop out, the sequence waits for the next pulse. After Stop and loss of the clock stream, you can play using the internal clock again.
 - Without either source, playing a key starts the internal clock at the host tempo if available, or the BPM setting otherwise.
 pixel| - (1) BPM: the internal tempo, 40 to 240. It is in the CLOCK box of the MULTI page and of the SEQ page.
-panel| - (1) BPM: the internal tempo, 40 to 240, in the LENGTH box of the SEQ page.
+panel| - (1) BPM: the internal tempo, 40 to 240, in the shared settings table of SEQ and PATT.
 pixel| - (2) GROOVE and AMNT: swing (uneven pairs of eighths), shuffle (uneven pairs of sixteenths), push, lag, human (humanised) or monkey (humanised and shuffled), and how much (0 to 127). Nothing happens while the amount is 0. Groove affects the internal clock, including when it uses a stopped host's tempo. Host transport and external MIDI clock follow their own timing.
 panel| - (2) GROOVE and AMOUNT, under INTERNAL CLOCK on the MULTI page: swing (uneven pairs of eighths), shuffle (uneven pairs of sixteenths), push, lag, human (humanised) or monkey (humanised and shuffled), and how much (0 to 127). Nothing happens while AMOUNT is 0. Groove affects the internal clock, including when it uses a stopped host's tempo. Host transport and external MIDI clock follow their own timing.
 - (3) LATCH: how many beats (0 to 8, 4 at first) the internal clock keeps running after you release all keys, so the arpeggio does not restart at each chord change. 0 restarts it every time, as many vintage synths do.

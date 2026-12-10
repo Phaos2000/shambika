@@ -65,6 +65,7 @@ namespace ambika_plugin
 
         // For tools and tests.
         void showPage (int page, int subPage = 0);
+
         void selectPage (int newPage);  // a page key: second press turns the page, or leaves EXTRAS/OPTIONS
         int currentPage() const { return page; }
         int currentSubPage() const { return subPage; }
@@ -115,7 +116,7 @@ namespace ambika_plugin
 
         struct Sprites
         {
-            juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, screw, logo;
+            juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, gateNote, screw, logo;
         };
 
         enum class Led { None, Off, On, Activity, Red };
@@ -130,6 +131,7 @@ namespace ambika_plugin
         {
             Kind kind = Kind::Plain;
             juce::Rectangle<int> area;  // base pixels
+            juce::Rectangle<int> cursorTarget;  // an arrow half selects its complete numeric cell
             juce::RangedAudioParameter* param = nullptr;  // a knob
             juce::String label, section;
             std::function<void()> onClick;  // a key
@@ -188,7 +190,7 @@ namespace ambika_plugin
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true, int width = 0) const;  // width: canvas px, 0 = the text's
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {},
-                   int shift = 0);  // shift: base pixels right of the column centre
+                   int shift = 0, int compactY = -1);  // compactY: shared sequencer lane centre
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
                   const juce::String& section = {}, const juce::String& note = {}, bool active = true);
         // A module frame over columns c0..c0+n-1 and rows r0..r0+m-1; titles: name and the column it starts on.
@@ -200,9 +202,11 @@ namespace ambika_plugin
         void field (juce::Graphics&, const Box&, const std::vector<Col>&, int y, int lines, int selectedLine = -1, bool head = true);
         void cellText (juce::Graphics&, const Col&, int ty, const juce::String&, bool atCursor, int inkIndex = 8,
                        bool selected = false);  // selected: the library's chosen line, inverted
-        // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's 7 x 9 up/down mark.
+        // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's two 7 x 4 marks.
         void arrow (juce::Graphics&, int x, int y, int inkIndex) const;
         void upDown (juce::Graphics&, int x, int w, int split, int inkIndex) const;
+        juce::Rectangle<int> numericCell (juce::Graphics&, const Col&, int ty, const juce::String& value,
+                                          bool selected, bool editable, int inkIndex, const juce::String& id);
         void strike (juce::Graphics&, int x, int y, int w, int inkIndex) const;  // a 1 px line struck through
         // A 1x chip with its text; lit = inverted; inert = struck through.
         void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, bool inert = false, bool dim = false) const;

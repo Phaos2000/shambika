@@ -74,6 +74,7 @@ namespace ambika_plugin
             return out;
         }
 
+        constexpr juce::uint32 kStepIndexInk = 0xfff3e3ff;
         constexpr int kFrames = 31;
         constexpr int kTouchMs = 2500;
         constexpr int kLine = 24;
@@ -450,6 +451,7 @@ namespace ambika_plugin
         // blindness (M101).
         sprites.ledOn = get ("ledorange");
         sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (kTheme.activity));
+        sprites.gateNote = recolouredLed (sprites.ledOn, juce::Colour (0xfff4d34c));
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
@@ -997,7 +999,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::knob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
                                   const juce::String& label, const juce::String& sectionName,
-                                  const juce::String& fixedValue, const juce::String& note, int shift)
+                                  const juce::String& fixedValue, const juce::String& note, int shift, int compactY)
     {
         // A fixed value: the knob has no effect here, so it rests at its first
         // position with a grey legend and shows what applies instead.
@@ -1006,7 +1008,7 @@ namespace ambika_plugin
         const auto addition = controlAddition (p);
         const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
         const bool fixed = fixedValue.isNotEmpty() || extraOff;
-        const int cx = g.CX (col) + g.q (shift), cy = g.CY (row);
+        const int cx = g.CX (col) + g.q (shift), cy = compactY >= 0 ? g.q (compactY) : g.CY (row);
         float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
         if (! fixed && isSyncRate (p))
         {
@@ -1018,22 +1020,54 @@ namespace ambika_plugin
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
         record (LayoutItem::knob, "knobs-" + sectionName, p != nullptr ? engineIdOf (p) : label, { cx - g.HK, cy - g.HK, g.KN, g.KN });
         Control c;
-        const int readoutSpace = audioProcessor.showKnobValues() && p != nullptr ? g.FH + g.q (8) : 0;
-        c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD + readoutSpace };
-        if (isCursor (c.area))
+        if (compactY >= 0)
         {
-            plateLabel (gr, label, cx, cy + 2 * g.U);
-            drawn.back().group = "knob-cursor-plate";
+            const bool show = audioProcessor.showKnobValues() && p != nullptr;
+            const auto shown = show ? upper (fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p)) : juce::String();
+            const int labelY = g.q (compactY + 28), valueY = g.q (compactY + 40);
+            const auto& caption = label;
+            const int bottom = show ? g.q (compactY + 49) : g.q (compactY + 39);
+            c.area = { cx - g.HK, cy - g.HK, g.KN, bottom - (cy - g.HK) };
+            const auto labelBox = juce::Rectangle<int> (cx - g.HK, labelY - g.PAD, g.KN, g.FH + 2 * g.PAD);
+            if (isCursor (c.area))
+            {
+                plateLabel (gr, caption, cx, labelY);
+                drawn.back().group = "knob-cursor-plate";
+            }
+            else
+                // Step identity and value are separate high-contrast hues,
+                // not the inactive/disabled grey used elsewhere.
+                drawText (gr, caption, cx, labelY, juce::Colour (kStepIndexInk), true);
+            record (LayoutItem::text, "sequencer-step-label", engineIdOf (p), labelBox,
+                    { cx - textWidth (caption) / 2, labelY, textWidth (caption), g.FH }, {}, false);
+            if (show)
+            {
+                drawText (gr, shown, cx, valueY, ink[fixed ? kGrey : kLegend], true);
+                record (LayoutItem::text, "sequencer-step-value", engineIdOf (p),
+                        { cx - g.HK, valueY, g.KN, g.FH },
+                        { cx - textWidth (shown) / 2, valueY, textWidth (shown), g.FH }, {}, false);
+            }
+            record (LayoutItem::cell, "sequencer-step-hit", engineIdOf (p), c.area, {}, {}, false);
         }
         else
-            drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
-        if (audioProcessor.showKnobValues() && p != nullptr)
         {
-            const auto shown = fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p);
-            const int characters = juce::jmax (1, (g.q (60) - 4) / g.FA);
-            const int valueY = cy + 2 * g.U + g.FH + g.q (8);
-            drawText (gr, page_model::fitValue (upper (shown), characters), cx, valueY,
-                     ink[fixed ? kGrey : kLegend], true);
+            const int readoutSpace = audioProcessor.showKnobValues() && p != nullptr ? g.FH + g.q (8) : 0;
+            c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD + readoutSpace };
+            if (isCursor (c.area))
+            {
+                plateLabel (gr, label, cx, cy + 2 * g.U);
+                drawn.back().group = "knob-cursor-plate";
+            }
+            else
+                drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
+            if (audioProcessor.showKnobValues() && p != nullptr)
+            {
+                const auto shown = fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p);
+                const int characters = juce::jmax (1, (g.q (60) - 4) / g.FA);
+                const int valueY = cy + 2 * g.U + g.FH + g.q (8);
+                drawText (gr, page_model::fitValue (upper (shown), characters), cx, valueY,
+                         ink[fixed ? kGrey : kLegend], true);
+            }
         }
         c.param = p;
         c.label = label;
@@ -1258,16 +1292,43 @@ namespace ambika_plugin
             marks (gr, ink[inkIndex], x + 3, y, { 7, 5, 3, 1 }, 1);
     }
 
-    // x, w: the face; split: the line between its halves. Each triangle sits in
-    // its own half, mirrored about the split with a gap row on each side of it
-    // (A06-7), centred across the face at every size (A06-3); 0.75x (the 1.5x
-    // drawing halved) keeps a 2 px gap, so up and down stay apart (A06-5).
+    // The existing 7 x 4 triangles have equal outer clearance in the 22px
+    // face: top at row + 4, bottom at row + 16. The hit halves remain 12px.
     void HardwarePanelView::upDown (juce::Graphics& gr, int x, int w, int split, int inkIndex) const
     {
+        const int cx = (g.q (x) + g.q (x + w)) / 2;
         if (g.big)
-            marks (gr, ink[inkIndex], (g.q (x) + g.q (x + w)) / 2, g.q (split) - 8, { 2, 6, 10, 0, 0, 10, 6, 2 }, 2);
+        {
+            marks (gr, ink[inkIndex], cx, g.q (split) - 12, { 2, 6, 10 }, 2);
+            marks (gr, ink[inkIndex], cx, g.q (split) + 6, { 10, 6, 2 }, 2);
+        }
         else
-            marks (gr, ink[inkIndex], x + w / 2, split - 5, { 1, 3, 5, 7, 0, 0, 7, 5, 3, 1 }, 1);
+        {
+            marks (gr, ink[inkIndex], cx, split - 8, { 1, 3, 5, 7 }, 1);
+            marks (gr, ink[inkIndex], cx, split + 4, { 7, 5, 3, 1 }, 1);
+        }
+    }
+
+    juce::Rectangle<int> HardwarePanelView::numericCell (juce::Graphics& gr, const Col& col, int ty,
+                                                         const juce::String& value, bool selected,
+                                                         bool editable, int inkIndex, const juce::String& id)
+    {
+        // One geometry for parameter-backed and custom numeric cells. Keep
+        // the value typography, face dimensions and arrow hit areas unchanged.
+        const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
+        cellText (gr, col, ty, page_model::fitValue (value, room), false, inkIndex);
+        const juce::Rectangle<int> face (col.x + col.w - 15, ty + 1, 11, kLine - 2);
+        if (editable)
+            fill (gr, kBody, face.getX(), face.getY(), face.getWidth(), face.getHeight());
+        upDown (gr, face.getX(), face.getWidth(), ty + kLine / 2, editable ? kGrey : kLit);
+        // Paint the complete cursor LAST, inside the separator lines and
+        // outside the arrow marks. No part of it can be hidden by the face.
+        if (selected)
+            frame (gr, kLegend, col.x + 2, ty + 1, col.w - 4, kLine - 2);
+        record (LayoutItem::bar, "numeric-stepper-faces", id,
+                sc (face.getX(), face.getY(), face.getWidth(), face.getHeight()), {},
+                sc (col.x, ty, col.w, kLine), false);
+        return face;
     }
 
     void HardwarePanelView::strike (juce::Graphics& gr, int x, int y, int w, int inkIndex) const
@@ -1452,17 +1513,8 @@ namespace ambika_plugin
         record (LayoutItem::cell, "cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (kind == Kind::Number && p != nullptr)
         {
-            // The number and a grey up/down mark at the cell's right.
-            const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
-            cellText (gr, col, ty, page_model::fitValue (value, room), isCursor (c.area), inkUsed);
-            // The arrow face: an 11 x 22 button at the cell's right, its upper
-            // half one step up, its lower half one step down (held: repeats).
-            // The hit halves are the full line, 12 px each (A06-4); the mark is
-            // grey like every other arrow (A06-6), dimmer when the value is fixed.
-            const int fx = col.x + col.w - 15, fw = 11, split = ty + kLine / 2;
-            if (! c.fixedText)
-                fill (gr, kBody, fx, ty + 1, fw, kLine - 2);
-            upDown (gr, fx, fw, split, c.fixedText ? kLit : kGrey);
+            const auto face = numericCell (gr, col, ty, value, isCursor (c.area), ! c.fixedText, inkUsed, engineIdOf (p));
+            const int fx = face.getX(), fw = face.getWidth(), split = ty + kLine / 2;
             controls.push_back (c);
             if (! c.fixedText)
                 for (const int step : { 1, -1 })
@@ -1470,6 +1522,7 @@ namespace ambika_plugin
                     Control half = c;
                     half.area = sc (fx, step > 0 ? ty : split, fw, kLine / 2);
                     half.arrowStep = step;
+                    half.cursorTarget = c.area;
                     half.nav = false;
                     controls.push_back (half);
                 }
@@ -1499,18 +1552,15 @@ namespace ambika_plugin
             controls.push_back (c);
             return;
         }
-        // A stepped value carries the same up/down face as a number cell (A06-8).
-        const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
-        cellText (gr, col, ty, page_model::fitValue (upper (c.fixedValue), room), isCursor (c.area), inkIndex);
-        const int fx = col.x + col.w - 15, fw = 11, split = ty + kLine / 2;
-        fill (gr, kBody, fx, ty + 1, fw, kLine - 2);
-        upDown (gr, fx, fw, split, kGrey);
+        const auto face = numericCell (gr, col, ty, upper (c.fixedValue), isCursor (c.area), true, inkIndex, label);
+        const int fx = face.getX(), fw = face.getWidth(), split = ty + kLine / 2;
         controls.push_back (c);
         for (const int step : { 1, -1 })
         {
             Control half = c;
             half.area = sc (fx, step > 0 ? ty : split, fw, kLine / 2);
             half.nav = false;
+            half.cursorTarget = c.area;
             half.onClick = [step, f = c.onStep] { f (step); };
             controls.push_back (half);
         }
@@ -1604,7 +1654,12 @@ namespace ambika_plugin
         if (focusValueOf)
             focusFixed = focusValueOf();  // follows the value while it turns
         const bool recent = dragging != nullptr || stepDrag || rangePart >= 0 || (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs);
-        if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
+        if (recent && page == page_model::kSeq && subPage == 1 && focusSection == "gate" && focusValueOf)
+        {
+            lines[0] = "GATE " + focusLabel + ": " + focusFixed;
+            lines[1] = "CLICK: REST / NOTE / TIE";
+        }
+        else if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
         {
             lines[0] = (focusSection.startsWith ("extras ") ? juce::String ("extras ") : focusSection.isNotEmpty() ? focusSection.toLowerCase() + " " : juce::String()) + focusLabel.toLowerCase();
             lines[1] = focusFixed.isNotEmpty() ? focusFixed : focusNote.isNotEmpty() ? focusNote : valueText (focused).toLowerCase();
@@ -2402,21 +2457,86 @@ namespace ambika_plugin
                 for (int b = 2 * (playing - 16); b < 2 * (playing - 16) + 2; ++b)
                     lit[b >> 4][b & 15] = true;
         }
-        const auto steps = [&] (int r, const juce::String& title, const juce::String& prefix, const juce::String& sec, int sequence)
+        // Shared two-row settings and fixed 16-column lane geometry.
+        // Both pages use the same renderer, label hierarchy and positions.
+        constexpr int headerHeight = 52, laneH = 106, laneTop = 202, centreOffset = 54;
+        constexpr int finalLaneTop = 422, finalLaneH = 80;
+        const auto sharedBox = [&] (const juce::String& title, int c0, int n)
         {
-            box (gr, { { title, 0 } }, 0, 16, r);
-            for (int i = 0; i < 16; ++i)
+            Box b { e1 (c0) + 2, 146, 60 * n - 4, headerHeight, 148 };
+            frame (gr, kGrey, b.x, b.y, b.w, b.h);
+            record (LayoutItem::frame, "frames", title, sc (b.x, b.y, b.w, b.h),
+                    sc (b.x + 1, b.y + 1, b.w - 2, b.h - 2), {}, false);
+            return b;
+        };
+        const auto tintedHeader = [&] (const Box& b, const std::vector<Col>& cols, const juce::String& title)
+        {
+            for (const auto& c : cols)
             {
-                knob (gr, i, r, partParameter (prefix + juce::String (i + 1)), juce::String (i + 1), sec);
-                if (sequence >= 0)
-                    gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (30));
+                const int x0 = juce::jmax (c.x + 1, b.x + 1), x1 = juce::jmin (c.x + c.w, b.x + b.w - 1);
+                fill (gr, stripInk (title), x0, b.top, x1 - x0, kLine);
             }
         };
+        const auto stepLane = [&] (int y, const juce::String& title, const juce::String& prefix,
+                                   const juce::String& sec, int sequence)
+        {
+            boxSpan (gr, { { title, 0 } }, 0, 16, y, laneH);
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto step = juce::String (i + 1);
+                const int cy = y + centreOffset;
+                knob (gr, i, 1, partParameter (prefix + step), step, sec, {}, {}, 0, cy);
+                const auto ledBox = sc (cx1 (i) - 4, cy - 34, 8, 8);
+                gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), ledBox.getX(), ledBox.getY());
+                record (LayoutItem::led, "sequencer-step-led", prefix + step, ledBox, {}, {}, false);
+            }
+        };
+        const auto a = sharedBox ("ARPEGGIATOR", 0, 10);
+        // MODE as three chips, OCTAVE a number, the rest drop-downs:
+        // 180 + 120 + 60 + 120 + 120 px.
+        const std::vector<Col> ac { { e1 (0) + 2, 178, true }, { e1 (3), 120, true }, { e1 (5), 60, true },
+                                    { e1 (6), 120, true }, { e1 (8), 118, true } };
+        field (gr, a, ac, a.top, 2, -1, true);
+        tintedHeader (a, ac, "ARPEGGIATOR");
+        const char* heads[5] = { "MODE", "DIRECTION", "OCTAVE", "PATTERN", "DIVIDER" };
+        const char* ids[5] = { "arp_mode", "arp_direction", "arp_octave", "arp_pattern", "arp_divider" };
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* p = partParameter (ids[i]);
+            cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
+            const int ty = a.top + kLine;
+            if (i == 0 && ! chipNamesOf (p).empty())
+                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
+            else if (i == 2)
+                paramCell (gr, ac[2], ty, p, heads[i], "arp");
+            else
+                dropCell (gr, { ac[(size_t) i].x, ac[(size_t) i].w, false }, ty, p, heads[i], "arp", "click: the list");
+        }
+        const auto l = sharedBox ("LENGTH", 10, 6);
+        // On the 60 px columns of the knobs below (UA-021); RAGA, the long name, takes two.
+        const std::vector<Col> lc { { e1 (10) + 2, 58, true }, { e1 (11), 60, true }, { e1 (12), 60, true },
+                                    { e1 (13), 60, true }, { e1 (14), 118, true } };
+        field (gr, l, lc, l.top, 2, -1, true);
+        tintedHeader (l, lc, "LENGTH");
+        const char* lheads[5] = { "SEQ1 LEN", "SEQ2 LEN", "PATT LEN", "BPM", "RAGA" };
+        juce::RangedAudioParameter* lparams[5] = { partParameter ("seq1_length"), partParameter ("seq2_length"),
+                                                   partParameter ("pattern_length"), parameter (kTempoId),
+                                                   partParameter ("part_raga") };
+        const char* lsecs[5] = { "length", "length", "length", "clock", "scale" };
+        for (int i = 0; i < 5; ++i)
+        {
+            cellText (gr, lc[(size_t) i], l.top, lheads[i], false, kLegend);
+            if (i == 4)
+                dropCell (gr, { lc[4].x, lc[4].w, false }, l.top + kLine, lparams[i], lheads[i], lsecs[i], "click: the list");
+            else
+                paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
+        }
         if (subPage == 1)
         {
-            steps (1, "NOTES", "pattern_note", "note", 2);
-            steps (2, "VELOCITY", "pattern_velocity", "velocity", 2);
-            box (gr, { { "GATE", 0 } }, 0, 16, 3);
+            stepLane (laneTop, "NOTES", "pattern_note", "note", 2);
+            stepLane (laneTop + laneH + 4, "VELOCITY", "pattern_velocity", "velocity", 2);
+            constexpr int gateKeyY = finalLaneTop + 35;
+            boxSpan (gr, { { "GATE", 0 } }, 0, 16, finalLaneTop, finalLaneH);
             for (int i = 0; i < 16; ++i)
             {
                 const juce::String step (i + 1);
@@ -2424,7 +2544,15 @@ namespace ambika_plugin
                 auto* tieParam = partParameter ("pattern_legato" + step);
                 const bool gate = gateParam != nullptr && gateParam->getValue() > 0.5f;
                 const bool tie = gate && tieParam != nullptr && tieParam->getValue() > 0.5f;
-                key (gr, g.CX (i), g.CY (3), step, false, tie ? Led::Activity : gate ? Led::On : Led::Off,
+                const int cx = g.CX (i), y = g.q (gateKeyY) - g.U;
+                gr.drawImageAt (gate && ! tie ? sprites.gateNote : sprites.ledOff, cx - g.LD / 2, y);
+                if (tie)
+                {
+                    gr.setColour (ink[kActivity]);
+                    gr.fillRect (cx - g.q (5), y + g.q (2), g.q (10), g.q (4));
+                }
+                record (LayoutItem::led, "pattern-gates", step, { cx - g.q (5), y, g.q (10), g.LD }, {}, {}, false);
+                key (gr, cx, g.q (gateKeyY), step, false, Led::None,
                      [this, gateParam, tieParam, gate, tie]
                      {
                          const auto set = [this] (juce::RangedAudioParameter* p, bool on)
@@ -2440,63 +2568,50 @@ namespace ambika_plugin
                          dirty = true;
                          repaint();
                      },
-                     "gate", "gate: rest, note, tie. click to step");
+                     "gate", "click: rest / note / tie");
+                record (LayoutItem::cell, "patt-gate-hit", step, controls.back().area, {}, {}, false);
+                controls.back().valueOf = [this, step]
+                {
+                    auto* g = partParameter ("pattern_gate" + step);
+                    auto* t = partParameter ("pattern_legato" + step);
+                    return juce::String (g == nullptr || g->getValue() <= 0.5f ? "REST"
+                                         : t != nullptr && t->getValue() > 0.5f ? "TIE" : "NOTE");
+                };
+                controls.back().description = "Gate " + step + ": " + controls.back().valueOf() + ". Click to cycle rest, note, tie.";
             }
             return;
         }
-        const auto a = box (gr, { { "ARPEGGIATOR", 0 } }, 0, 10, 1);
-        // MODE as three chips, OCTAVE a number, the rest drop-downs:
-        // 180 + 120 + 60 + 120 + 120 px.
-        const std::vector<Col> ac { { e1 (0) + 2, 178, true }, { e1 (3), 120, true }, { e1 (5), 60, true },
-                                    { e1 (6), 120, true }, { e1 (8), 118, true } };
-        field (gr, a, ac, a.top, 2, -1, true);
-        const char* heads[5] = { "MODE", "DIRECTION", "OCTAVE", "PATTERN", "DIVIDER" };
-        const char* ids[5] = { "arp_mode", "arp_direction", "arp_octave", "arp_pattern", "arp_divider" };
-        for (int i = 0; i < 5; ++i)
-        {
-            auto* p = partParameter (ids[i]);
-            cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
-            const int ty = a.top + kLine;
-            if (i == 0 && ! chipNamesOf (p).empty())
-                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
-            else if (i == 2)
-                paramCell (gr, ac[2], ty, p, heads[i], "arp");
-            else
-                dropCell (gr, { ac[(size_t) i].x, ac[(size_t) i].w, false }, ty, p, heads[i], "arp", "click: the list");
-        }
-        if (auto* p = partParameter ("arp_pattern"))
-        {
-            const int n = juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
-            const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[n];
-            juce::String shape;
-            for (int s = 0; s < 16; ++s)
-                shape << (((bits >> s) & 1u) != 0 ? "X" : ".");
-            text (gr, "PATTERN " + juce::String (n + 1) + ":  " + shape, a.x + 6, a.top + 2 * kLine + 12, kGrey);
-        }
-        text (gr, "CLICK A VALUE, THEN DRAG OR WHEEL", a.x + 6, a.top + 3 * kLine + 6, kGrey);
+        stepLane (laneTop, "SEQUENCE 1", "seq1_step", "seq 1", 0);
+        stepLane (laneTop + laneH + 4, "SEQUENCE 2", "seq2_step", "seq 2", 1);
 
-        const auto l = box (gr, { { "LENGTH", 10 } }, 10, 6, 1);
-        // On the 60 px columns of the knobs below (UA-021); RAGA, the long name, takes two.
-        const std::vector<Col> lc { { e1 (10) + 2, 58, true }, { e1 (11), 60, true }, { e1 (12), 60, true },
-                                    { e1 (13), 60, true }, { e1 (14), 118, true } };
-        field (gr, l, lc, l.top, 2, -1, true);
-        const char* lheads[5] = { "SEQ 1", "SEQ 2", "NOTES", "BPM", "RAGA" };
-        juce::RangedAudioParameter* lparams[5] = { partParameter ("seq1_length"), partParameter ("seq2_length"),
-                                                   partParameter ("pattern_length"), parameter (kTempoId),
-                                                   partParameter ("part_raga") };
-        const char* lsecs[5] = { "length", "length", "length", "clock", "scale" };
-        for (int i = 0; i < 5; ++i)
+        // The existing rhythm is a read-only preview, not sixteen new
+        // editable parameters. Show its bits at the same column centres as
+        // the gate lane, with the shared index hue and explicit active symbols.
+        auto* rhythm = partParameter ("arp_pattern");
+        const int n = rhythm != nullptr
+            ? juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, juce::roundToInt (rhythm->convertFrom0to1 (rhythm->getValue())))
+            : 0;
+        const auto bits = (unsigned) ambika::plugin::arpeggiator_patterns[n];
+        const auto preview = boxSpan (gr, { { "ARP PATTERN", 0 } }, 0, 16, finalLaneTop, finalLaneH);
+        const auto caption = "PATTERN " + juce::String (n + 1) + " / PREVIEW";
+        text (gr, caption, preview.x + preview.w - 6 - width1 (caption), preview.y + 5, kLegend);
+        // A flat, ruled data strip (not raised buttons) communicates that
+        // this is a preview of the selected firmware rhythm, not an editor.
+        const int markerY = finalLaneTop + 28;
+        std::vector<Col> rhythmCols;
+        for (int i = 0; i < 16; ++i)
+            rhythmCols.push_back ({ e1 (i) + (i == 0 ? 2 : 0), (i == 0 || i == 15) ? 58 : 60, true });
+        field (gr, preview, rhythmCols, markerY, 1, -1, false);
+        for (int i = 0; i < 16; ++i)
         {
-            cellText (gr, lc[(size_t) i], l.top, lheads[i], false, kLegend);
-            if (i == 4)
-                dropCell (gr, { lc[4].x, lc[4].w, false }, l.top + kLine, lparams[i], lheads[i], lsecs[i], "click: the list");
-            else
-                paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
+            const int cx = cx1 (i);
+            const bool on = ((bits >> i) & 1u) != 0;
+            text (gr, on ? "X" : ".", cx, markerY + 9, on ? kLegend : kGrey, true);
+            drawText (gr, juce::String (i + 1), g.q (cx), g.q (finalLaneTop + 65),
+                      juce::Colour (kStepIndexInk), true);
+            record (LayoutItem::text, "arp-rhythm-preview", juce::String (i + 1),
+                    sc (cx - 24, markerY, 48, 24), sc (cx - 2, markerY + 9, 5, 7), {}, false);
         }
-        text (gr, "STEPS PLAYED PER LANE", l.x + 6, l.top + 2 * kLine + 12, kGrey);
-
-        steps (2, "SEQUENCE 1", "seq1_step", "seq 1", 0);
-        steps (3, "SEQUENCE 2", "seq2_step", "seq 2", 1);
     }
 
     void HardwarePanelView::multiPage (juce::Graphics& gr)
@@ -3782,7 +3897,9 @@ namespace ambika_plugin
         focusValueOf = c.valueOf;
         if (focusValueOf)
             focusFixed = focusValueOf();
-        if (c.nav && ! c.keyFace)
+        if (! c.cursorTarget.isEmpty())
+            cursorArea = c.cursorTarget;
+        else if (c.nav && ! c.keyFace)
             cursorArea = c.area;  // a key clicked leaves no outline (M77): its LED shows it
         else if (c.keyFace)
             cursorArea = {};

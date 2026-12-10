@@ -16,6 +16,8 @@
 #include <functional>
 
 #include "HardwarePanelView.h"
+#include "CharLcd.h"
+#include "PageModel.h"
 #include "MidiSlotMenu.h"
 #include "PixelFaceplateView.h"
 #include "PluginEditor.h"
@@ -2025,6 +2027,254 @@ int main (int argc, char** argv)
             std::printf ("%s: %s retained YAM through off, list open, on and bypass\n",kept && stillKept && restored && bypassed ? "PASS":"FAIL",prefix.toRawUTF8());
         }
         std::printf ("YAM editor checks: %d failure(s)\n",failures);
+        return failures ? 1 : 0;
+    }
+
+    if (requestedMode == "--panel-patt-stepper-final")
+    {
+        using namespace ambika_plugin;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+            return ok;
+        };
+        if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
+        shell->switchTheme (themes::hardware);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell->view());
+        if (! panel) return 1;
+        panel->setHostPixelScale (1.f);
+        panel->setSizeQuarters (4, false);
+        processor.setAllExtras (true);
+        const int part = processor.editedPart();
+        const auto raw = dir.getChildFile ("raw");
+        raw.createDirectory();
+        const auto items = [&] {
+            paintView (*panel);
+            std::vector<LayoutItem> result;
+            panel->collectLayout (result);
+            return result;
+        };
+        const auto click = [&] (juce::Point<int> at) {
+            panel->mouseDown (mouseAt (*panel, at, at, false));
+            panel->mouseUp (mouseAt (*panel, at, at, false));
+            paintView (*panel);
+        };
+        const auto find = [&] (const juce::String& group, const juce::String& id) {
+            for (const auto& item : items())
+                if (item.group == group && item.id == id && (group != "keys" || item.box.getY() >= 444))
+                    return item.box;
+            return juce::Rectangle<int>();
+        };
+        const auto param = [&] (const juce::String& id) {
+            return processor.parameters().getParameter (id.startsWithChar ('#') ? id.substring (1) : partParameterId (part, id));
+        };
+        const auto val = [&] (const juce::String& id) {
+            auto* p = param (id);
+            return p == nullptr ? -999 : juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+        };
+        const auto set = [&] (const juce::String& id, float value) {
+            auto* p = param (id);
+            if (p != nullptr) p->setValueNotifyingHost (p->convertTo0to1 (value));
+        };
+        const auto pixelInk = [] (const juce::Image& image, int x, int y, juce::uint32 colour) {
+            return image.getPixelAt (x, y).getARGB() == colour;
+        };
+        const auto stepperRaster = [&] (const juce::Image& image, const juce::Rectangle<int>& face, const juce::Rectangle<int>& cell) {
+            if (face.getWidth() != 11 || face.getHeight() != 22 || cell.getHeight() != 24
+                || face.getY() != cell.getY() + 1 || face.getBottom() != cell.getBottom() - 1
+                || face.getRight() != cell.getRight() - 4)
+                return false;
+            // Exact ink widths of the two mirrored arrows: equal three-pixel
+            // outer margins inside the 22px face; unchanged seven-pixel base.
+            constexpr int widths[22] { 0,0,0,1,3,5,7,0,0,0,0,0,0,0,0,7,5,3,1,0,0,0 };
+            const int cx = face.getCentreX();
+            for (int dy = 1; dy < 21; ++dy)
+                for (int x = face.getX(); x < face.getRight(); ++x)
+                {
+                    const int w = widths[dy];
+                    const bool mark = w > 0 && x >= cx - w / 2 && x < cx - w / 2 + w;
+                    if (! pixelInk (image, x, face.getY() + dy, mark ? 0xff8a8e95u : 0xff272a2eu))
+                        return false;
+                }
+            return true;
+        };
+        const auto outlineRaster = [&] (const juce::Image& image, const juce::Rectangle<int>& cell) {
+            const auto outline = cell.reduced (2, 1);
+            for (int x = outline.getX(); x < outline.getRight(); ++x)
+                if (! pixelInk (image, x, outline.getY(), 0xfff6f6f2u)
+                    || ! pixelInk (image, x, outline.getBottom() - 1, 0xfff6f6f2u)) return false;
+            for (int y = outline.getY(); y < outline.getBottom(); ++y)
+                if (! pixelInk (image, outline.getX(), y, 0xfff6f6f2u)
+                    || ! pixelInk (image, outline.getRight() - 1, y, 0xfff6f6f2u)) return false;
+            return true;
+        };
+        int totalSteppers = 0;
+        for (const int page : { page_model::kSeq, page_model::kMulti })
+        {
+            panel->showPage (page, 0);
+            const auto initial = panel->renderImage();
+            const auto pageName = page == page_model::kSeq ? juce::String ("SEQ") : juce::String ("MULTI");
+            writePng (initial, raw.getChildFile (page == page_model::kSeq ? "panel-seq.png" : "panel-multi.png"));
+            check (initial.getWidth() == 1008 && initial.getHeight() == 648, pageName + ": actual 100 percent raster");
+            int count = 0;
+            bool allGeometry = true, allHits = true, allOutlines = true;
+            for (const auto& item : items())
+            {
+                if (item.group != "numeric-stepper-faces") continue;
+                ++count;
+                const auto face = item.box, cell = item.anchor;
+                auto* p = param (item.id);
+                if (p == nullptr) { allHits = false; continue; }
+                const auto& range = p->getNormalisableRange();
+                const float step = dynamic_cast<juce::AudioParameterFloat*> (p) != nullptr && range.interval > 0.f ? range.interval : 1.f;
+                const int steps = juce::roundToInt ((range.end - range.start) / step);
+                const float start = range.snapToLegalValue (range.start + (steps / 2) * step);
+                if (steps < 1) { allHits = false; continue; }
+                p->setValueNotifyingHost (p->convertTo0to1 (start));
+                auto image = panel->renderImage();
+                const bool geometry = stepperRaster (image, face, cell);
+                allGeometry &= geometry;
+                click ({ face.getCentreX(), cell.getY() + 4 });
+                const float up = p->convertFrom0to1 (p->getValue());
+                const bool upper = std::abs (up - range.snapToLegalValue (start + step)) < 0.001f;
+                image = panel->renderImage();
+                const bool selectedUp = outlineRaster (image, cell) && stepperRaster (image, face, cell);
+                if (count == 1)
+                    writePng (image, dir.getChildFile (page == page_model::kSeq ? "panel-seq-selected-stepper.png" : "panel-multi-selected-stepper.png"));
+                click ({ face.getCentreX(), cell.getY() + 19 });
+                const bool lower = std::abs (p->convertFrom0to1 (p->getValue()) - start) < 0.001f;
+                image = panel->renderImage();
+                const bool selectedDown = outlineRaster (image, cell);
+                allHits &= upper && lower;
+                allOutlines &= selectedUp && selectedDown;
+                check (geometry && upper && lower && selectedUp && selectedDown,
+                       pageName + " " + item.id + ": symmetric arrows, both hit halves and complete selection outline");
+            }
+            totalSteppers += count;
+            check (allGeometry && allHits && allOutlines && count == (page == page_model::kSeq ? 5 : 15),
+                   pageName + ": every numeric stepper shares the same dimensions, edge padding and click behaviour");
+        }
+        check (totalSteppers == 20, "all 20 live numeric steppers covered");
+
+        set ("arp_mode", 2);
+        auto* divider = param ("arp_divider");
+        if (! check (divider != nullptr, "existing per-part arp_divider parameter")) return 1;
+        const float initialDivision = divider->getNormalisableRange().start + 2.f;
+        set ("arp_divider", initialDivision);
+        const auto shownDivision = [&] (const juce::Rectangle<int>& area) {
+            for (const auto& item : items())
+                if (item.group == "cell-text" && item.box.getX() == area.getX()
+                    && item.box.getY() == area.getY())
+                    return item.id;
+            return juce::String();
+        };
+        const auto editDivider = [&] (int sub, int delta) {
+            panel->showPage (page_model::kSeq, sub);
+            const auto area = find ("drop-cells", "arp_divider");
+            const auto before = divider->convertFrom0to1 (divider->getValue());
+            const bool shown = ! area.isEmpty() && shownDivision (area) == divider->getCurrentValueAsText().toUpperCase();
+            if (! shown) return false;
+            click (area.getCentre());
+            const bool opens = panel->debugState().contains ("list=arp_divider");
+            keyView (*panel, delta > 0 ? juce::KeyPress::downKey : juce::KeyPress::upKey);
+            keyView (*panel, juce::KeyPress::returnKey);
+            const bool changed = std::abs (divider->convertFrom0to1 (divider->getValue()) - (before + delta)) < 0.001f;
+            const bool afterShown = shownDivision (area) == divider->getCurrentValueAsText().toUpperCase();
+            panel->showPage (page_model::kSeq, 1 - sub);
+            const auto other = find ("drop-cells", "arp_divider");
+            return opens && changed && afterShown && ! other.isEmpty()
+                && shownDivision (other) == divider->getCurrentValueAsText().toUpperCase();
+        };
+        check (editDivider (1, 1), "PATT dropdown edits existing timing division; SEQ immediately shows the same value");
+        check (editDivider (0, -1) && val ("arp_divider") == (int) initialDivision,
+               "SEQ dropdown edits the same timing division; PATT immediately reflects it");
+        panel->showPage (page_model::kSeq, 1);
+        set ("arp_divider", initialDivision + 1.f);
+        check (shownDivision (find ("drop-cells", "arp_divider")) == divider->getCurrentValueAsText().toUpperCase(),
+               "host parameter change reflected in PATT without a second state");
+        // Gate indicator and LCD glyph checks sample the actual pixels, not a
+        // state string asserted by the test harness.
+        const auto lcdMatches = [&] (const juce::Image& image, const juce::String& wanted) {
+            const auto codes = char_lcd::fit (wanted);
+            for (int c = 0; c < char_lcd::kColumns; ++c)
+            {
+                const auto glyph = char_lcd::glyph (codes[(size_t) c]);
+                for (int y = 0; y < 8; ++y)
+                    for (int x = 0; x < 5; ++x)
+                    {
+                        const auto expected = ((glyph[(size_t) y] >> x) & 1) ? 0xffb4e61eu : 0xff1b2607u;
+                        if (! pixelInk (image, 212 + 14 * c + 2 * x, 65 + 2 * y, expected))
+                            return false;
+                    }
+            }
+            return true;
+        };
+        const auto gateRaster = [&] (const juce::Image& image, juce::Rectangle<int> area, int state) {
+            if (area.getWidth() != 10 || area.getHeight() != 8) return false;
+            int yellow = 0, blue = 0;
+            for (int y = area.getY(); y < area.getBottom(); ++y)
+                for (int x = area.getX(); x < area.getRight(); ++x)
+                {
+                    const auto c = image.getPixelAt (x, y);
+                    yellow += c.getRed() >= 130 && c.getGreen() >= 110 && c.getBlue() * 1.5f < c.getGreen();
+                    const bool isBlue = c.getARGB() == 0xff5aa8e6u;
+                    blue += isBlue;
+                    if (state == 2 && isBlue != (y >= area.getY() + 2 && y < area.getY() + 6))
+                        return false;
+                }
+            return state == 0 ? yellow == 0 && blue == 0 : state == 1 ? yellow >= 4 && blue == 0 : yellow == 0 && blue == 40;
+        };
+        const auto divisionArea = find ("drop-cells", "arp_divider");
+        bool disjoint = ! divisionArea.isEmpty();
+        for (int n = 1; n <= 16; ++n)
+        {
+            const auto step = juce::String (n);
+            const auto gate = "pattern_gate" + step, tie = "pattern_legato" + step;
+            const auto note = "pattern_note" + step, velocity = "pattern_velocity" + step;
+            set (gate, 0); set (tie, 0);
+            const auto led = find ("pattern-gates", step);
+            const auto keyArea = find ("keys", step);
+            disjoint &= ! led.intersects (divisionArea) && ! keyArea.intersects (divisionArea)
+                && led.getCentreX() == keyArea.getCentreX();
+            if (led.isEmpty() || keyArea.isEmpty())
+            {
+                check (false, "missing gate control " + step);
+                continue;
+            }
+            // Every gate hit target cycles the original two parameters.
+            const int originalNote = val (note), originalVelocity = val (velocity);
+            bool cycle = gateRaster (panel->renderImage(), led, 0);
+            for (int state : { 1, 2, 0 })
+            {
+                click (keyArea.getCentre());
+                const auto image = panel->renderImage();
+                const auto stateName = state == 0 ? juce::String ("REST") : state == 1 ? juce::String ("NOTE") : juce::String ("TIE");
+                cycle &= val (gate) == (state == 0 ? 0 : 1) && val (tie) == (state == 2 ? 1 : 0)
+                    && val (note) == originalNote && val (velocity) == originalVelocity
+                    && gateRaster (image, led, state) && lcdMatches (image, "GATE " + step + ": " + stateName);
+                if (n == 3)
+                    writePng (image, dir.getChildFile ("panel-gate-3-" + stateName.toLowerCase() + ".png"));
+            }
+            check (cycle, "gate " + step + ": rest/note/tie shapes, exact LCD glyphs, unchanged note/velocity and cycle");
+        }
+        check (disjoint, "new divider occupies unused line and does not overlap any gate indicator or key");
+        for (int n = 1; n <= 16; ++n)
+        {
+            const auto step = juce::String (n);
+            set ("pattern_gate" + step, n % 3 != 1 ? 1.f : 0.f);
+            set ("pattern_legato" + step, n % 3 == 0 ? 1.f : 0.f);
+        }
+        // Leave a tie explicitly identified on the LCD in the full screenshot.
+        set ("pattern_gate3", 1); set ("pattern_legato3", 0);
+        click (find ("keys", "3").getCentre());
+        const auto patt = panel->renderImage();
+        writePng (patt, raw.getChildFile ("panel-seq-2.png"));
+        writePng (patt, dir.getChildFile ("panel-patt-final-100.png"));
+        shell.reset();
+        processor.releaseResources();
+        presetDir.deleteRecursively();
+        settingsFile.deleteFile();
+        std::printf ("Panel final PATT/stepper targeted acceptance: %d failures\n", failures);
         return failures ? 1 : 0;
     }
 

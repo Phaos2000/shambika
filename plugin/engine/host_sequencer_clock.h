@@ -107,10 +107,15 @@ class HostSequencerClock {
   HostClockPosition Position(double native_ticks) const {
     double project = native_ticks;
     if (cycle_.valid() &&
-        (project >= cycle_.end ||
+        (project >= cycle_.end - kGridEpsilon ||
          (traversed_cycle_ && project < cycle_.start))) {
-      double phase = std::fmod(project - cycle_.start, cycle_.length());
-      if (phase < 0.0) phase += cycle_.length();
+      const double span = cycle_.length();
+      double phase = std::fmod(project - cycle_.start, span);
+      if (phase < 0.0) phase += span;
+      // The event cursor uses the same inclusive start / exclusive end
+      // tolerance. A native anchor just below an exact wrap must not
+      // publish the previous traversal's phase for one control period.
+      if (phase >= span - kGridEpsilon) phase = 0.0;
       project = cycle_.start + phase;
     }
     return {project, native_ticks + elapsed_translation_};

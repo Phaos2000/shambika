@@ -28,6 +28,11 @@ struct HostCycle {
   }
 };
 
+struct HostClockPosition {
+  double project_ticks;
+  double continuous_ticks;
+};
+
 class HostSequencerClock {
  public:
   static constexpr double kGridEpsilon = 1e-9;
@@ -40,6 +45,8 @@ class HostSequencerClock {
     cycle_ = ActiveCycle(host_ticks, cycle);
     next_tick_ = std::max(FirstAtOrAfter(host_ticks), first_tick);
     offset_ = 0.0;
+    elapsed_translation_ = 0.0;
+    traversed_cycle_ = false;
     admission_ = std::max(host_ticks, static_cast<double>(first_tick));
     last_due_ = 0.0;
     has_committed_ = false;
@@ -61,6 +68,8 @@ class HostSequencerClock {
       if (!cycle_.valid() || !(cycle_ == cycle)) return false;
       const double span = cycle_.length() * static_cast<double>(wraps);
       offset_ -= span;
+      elapsed_translation_ += span;
+      traversed_cycle_ = true;
       admission_ -= span;
       if (has_committed_) last_due_ -= span;
     }
@@ -70,6 +79,7 @@ class HostSequencerClock {
       // the original admission position if no event has been delivered.
       // Do not restart the synthesizer or replay earlier events.
       cycle_ = cycle;
+      traversed_cycle_ = false;
       offset_ = 0.0;
       next_tick_ = has_committed_
           ? static_cast<int64_t>(std::floor(last_due_ + kGridEpsilon)) + 1
@@ -89,6 +99,21 @@ class HostSequencerClock {
     ++next_tick_;
     NormalizeNext();
     return true;
+  }
+
+  // Project phase follows the declared loop even inside the callback that
+  // crosses its end. The continuous coordinate is for note-relative LFOs,
+  // whose origin must not be discarded at an ordinary cycle translation.
+  HostClockPosition Position(double native_ticks) const {
+    double project = native_ticks;
+    if (cycle_.valid() &&
+        (project >= cycle_.end ||
+         (traversed_cycle_ && project < cycle_.start))) {
+      double phase = std::fmod(project - cycle_.start, cycle_.length());
+      if (phase < 0.0) phase += cycle_.length();
+      project = cycle_.start + phase;
+    }
+    return {project, native_ticks + elapsed_translation_};
   }
 
   int64_t next_tick() const { return next_tick_; }
@@ -115,6 +140,8 @@ class HostSequencerClock {
   HostCycle cycle_{};
   int64_t next_tick_ = 0;     // project-grid tick of next event
   double offset_ = 0.0;       // traversal translation relative to host report
+  double elapsed_translation_ = 0.0; // continuous time across reported wraps
+  bool traversed_cycle_ = false;
   double admission_ = 0.0;   // inclusive lower bound before first event
   double last_due_ = 0.0;    // exact committed event time, in current coordinates
   bool has_committed_ = false;

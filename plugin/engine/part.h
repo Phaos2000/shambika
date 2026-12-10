@@ -219,7 +219,11 @@ class Part {
   // Called once per control period (kControlRate samples at the native rate).
   // refresh_cycle alternates 0/1 so that LFO 2 and 3 update at half rate.
   void UpdateLfos(uint8_t refresh_cycle, bool host_clock = false,
-                  double host_ticks = 0.0);
+                  double host_ticks = 0.0) {
+    UpdateLfos(refresh_cycle, host_clock, host_ticks, host_ticks);
+  }
+  void UpdateLfos(uint8_t refresh_cycle, bool host_clock,
+                  double project_ticks, double continuous_ticks);
 
   // Called on every MIDI clock tick (24 per quarter note).
   void Clock(bool host_clock = false);
@@ -291,6 +295,7 @@ class Part {
   HostLfoPhase host_lfo_[kNumLfos];
   uint8_t lfo_step_[kNumLfos];
   bool pulse_cycle_[kNumLfos] = {};
+  bool host_cycle_started_[kNumLfos] = {}; // consumed host grid events only
   uint16_t pulse_offset_[kNumLfos] = {};
   uint8_t lfo_cycle_length_[kNumLfos];
   uint8_t lfo_previous_values_[kNumLfos];

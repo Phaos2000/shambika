@@ -51,6 +51,7 @@ void Part::Init(VoiceCard* voices, uint8_t index, uint16_t* controller_rng) {
     memset(static_cast<void*>(&lfo_[i]), 0, sizeof(Lfo));
     lfo_step_[i] = 0;
     host_lfo_[i].Reset();
+    host_cycle_started_[i] = false;
     lfo_cycle_length_[i] = 1;
     lfo_previous_values_[i] = 0;
   }
@@ -449,6 +450,7 @@ void Part::ReanchorHostLfos(uint32_t next_tick) {
     lfo_step_[i] = static_cast<uint8_t>((next + length - 1) % length);
     pulse_cycle_[i] = false;
     pulse_offset_[i] = 0;
+    host_cycle_started_[i] = false;
     host_lfo_[i].Reset();
     if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
       lfo_[i].set_phase(static_cast<uint16_t>((uint32_t(next) << 16) / length));
@@ -464,6 +466,7 @@ void Part::Stop() {
   midi_clock_tick_duration_ = 0;
   for (uint8_t i = 0; i < kNumLfos; ++i) {
     pulse_cycle_[i] = false;
+    host_cycle_started_[i] = false;
     pulse_offset_[i] = 0;
     if (patch_.env_lfo[i].rate < kNumSyncedLfoRates)
       lfo_[i].set_phase_increment(0);
@@ -663,6 +666,14 @@ void Part::ClockHost(uint64_t tick) {
     ClockSequencer();
     ClockArpeggiator();
   }
+  // The same exactly-once project-grid pulse owns LFO MASTER attacks.
+  // Phase wrapping alone cannot tell whether a cycle was already consumed.
+  for (uint8_t i = 0; i < kNumLfos; ++i) {
+    if (patch_.env_lfo[i].rate < kNumSyncedLfoRates) {
+      const uint8_t length = lfo_cycle_length_[i] ? lfo_cycle_length_[i] : 1;
+      host_cycle_started_[i] |= tick % length == 0;
+    }
+  }
   midi_clock_tick_duration_ = 0;
 }
 
@@ -855,12 +866,16 @@ void Part::InternalNoteOff(uint8_t note) {
   }
 }
 
-void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks) {
+void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock,
+                      double project_ticks, double continuous_ticks) {
   Random::ScopedState random(*controller_rng_);
   const uint16_t elapsed = midi_clock_tick_duration_;
   if (midi_clock_tick_duration_ != UINT16_MAX) ++midi_clock_tick_duration_;
   if (num_allocated_voices_ == 0) {
-    for (uint8_t i = 0; i < kNumLfos; ++i) pulse_cycle_[i] = false;
+    for (uint8_t i = 0; i < kNumLfos; ++i) {
+      pulse_cycle_[i] = false;
+      host_cycle_started_[i] = false;
+    }
     return;
   }
   bool first_synced = true;
@@ -878,10 +893,16 @@ void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks)
       // A one-tick cycle must sweep even in hardware-step mode: holding
       // its single phase would turn the 1/96 division into a DC value.
       const bool sweep = first_synced || smooth_sync_lfos_ || length == 1;
-      const auto phase = host_lfo_[i].Evaluate(host_ticks, length, sweep);
+      const bool slave = patch_.env_lfo[i].retrigger_mode == LFO_SYNC_MODE_SLAVE;
+      const auto phase = host_lfo_[i].Evaluate(
+          slave ? continuous_ticks : project_ticks, length, sweep);
       first_synced = false;
-      cycle_started = phase.cycle_started;
-      new_lfo_value = lfo_[i].RenderAtPhase(shape, phase.phase, phase.refresh_sample);
+      // Slave phase follows the actual held note across a normal DAW loop.
+      // Free/master phases follow project time; their physical grid events
+      // come from ClockHost, never from a reset or a phase comparison.
+      cycle_started = !slave && host_cycle_started_[i];
+      new_lfo_value = lfo_[i].RenderAtPhase(shape, phase.phase,
+          phase.refresh_sample || cycle_started);
     } else if (synced && pulse_seen_) {
       const uint8_t length = lfo_cycle_length_[i];
       const bool sweep = first_synced || smooth_sync_lfos_ || length == 1;
@@ -901,6 +922,7 @@ void Part::UpdateLfos(uint8_t refresh_cycle, bool host_clock, double host_ticks)
       new_lfo_value = lfo_[i].Render(shape);
     }
     pulse_cycle_[i] = false;
+    host_cycle_started_[i] = false;
     // In order to avoid flooding the voicecard with too many LFO messages,
     // LFO2 and LFO3 are refreshed at half the control rate. This makes LFO1
     // better for pseudo-audio rate modulation!

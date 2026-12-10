@@ -69,7 +69,7 @@ void Engine::Init(double host_sample_rate) {
   ResetAllocation();
   lfo_refresh_cycle_ = 0;
   song_ticks_ = 0.0;
-  host_lfo_ticks_ = 0.0;
+  host_native_ticks_ = 0.0;
   host_clock_.Reset(0.0, {});
   next_tick_ = 0;
   transport_playing_ = false;
@@ -196,7 +196,7 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
     // observation. Retain their position-jump contract; the plugin always
     // supplies the host's explicit continuity observation when available.
     const bool legacy_seek = !authoritative_position && !loop_wrap &&
-        std::fabs(native_ticks - host_lfo_ticks_) > 1.0;
+        std::fabs(native_ticks - host_native_ticks_) > 1.0;
     const bool explicit_reset = start || (discontinuity && !loop_wrap) ||
         (!start && legacy_seek);
     if (explicit_reset || !host_clock_.Observe(ticks, cycle, loop_wraps)) {
@@ -210,15 +210,11 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
         parts_[i].Start(static_cast<uint32_t>(grid < 0 ? 0 : grid),
                         loop_wrap || preserve_arpeggiator);
       }
-    } else if (loop_wrap) {
-      // An ordinary cycle is not a sequencer restart. Keep held notes,
-      // melodic phase and the pending event cursor. Retain the existing
-      // host-LFO reset semantics independently of rhythm/event ownership.
-      const auto grid = HostSequencerClock::FirstAtOrAfter(ticks);
-      for (uint8_t i = 0; i < kNumParts; ++i)
-        parts_[i].ReanchorHostLfos(static_cast<uint32_t>(grid < 0 ? 0 : grid));
     }
-    host_lfo_ticks_ = native_ticks;
+    // A normal cycle translation preserves both sequencer and LFO event
+    // ownership. The cursor folds project phase before the host reports
+    // the wrap and provides continuous time for note-relative LFOs.
+    host_native_ticks_ = native_ticks;
   } else if (transport_playing_) {
     // Stop is All Notes Off with the pedal lifted (firmware Multi::Stop).
     ReleaseAllocatedVoices((1 << kNumVoices) - 1);
@@ -705,7 +701,7 @@ void Engine::RenderControlBlock() {
     // Only the host's anchored native time makes a host-grid event due.
     // Consuming a grid event is independent of audio callback boundaries.
     int64_t tick = 0;
-    while (host_clock_.PopDue(host_lfo_ticks_, tick)) {
+    while (host_clock_.PopDue(host_native_ticks_, tick)) {
       if (tick < 0) continue;  // count-in, not part of the song
       for (uint8_t i = 0; i < kNumParts; ++i)
         parts_[i].ClockHost(static_cast<uint64_t>(tick));
@@ -755,11 +751,16 @@ void Engine::RenderControlBlock() {
     song_ticks_ += advance;
   }
   ++lfo_refresh_cycle_;
-  for (uint8_t i = 0; i < kNumParts; ++i) {
-    parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1, transport_playing_, host_lfo_ticks_);
+  if (transport_playing_) {
+    const auto position = host_clock_.Position(host_native_ticks_);
+    for (uint8_t i = 0; i < kNumParts; ++i)
+      parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1, true,
+                           position.project_ticks, position.continuous_ticks);
+    host_native_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;
+  } else {
+    for (uint8_t i = 0; i < kNumParts; ++i)
+      parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1);
   }
-  if (transport_playing_)
-    host_lfo_ticks_ += tempo_bpm_ * 24.0 / 60.0 / control_rate;
 
   // Voicecards, each panned into the stereo mix.
   const int n = kAudioBlockSize * oversampling_;

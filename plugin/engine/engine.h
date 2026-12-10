@@ -304,7 +304,7 @@ class Engine : private PartNoteSink {
   uint8_t lfo_refresh_cycle_ = 0;
   double tempo_bpm_ = 120.0;
   double song_ticks_ = 0.0;   // Standalone/free-running clock only.
-  double host_lfo_ticks_ = 0.0;  // Native time anchored to the DAW each callback.
+  double host_native_ticks_ = 0.0;  // Native time anchored to the DAW each callback.
   int64_t next_tick_ = 0;     // Standalone/free-running pulse cursor.
   HostSequencerClock host_clock_;  // Exactly-once host grid event cursor.
   bool transport_playing_ = false;

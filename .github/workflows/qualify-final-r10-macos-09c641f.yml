@@ -1,0 +1,226 @@
+name: Shambika 0.2.5 final R10 UI macOS universal
+on:
+  push:
+    branches: [qa/025-release-macos-09c641f-20261210]
+permissions:
+  contents: read
+concurrency:
+  group: shambika-025-final-macos-09c641f
+  cancel-in-progress: false
+env:
+  CANONICAL_SOURCE: 09c641fff6ba2f1110c7fffe41658ea367508643
+  CANONICAL_TREE: 103686d1877e75cbab1981d93a549542d7f443fe
+  CMAKE_BUILD_PARALLEL_LEVEL: '1'
+jobs:
+  package:
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify immutable production source and single-job workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANONICAL_SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANONICAL_TREE"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          mkdir -p package-evidence evidence
+          printf 'canonical=%s\ntree=%s\nworkflow=%s\nproducer_run=%s\nproduction_unchanged=true\ncompile_jobs=1\n' "$CANONICAL_SOURCE" "$CANONICAL_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" | tee package-evidence/source-receipt.txt
+          git rev-parse HEAD > package-evidence/source-sha.txt
+      - name: Build and package universal final candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          command -v ninja >/dev/null || brew install ninja
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 -DBUILD_TESTING=ON -DAMBIKA_BUILD_MAC_CPU_HOST=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          # Use the unchanged packaging logic with a one-job cap. Only the runner-temp copy is changed.
+          script=.github/scripts/release-builds.sh
+          test "$(git hash-object "$script")" = 51ab39d8da2caef2f0b1cb57769e40f85e34b013
+          test "$(grep -c -- '--parallel 2' "$script")" = 1
+          cap_script="$RUNNER_TEMP/shambika-release-builds-single-job.sh"
+          sed 's/--parallel 2/--parallel 1/' "$script" > "$cap_script"
+          cmp -s "$script" <(sed 's/--parallel 1/--parallel 2/' "$cap_script")
+          bash "$cap_script" mac-universal build
+          git diff --exit-code HEAD
+          cp native-build-flags.log package-evidence/
+          cp build/compile_commands.json package-evidence/
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          commands = json.loads(Path('package-evidence/compile_commands.json').read_text())
+          def command(name):
+              entries = [entry['command'] for entry in commands if entry['file'].endswith('/' + name)]
+              assert len(entries) == 1, (name, len(entries))
+              return entries[0]
+          for name in ('ambika_filters_avx2.cc', 'resampler_avx2.cc'):
+              cmd = command(name)
+              assert '-Xarch_x86_64 -mavx2' in cmd, (name, cmd)
+              assert '-ffp-contract=off' in cmd, (name, cmd)
+          assert '-mavx2' not in command('dsp_cpu.cc')
+          print('PASS: Intel-only AVX2 kernels, baseline dispatcher')
+          PY
+          cp Shambika-mac-universal.zip package-evidence/
+          mkdir -p package-evidence/tools unpack slices
+          ditto -x -k package-evidence/Shambika-mac-universal.zip unpack
+          for b in Shambika.vst3 Shambika.component Shambika.app; do
+            x=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "unpack/$b/Contents/Info.plist")
+            module="unpack/$b/Contents/MacOS/$x"
+            lipo "$module" -verify_arch arm64 x86_64
+            printf '%s ' "$b" >> package-evidence/architectures.txt
+            lipo -archs "$module" >> package-evidence/architectures.txt
+            codesign --verify --deep --strict "unpack/$b"
+            shasum -a 256 "$module" >> package-evidence/module-sha256.txt
+            for arch in x86_64 arm64; do
+              lipo "$module" -thin "$arch" -output "slices/$b-$arch"
+              shasum -a 256 "slices/$b-$arch" >> package-evidence/slice-sha256.txt
+            done
+          done
+          for t in ambika_plugin_host_test; do
+            binary=$(find build -type f -name "$t" -print -quit)
+            test -n "$binary"
+            lipo "$binary" -verify_arch arm64 x86_64
+            cp "$binary" "package-evidence/tools/$t"
+          done
+          (cd package-evidence && shasum -a 256 Shambika-mac-universal.zip tools/* > sha256.txt)
+          tar -czf package-evidence/tools.tar.gz -C package-evidence tools
+          rm -rf package-evidence/tools
+          cat package-evidence/source-receipt.txt package-evidence/architectures.txt package-evidence/module-sha256.txt package-evidence/slice-sha256.txt package-evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-025-final-macos-universal
+          path: package-evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-final-macos-producer-logs
+          path: |
+            *.log
+            evidence/
+            build/CMakeCache.txt
+            build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 30
+  native:
+    needs: package
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shambika-025-final-macos-universal
+          path: candidate
+      - name: Verify producer, native architecture and exact package
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence unpack slices
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
+          test "$(cat candidate/source-sha.txt)" = "$CANONICAL_SOURCE"
+          grep -Fx "tree=$CANONICAL_TREE" candidate/source-receipt.txt
+          grep -Fx 'production_unchanged=true' candidate/source-receipt.txt
+          grep -Fx 'compile_jobs=1' candidate/source-receipt.txt
+          grep -Fx "producer_run=$GITHUB_RUN_ID" candidate/source-receipt.txt
+          grep -Fx "workflow=$GITHUB_SHA" candidate/source-receipt.txt
+          tar -xzf candidate/tools.tar.gz -C candidate
+          (cd candidate && shasum -a 256 -c sha256.txt)
+          ditto -x -k candidate/Shambika-mac-universal.zip unpack
+          shasum -a 256 candidate/Shambika-mac-universal.zip > evidence/package-sha256.txt
+          shasum -a 256 -c candidate/module-sha256.txt
+          for b in Shambika.vst3 Shambika.component Shambika.app; do
+            x=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "unpack/$b/Contents/Info.plist")
+            module="unpack/$b/Contents/MacOS/$x"
+            lipo "$module" -verify_arch arm64 x86_64
+            codesign --verify --deep --strict "unpack/$b"
+            shasum -a 256 "$module" >> evidence/module-sha256.txt
+            for arch in x86_64 arm64; do
+              lipo "$module" -thin "$arch" -output "slices/$b-$arch"
+            done
+          done
+          shasum -a 256 -c candidate/slice-sha256.txt
+          for t in candidate/tools/*; do lipo "$t" -verify_arch '${{ matrix.arch }}'; done
+          cp candidate/source-receipt.txt candidate/architectures.txt candidate/slice-sha256.txt candidate/native-build-flags.log evidence/
+          { uname -a; sw_vers; echo "native=$(uname -m)"; } | tee evidence/environment.txt
+      - name: Exact VST3 native load and state recall
+        id: vst
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$PWD/candidate/tools/ambika_plugin_host_test"
+          bundle="$PWD/unpack/Shambika.vst3"
+          "$host" "$bundle" | tee evidence/vst3-editor-audio.log
+          "$host" "$bundle" --nrpn-state | tee evidence/vst3-immediate-recall.log
+          grep -Fq 'PASS: immediate reopen matches post-publication stereo samples' evidence/vst3-immediate-recall.log
+      - name: Native AU registration, AU and VST3 validators
+        id: val
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          component="$HOME/Library/Audio/Plug-Ins/Components/Shambika.component"
+          ditto unpack/Shambika.component "$component"
+          cmp unpack/Shambika.component/Contents/MacOS/Shambika "$component/Contents/MacOS/Shambika"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          for i in 1 2 3 4 5 6; do auval -a 2>&1 | grep -q 'Shb1' && break; sleep 5; done
+          auval -strict -v aumu Shb1 Akvs | tee evidence/auval.log
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          shasum -a 256 pluginval.zip > evidence/pluginval-1.0.4-sha256.txt
+          unzip -o -q pluginval.zip
+          pv="$PWD/pluginval.app/Contents/MacOS/pluginval"
+          lipo "$pv" -verify_arch '${{ matrix.arch }}'
+          for fmt in vst3 au; do
+            target="$PWD/unpack/Shambika.vst3"
+            if [ "$fmt" = au ]; then target="$component"; fi
+            "$pv" --strictness-level 10 --timeout-ms 1800000 --verbose --sample-rates 48000,96000 --block-sizes 64,256 --validate "$target" 2>&1 | tee "evidence/pluginval-$fmt.log"
+          done
+      - name: Exact standalone launch
+        id: standalone
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PWD/unpack/Shambika.app/Contents/MacOS/Shambika" > evidence/standalone.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 20
+          kill -0 "$pid"
+          echo 'PASS standalone process survived; physical audio remains OPEN' >> evidence/standalone.log
+      - name: Record native gate outcomes
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p evidence
+          printf 'source=%s\nrun=%s\narch=%s\nverify=%s\nvst=%s\nvalidators=%s\nstandalone=%s\nphysical_coreaudio=OPEN\nphysical_daw_reopen=OPEN\n' "$CANONICAL_SOURCE" "$GITHUB_RUN_ID" '${{ matrix.arch }}' '${{ steps.verify.outcome }}' '${{ steps.vst.outcome }}' '${{ steps.val.outcome }}' '${{ steps.standalone.outcome }}' | tee evidence/terminal.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-final-macos-native-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require native qualification
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for verdict in '${{ steps.verify.outcome }}' '${{ steps.vst.outcome }}' '${{ steps.val.outcome }}' '${{ steps.standalone.outcome }}'; do test "$verdict" = success; done

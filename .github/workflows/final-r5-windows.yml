@@ -1,0 +1,202 @@
+name: Shambika 0.2.5 final R5 Windows package
+on:
+  push:
+    branches: [qa/025-final-r5-windows-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: corrected-025-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  FROZEN_PARENT: 007d74c8cb45337000bd150e72b0885ff930beb7
+  CANONICAL_SOURCE: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+jobs:
+  windows-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify isolated correction and no deferred changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -cne $env:CANONICAL_SOURCE){throw 'Wrong product source'}
+          git merge-base --is-ancestor $env:FROZEN_PARENT HEAD
+          if($LASTEXITCODE){throw 'Original frozen ancestor absent'}
+          $allow=@('plugin/CMakeLists.txt','plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h','plugin/tests/preset_test.cpp')
+          if((git rev-parse 'HEAD^{tree}') -cne '9198024e346b0981986d5e0096d81b301b06d084'){throw 'Wrong canonical tree'}
+          if((git rev-parse 'HEAD^') -cne '25bbdadcde684b0ef4c2e40c0ccbdb6596effa76' -or (git rev-parse 'HEAD^^') -cne '9f8c2f12c4d556a6d6e549c9d07179f9e0caeb2d' -or (git rev-parse 'HEAD^^^') -cne $env:FROZEN_PARENT){throw 'Wrong R2/R3/R5 lineage'}
+          git merge-base --is-ancestor f42e57d282631b96453a7cc4204c4c1f858a9f4f HEAD
+          if($LASTEXITCODE -ne 1){throw 'Diagnostic exclusion not established'}
+          $changed=@(git diff --name-only $env:FROZEN_PARENT HEAD)
+          if($changed.Count -ne $allow.Count -or @($changed|Where-Object {$_ -notin $allow}).Count){throw "Unapproved candidate changes: $($changed -join ', ')"}
+          git diff --check $env:FROZEN_PARENT HEAD
+          if($LASTEXITCODE){throw 'Candidate diff whitespace error'}
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          [ordered]@{original_source=$env:FROZEN_PARENT;candidate_source=$env:CANONICAL_SOURCE;workflow_source=$env:GITHUB_SHA;approved_corrections=@('9f8c2f12c4d556a6d6e549c9d07179f9e0caeb2d','25bbdadcde684b0ef4c2e40c0ccbdb6596effa76','ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069');reused_ui_help_run='48367759685';accepted_specialist_run='48414231152';audition_run='48416498004';changed_files=$changed;deferred_dsp_changes=$false}|ConvertTo-Json -Depth 4|Set-Content evidence/source.json
+          if(Select-String -LiteralPath plugin/resources/help/help.txt -SimpleMatch 'If that fails, deletion can be permanent.'){throw 'Stale Help fallback wording'}
+      - name: Apply accepted test-only compatibility oracle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $oracle='d6501e9cb89826e3db08cd184ed3301cf106260e'
+          $paths=@('plugin/tests/lfo_compat_cases.h','plugin/tests/lfo_compat_test.cc')
+          git cat-file -e "$oracle^{commit}"
+          if($LASTEXITCODE){throw 'Accepted oracle missing in checked-out repository'}
+          git restore --source=$oracle -- $paths
+          if($LASTEXITCODE){throw 'Oracle restore failed'}
+          $changed=@(git diff --name-only HEAD)
+          if($changed.Count -ne 2 -or @($changed|Where-Object {$_ -notin $paths}).Count){throw 'Non-test overlay detected'}
+          git diff --exit-code $oracle -- $paths
+          if($LASTEXITCODE){throw 'Oracle content mismatch'}
+          [ordered]@{canonical=$env:CANONICAL_SOURCE;test_oracle=$oracle;changed_test_files=$changed;production_unchanged=$true;accepted_evidence_run='48226206799'}|ConvertTo-Json|Set-Content evidence/oracle.json
+      - name: Native build only required package and focused tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CL='/MP1'
+          function Invoke-Build($arguments,$stem){
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$stem.stdout" -RedirectStandardError "evidence/$stem.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "Native $stem timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$stem.stdout" -Tail 100;Get-Content "evidence/$stem.stderr" -Tail 100;throw "Native $stem failed"}
+          }
+          Invoke-Build @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON') 'configure'
+          foreach($flag in @('AMBIKA_ENABLE_AVX2_BATCH','AMBIKA_CPU_FAST_PATHS','AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC','AMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC')){
+            if(!(Select-String -LiteralPath build/CMakeCache.txt -SimpleMatch ($flag+':BOOL=ON'))){throw "Native build flag changed: $flag"}
+            "$flag=ON" | Add-Content evidence/native-build-flags.txt
+          }
+          Invoke-Build @('--build','build','--config','Release','--parallel','2','--target','AmbikaPlugin_VST3','AmbikaPlugin_Standalone','ambika_preset_test','ambika_plugin_host_test','ambika_host_lfo_timing_test','ambika_engine_test','ambika_lfo_compat_test') 'build'
+          $productProjects=@(Get-ChildItem build -Recurse -File -Filter 'AmbikaPlugin*.vcxproj')
+          if(!$productProjects.Count){throw 'No product project files found'}
+          foreach($proj in $productProjects){
+            if(Select-String -LiteralPath $proj.FullName -Pattern 'AMBIKA_TEST_ROOT_MAILBOX|AMBIKA_TEST_ARP_TRANSPORT|AMBIKA_TEST_ARP_LOOP|AMBIKA_TEST_OVERSAMPLING|AMBIKA_TEST_LFO_TIMING'){throw "Test-only hook in production: $($proj.FullName)"}
+          }
+          [ordered]@{test_only_hooks_not_in_product=$true;parallel_jobs=2;priority='BelowNormal';projects_checked=$productProjects.Count}|ConvertTo-Json|Set-Content evidence/build-guard.json
+      - name: Assemble separately identified candidate and hash each shipped binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Resolve-Path build/AmbikaPlugin_artefacts/Release
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath LICENSE -Destination dist
+          Copy-Item -LiteralPath (Join-Path $root 'VST3/Shambika.vst3') -Destination dist -Recurse
+          Copy-Item -LiteralPath (Join-Path $root 'Standalone/Shambika.exe') -Destination dist
+          $zip='Shambika-0.2.5-alpha-windows-x64-final-r5.zip'
+          & 7z a -tzip $zip './dist/*'
+          if($LASTEXITCODE){throw 'ZIP creation failed'}
+          New-Item -ItemType Directory -Force package |Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath package -Force
+          $module=(Resolve-Path package/Shambika.vst3/Contents/x86_64-win/Shambika.vst3).Path
+          $standalone=(Resolve-Path package/Shambika.exe).Path
+          $pe=(Get-FileHash $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exe=(Get-FileHash $standalone -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($pe -eq 'e915f86c7a1a208b7c26eff7ced36773ea95c4aff0976abab776a36cae8df773'){throw 'Expected replacement VST3 identity'}
+          [ordered]@{source=$env:CANONICAL_SOURCE;original_source=$env:FROZEN_PARENT;producer_run=$env:GITHUB_RUN_ID;workflow_source=$env:GITHUB_SHA;package_name=$zip;package_sha256=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant();module_sha256=$pe;standalone_sha256=$exe;module=$module;standalone=$standalone;production_package_built=$true}|ConvertTo-Json|Set-Content evidence/package-receipt.json
+          Get-Content evidence/package-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-025-final-r5-windows-x64
+          path: |
+            Shambika-0.2.5-alpha-windows-x64-final-r5.zip
+            evidence/package-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Focused clock and engine regression
+        id: safety
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ctest --test-dir build -C Release -R '^ambika_(host_lfo_timing|host_lfo_processor|engine_test|lfo_compat|lfo_compat_processor|arp_loop_wrap|arp_start_reset|pattern_loop_wrap)$' --output-on-failure --timeout 900 2>&1 | Tee-Object evidence/clock-engine-ctest.log
+          if($LASTEXITCODE){throw 'Clock/engine CTest regression'}
+          if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch 'ambika_host_lfo_timing')){throw 'Clock timing test missing'}
+          if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch 'ambika_engine_test')){throw 'Engine test missing'}
+          foreach($test in @('ambika_host_lfo_timing','ambika_host_lfo_processor','ambika_engine_test','ambika_lfo_compat','ambika_lfo_compat_processor','ambika_arp_loop_wrap','ambika_arp_start_reset','ambika_pattern_loop_wrap')){if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch $test)){throw "Test missing: $test"}}
+          if(!(Select-String -LiteralPath evidence/clock-engine-ctest.log -SimpleMatch '0 tests failed out of 8')){throw 'Expected exactly eight integrated clock and synchronization tests'}
+          'PASS integrated clock/engine regressions' | Add-Content evidence/summary.txt
+      - name: Existing preset manager integration regression
+        id: preset
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:\SHAMBIKA_QA_RENAME_DELETE -ErrorAction SilentlyContinue
+          & ctest --test-dir build -C Release -R '^ambika_preset_test$' --output-on-failure --timeout 600 2>&1 | Tee-Object evidence/preset-ctest.log
+          if($LASTEXITCODE){throw 'Preset CTest regression'}
+          'PASS integrated preset CTest' | Add-Content evidence/summary.txt
+      - name: Exact-package VST3 smoke and state round trip
+        id: package
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tool=@(Get-ChildItem build -Recurse -File -Filter ambika_plugin_host_test.exe|Where-Object FullName -match '\\Release\\')
+          if($tool.Count -ne 1){throw 'Missing package QA host'}
+          $bundle=(Resolve-Path package/Shambika.vst3).Path
+          $receipt=Get-Content evidence/package-receipt.json -Raw|ConvertFrom-Json
+          if((Get-FileHash -LiteralPath $receipt.module).Hash -ine $receipt.module_sha256){throw 'Replacement package PE hash mismatch'}
+          foreach($mode in @('smoke','--nrpn-state')){
+            $args=@('"' + $bundle + '"')
+            if($mode -ne 'smoke'){$args+= $mode}
+            $label=$mode.TrimStart('-')
+            $p=Start-Process -FilePath $tool[0].FullName -ArgumentList $args -PassThru -RedirectStandardOutput "evidence/package-$label.log" -RedirectStandardError "evidence/package-$label.stderr"
+            if(!$p.WaitForExit(180000)){$p.Kill();throw "Package $label timeout"}
+            Get-Content "evidence/package-$label.log" -Tail 45
+            if($p.ExitCode -ne 0){throw "Package $label failed"}
+            if($label -eq 'nrpn-state' -and !(Select-String -LiteralPath "evidence/package-$label.log" -SimpleMatch 'PASS: immediate reopen matches post-publication stereo samples')){throw 'NRPN exact reopen witness missing'}
+          }
+          'PASS replacement-package VST3/state' | Add-Content evidence/summary.txt
+      - name: Reuse accepted unchanged editor and Help evidence
+        id: help
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code $env:FROZEN_PARENT HEAD -- plugin/resources/help plugin/source/HardwarePanelView.cpp plugin/source/PixelFaceplateView.cpp plugin/source/PresetEditPopup.h plugin/source/PageModel.cpp plugin/tests/editor_snapshot.cpp
+          if($LASTEXITCODE){throw 'Previously qualified UI or Help changed'}
+          [ordered]@{accepted_run='48367759685';source=$env:FROZEN_PARENT;scope='Unchanged UI and Help source; accepted evidence reused; not a fresh editor run'}|ConvertTo-Json|Set-Content evidence/reused-ui-help.json
+      - name: Exact package pluginval and standalone startup
+        id: validators
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Invoke-WebRequest 'https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip' -OutFile pluginval.zip
+          Expand-Archive pluginval.zip pv -Force
+          $pv=@(Get-ChildItem pv -Recurse -File -Filter pluginval.exe)
+          if($pv.Count -ne 1){throw 'No unique pluginval executable'}
+          $bundle=(Resolve-Path package/Shambika.vst3).Path
+          $p=Start-Process -FilePath $pv[0].FullName -ArgumentList @('--strictness-level','10','--timeout-ms','300000','--sample-rates','48000','--block-sizes','256,512','--validate',('"' + $bundle + '"')) -PassThru -RedirectStandardOutput evidence/pluginval.stdout -RedirectStandardError evidence/pluginval.stderr
+          if(!$p.WaitForExit(360000)){$p.Kill();throw 'pluginval timeout'}
+          if($p.ExitCode -ne 0){Get-Content evidence/pluginval.stdout -Tail 65;throw 'Exact package pluginval failed'}
+          $exe=(Resolve-Path package/Shambika.exe).Path
+          $p=Start-Process -FilePath $exe -PassThru
+          try{Start-Sleep -Seconds 12;$p.Refresh();if($p.HasExited){throw "Packaged standalone exited $($p.ExitCode)"}}finally{if(!$p.HasExited){$p.Kill();$p.WaitForExit()}}
+          'PASS replacement VST3 pluginval and standalone launch' | Add-Content evidence/summary.txt
+      - name: Record terminal scope-specific result
+        if: always()
+        shell: pwsh
+        run: |
+          $r=[ordered]@{source=$env:CANONICAL_SOURCE;workflow_source=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;clock_engine='${{ steps.safety.outcome }}';preset_ctest='${{ steps.preset.outcome }}';package_state='${{ steps.package.outcome }}';help_source_reuse='${{ steps.help.outcome }}';musical_acceptance='OPEN';validators='${{ steps.validators.outcome }}';physical_asio='OPEN';reaper_physical_project='OPEN';package_ui_200_percent='OPEN'}
+          New-Item -ItemType Directory -Force evidence|Out-Null
+          $r|ConvertTo-Json|Set-Content evidence/terminal.json
+          $r|ConvertTo-Json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Shambika-025-final-r5-windows-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require integrated qualification
+        if: always()
+        shell: pwsh
+        run: |
+          $outcomes=@('${{ steps.safety.outcome }}','${{ steps.preset.outcome }}','${{ steps.package.outcome }}','${{ steps.help.outcome }}','${{ steps.validators.outcome }}')
+          if(@($outcomes|Where-Object {$_ -ne 'success'}).Count){throw 'One or more native candidate gates not qualified'}

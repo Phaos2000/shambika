@@ -282,6 +282,8 @@ namespace
 #endif
 }
 
+#include "arp_clock_stress.h"
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -307,6 +309,128 @@ int main()
     // Reproduce Renoise's actual VST3 loop contract: a 2-quarter-note
     // cycle at 125 BPM, PPQ wrapping inside a 256-sample block, and the
     // same held MIDI key being sent NoteOff/NoteOn at the loop boundary.
+    // QA-only: a missing optional host field must not masquerade as an
+    // explicit Stop in a known continuous transport. Compare two independent
+    // processors on the same musical timeline, with one callback degraded.
+    if (const char* stress = std::getenv ("SHAMBIKA_QA_ARP_CLOCK_STRESS"))
+    {
+        const int rc = arp_stress::Run(stress);
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively();
+        dir.deleteRecursively();
+        settingsFile.deleteFile();
+        return rc;
+    }
+
+    if (std::getenv ("SHAMBIKA_QA_HOST_TRANSPORT_GAPS") != nullptr)
+    {
+        enum Gap { Complete, NoPosition, NoPpq, InvalidPpq, NoBpm, InvalidBpm, NoLoopPoints, InvalidLoopPoints };
+        struct Head final : juce::AudioPlayHead
+        {
+            double ppq = 0.0;
+            juce::int64 sample = 0;
+            bool playing = true;
+            Gap gap = Complete;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                if (gap == NoPosition) return {};
+                PositionInfo p;
+                p.setIsPlaying (playing);
+                p.setIsLooping (true);
+                if (gap != NoLoopPoints)
+                    p.setLoopPoints (gap == InvalidLoopPoints ? LoopPoints { 2.0, 0.0 } : LoopPoints { 0.0, 2.0 });
+                p.setTimeInSamples (sample);
+                if (gap != NoPpq)
+                    p.setPpqPosition (gap == InvalidPpq ? std::numeric_limits<double>::quiet_NaN() : ppq);
+                if (gap != NoBpm)
+                    p.setBpm (gap == InvalidBpm ? std::numeric_limits<double>::quiet_NaN() : 125.0);
+                return p;
+            }
+        };
+        auto configure = [&] (AmbikaAudioProcessor& p, Head& h)
+        {
+            p.setPlayHead (&h);
+            p.setAllExtras (false);
+            for (int v = 0; v < kNumVoices; ++v)
+                set (p, voicePartId (v), 1.0f);
+            set (p, partChannelId (0), 1.0f);
+            set (p, "arp_mode", 1.0f);
+            set (p, "arp_direction", 0.0f);
+            set (p, "arp_octave", 1.0f);
+            set (p, "arp_pattern", 0.0f);
+            set (p, "arp_divider", 10.0f);
+            set (p, "lfo1_rate", 14.0f);
+            set (p, "lfo1_shape", float (ambika::LFO_WAVEFORM_RAMP));
+            set (p, "lfo1_sync", float (ambika::LFO_SYNC_MODE_FREE));
+            p.setOversampling (1);
+            p.prepareToPlay (48000.0, 256);
+        };
+        auto attacks = [] (const AmbikaAudioProcessor& p)
+        {
+            int total = 0;
+            for (int v = 0; v < kNumVoices; ++v) total += p.voiceTriggers (v);
+            return total;
+        };
+        int cases = 0, failedCases = 0, failedControls = 0;
+        for (bool monotonic : { false, true })
+            for (int gapLength : { 1, 3 })
+            for (int gapBlock : { 4, 45, 179, 180 })
+                for (Gap gap : { Complete, NoPosition, NoPpq, InvalidPpq, NoBpm, InvalidBpm, NoLoopPoints, InvalidLoopPoints })
+                {
+                    Head referenceHead, observedHead;
+                    AmbikaAudioProcessor reference, observed;
+                    configure (reference, referenceHead);
+                    configure (observed, observedHead);
+                    int gateErrors = 0, attackErrors = 0, phaseErrors = 0, first = -1;
+                    bool gated = false, stopOk = false;
+                    for (int block = 0; block <= 220; ++block)
+                    {
+                        const juce::int64 frame = juce::int64 (block) * 256;
+                        const auto project = frame % 46080;
+                        referenceHead.sample = observedHead.sample = monotonic ? frame : project;
+                        referenceHead.ppq = observedHead.ppq = double (project) / 23040.0;
+                        referenceHead.playing = observedHead.playing = block != 220;
+                        observedHead.gap = (block >= gapBlock && block < gapBlock + gapLength) ? gap : (block == 220 && gapLength == 3 && gap != Complete ? NoPpq : Complete);
+                        juce::MidiBuffer a, b;
+                        if (block == 0)
+                        {
+                            a.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 127), 0);
+                            b = a;
+                        }
+                        juce::AudioBuffer<float> x (2, 256), y (2, 256);
+                        x.clear(); y.clear();
+                        reference.processBlock (x, a); observed.processBlock (y, b);
+                        const int rg = reference.arpGateCountForTimingTest();
+                        const int og = observed.arpGateCountForTimingTest();
+                        const int ra = attacks (reference), oa = attacks (observed);
+                        const int rp = reference.lfoValueForTimingTest (0);
+                        const int op = observed.lfoValueForTimingTest (0);
+                        const int delta = std::abs (rp - op);
+                        const bool phaseError = std::min (delta, 256 - delta) > 1;
+                        gateErrors += rg != og; attackErrors += ra != oa; phaseErrors += phaseError;
+                        gated |= rg > 0;
+                        if (first < 0 && (rg != og || ra != oa || phaseError))
+                        {
+                            first = block;
+                            std::printf ("HOST_GAP_FIRST gap=%d block=%d injected_at=%d duration=%d monotonic=%d gates=%d:%d attacks=%d:%d lfo=%d:%d\n",
+                                         int (gap), block, gapBlock, gapLength, int (monotonic), rg, og, ra, oa, rp, op);
+                        }
+                        if (block == 220) stopOk = rg == 0 && og == 0 && ra > 0;
+                    }
+                    const bool pass = gated && stopOk && !gateErrors && !attackErrors && !phaseErrors;
+                    ++cases; failedCases += !pass; failedControls += gap == Complete && !pass;
+                    std::printf ("HOST_GAP_RESULT gap=%d injected_at=%d duration=%d monotonic=%d first=%d gate_errors=%d attack_errors=%d phase_errors=%d reference_gated=%d stop_ok=%d %s\n",
+                                 int (gap), gapBlock, gapLength, int (monotonic), first, gateErrors, attackErrors, phaseErrors,
+                                 int (gated), int (stopOk), pass ? "PASS" : "FAIL");
+                    reference.setPlayHead (nullptr); observed.setPlayHead (nullptr);
+                    reference.releaseResources(); observed.releaseResources();
+                }
+        PresetManager::documentsFolder() = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        docs.deleteRecursively(); dir.deleteRecursively(); settingsFile.deleteFile();
+        std::printf ("HOST_GAP_VERDICT cases=%d failed=%d control_failed=%d %s\n",
+                     cases, failedCases, failedControls, failedCases ? "FAIL" : "PASS");
+        return failedCases ? 1 : 0;
+    }
     if (std::getenv ("SHAMBIKA_QA_ARP_LOOP_WRAP") != nullptr)
     {
         struct Head final : juce::AudioPlayHead

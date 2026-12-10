@@ -1,0 +1,198 @@
+name: Chat 10 R7 exhaustive stress recovery using retained R5 evidence
+on:
+  push:
+    branches: [qa/chat10-host-master-clock-r7-stress-recovery-20261209]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chat10-host-master-clock-r7-stress-recovery-20261209
+  cancel-in-progress: false
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  BASE: ff5a1f6ce1dba9fa9e87c3456b5fe16f1b5df069
+  CANDIDATE: 7a4a8a7007bdeb97a62e20bd1a8b2eb84bccafd1
+  TEST_SOURCE: 1682a69582ab9ee6b5251db046c8c9dd8229e9ee
+jobs:
+  processor-stress:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify frozen production and isolated stress fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD^) -ne $env:TEST_SOURCE){throw 'Unexpected test source'}
+          if((git rev-parse "$env:CANDIDATE^") -ne $env:BASE){throw 'Unexpected frozen R5'}
+          git merge-base --is-ancestor $env:CANDIDATE $env:TEST_SOURCE
+          if($LASTEXITCODE){throw 'QA is not descended from R7'}
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/host_sequencer_clock.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          $tests=@('plugin/CMakeLists.txt','plugin/tests/arp170_replay.h','plugin/tests/arp_clock_stress.h','plugin/tests/host_sequencer_clock_test.cc','plugin/tests/preset_test.cpp')
+          if(Compare-Object ($files|Sort-Object) (@(git diff --name-only $env:BASE $env:CANDIDATE)|Sort-Object)){throw 'Unexpected production scope'}
+          if(Compare-Object ($tests|Sort-Object) (@(git diff --name-only $env:CANDIDATE $env:TEST_SOURCE)|Sort-Object)){throw 'Unexpected test scope'}
+          git diff --check $env:BASE HEAD
+          if($LASTEXITCODE){throw 'Whitespace check failed'}
+          New-Item -ItemType Directory -Force evidence,qa-executables|Out-Null
+          [ordered]@{base=$env:BASE;candidate=$env:CANDIDATE;test_source=$env:TEST_SOURCE;workflow=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;parallel_jobs=2;priority='BelowNormal';private_fixture_uploaded=$false;production_files=$files;test_files=$tests}|ConvertTo-Json|Set-Content evidence/source.json
+          # A Windows PowerShell environment variable set to an empty value
+          # is still present to C getenv(). Remove *all* QA selectors before
+          # every test and require the specific test's terminal verdict.
+          @'
+          function Clear-QA {
+            Get-ChildItem Env: | Where-Object Name -like 'SHAMBIKA_QA_*' | ForEach-Object {
+              Remove-Item -LiteralPath ('Env:\'+$_.Name) -ErrorAction Stop
+            }
+            if(@(Get-ChildItem Env: | Where-Object Name -like 'SHAMBIKA_QA_*').Count){throw 'QA environment cleanup failed'}
+          }
+          function Build-Target([string[]]$arguments,[string]$name){
+            $env:CL='/MP1'
+            $p=Start-Process -FilePath (Get-Command cmake).Source -ArgumentList $arguments -PassThru -RedirectStandardOutput "evidence/$name.stdout" -RedirectStandardError "evidence/$name.stderr"
+            if(!$p.HasExited){$p.PriorityClass=[System.Diagnostics.ProcessPriorityClass]::BelowNormal}
+            if(!$p.WaitForExit(3000000)){$p.Kill();throw "$name timed out"}
+            if($p.ExitCode -ne 0){Get-Content "evidence/$name.stdout" -Tail 100;Get-Content "evidence/$name.stderr" -Tail 100;throw "$name failed"}
+          }
+          function Find-Exe([string]$name) {
+            $x=@(Get-ChildItem build -Recurse -File -Filter "$name.exe")
+            if($x.Count -ne 1){throw "Expected one $name executable, found $($x.Count)"}
+            $x[0].FullName
+          }
+          function Run-Checked([string]$exe,[string]$label,[string]$selector,[string]$value,[string]$marker){
+            Clear-QA
+            if($selector){Set-Item -LiteralPath ('Env:\'+$selector) -Value $value}
+            $path="evidence/$label.log"
+            $PSNativeCommandUseErrorActionPreference=$false
+            & $exe *> $path
+            $rc=$LASTEXITCODE
+            Clear-QA
+            $match=@(Select-String -LiteralPath $path -Pattern $marker)
+            $valid=$match.Count -eq 1
+            $summary=if($valid){$match[0].Line}else{"Missing/ambiguous verdict marker: $marker"}
+            Write-Host "$label exit=$rc marker_valid=$valid $summary"
+            if(!$valid){Get-Content -LiteralPath $path -Tail 15 | Write-Host}
+            [ordered]@{label=$label;exit=$rc;marker_valid=$valid;summary=$summary;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          '@ | Set-Content evidence/qa-helpers.ps1
+          . ./evidence/qa-helpers.ps1
+          Build-Target @('-S','plugin','-B','build','-G','"Visual Studio 17 2022"','-A','x64','-DBUILD_TESTING=ON','-DAMBIKA_BUILD_PLUGIN=ON') 'configure'
+      - name: Recover authenticated R5 negative control without rebuilding baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: chat10-r7-stress-evidence
+          run-id: 48466445346
+          github-token: ${{ github.token }}
+          path: retained-r5
+      - name: Verify and preserve R5 evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Get-Content retained-r5/source.json -Raw|ConvertFrom-Json
+          if($source.base -ne $env:BASE -or $source.candidate -ne $env:CANDIDATE -or $source.test_source -ne $env:TEST_SOURCE -or [string]$source.run -ne '48466445346' -or $source.workflow -ne '4fbe9e951be0f8fdd73dbf5415b58b462412c793'){throw 'Retained baseline producer identity mismatch'}
+          $negative=Get-Content retained-r5/baseline-negative-control.json -Raw|ConvertFrom-Json
+          if(!$negative.captured_trace_exact -or !$negative.stress_detects_baseline_dropouts -or ($negative.missing_slots -join ',') -ne '32,112'){throw 'R5 negative control did not reproduce'}
+          $results=@(Get-Content retained-r5/baseline-results.json -Raw|ConvertFrom-Json)
+          if($results.Count -ne 5){throw 'Missing baseline results'}
+          foreach($r in $results){
+            $p="retained-r5/$($r.label).log"
+            if((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne $r.sha256 -or !$r.marker_valid){throw "Invalid retained baseline evidence $p"}
+            Copy-Item -LiteralPath $p -Destination evidence
+          }
+          Copy-Item -LiteralPath retained-r5/baseline-results.json,retained-r5/baseline-negative-control.json -Destination evidence
+          Copy-Item -LiteralPath retained-r5/source.json -Destination evidence/retained-r5-producer.json
+          Get-Content evidence/baseline-results.json
+          exit 0
+      - name: Compile R7 without changing production source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./evidence/qa-helpers.ps1
+          $files=@('plugin/engine/engine.cc','plugin/engine/engine.h','plugin/engine/part.cc','plugin/engine/part.h','plugin/source/PluginProcessor.cpp','plugin/source/PluginProcessor.h')
+          git restore --source=$env:CANDIDATE -- $files
+          if($LASTEXITCODE){throw 'R7 source restore failed'}
+          git diff --exit-code $env:CANDIDATE -- $files plugin/engine/host_sequencer_clock.h
+          if($LASTEXITCODE){throw 'Wrong R7 production source'}
+          Build-Target @('--build','build','--config','Release','--parallel','2','--target','ambika_preset_test','ambika_lfo_compat_test','ambika_host_lfo_timing_test','ambika_host_sequencer_clock_test','ambika_engine_test') 'candidate-build'
+          Copy-Item -LiteralPath (Find-Exe ambika_preset_test) -Destination qa-executables/ambika_preset_test-r7.exe
+      - name: Stress 1001 loops, buffer and tempo matrix, every ARP mask and divider, and Pattern
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./evidence/qa-helpers.ps1
+          $exe=Find-Exe ambika_preset_test
+          $results=@()
+          foreach($mode in @('loops','masks','patterns')){
+            $results+=Run-Checked $exe "stress-$mode" SHAMBIKA_QA_ARP_CLOCK_STRESS $mode "^ARP_STRESS_VERDICT mode=$mode "
+          }
+          $results|ConvertTo-Json -Depth 5|Set-Content evidence/stress-results.json
+          # Each stress result records every missing/duplicate slot and the
+          # surrounding host callback/voice trigger/gate/audio witnesses.
+          $caseRows=@(Get-ChildItem evidence/stress-*.log|ForEach-Object {Select-String -LiteralPath $_.FullName -Pattern '^ARP_STRESS_CASE '})
+          $caseRows.Line|Set-Content evidence/stress-cases.txt
+          $results|ForEach-Object {Write-Host $_.summary}
+          exit 0
+      - name: Independently dispatch every older compatibility regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./evidence/qa-helpers.ps1
+          $exe=Find-Exe ambika_preset_test
+          $results=@()
+          $results+=Run-Checked $exe r7-capture SHAMBIKA_QA_ARP170_REPLAY capture '^ARP170 RESULT mode=capture '
+          $results+=Run-Checked $exe r7-isolation SHAMBIKA_QA_ARP170_REPLAY isolation '^CLOCK_ISOLATION_PCM domain=external-arp '
+          $results+=Run-Checked $exe r7-arp-loop SHAMBIKA_QA_ARP_LOOP_WRAP 1 '^ARP_LOOP_WRAP:'
+          $results+=Run-Checked $exe r7-arp-start SHAMBIKA_QA_ARP_START_RESET 1 '^ARP_START_RESET:'
+          $results+=Run-Checked $exe r7-pattern-loop SHAMBIKA_QA_PATTERN_LOOP_WRAP 1 '^PATTERN_LOOP_WRAP:'
+          $results+=Run-Checked $exe r7-lfo-timing-processor SHAMBIKA_QA_LFO_TIMING 1 '^LFO_TIMING_VERDICT,processor,'
+          $results+=Run-Checked $exe r7-lfo-compat-processor SHAMBIKA_QA_LFO_COMPAT 1 '^PULSE_VERDICT,processor,'
+          $results+=Run-Checked (Find-Exe ambika_lfo_compat_test) r7-lfo-compat-engine '' '' '^COMPAT_VERDICT,'
+          $results+=Run-Checked (Find-Exe ambika_host_lfo_timing_test) r7-lfo-timing-engine '' '' '^LFO_TIMING_VERDICT,engine,'
+          $results+=Run-Checked (Find-Exe ambika_host_sequencer_clock_test) r7-clock-oracle '' '' '^HOST_CLOCK_ORACLE:'
+          $results|ConvertTo-Json -Depth 5|Set-Content evidence/compatibility-results.json
+          Clear-QA
+          $PSNativeCommandUseErrorActionPreference=$false
+          ctest --test-dir build -C Release -R '^ambika_engine_test$' --output-on-failure *> evidence/engine-regression.log
+          Set-Content evidence/engine-regression.exit $LASTEXITCODE
+          function PulseRows($name){@(Select-String -LiteralPath "evidence/$name.log" -Pattern '^PULSE,'|ForEach-Object {$_.Line})}
+          function PcmRows($name){@(Select-String -LiteralPath "evidence/$name.log" -Pattern '^CLOCK_ISOLATION_PCM .* PASS$'|ForEach-Object {$_.Line})}
+          $be=@(PulseRows baseline-lfo-engine); $ce=@(PulseRows r7-lfo-compat-engine)
+          $bp=@(PulseRows baseline-lfo-processor); $cp=@(PulseRows r7-lfo-compat-processor)
+          $a=@(PcmRows baseline-isolation);$b=@(PcmRows r7-isolation)
+          [ordered]@{engine_rows=$be.Count;engine_raw_equal=($be.Count -eq 306 -and $ce.Count -eq 306 -and !(Compare-Object $be $ce -SyncWindow 0));engine_baseline_failures=@($be|Where-Object {$_ -match ',FAIL$'});engine_candidate_failures=@($ce|Where-Object {$_ -match ',FAIL$'});processor_rows=$bp.Count;processor_raw_equal=($bp.Count -eq 306 -and $cp.Count -eq 306 -and !(Compare-Object $bp $cp -SyncWindow 0));processor_baseline_failures=@($bp|Where-Object {$_ -match ',FAIL$'});processor_candidate_failures=@($cp|Where-Object {$_ -match ',FAIL$'});unaffected_pcm_equal=($a.Count -eq 3 -and $b.Count -eq 3 -and !(Compare-Object $a $b -SyncWindow 0))}|ConvertTo-Json -Depth 5|Set-Content evidence/compatibility-comparison.json
+          Get-Content evidence/compatibility-comparison.json
+          exit 0
+      - name: Strict acceptance decision, with no compatibility waiver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $negative=Get-Content evidence/baseline-negative-control.json -Raw|ConvertFrom-Json
+          $baseline=Get-Content evidence/baseline-results.json -Raw|ConvertFrom-Json
+          $stress=Get-Content evidence/stress-results.json -Raw|ConvertFrom-Json
+          $compat=Get-Content evidence/compatibility-results.json -Raw|ConvertFrom-Json
+          $comparison=Get-Content evidence/compatibility-comparison.json -Raw|ConvertFrom-Json
+          $passed=$negative.captured_trace_exact -and $negative.stress_detects_baseline_dropouts -and $stress.Count -eq 3 -and $compat.Count -eq 10 -and $comparison.unaffected_pcm_equal -and $comparison.engine_raw_equal -and $comparison.processor_raw_equal -and ([int](Get-Content evidence/engine-regression.exit) -eq 0)
+          foreach($row in @($stress)+@($compat)){
+            if($row.exit -ne 0 -or !$row.marker_valid){$passed=$false}
+          }
+          foreach($row in $stress){
+            if($row.summary -notmatch ' failed=0 .* missing=0 duplicate=0 off_grid=0 silent=0 wrong_gate=0 wrong_step=0 unprobed=0 stop_fail=0 .* PASS$'){$passed=$false}
+          }
+          [ordered]@{qualified=$passed;stress_cases=@(31,330,25);candidate=$env:CANDIDATE;scope='automated engineering tests; real Renoise musical acceptance still required';production_release=$false}|ConvertTo-Json|Set-Content evidence/qualification.json
+          if(!$passed){throw 'One or more strict stress or compatibility gates failed; see complete retained logs'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r7-stress-recovery-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat10-r7-stress-recovery-qa-executables
+          path: qa-executables/
+          if-no-files-found: warn
+          retention-days: 14

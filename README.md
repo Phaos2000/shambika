@@ -8,9 +8,9 @@ Shambika is a modified fork of [eureka! by Tootable Instruments](https://github.
 
 **Hardware-model accuracy is the defining purpose of Shambika.** The goal is to reproduce the Ambika's hybrid architecture as faithfully as possible: its original digital voicecard firmware and the behaviour of its analogue filter and VCA circuits, rather than merely approximate the character of the instrument.
 
-Available for Windows x64 as a VST3 instrument and a standalone application.
+Available for Windows x64 (VST3 and standalone), universal macOS (AU, VST3 and standalone), and Linux x64 and ARM64 (LV2, VST3 and standalone).
 
-**Current release:** [Alpha 0.2.4 (Revised)](https://github.com/Phaos2000/shambika/releases/tag/v0.2.4-alpha-win-r2).
+**Current release:** [Shambika 0.2.5 alpha](https://github.com/Phaos2000/shambika/releases/tag/v0.2.5-alpha).
 
 ## What's new in 0.2.5
 
@@ -70,7 +70,7 @@ An earlier controlled six-voice SVF/SMR4 engine benchmark used **54.85% fewer re
 
 ## Installing
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/Phaos2000/shambika/releases/latest) and extract it.
+1. Download the Windows x64 ZIP from [the 0.2.5 release page](https://github.com/Phaos2000/shambika/releases/tag/v0.2.5-alpha) and extract it.
 2. For VST3, copy the entire `Shambika.vst3` folder into `C:\Program Files\Common Files\VST3\`, then rescan plug-ins in your DAW. Shambika appears under **Phaos**.
 3. For standalone use, run `Shambika.exe`.
 

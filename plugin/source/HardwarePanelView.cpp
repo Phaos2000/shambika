@@ -998,7 +998,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::knob (juce::Graphics& gr, int col, int row, juce::RangedAudioParameter* p,
                                   const juce::String& label, const juce::String& sectionName,
-                                  const juce::String& fixedValue, const juce::String& note, int shift)
+                                  const juce::String& fixedValue, const juce::String& note, int shift, int compactY, bool inlineReadout)
     {
         // A fixed value: the knob has no effect here, so it rests at its first
         // position with a grey legend and shows what applies instead.
@@ -1007,7 +1007,7 @@ namespace ambika_plugin
         const auto addition = controlAddition (p);
         const bool extraOff = addition.has_value() && ! audioProcessor.extraOn (*addition);
         const bool fixed = fixedValue.isNotEmpty() || extraOff;
-        const int cx = g.CX (col) + g.q (shift), cy = g.CY (row);
+        const int cx = g.CX (col) + g.q (shift), cy = compactY >= 0 ? g.q (compactY) : g.CY (row);
         float v = p != nullptr && (! fixed || extraOff) ? p->getValue() : 0.0f;
         if (! fixed && isSyncRate (p))
         {
@@ -1019,22 +1019,52 @@ namespace ambika_plugin
         gr.drawImage (sprites.knob, cx - g.HK, cy - g.HK, g.KN, g.KN, 0, frameIndex * g.KN, g.KN, g.KN);
         record (LayoutItem::knob, "knobs-" + sectionName, p != nullptr ? engineIdOf (p) : label, { cx - g.HK, cy - g.HK, g.KN, g.KN });
         Control c;
-        const int readoutSpace = audioProcessor.showKnobValues() && p != nullptr ? g.FH + g.q (8) : 0;
-        c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD + readoutSpace };
-        if (isCursor (c.area))
+        if (compactY >= 0)
         {
-            plateLabel (gr, label, cx, cy + 2 * g.U);
-            drawn.back().group = "knob-cursor-plate";
+            const bool show = audioProcessor.showKnobValues() && p != nullptr;
+            const auto shown = show ? upper (fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p)) : juce::String();
+            const int labelY = g.q (compactY + 28), valueY = g.q (compactY + 40);
+            const auto caption = inlineReadout && show ? label + " " + shown : label;
+            const int bottom = show && ! inlineReadout ? g.q (compactY + 49) : g.q (compactY + 39);
+            c.area = { cx - g.HK, cy - g.HK, g.KN, bottom - (cy - g.HK) };
+            const auto labelBox = juce::Rectangle<int> (cx - g.HK, labelY - g.PAD, g.KN, g.FH + 2 * g.PAD);
+            if (isCursor (c.area))
+            {
+                plateLabel (gr, caption, cx, labelY);
+                drawn.back().group = "knob-cursor-plate";
+            }
+            else
+                drawText (gr, caption, cx, labelY, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
+            record (LayoutItem::text, "patt-step-label", engineIdOf (p), labelBox,
+                    { cx - textWidth (caption) / 2, labelY, textWidth (caption), g.FH }, {}, false);
+            if (show && ! inlineReadout)
+            {
+                drawText (gr, shown, cx, valueY, ink[fixed ? kGrey : kLegend], true);
+                record (LayoutItem::text, "patt-step-value", engineIdOf (p),
+                        { cx - g.HK, valueY, g.KN, g.FH },
+                        { cx - textWidth (shown) / 2, valueY, textWidth (shown), g.FH }, {}, false);
+            }
+            record (LayoutItem::cell, "patt-step-hit", engineIdOf (p), c.area, {}, {}, false);
         }
         else
-            drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
-        if (audioProcessor.showKnobValues() && p != nullptr)
         {
-            const auto shown = fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p);
-            const int characters = juce::jmax (1, (g.q (60) - 4) / g.FA);
-            const int valueY = cy + 2 * g.U + g.FH + g.q (8);
-            drawText (gr, page_model::fitValue (upper (shown), characters), cx, valueY,
-                     ink[fixed ? kGrey : kLegend], true);
+            const int readoutSpace = audioProcessor.showKnobValues() && p != nullptr ? g.FH + g.q (8) : 0;
+            c.area = { cx - g.HK, cy - g.HK, g.KN, g.KN + 2 * g.U + g.FH - g.HK + g.PAD + readoutSpace };
+            if (isCursor (c.area))
+            {
+                plateLabel (gr, label, cx, cy + 2 * g.U);
+                drawn.back().group = "knob-cursor-plate";
+            }
+            else
+                drawText (gr, label, cx, cy + 2 * g.U, ink[p != nullptr && ! fixed ? kLegend : kGrey], true);
+            if (audioProcessor.showKnobValues() && p != nullptr)
+            {
+                const auto shown = fixedValue.isNotEmpty() ? fixedValue : extraOff ? juce::String ("EXTRA OFF") : valueText (p);
+                const int characters = juce::jmax (1, (g.q (60) - 4) / g.FA);
+                const int valueY = cy + 2 * g.U + g.FH + g.q (8);
+                drawText (gr, page_model::fitValue (upper (shown), characters), cx, valueY,
+                         ink[fixed ? kGrey : kLegend], true);
+            }
         }
         c.param = p;
         c.label = label;
@@ -2434,17 +2464,92 @@ namespace ambika_plugin
                     gr.drawImageAt (sprite (lit[sequence][i] ? Led::On : Led::Off), g.CX (i) - g.LD / 2, g.CY (r) - g.q (30));
             }
         };
+        // R&D only: both designs give the shared parameters exactly the same
+        // position and hit rectangle on SEQ and PATT. Never integrate this
+        // experiment without selecting and requalifying a single design.
+        const bool stacked = testStackedPatternLayout;
+        const int headerHeight = stacked ? 52 : 68;
+        const auto sharedBox = [&] (const juce::String& title, int c0, int n)
+        {
+            if (! stacked)
+                return boxSpan (gr, { { title, c0 } }, c0, n, 146, headerHeight);
+            Box b { e1 (c0) + 2, 146, 60 * n - 4, headerHeight, 148 };
+            frame (gr, kGrey, b.x, b.y, b.w, b.h);
+            record (LayoutItem::frame, "frames", title, sc (b.x, b.y, b.w, b.h),
+                    sc (b.x + 1, b.y + 1, b.w - 2, b.h - 2), {}, false);
+            return b;
+        };
+        const auto tintedHeader = [&] (const Box& b, const std::vector<Col>& cols, const juce::String& title)
+        {
+            if (! stacked) return;
+            for (const auto& c : cols)
+            {
+                const int x0 = juce::jmax (c.x + 1, b.x + 1), x1 = juce::jmin (c.x + c.w, b.x + b.w - 1);
+                fill (gr, stripInk (title), x0, b.top, x1 - x0, kLine);
+            }
+        };
+        const auto a = sharedBox ("ARPEGGIATOR", 0, 10);
+        // MODE as three chips, OCTAVE a number, the rest drop-downs:
+        // 180 + 120 + 60 + 120 + 120 px.
+        const std::vector<Col> ac { { e1 (0) + 2, 178, true }, { e1 (3), 120, true }, { e1 (5), 60, true },
+                                    { e1 (6), 120, true }, { e1 (8), 118, true } };
+        field (gr, a, ac, a.top, 2, -1, true);
+        tintedHeader (a, ac, "ARPEGGIATOR");
+        const char* heads[5] = { "MODE", "DIRECTION", "OCTAVE", "PATTERN", "DIVIDER" };
+        const char* ids[5] = { "arp_mode", "arp_direction", "arp_octave", "arp_pattern", "arp_divider" };
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* p = partParameter (ids[i]);
+            cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
+            const int ty = a.top + kLine;
+            if (i == 0 && ! chipNamesOf (p).empty())
+                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
+            else if (i == 2)
+                paramCell (gr, ac[2], ty, p, heads[i], "arp");
+            else
+                dropCell (gr, { ac[(size_t) i].x, ac[(size_t) i].w, false }, ty, p, heads[i], "arp", "click: the list");
+        }
+        const auto l = sharedBox ("LENGTH", 10, 6);
+        // On the 60 px columns of the knobs below (UA-021); RAGA, the long name, takes two.
+        const std::vector<Col> lc { { e1 (10) + 2, 58, true }, { e1 (11), 60, true }, { e1 (12), 60, true },
+                                    { e1 (13), 60, true }, { e1 (14), 118, true } };
+        field (gr, l, lc, l.top, 2, -1, true);
+        tintedHeader (l, lc, "LENGTH");
+        const char* lheads[5] = { stacked ? "SEQ1 LEN" : "SEQ 1", stacked ? "SEQ2 LEN" : "SEQ 2", stacked ? "PATT LEN" : "NOTES", "BPM", "RAGA" };
+        juce::RangedAudioParameter* lparams[5] = { partParameter ("seq1_length"), partParameter ("seq2_length"),
+                                                   partParameter ("pattern_length"), parameter (kTempoId),
+                                                   partParameter ("part_raga") };
+        const char* lsecs[5] = { "length", "length", "length", "clock", "scale" };
+        for (int i = 0; i < 5; ++i)
+        {
+            cellText (gr, lc[(size_t) i], l.top, lheads[i], false, kLegend);
+            if (i == 4)
+                dropCell (gr, { lc[4].x, lc[4].w, false }, l.top + kLine, lparams[i], lheads[i], lsecs[i], "click: the list");
+            else
+                paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
+        }
         if (subPage == 1)
         {
-            steps (1, "NOTES", "pattern_note", "note", 2);
-            steps (2, "VELOCITY", "pattern_velocity", "velocity", 2);
-            const auto gateBox = box (gr, { { "GATE", 0 } }, 0, 16, 3);
-            // The unused 24px line above the gate LEDs fits the same divider
-            // control as SEQ. Both views bind the existing per-part parameter.
-            const std::vector<Col> divisionCols { { e1 (13) + 2, 58, true }, { e1 (14), 118, false } };
-            field (gr, gateBox, divisionCols, gateBox.top, 1, -1, false);
-            cellText (gr, divisionCols[0], gateBox.top, "DIVIDER", false, kLegend);
-            dropCell (gr, divisionCols[1], gateBox.top, partParameter ("arp_divider"), "DIVIDER", "arp", "click: the list");
+            const int laneH = stacked ? 106 : 98;
+            const int laneTop = 146 + headerHeight + 4;
+            const int centreOffset = 54;
+            const auto compactLane = [&] (int y, const juce::String& title, const juce::String& prefix, const juce::String& sec)
+            {
+                boxSpan (gr, { { title, 0 } }, 0, 16, y, laneH);
+                for (int i = 0; i < 16; ++i)
+                {
+                    const auto step = juce::String (i + 1);
+                    const int cy = y + centreOffset;
+                    knob (gr, i, 1, partParameter (prefix + step), step, sec, {}, {}, 0, cy, ! stacked);
+                    const auto ledBox = sc (cx1 (i) - 4, cy - 34, 8, 8);
+                    gr.drawImageAt (sprite (lit[2][i] ? Led::On : Led::Off), ledBox.getX(), ledBox.getY());
+                    record (LayoutItem::led, "patt-step-led", prefix + step, ledBox, {}, {}, false);
+                }
+            };
+            compactLane (laneTop, "NOTES", "pattern_note", "note");
+            compactLane (laneTop + laneH + 4, "VELOCITY", "pattern_velocity", "velocity");
+            constexpr int gateTop = 422, gateKeyY = gateTop + 35;
+            boxSpan (gr, { { "GATE", 0 } }, 0, 16, gateTop, 80);
             for (int i = 0; i < 16; ++i)
             {
                 const juce::String step (i + 1);
@@ -2452,7 +2557,7 @@ namespace ambika_plugin
                 auto* tieParam = partParameter ("pattern_legato" + step);
                 const bool gate = gateParam != nullptr && gateParam->getValue() > 0.5f;
                 const bool tie = gate && tieParam != nullptr && tieParam->getValue() > 0.5f;
-                const int cx = g.CX (i), y = g.CY (3) - g.U;
+                const int cx = g.CX (i), y = g.q (gateKeyY) - g.U;
                 gr.drawImageAt (gate && ! tie ? sprites.gateNote : sprites.ledOff, cx - g.LD / 2, y);
                 if (tie)
                 {
@@ -2460,7 +2565,7 @@ namespace ambika_plugin
                     gr.fillRect (cx - g.q (5), y + g.q (2), g.q (10), g.q (4));
                 }
                 record (LayoutItem::led, "pattern-gates", step, { cx - g.q (5), y, g.q (10), g.LD }, {}, {}, false);
-                key (gr, cx, g.CY (3), step, false, Led::None,
+                key (gr, cx, g.q (gateKeyY), step, false, Led::None,
                      [this, gateParam, tieParam, gate, tie]
                      {
                          const auto set = [this] (juce::RangedAudioParameter* p, bool on)
@@ -2477,6 +2582,7 @@ namespace ambika_plugin
                          repaint();
                      },
                      "gate", "click: rest / note / tie");
+                record (LayoutItem::cell, "patt-gate-hit", step, controls.back().area, {}, {}, false);
                 controls.back().valueOf = [this, step]
                 {
                     auto* g = partParameter ("pattern_gate" + step);
@@ -2488,26 +2594,9 @@ namespace ambika_plugin
             }
             return;
         }
-        const auto a = box (gr, { { "ARPEGGIATOR", 0 } }, 0, 10, 1);
-        // MODE as three chips, OCTAVE a number, the rest drop-downs:
-        // 180 + 120 + 60 + 120 + 120 px.
-        const std::vector<Col> ac { { e1 (0) + 2, 178, true }, { e1 (3), 120, true }, { e1 (5), 60, true },
-                                    { e1 (6), 120, true }, { e1 (8), 118, true } };
-        field (gr, a, ac, a.top, 2, -1, true);
-        const char* heads[5] = { "MODE", "DIRECTION", "OCTAVE", "PATTERN", "DIVIDER" };
-        const char* ids[5] = { "arp_mode", "arp_direction", "arp_octave", "arp_pattern", "arp_divider" };
-        for (int i = 0; i < 5; ++i)
-        {
-            auto* p = partParameter (ids[i]);
-            cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
-            const int ty = a.top + kLine;
-            if (i == 0 && ! chipNamesOf (p).empty())
-                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
-            else if (i == 2)
-                paramCell (gr, ac[2], ty, p, heads[i], "arp");
-            else
-                dropCell (gr, { ac[(size_t) i].x, ac[(size_t) i].w, false }, ty, p, heads[i], "arp", "click: the list");
-        }
+        const int previewY = 146 + headerHeight + 4;
+        frame (gr, kGrey, a.x, previewY, a.w, 262 - previewY);
+        frame (gr, kGrey, l.x, previewY, l.w, 262 - previewY);
         if (auto* p = partParameter ("arp_pattern"))
         {
             const int n = juce::jlimit (0, (int) ambika::plugin::kNumArpeggiatorPatterns - 1, juce::roundToInt (p->convertFrom0to1 (p->getValue())));
@@ -2515,30 +2604,11 @@ namespace ambika_plugin
             juce::String shape;
             for (int s = 0; s < 16; ++s)
                 shape << (((bits >> s) & 1u) != 0 ? "X" : ".");
-            text (gr, "PATTERN " + juce::String (n + 1) + ":  " + shape, a.x + 6, a.top + 2 * kLine + 12, kGrey);
+            text (gr, "PATTERN " + juce::String (n + 1) + ":  " + shape, a.x + 6, 146 + headerHeight + 13, kGrey);
         }
-        text (gr, "CLICK A VALUE, THEN DRAG OR WHEEL", a.x + 6, a.top + 3 * kLine + 6, kGrey);
+        text (gr, "CLICK A VALUE, THEN DRAG OR WHEEL", a.x + 6, 146 + headerHeight + 31, kGrey);
 
-        const auto l = box (gr, { { "LENGTH", 10 } }, 10, 6, 1);
-        // On the 60 px columns of the knobs below (UA-021); RAGA, the long name, takes two.
-        const std::vector<Col> lc { { e1 (10) + 2, 58, true }, { e1 (11), 60, true }, { e1 (12), 60, true },
-                                    { e1 (13), 60, true }, { e1 (14), 118, true } };
-        field (gr, l, lc, l.top, 2, -1, true);
-        const char* lheads[5] = { "SEQ 1", "SEQ 2", "NOTES", "BPM", "RAGA" };
-        juce::RangedAudioParameter* lparams[5] = { partParameter ("seq1_length"), partParameter ("seq2_length"),
-                                                   partParameter ("pattern_length"), parameter (kTempoId),
-                                                   partParameter ("part_raga") };
-        const char* lsecs[5] = { "length", "length", "length", "clock", "scale" };
-        for (int i = 0; i < 5; ++i)
-        {
-            cellText (gr, lc[(size_t) i], l.top, lheads[i], false, kLegend);
-            if (i == 4)
-                dropCell (gr, { lc[4].x, lc[4].w, false }, l.top + kLine, lparams[i], lheads[i], lsecs[i], "click: the list");
-            else
-                paramCell (gr, lc[(size_t) i], l.top + kLine, lparams[i], lheads[i], lsecs[i]);
-        }
-        text (gr, "STEPS PLAYED PER LANE", l.x + 6, l.top + 2 * kLine + 12, kGrey);
-
+        text (gr, "STEPS PLAYED PER LANE", l.x + 6, 146 + headerHeight + 13, kGrey);
         steps (2, "SEQUENCE 1", "seq1_step", "seq 1", 0);
         steps (3, "SEQUENCE 2", "seq2_step", "seq 2", 1);
     }

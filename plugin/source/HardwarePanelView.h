@@ -65,6 +65,9 @@ namespace ambika_plugin
 
         // For tools and tests.
         void showPage (int page, int subPage = 0);
+        // Isolated R&D selector; never ship this test switch.
+        void setTestPatternLayout (bool stacked) { testStackedPatternLayout = stacked; dirty = true; }
+
         void selectPage (int newPage);  // a page key: second press turns the page, or leaves EXTRAS/OPTIONS
         int currentPage() const { return page; }
         int currentSubPage() const { return subPage; }
@@ -189,7 +192,7 @@ namespace ambika_plugin
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true, int width = 0) const;  // width: canvas px, 0 = the text's
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {},
-                   int shift = 0);  // shift: base pixels right of the column centre
+                   int shift = 0, int compactY = -1, bool inlineReadout = false);  // compactY: experimental PATT absolute centre
         void key (juce::Graphics&, int cx, int y, const juce::String& label, bool down, Led, std::function<void()>,
                   const juce::String& section = {}, const juce::String& note = {}, bool active = true);
         // A module frame over columns c0..c0+n-1 and rows r0..r0+m-1; titles: name and the column it starts on.
@@ -256,6 +259,7 @@ namespace ambika_plugin
         void synthPage (juce::Graphics&);
         void modPage (juce::Graphics&);
         void seqPage (juce::Graphics&);
+        bool testStackedPatternLayout = false;
         void multiPage (juce::Graphics&);
         void extrasPage (juce::Graphics&);
         void optionsPage (juce::Graphics&);

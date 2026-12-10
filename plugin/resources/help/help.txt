@@ -260,7 +260,7 @@ panel| Press SEQ again (its PATT legend lights) for the note pattern:
 panel| ! seq2
 panel| - (1) NOTES: the note of each step (a dash: a rest).
 panel| - (2) VELOCITY: its velocity.
-panel| - (3) GATE: click a step to cycle rest, note and tie. The light shows it: off for a rest, orange for a note, blue for a tie.
+panel| - (3) GATE: click a step to cycle rest, note and tie. Rest is unlit, a note is a yellow dot, and a tie is a blue horizontal bar. The LCD names the step and its current gate state. DIVIDER is the same per-part step length as on SEQ; edit it on either page.
 
 Each part has its own divider and lengths, and all parts share the clock. The light above a step knob shows which step is playing. The selected arpeggio rhythm drives the MOD source arp in all three modes. In ARP, ordered directions advance before the first note. RANDOM chooses a held note and octave. CHORD retriggers the held notes at their played pitches on the active rhythm steps. After changing MODE, play the keys again.
 Past step 16 the light moves to the knob whose value the step borrows (see Lengths over 16).

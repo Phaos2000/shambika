@@ -450,6 +450,7 @@ namespace ambika_plugin
         // blindness (M101).
         sprites.ledOn = get ("ledorange");
         sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (kTheme.activity));
+        sprites.gateNote = recolouredLed (sprites.ledOn, juce::Colour (0xfff4d34c));
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
@@ -1258,16 +1259,43 @@ namespace ambika_plugin
             marks (gr, ink[inkIndex], x + 3, y, { 7, 5, 3, 1 }, 1);
     }
 
-    // x, w: the face; split: the line between its halves. Each triangle sits in
-    // its own half, mirrored about the split with a gap row on each side of it
-    // (A06-7), centred across the face at every size (A06-3); 0.75x (the 1.5x
-    // drawing halved) keeps a 2 px gap, so up and down stay apart (A06-5).
+    // The existing 7 x 4 triangles have equal outer clearance in the 22px
+    // face: top at row + 4, bottom at row + 16. The hit halves remain 12px.
     void HardwarePanelView::upDown (juce::Graphics& gr, int x, int w, int split, int inkIndex) const
     {
+        const int cx = (g.q (x) + g.q (x + w)) / 2;
         if (g.big)
-            marks (gr, ink[inkIndex], (g.q (x) + g.q (x + w)) / 2, g.q (split) - 8, { 2, 6, 10, 0, 0, 10, 6, 2 }, 2);
+        {
+            marks (gr, ink[inkIndex], cx, g.q (split) - 12, { 2, 6, 10 }, 2);
+            marks (gr, ink[inkIndex], cx, g.q (split) + 6, { 10, 6, 2 }, 2);
+        }
         else
-            marks (gr, ink[inkIndex], x + w / 2, split - 5, { 1, 3, 5, 7, 0, 0, 7, 5, 3, 1 }, 1);
+        {
+            marks (gr, ink[inkIndex], cx, split - 8, { 1, 3, 5, 7 }, 1);
+            marks (gr, ink[inkIndex], cx, split + 4, { 7, 5, 3, 1 }, 1);
+        }
+    }
+
+    juce::Rectangle<int> HardwarePanelView::numericCell (juce::Graphics& gr, const Col& col, int ty,
+                                                         const juce::String& value, bool selected,
+                                                         bool editable, int inkIndex, const juce::String& id)
+    {
+        // One geometry for parameter-backed and custom numeric cells. Keep
+        // the value typography, face dimensions and arrow hit areas unchanged.
+        const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
+        cellText (gr, col, ty, page_model::fitValue (value, room), false, inkIndex);
+        const juce::Rectangle<int> face (col.x + col.w - 15, ty + 1, 11, kLine - 2);
+        if (editable)
+            fill (gr, kBody, face.getX(), face.getY(), face.getWidth(), face.getHeight());
+        upDown (gr, face.getX(), face.getWidth(), ty + kLine / 2, editable ? kGrey : kLit);
+        // Paint the complete cursor LAST, inside the separator lines and
+        // outside the arrow marks. No part of it can be hidden by the face.
+        if (selected)
+            frame (gr, kLegend, col.x + 2, ty + 1, col.w - 4, kLine - 2);
+        record (LayoutItem::bar, "numeric-stepper-faces", id,
+                sc (face.getX(), face.getY(), face.getWidth(), face.getHeight()), {},
+                sc (col.x, ty, col.w, kLine), false);
+        return face;
     }
 
     void HardwarePanelView::strike (juce::Graphics& gr, int x, int y, int w, int inkIndex) const
@@ -1452,17 +1480,8 @@ namespace ambika_plugin
         record (LayoutItem::cell, "cells", p != nullptr ? engineIdOf (p) : label, sc (col.x, ty, col.w, kLine));
         if (kind == Kind::Number && p != nullptr)
         {
-            // The number and a grey up/down mark at the cell's right.
-            const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
-            cellText (gr, col, ty, page_model::fitValue (value, room), isCursor (c.area), inkUsed);
-            // The arrow face: an 11 x 22 button at the cell's right, its upper
-            // half one step up, its lower half one step down (held: repeats).
-            // The hit halves are the full line, 12 px each (A06-4); the mark is
-            // grey like every other arrow (A06-6), dimmer when the value is fixed.
-            const int fx = col.x + col.w - 15, fw = 11, split = ty + kLine / 2;
-            if (! c.fixedText)
-                fill (gr, kBody, fx, ty + 1, fw, kLine - 2);
-            upDown (gr, fx, fw, split, c.fixedText ? kLit : kGrey);
+            const auto face = numericCell (gr, col, ty, value, isCursor (c.area), ! c.fixedText, inkUsed, engineIdOf (p));
+            const int fx = face.getX(), fw = face.getWidth(), split = ty + kLine / 2;
             controls.push_back (c);
             if (! c.fixedText)
                 for (const int step : { 1, -1 })
@@ -1470,6 +1489,7 @@ namespace ambika_plugin
                     Control half = c;
                     half.area = sc (fx, step > 0 ? ty : split, fw, kLine / 2);
                     half.arrowStep = step;
+                    half.cursorTarget = c.area;
                     half.nav = false;
                     controls.push_back (half);
                 }
@@ -1499,18 +1519,15 @@ namespace ambika_plugin
             controls.push_back (c);
             return;
         }
-        // A stepped value carries the same up/down face as a number cell (A06-8).
-        const int room = juce::jmax (1, (col.centred ? col.w - 28 : col.w - 22) / 6 + (col.centred ? 1 : 0));
-        cellText (gr, col, ty, page_model::fitValue (upper (c.fixedValue), room), isCursor (c.area), inkIndex);
-        const int fx = col.x + col.w - 15, fw = 11, split = ty + kLine / 2;
-        fill (gr, kBody, fx, ty + 1, fw, kLine - 2);
-        upDown (gr, fx, fw, split, kGrey);
+        const auto face = numericCell (gr, col, ty, upper (c.fixedValue), isCursor (c.area), true, inkIndex, label);
+        const int fx = face.getX(), fw = face.getWidth(), split = ty + kLine / 2;
         controls.push_back (c);
         for (const int step : { 1, -1 })
         {
             Control half = c;
             half.area = sc (fx, step > 0 ? ty : split, fw, kLine / 2);
             half.nav = false;
+            half.cursorTarget = c.area;
             half.onClick = [step, f = c.onStep] { f (step); };
             controls.push_back (half);
         }
@@ -1604,7 +1621,12 @@ namespace ambika_plugin
         if (focusValueOf)
             focusFixed = focusValueOf();  // follows the value while it turns
         const bool recent = dragging != nullptr || stepDrag || rangePart >= 0 || (touchTime != 0 && now - touchTime < (juce::uint32) kTouchMs);
-        if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
+        if (recent && page == page_model::kSeq && subPage == 1 && focusSection == "gate" && focusValueOf)
+        {
+            lines[0] = "GATE " + focusLabel + ": " + focusFixed;
+            lines[1] = "CLICK: REST / NOTE / TIE";
+        }
+        else if (recent && (focused != nullptr || focusFixed.isNotEmpty() || focusNote.isNotEmpty()))
         {
             lines[0] = (focusSection.startsWith ("extras ") ? juce::String ("extras ") : focusSection.isNotEmpty() ? focusSection.toLowerCase() + " " : juce::String()) + focusLabel.toLowerCase();
             lines[1] = focusFixed.isNotEmpty() ? focusFixed : focusNote.isNotEmpty() ? focusNote : valueText (focused).toLowerCase();
@@ -2416,7 +2438,13 @@ namespace ambika_plugin
         {
             steps (1, "NOTES", "pattern_note", "note", 2);
             steps (2, "VELOCITY", "pattern_velocity", "velocity", 2);
-            box (gr, { { "GATE", 0 } }, 0, 16, 3);
+            const auto gateBox = box (gr, { { "GATE", 0 } }, 0, 16, 3);
+            // The unused 24px line above the gate LEDs fits the same divider
+            // control as SEQ. Both views bind the existing per-part parameter.
+            const std::vector<Col> divisionCols { { e1 (13) + 2, 58, true }, { e1 (14), 118, false } };
+            field (gr, gateBox, divisionCols, gateBox.top, 1, -1, false);
+            cellText (gr, divisionCols[0], gateBox.top, "DIVIDER", false, kLegend);
+            dropCell (gr, divisionCols[1], gateBox.top, partParameter ("arp_divider"), "DIVIDER", "arp", "click: the list");
             for (int i = 0; i < 16; ++i)
             {
                 const juce::String step (i + 1);
@@ -2424,7 +2452,15 @@ namespace ambika_plugin
                 auto* tieParam = partParameter ("pattern_legato" + step);
                 const bool gate = gateParam != nullptr && gateParam->getValue() > 0.5f;
                 const bool tie = gate && tieParam != nullptr && tieParam->getValue() > 0.5f;
-                key (gr, g.CX (i), g.CY (3), step, false, tie ? Led::Activity : gate ? Led::On : Led::Off,
+                const int cx = g.CX (i), y = g.CY (3) - g.U;
+                gr.drawImageAt (gate && ! tie ? sprites.gateNote : sprites.ledOff, cx - g.LD / 2, y);
+                if (tie)
+                {
+                    gr.setColour (ink[kActivity]);
+                    gr.fillRect (cx - g.q (5), y + g.q (2), g.q (10), g.q (4));
+                }
+                record (LayoutItem::led, "pattern-gates", step, { cx - g.q (5), y, g.q (10), g.LD }, {}, {}, false);
+                key (gr, cx, g.CY (3), step, false, Led::None,
                      [this, gateParam, tieParam, gate, tie]
                      {
                          const auto set = [this] (juce::RangedAudioParameter* p, bool on)
@@ -2440,7 +2476,15 @@ namespace ambika_plugin
                          dirty = true;
                          repaint();
                      },
-                     "gate", "gate: rest, note, tie. click to step");
+                     "gate", "click: rest / note / tie");
+                controls.back().valueOf = [this, step]
+                {
+                    auto* g = partParameter ("pattern_gate" + step);
+                    auto* t = partParameter ("pattern_legato" + step);
+                    return juce::String (g == nullptr || g->getValue() <= 0.5f ? "REST"
+                                         : t != nullptr && t->getValue() > 0.5f ? "TIE" : "NOTE");
+                };
+                controls.back().description = "Gate " + step + ": " + controls.back().valueOf() + ". Click to cycle rest, note, tie.";
             }
             return;
         }
@@ -3782,7 +3826,9 @@ namespace ambika_plugin
         focusValueOf = c.valueOf;
         if (focusValueOf)
             focusFixed = focusValueOf();
-        if (c.nav && ! c.keyFace)
+        if (! c.cursorTarget.isEmpty())
+            cursorArea = c.cursorTarget;
+        else if (c.nav && ! c.keyFace)
             cursorArea = c.area;  // a key clicked leaves no outline (M77): its LED shows it
         else if (c.keyFace)
             cursorArea = {};

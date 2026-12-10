@@ -115,7 +115,7 @@ namespace ambika_plugin
 
         struct Sprites
         {
-            juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, screw, logo;
+            juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, gateNote, screw, logo;
         };
 
         enum class Led { None, Off, On, Activity, Red };
@@ -130,6 +130,7 @@ namespace ambika_plugin
         {
             Kind kind = Kind::Plain;
             juce::Rectangle<int> area;  // base pixels
+            juce::Rectangle<int> cursorTarget;  // an arrow half selects its complete numeric cell
             juce::RangedAudioParameter* param = nullptr;  // a knob
             juce::String label, section;
             std::function<void()> onClick;  // a key
@@ -200,9 +201,11 @@ namespace ambika_plugin
         void field (juce::Graphics&, const Box&, const std::vector<Col>&, int y, int lines, int selectedLine = -1, bool head = true);
         void cellText (juce::Graphics&, const Col&, int ty, const juce::String&, bool atCursor, int inkIndex = 8,
                        bool selected = false);  // selected: the library's chosen line, inverted
-        // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's 7 x 9 up/down mark.
+        // Control marks, in 1x numbers: a drop-down's 7 x 4 arrow, a number's two 7 x 4 marks.
         void arrow (juce::Graphics&, int x, int y, int inkIndex) const;
         void upDown (juce::Graphics&, int x, int w, int split, int inkIndex) const;
+        juce::Rectangle<int> numericCell (juce::Graphics&, const Col&, int ty, const juce::String& value,
+                                          bool selected, bool editable, int inkIndex, const juce::String& id);
         void strike (juce::Graphics&, int x, int y, int w, int inkIndex) const;  // a 1 px line struck through
         // A 1x chip with its text; lit = inverted; inert = struck through.
         void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, bool inert = false, bool dim = false) const;

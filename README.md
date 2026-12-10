@@ -16,7 +16,7 @@ Available for Windows x64 as a VST3 instrument and a standalone application.
 
 - **Filter accuracy.** **At 4× oversampling, all three filter models matched their circuit references within 0.8% in output level at the tested points up to 8 kHz.** The largest differences were **0.43% for SVF, 0.16% for SMR4, and 0.77% for Ambika 4P**. Recordings of real Ambika hardware also guided the tuning. In the official 4P demo, the model’s median spectral slope was just **0.041 dB per octave** from the recording.
 - **Ambika 4P.** The original four-pole low-pass card, hidden in 0.2.4, is now selectable per voice alongside SVF and the two SMR4 jumper settings. The experimental Shruthi modes are planned for a separate Shruthi plug-in.
-- **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock. The improvement varies with the patch, card and host setup.
+- **Lower CPU.** Optimised the native filters, oscillators and output resampling, and moved oversampling-change preparation out of the audio callback's lock.
 - **Timing and recall.** Fixed intermittent arpeggiator dropouts at DAW loop boundaries and improved pattern and LFO sync across transport changes. Added Ambika-style NRPN editing and MIDI program/multi slots.
 - **Interface.** Redesigned Panel’s SEQ/PATT and SAVE AS, separated Pixel’s EXTRAS global actions under SET ALL, and added built-in Help. Both themes are included.
 
@@ -56,13 +56,13 @@ Shambika retains eureka!'s firmware port, factory programs, file import, program
 
 ## Hardware-model accuracy
 
-The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. At 4×, the wider Ambika 4P grid stayed within 1.45% of the circuit reference through its highest tested frequency (about 13 kHz). The standard 2× regression through 8 kHz had maximum level errors of 0.11129 dB for SVF, 0.04389 dB for SMR4 and 0.12260 dB for 4P. In the cited 4P recording comparison, the model’s resonance peak was 2.42 dB more prominent; the recording is not a calibrated electrical transfer measurement.
+The SVF, SMR4 and Ambika 4P filter and VCA models use the original circuit schematics and firmware control laws. At 4×, the wider Ambika 4P grid stayed within 1.45% of the circuit reference through its highest tested frequency (about 13 kHz). The standard 2× regression through 8 kHz had maximum level errors of 0.11129 dB for SVF, 0.04389 dB for SMR4 and 0.12260 dB for 4P. In the official 4P demo comparison, the recording and model measured −19.300 and −19.259 dB/octave respectively, with resonance prominence of 5.35 and 7.77 dB.
 
 <p align="center">
   <img src="docs/hardware-modeling/circuit-response.webp" alt="Development comparison of the SVF and SMR4 model responses with their nominal circuit equations" width="900">
 </p>
 
-An earlier controlled six-voice SVF/SMR4 development benchmark used **54.85% fewer render-thread CPU cycles** than its pre-optimisation baseline, with bit-identical audio in 720 paired renders. That figure is for the tested engine workload, not whole-DAW CPU or a 0.2.4 vs 0.2.5 comparison.
+An earlier controlled six-voice SVF/SMR4 engine benchmark used **54.85% fewer render-thread CPU cycles** than its pre-optimisation baseline, with bit-identical audio in 720 paired renders.
 
 [Hardware-model measurements and benchmark methodology](docs/hardware-modeling/README.md)
 
@@ -132,12 +132,7 @@ Optional features can be disabled individually or together. Turning them off pre
 | RESO TUNE | Tunes SMR4 and 4P self-oscillation to the cutoff frequency |
 | LEVEL MATCH | Optional level balancing for SVF low-pass, SMR4 and 4P; off by default in 0.2.5 |
 
-Disabling EXTRAS favours the original hardware's behaviour, but does not guarantee identical results. The switches are saved with projects and Shambika multis. **SAVE AS DEFAULT** sets the preferences for new instances.
-
-## Known limitations
-
-- The schematic tests do not quantify unit-to-unit variation or nonlinear accuracy across physical voicecards.
-- See the release page for available downloads. The 0.2.5 notes above do not change the currently published version.
+Use **HARDWARE** to turn off the optional extensions and play with the stock controls. The switches are saved with projects and Shambika multis. **SAVE AS DEFAULT** sets the preferences for new instances.
 
 ## Building from source
 

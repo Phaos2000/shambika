@@ -1,0 +1,23 @@
+name: Publish verified Shambika 0.2.5 release
+on:
+  push:
+    branches: [relay-release-025-verified-20261210]
+    paths: ['.github/workflows/publish-shambika-025-verified.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: shambika-025-publish-once
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact packages, stage one draft and publish atomically
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        run: bash .github/release-shambika-025.sh

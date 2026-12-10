@@ -1,0 +1,350 @@
+name: Shambika 0.2.5 targeted Windows VST3 stress recovery
+on:
+  push:
+    branches: [qa/relay-shambika-025-host-stress-recovery-20261210-v2]
+    paths: [.github/workflows/windows-vst3-stress-recovery.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: shambika-025-overnight-stress
+  cancel-in-progress: false
+jobs:
+  vst3-only:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHAMBIKA_PACKAGE_RUN: '48492040614'
+      SHAMBIKA_PACKAGE_WORKFLOW_SHA: '3fc40d0de25943a128a67350d67f93e22c2de14b'
+      SHAMBIKA_SOURCE: '09c641fff6ba2f1110c7fffe41658ea367508643'
+      SHAMBIKA_TREE: '103686d1877e75cbab1981d93a549542d7f443fe'
+      SHAMBIKA_ZIP_SHA256: 'eb4c10013ff26c5b7dd54fd88bf180dc77277c6e2039190a90f25b0ce0856dd8'
+      SHAMBIKA_VST3_SHA256: 'c446cbb354f96916aa1c0ee87833948e4f0e1b2bcbd9e156fbda94156e3f9fbf'
+      SHAMBIKA_EXE_SHA256: 'dbc62524ad4f6fefb39d85f1279113d6332691e6491709238de61d66cf94e7c3'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      CL: '/MP1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate and extract the exact approved Windows package
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          New-Item -ItemType Directory -Force evidence,incoming|Out-Null
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN"
+          if($LASTEXITCODE){throw 'Producer run API failed'}
+          $run=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          if($run.id -ne 48492040614 -or $run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or $run.head_branch -ne 'qa/025-final-r10-ui-windows-20261210' -or $run.path -ne '.github/workflows/final-r10-ui-windows.yml'){throw 'Producer run identity mismatch'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/jobs?per_page=100"
+          if($LASTEXITCODE){throw 'Producer jobs API failed'}
+          $jobs=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $job=@($jobs.jobs|Where-Object id -eq 148965028618)
+          if($job.Count -ne 1 -or $job[0].conclusion -ne 'success'){throw 'Producer job not successful'}
+          $raw=& gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SHAMBIKA_PACKAGE_RUN/artifacts?per_page=100"
+          if($LASTEXITCODE){throw 'Artifact list API failed'}
+          $list=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          $a=@($list.artifacts|Where-Object {$_.id -eq 16376366141 -and $_.name -ceq 'Shambika-025-final-r10-ui-windows-x64' -and !$_.expired})
+          if($a.Count -ne 1 -or $a[0].digest -cne 'sha256:65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact identity mismatch'}
+          $outer='incoming/package-artifact.zip';$err='incoming/package-download.stderr'
+          $p=Start-Process -FilePath (Get-Command gh).Source -ArgumentList @('api',"repos/$env:GITHUB_REPOSITORY/actions/artifacts/16376366141/zip") -PassThru -RedirectStandardOutput $outer -RedirectStandardError $err
+          if(!$p.WaitForExit(120000)){$p.Kill();throw 'Package download timeout'}
+          if($p.ExitCode){Get-Content $err;throw 'Package artifact download failed'}
+          $oh=(Get-FileHash $outer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($oh -ne '65ff8c700349a4753473b603cd503de3932d77d5c77e844961da3322be1c5215'){throw 'Outer artifact hash mismatch'}
+          Expand-Archive $outer incoming/outer
+          $receipts=@(Get-ChildItem incoming/outer -Recurse -File -Filter package-receipt.json)
+          $zips=@(Get-ChildItem incoming/outer -Recurse -File -Filter 'Shambika-0.2.5-alpha-windows-x64-final-r10-ui.zip')
+          if($receipts.Count -ne 1 -or $zips.Count -ne 1){throw 'Package receipt/ZIP missing or ambiguous'}
+          $receipt=Get-Content $receipts[0].FullName -Raw|ConvertFrom-Json
+          if($receipt.source -ne $env:SHAMBIKA_SOURCE -or $receipt.tree -ne $env:SHAMBIKA_TREE -or $receipt.r10_source -ne '2262411231057891b9b9133ced54412e1d8d7f19' -or $receipt.workflow_source -ne $env:SHAMBIKA_PACKAGE_WORKFLOW_SHA -or [string]$receipt.producer_run -ne $env:SHAMBIKA_PACKAGE_RUN -or $receipt.package_sha256 -ne $env:SHAMBIKA_ZIP_SHA256 -or $receipt.module_sha256 -ne $env:SHAMBIKA_VST3_SHA256 -or $receipt.standalone_sha256 -ne $env:SHAMBIKA_EXE_SHA256){throw 'Producer receipt mismatch'}
+          $zh=(Get-FileHash $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($zh -ne $env:SHAMBIKA_ZIP_SHA256){throw 'Inner ZIP hash mismatch'}
+          $package=Join-Path $PWD package;Expand-Archive $zips[0].FullName $package
+          $vst=Join-Path $package 'Shambika.vst3\Contents\x86_64-win\Shambika.vst3';$exe=Join-Path $package 'Shambika.exe'
+          if(!(Test-Path $vst) -or !(Test-Path $exe)){throw 'Packaged VST3 or standalone missing'}
+          $vh=(Get-FileHash $vst -Algorithm SHA256).Hash.ToLowerInvariant();$eh=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($vh -ne $env:SHAMBIKA_VST3_SHA256 -or $eh -ne $env:SHAMBIKA_EXE_SHA256){throw 'Packaged binary hash mismatch'}
+          function Assert-PE64($path){$f=[IO.File]::OpenRead($path);try{$b=[IO.BinaryReader]::new($f);if($b.ReadUInt16() -ne 0x5a4d){throw "Not PE $path"};$f.Position=0x3c;$o=$b.ReadInt32();$f.Position=$o;if($b.ReadUInt32() -ne 0x4550 -or $b.ReadUInt16() -ne 0x8664){throw "Not x64 PE $path"}}finally{$f.Dispose()}}
+          Assert-PE64 $vst;Assert-PE64 $exe
+          [ordered]@{run=48492040614;source=$env:SHAMBIKA_SOURCE;tree=$env:SHAMBIKA_TREE;workflow=$env:SHAMBIKA_PACKAGE_WORKFLOW_SHA;outer_artifact_sha256=$oh;package_sha256=$zh;vst3_sha256=$vh;standalone_sha256=$eh;receipt=$receipt}|ConvertTo-Json -Depth 6|Set-Content evidence/package-provenance.json
+          "SHAMBIKA_VST3_PATH=$vst" >> $env:GITHUB_ENV
+      - name: Build only the instrumented QA host
+        id: harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $commit=(& git rev-parse HEAD).Trim()
+          $tree=(& git rev-parse 'HEAD^{tree}').Trim()
+          $juce=(& git -C plugin/third_party/JUCE rev-parse HEAD).Trim()
+          if($commit -cne $env:SHAMBIKA_SOURCE -or $tree -cne $env:SHAMBIKA_TREE -or $juce -cne '91ad83ae34a81e0833b1a2b0866f54846370ae53'){
+            throw 'Frozen checkout or JUCE revision mismatch'
+          }
+          $original=Join-Path $PWD 'plugin/tests/plugin_host_test.cpp'
+          $originalHash=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash.ToLowerInvariant()
+          $qa=Join-Path $env:RUNNER_TEMP 'shambika-vst3-qa'
+          New-Item -ItemType Directory $qa|Out-Null
+          $hostSource=Join-Path $qa 'plugin_host_test.cpp'
+          $src=[IO.File]::ReadAllText($original).Replace("`r`n","`n")
+          function Replace-Once([string]$Find,[string]$Replacement){
+            $i=$script:src.IndexOf($Find,[StringComparison]::Ordinal)
+            if($i -lt 0 -or $script:src.IndexOf($Find,$i+$Find.Length,[StringComparison]::Ordinal) -ge 0){throw "Missing or duplicate host telemetry anchor: $Find"}
+            $script:src=$script:src.Remove($i,$Find.Length).Insert($i,$Replacement)
+          }
+          $mark='    int soak (juce::AudioPluginInstance& plugin, int seconds, double rate, int blockSize)'
+          $add=@'
+          #if JUCE_WINDOWS
+              double qaProcessCpuSeconds()
+              {
+                  FILETIME start {}, exit {}, kernel {}, user {};
+                  if (! GetProcessTimes (GetCurrentProcess(), &start, &exit, &kernel, &user))
+                      return -1.0;
+                  const auto ticks = [] (FILETIME t) { return (static_cast<unsigned long long> (t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+                  return (double) (ticks (kernel) + ticks (user)) / 10000000.0;
+              }
+          #endif
+          '@
+          Replace-Once $mark ($add+"`n"+$mark)
+          $mark='        long blocksDone = 0, blocksInWindow = 0, framesInWindow = 0;'
+          $add=@'
+                  const auto qaCpuStart = qaProcessCpuSeconds();
+                  double qaPrevCpu = qaCpuStart, qaPrevWall = 0.0;
+                  double qaTotalAudioUs = 0.0, qaMaxCallbackUs = 0.0, qaPeak = 0.0;
+                  long qaSnapshots = 0, qaOverBudget = 0, qaNonFiniteBlocks = 0, qaAudibleBlocks = 0;
+                  double qaLastCallbackTime = 0.0, qaMaxCallbackGap = 0.0;
+          '@
+          Replace-Once $mark ($mark+"`n"+$add)
+          $mark='                audioMicros += std::chrono::duration<double, std::micro> (clock::now() - t0).count();'
+          $add=@'
+                          const auto qaCallbackEnd = clock::now();
+                          const auto qaUs = std::chrono::duration<double, std::micro> (qaCallbackEnd - t0).count();
+                          audioMicros += qaUs;
+                          qaTotalAudioUs += qaUs;
+                          qaMaxCallbackUs = std::max (qaMaxCallbackUs, qaUs);
+                          qaOverBudget += (qaUs > 1000000.0 * blockSize / rate);
+                          const auto qaCallbackAt = std::chrono::duration<double> (qaCallbackEnd - start).count();
+                          qaMaxCallbackGap = std::max (qaMaxCallbackGap, qaCallbackAt - qaLastCallbackTime);
+                          qaLastCallbackTime = qaCallbackAt;
+                          bool qaFinite = true;
+                          double qaBlockPeak = 0.0;
+                          for (int ch = 0; ch < 2; ++ch)
+                              for (int j = 0; j < blockSize; ++j)
+                              {
+                                  const auto value = buffer.getSample (ch, j);
+                                  qaFinite &= std::isfinite (value);
+                                  if (std::isfinite (value)) qaBlockPeak = std::max (qaBlockPeak, std::abs ((double) value));
+                              }
+                          qaNonFiniteBlocks += ! qaFinite;
+                          qaAudibleBlocks += qaBlockPeak > 1e-7;
+                          qaPeak = std::max (qaPeak, qaBlockPeak);
+          '@
+          Replace-Once $mark $add
+          $mark='                auto image = editor->createComponentSnapshot (editor->getLocalBounds());'
+          Replace-Once $mark ($mark+"`n"+'                qaSnapshots += image.isValid();')
+          $mark='                const double m = workingSetMB();'
+          $add=@'
+                          const auto qaCpu = qaProcessCpuSeconds();
+                          const double qaCpuPct = (qaCpu >= 0.0 && qaPrevCpu >= 0.0 && now > qaPrevWall)
+                              ? 100.0 * (qaCpu - qaPrevCpu) / (now - qaPrevWall) : -1.0;
+                          std::printf ("SOAK_WINDOW %.6f %ld %ld %.6f %.6f %.6f %.6f\n",
+                                       now, blocksInWindow, framesInWindow, a, p, m, qaCpuPct);
+                          qaPrevCpu = qaCpu;
+                          qaPrevWall = now;
+          '@
+          Replace-Once $mark ($mark+"`n"+$add)
+          $mark='        // Growth: allow 50 % (and 0.3 ms of paint, 20 MB) of noise between the first and last window.'
+          # Emit receipt before editor destruction so elapsed is tied to the loop.
+          $pre=@'
+                  if (editor != nullptr)
+                  {
+                      plugin.editorBeingDeleted (editor.get());
+                      editor.reset();
+                  }
+                  // Growth: allow 50 % (and 0.3 ms of paint, 20 MB) of noise between the first and last window.
+          '@
+          $add=@'
+                  const auto qaElapsed = std::chrono::duration<double> (clock::now() - start).count();
+                  const auto qaCpuFinish = qaProcessCpuSeconds();
+                  const double qaLoopCpu = qaCpuFinish >= 0.0 && qaCpuStart >= 0.0 ? qaCpuFinish - qaCpuStart : -1.0;
+                  std::printf ("SOAK_RESULT %.6f %ld %.6f %ld %ld %.6f %.6f %.6f %.9f %ld %ld %.6f %d\n",
+                               qaElapsed, blocksDone, (double) blocksDone * blockSize / rate, qaAudibleBlocks, qaNonFiniteBlocks,
+                               qaTotalAudioUs / 1000000.0, qaMaxCallbackUs, qaMaxCallbackGap, qaPeak, qaOverBudget,
+                               qaSnapshots, qaLoopCpu, editor != nullptr);
+          '@
+          Replace-Once ($pre.Replace("`r`n","`n")) ($add+"`n"+$pre.Replace("`r`n","`n"))
+          $mark='                const int blocks = juce::jmax (8, (int) (fs * 0.5 * scale / bs));'
+          $add=@'
+                          const auto qaStressStart = std::chrono::steady_clock::now();
+                          long long qaStressFrames = 0;
+          '@
+          Replace-Once $mark ($mark+"`n"+$add)
+          $mark='                    p->processBlock (view, midi);'
+          # Scope the frame counter to the exact release loop before its sample scan.
+          $pre=@'
+                              p->processBlock (view, midi);
+                              for (int c = 0; c < 2; ++c)
+                                  for (int i = 0; i < n; ++i)
+          '@
+          $replace=$pre.Replace($mark,$mark+"`n"+'                    qaStressFrames += n;')
+          Replace-Once ($pre.Replace("`r`n","`n")) ($replace.Replace("`r`n","`n"))
+          $mark='                const bool ok = finite && peak < 64.0 && restored && tail < 1e-3;'
+          $add=@'
+                          std::printf ("REL_CASE %.0f %d %d %lld %.6f %.9f %.9f %d %d\n",
+                                       fs, bs, blocks, qaStressFrames,
+                                       std::chrono::duration<double> (std::chrono::steady_clock::now() - qaStressStart).count(),
+                                       peak, tail, (int) finite, (int) restored);
+          '@
+          Replace-Once $mark ($mark+"`n"+$add)
+          [IO.File]::WriteAllText($hostSource,$src,[Text.UTF8Encoding]::new($false))
+          Copy-Item -LiteralPath $hostSource -Destination 'evidence/instrumented-plugin-host-test.cpp'
+          @'
+          cmake_minimum_required(VERSION 3.22)
+          project(ShambikaVst3QaHost VERSION 0.2.5 LANGUAGES C CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_EXTENSIONS OFF)
+          add_subdirectory("${FROZEN_JUCE}" juce EXCLUDE_FROM_ALL)
+          juce_add_console_app(ambika_plugin_host_test PRODUCT_NAME "ambika_plugin_host_test")
+          target_sources(ambika_plugin_host_test PRIVATE plugin_host_test.cpp)
+          target_compile_definitions(ambika_plugin_host_test PRIVATE
+            JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+          target_link_libraries(ambika_plugin_host_test PRIVATE
+            juce::juce_audio_processors juce::juce_gui_basics juce::juce_recommended_config_flags psapi)
+          set_target_properties(ambika_plugin_host_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
+          '@ | Set-Content -LiteralPath (Join-Path $qa 'CMakeLists.txt') -Encoding utf8
+          $build=Join-Path $qa 'build'
+          $juceDir=(Resolve-Path -LiteralPath plugin/third_party/JUCE).Path
+          & cmake -S $qa -B $build -G 'Visual Studio 17 2022' -A x64 "-DFROZEN_JUCE:PATH=$juceDir" 2>&1 | Tee-Object evidence/host-configure.log
+          if($LASTEXITCODE -ne 0){throw "Host CMake configure failed: $LASTEXITCODE"}
+          & cmake --build $build --config Release --target ambika_plugin_host_test --parallel 2 2>&1 | Tee-Object evidence/host-build.log
+          if($LASTEXITCODE -ne 0){throw "QA host build failed: $LASTEXITCODE"}
+          $hostExe=Join-Path $build 'bin/ambika_plugin_host_test.exe'
+          if(!(Test-Path -LiteralPath $hostExe -PathType Leaf)){throw 'QA host executable missing'}
+          if(@(Get-ChildItem -LiteralPath $build -Recurse -Filter *.vst3).Count){throw 'Unexpected VST3 in host-only build'}
+          if((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash.ToLowerInvariant() -cne $originalHash){throw 'Original host source changed'}
+          [ordered]@{
+            commit=$commit; tree=$tree; juce=$juce; priority=[string][Diagnostics.Process]::GetCurrentProcess().PriorityClass;
+            max_compile_jobs=2; qa_host_sha256=(Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash.ToLowerInvariant();
+            original_host_source_sha256=$originalHash; instrumented_host_source_sha256=(Get-FileHash -LiteralPath $hostSource -Algorithm SHA256).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content evidence/host-build.json
+          "SHAMBIKA_HOST_TEST=$hostExe" >> $env:GITHUB_ENV
+      - name: Run VST3 release stress scale 3 then continuous 1800-second soak
+        id: stress
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
+          $module=$env:SHAMBIKA_VST3_PATH
+          function Confirm-Module {
+            if((Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:SHAMBIKA_VST3_SHA256){
+              throw 'The packaged VST3 on disk is not the verified release binary'
+            }
+          }
+          function Run-Host([string]$Mode,[string]$Value,[string]$Stem,[int]$SecondsLimit) {
+            Confirm-Module
+            $stdout="evidence/$Stem.stdout.log"
+            $stderr="evidence/$Stem.stderr.log"
+            $arguments=@(('"' + $module + '"'),$Mode,$Value)
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            $p=Start-Process -FilePath $env:SHAMBIKA_HOST_TEST -ArgumentList $arguments -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $timedOut=!$p.WaitForExit($SecondsLimit*1000)
+            if($timedOut){$p.Kill($true);if(!$p.WaitForExit(10000)){throw 'Previous QA host process did not terminate'}}
+            $watch.Stop()
+            $lines=@(Get-Content -LiteralPath $stdout)
+            Get-Content -LiteralPath $stdout -Tail 12 | Out-Host
+            Get-Content -LiteralPath $stderr -Tail 12 | Out-Host
+            [ordered]@{
+              command="$Mode $Value"; path=$module; module_sha256=$env:SHAMBIKA_VST3_SHA256;
+              pid=$p.Id; exitcode=$p.ExitCode; timed_out=$timedOut;
+              process_wall_seconds=$watch.Elapsed.TotalSeconds; terminal_ok=($lines -ccontains 'OK (0 failures)')
+            } | ConvertTo-Json | Set-Content -LiteralPath "evidence/$Stem.process.json"
+            [pscustomobject]@{ok=(!$timedOut -and $p.ExitCode -eq 0 -and $lines -ccontains 'OK (0 failures)'); elapsed=$watch.Elapsed.TotalSeconds; lines=$lines}
+          }
+          $culture=[Globalization.CultureInfo]::InvariantCulture
+          function Number([string]$Text){[double]::Parse($Text,$culture)}
+          $rel=Run-Host '--release-stress' '3' 'release-stress' 2400
+          $records=@{}
+          $relChecks=@{}
+          foreach($line in $rel.lines) {
+            if($line -cmatch '^(PASS|FAIL): release stress (\d+) Hz, (\d+) samples$'){ $relChecks[($Matches[2]+'/'+$Matches[3])]=$Matches[1] }
+            if(!$line.StartsWith('REL_CASE ')){continue}
+            $f=$line -split ' '
+            $key=$f[1]+'/'+$f[2]
+            if($records.ContainsKey($key)){throw "Duplicate release combination $key"}
+            $records[$key]=[pscustomobject]@{
+              rate_hz=[int]$f[1]; block_size=[int]$f[2]; stress_callbacks=[int]$f[3]; stress_frames=[int64]$f[4];
+              case_elapsed_seconds=(Number $f[5]); peak=(Number $f[6]); tail=(Number $f[7]);
+              finite=($f[8] -ceq '1'); state_roundtrip=($f[9] -ceq '1')
+            }
+          }
+          $cases=@(foreach($rate in @(44100,48000,88200,96000,176400,192000)) {
+            foreach($block in @(16,32,64,128,256,512,1024,2048)) {
+              $key="$rate/$block"
+              [pscustomobject]@{rate_hz=$rate; block_size=$block; oracle=$relChecks[$key]; metrics=$records[$key]}
+            }
+          })
+          $casePass=@($cases|Where-Object {$_.oracle -ceq 'PASS' -and $null -ne $_.metrics}).Count
+          $cycles=$rel.lines -ccontains 'PASS: load, prepare, re-prepare and unload cycles'
+          $relPass=$rel.ok -and $casePass -eq 48 -and $records.Count -eq 48 -and $cycles
+          [ordered]@{
+            passed=$relPass; scale=3; completed_case_telemetry_count=$records.Count; passing_evidenced_cases=$casePass;
+            lifecycle_oracle_pass=$cycles; cases=$cases
+          } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath evidence/release-stress.json
+          Write-Host "Scale 3 release stress: $casePass/48 cases witnessed; lifecycle PASS=$cycles; overall PASS=$relPass"
+
+          $soak=Run-Host '--soak' '1800' 'soak-1800' 2100
+          $windows=@(foreach($line in $soak.lines){
+            if(!$line.StartsWith('SOAK_WINDOW ')){continue}
+            $f=$line -split ' '
+            [pscustomobject]@{
+              elapsed_seconds=(Number $f[1]); callbacks=[int64]$f[2]; wrapper_snapshots=[int64]$f[3];
+              average_processing_us_per_block=(Number $f[4]); average_wrapper_snapshot_ms=(Number $f[5]);
+              working_set_mib=(Number $f[6]); process_cpu_percent_of_one_logical_core=(Number $f[7])
+            }
+          })
+          $terminal=@($soak.lines|Where-Object {$_.StartsWith('SOAK_RESULT ')})
+          $receipt=$null
+          if($terminal.Count -eq 1){
+            $f=$terminal[0] -split ' '
+            $receipt=[pscustomobject]@{
+              elapsed_seconds=(Number $f[1]); callbacks=[int64]$f[2]; paced_audio_seconds=(Number $f[3]);
+              audible_blocks=[int64]$f[4]; nonfinite_blocks=[int64]$f[5]; total_processing_wall_seconds=(Number $f[6]);
+              maximum_callback_processing_us=(Number $f[7]); maximum_callback_completion_gap_seconds=(Number $f[8]);
+              output_peak=(Number $f[9]); callbacks_over_512_frame_budget=[int64]$f[10]; valid_wrapper_snapshots=[int64]$f[11];
+              process_total_kernel_plus_user_cpu_seconds=(Number $f[12]); editor_wrapper_created=($f[13] -ceq '1')
+            }
+          }
+          $soakPass=$soak.ok -and $soak.elapsed -ge 1800 -and $windows.Count -ge 59 -and $null -ne $receipt -and
+            $receipt.elapsed_seconds -ge 1800 -and $receipt.paced_audio_seconds -ge 1799.9 -and $receipt.audible_blocks -gt 0 -and $receipt.nonfinite_blocks -eq 0
+          $memory=@($windows|Where-Object {$_.working_set_mib -gt 0})
+          [ordered]@{
+            passed=$soakPass; requested_seconds=1800; sample_rate_hz=48000; block_size=512;
+            process_elapsed_seconds=$soak.elapsed; window_count=$windows.Count; loop=$receipt; windows=$windows;
+            cpu_evidenced=($null -ne $receipt -and $receipt.process_total_kernel_plus_user_cpu_seconds -ge 0);
+            working_set_growth_mib=$(if($memory.Count -ge 2){$memory[-1].working_set_mib-$memory[0].working_set_mib});
+            actual_native_editor_verified=$false;
+            editor_scope='Pinned JUCE Windows VST3 wrapper snapshots only; native HWND plug-in editor rendering was not measured.'
+          } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath evidence/soak-summary.json
+          Write-Host "1800-second soak: $($windows.Count) telemetry windows; overall PASS=$soakPass; native editor rendering not measured"
+          Confirm-Module
+          [ordered]@{
+            run_id=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; workflow_sha=$env:GITHUB_SHA;
+            source=$env:SHAMBIKA_SOURCE; tree=$env:SHAMBIKA_TREE; module_sha256=$env:SHAMBIKA_VST3_SHA256;
+            release_stress_pass=$relPass; audio_soak_pass=$soakPass; native_editor_verified=$false
+          } | ConvertTo-Json | Set-Content evidence/terminal.json
+          if(!$relPass -or !$soakPass){throw "VST3 recovery incomplete: release PASS=$relPass; soak PASS=$soakPass"}
+      - name: Upload focused VST3 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shambika-025-Windows-VST3-stress-recovery-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

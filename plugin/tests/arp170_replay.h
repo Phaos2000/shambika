@@ -8,15 +8,15 @@ static int runArp170Replay(const char* mode)
     const bool monotonic = continuous || scenario == "capture-monotonic";
     const bool shortRun = captured || scenario == "continuous-short";
     constexpr int block = 256, rate = 48000, preroll = 1254;
-    constexpr int64_t cycleNumerator = 2304000, cycleDenominator = 17;
+    const bool twoBeat = scenario == "two-beat";
     constexpr double period = 48000.0 * 60.0 / 170.0 / 2.0;
-    const int slots = shortRun ? 137 : 101 * 16;
+    const int slots = shortRun ? 137 : 101 * (twoBeat ? 4 : 16);
     const int blocks = shortRun ? 4513 :
         static_cast<int>((101 * cycleNumerator - 1) / (cycleDenominator * block));
     const int repetitions = shortRun ? 9 : 101;
     struct Head final : juce::AudioPlayHead
     {
-        double ppq = 0.0;
+        double ppq = 0.0, loopBeats = 8.0;
         juce::int64 sample = 0;
         bool playing = false, looping = true;
         juce::Optional<PositionInfo> getPosition() const override
@@ -27,7 +27,7 @@ static int runArp170Replay(const char* mode)
             p.setTimeInSamples(sample);
             p.setIsPlaying(playing);
             p.setIsLooping(looping);
-            if(looping) p.setLoopPoints(LoopPoints{0.0,8.0});
+            if(looping) p.setLoopPoints(LoopPoints{0.0,loopBeats});
             return p;
         }
     };
@@ -103,7 +103,7 @@ static int runArp170Replay(const char* mode)
     unsigned total=0;
     uint64_t pcm=14695981039346656037ull;
     int rep=0;
-    auto boundary=[](int n)->int64_t
+    auto boundary=[=](int n)->int64_t
     {
         return (int64_t(n)*cycleNumerator+cycleDenominator-1)/cycleDenominator;
     };
@@ -113,7 +113,7 @@ static int runArp170Replay(const char* mode)
         const int64_t cycle=(frame*cycleDenominator)/cycleNumerator;
         const int64_t phase=(frame*cycleDenominator)%cycleNumerator;
         head.ppq=continuous?double(frame)*170.0/(60.0*rate):
-            double(phase)*8.0/double(cycleNumerator);
+            double(phase)*loopBeats/double(cycleNumerator);
         head.sample=monotonic?frame:frame-boundary(static_cast<int>(cycle));
         while(rep<repetitions && boundary(rep)<frame+block)
         {

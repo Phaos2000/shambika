@@ -40,6 +40,7 @@ namespace ambika_plugin::skin
 
     inline const char* const kPanelId = "panel";
     inline const char* const kPixelId = "pixel";
+    inline const char* const kAmbikaId = "ambika";  // HARDWARE, built in (plugin/skins/Hardware)
     inline const char* const kUserPrefix = "user:";
 
     // A 5x7 lettering font from a skin's images/font.png: 16 columns by 8
@@ -58,6 +59,7 @@ namespace ambika_plugin::skin
         juce::String author;
         juce::String base;    // themes::hardware or themes::pixel
         juce::File folder;    // user skins only
+        bool embedded = false;  // HARDWARE: its files are in the plug-in
         std::map<juce::String, juce::uint32> colours;  // only the roles the skin sets
         juce::StringArray problems;  // what was ignored, for the options note
 
@@ -73,6 +75,9 @@ namespace ambika_plugin::skin
         juce::uint32 colour (const juce::String& role, juce::uint32 fallback) const;
         // images/<file>, ARGB; null when the skin has none (or it does not load).
         juce::Image image (const juce::String& file) const;
+        // images/<file> as stored (empty: none), and every file in images/.
+        juce::MemoryBlock data (const juce::String& file) const;
+        juce::StringArray files() const;
         bool builtIn() const { return ! id.startsWith (kUserPrefix); }
     };
 

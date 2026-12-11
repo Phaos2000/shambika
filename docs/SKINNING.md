@@ -6,7 +6,7 @@ knob and function stays where it is, on the layout of the look the skin is
 built on, **Panel** or **Pixel**. Skins are pictures, colours and a font
 only; nothing in a skin runs.
 
-`plugin/skins/Hardware` shows how far that goes: the real Ambika's glossy
+The built-in HARDWARE skin (source: `plugin/skins/Hardware`) shows how far that goes: the real Ambika's glossy
 black acrylic, white silkscreen print, black knurled knobs and red/green
 LEDs over Panel's layout. It is made by `plugin/tools/skins/make_hardware_skin.py`
 from the layout guides below, a worked example of placing art by script.
@@ -15,11 +15,12 @@ from the layout guides below, a worked example of placing art by script.
 
 OPTIONS > SKIN:
 
-- **NEXT**: the next skin (PANEL, PIXEL, then your skins in name order).
+- **NEXT**: the next skin (PANEL, PIXEL, HARDWARE, then your skins in name order).
 - **RELOAD**: reads the skin's files again after you edit them.
 - **EXPORT**: copies the skin shown, with every colour and picture filled in,
   into your skins folder as "<name> copy", and switches to it. This is the
-  template: export, then edit the copy.
+  template: export, then edit the copy. Exporting HARDWARE gives a complete
+  example of background art, pictures and settings to start from.
 - **FOLDER**: opens the skins folder.
 
 The skin is a per-user setting, like the window size: every instance uses it.

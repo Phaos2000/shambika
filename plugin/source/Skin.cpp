@@ -8,6 +8,7 @@
 #include "ThemePalette.h"
 #include "ThemeView.h"
 #include "ShambikaHardware.h"
+#include "ShambikaSkins.h"
 
 namespace ambika_plugin::skin
 {
@@ -165,14 +166,50 @@ namespace ambika_plugin::skin
         return it != colours.end() ? it->second : fallback;
     }
 
-    juce::Image Skin::image (const juce::String& file) const
+    juce::MemoryBlock Skin::data (const juce::String& file) const
     {
+        if (embedded)
+        {
+            for (int i = 0; i < ShambikaSkins::namedResourceListSize; ++i)
+                if (file == ShambikaSkins::originalFilenames[i])
+                {
+                    int size = 0;
+                    const char* bytes = ShambikaSkins::getNamedResource (ShambikaSkins::namedResourceList[i], size);
+                    return { bytes, (size_t) size };
+                }
+            return {};
+        }
         if (folder == juce::File())
             return {};
         const auto f = folder.getChildFile ("images").getChildFile (file);
-        if (! f.existsAsFile() || f.getSize() > 16 * 1024 * 1024)
+        juce::MemoryBlock block;
+        if (f.existsAsFile() && f.getSize() <= 16 * 1024 * 1024)
+            f.loadFileAsData (block);
+        return block;
+    }
+
+    juce::StringArray Skin::files() const
+    {
+        juce::StringArray list;
+        if (embedded)
+        {
+            for (int i = 0; i < ShambikaSkins::namedResourceListSize; ++i)
+                if (juce::String (ShambikaSkins::originalFilenames[i]).endsWithIgnoreCase (".png"))
+                    list.add (ShambikaSkins::originalFilenames[i]);
+        }
+        else if (folder != juce::File())
+            for (const auto& f : folder.getChildFile ("images").findChildFiles (juce::File::findFiles, false, "*.png"))
+                list.add (f.getFileName());
+        list.sortNatural();
+        return list;
+    }
+
+    juce::Image Skin::image (const juce::String& file) const
+    {
+        const auto bytes = data (file);
+        if (bytes.isEmpty())
             return {};
-        auto image = juce::ImageFileFormat::loadFrom (f);
+        auto image = juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize());
         if (! image.isValid())
             return {};
         return juce::SoftwareImageType().convert (image.convertedToFormat (juce::Image::ARGB));
@@ -182,7 +219,7 @@ namespace ambika_plugin::skin
 
     juce::StringArray available()
     {
-        juce::StringArray ids { kPanelId, kPixelId };
+        juce::StringArray ids { kPanelId, kPixelId, kAmbikaId };
         juce::StringArray names;
         for (const auto& d : userFolder().findChildFiles (juce::File::findDirectories, false))
             if (d.getChildFile ("skin.json").existsAsFile())
@@ -195,19 +232,29 @@ namespace ambika_plugin::skin
 
     std::shared_ptr<const Skin> load (const juce::String& id)
     {
-        if (! id.startsWith (kUserPrefix))
-            return builtIn (id);
-
-        const auto folder = userFolder().getChildFile (id.fromFirstOccurrenceOf (kUserPrefix, false, false));
-        const auto file = folder.getChildFile ("skin.json");
-        if (! file.existsAsFile())
-            return builtIn (kPanelId);
-
         auto s = std::make_shared<Skin>();
         s->id = id;
-        s->folder = folder;
-        s->name = folder.getFileName();
-        const auto json = juce::JSON::parse (file);
+        juce::var json;
+        if (id == kAmbikaId)
+        {
+            s->embedded = true;
+            s->name = "Hardware";
+            int size = 0;
+            const char* text = ShambikaSkins::getNamedResource ("skin_json", size);
+            json = juce::JSON::parse (juce::String::fromUTF8 (text, size));
+        }
+        else if (! id.startsWith (kUserPrefix))
+            return builtIn (id);
+        else
+        {
+            const auto folder = userFolder().getChildFile (id.fromFirstOccurrenceOf (kUserPrefix, false, false));
+            const auto file = folder.getChildFile ("skin.json");
+            if (! file.existsAsFile())
+                return builtIn (kPanelId);
+            s->folder = folder;
+            s->name = folder.getFileName();
+            json = juce::JSON::parse (file);
+        }
         if (! json.isObject())
         {
             s->base = themes::hardware;
@@ -266,7 +313,7 @@ namespace ambika_plugin::skin
     juce::String baseOf (const juce::String& id)
     {
         if (id == kPixelId) return themes::pixel;
-        if (! id.startsWith (kUserPrefix)) return themes::hardware;
+        if (! id.startsWith (kUserPrefix) && id != kAmbikaId) return themes::hardware;
         return load (id)->base;
     }
 
@@ -305,12 +352,12 @@ namespace ambika_plugin::skin
         const auto images = dir.getChildFile ("images");
         if (! images.createDirectory())
             return false;
-        // Every other file of the skin (backgrounds, the font) as it is; the
-        // built-in font sheet when the skin has none.
-        if (s.folder != juce::File())
-            for (const auto& f : s.folder.getChildFile ("images").findChildFiles (juce::File::findFiles, false, "*.png"))
-                if (! images.getChildFile (f.getFileName()).existsAsFile() && ! f.copyFileTo (images.getChildFile (f.getFileName())))
-                    return false;
+        // Every file of the skin (backgrounds, pictures, the font) byte for
+        // byte, never decoded and saved again (that would round soft edges);
+        // the built-in font sheet and pictures for what the skin has not.
+        for (const auto& file : s.files())
+            if (! images.getChildFile (file).replaceWithData (s.data (file).getData(), s.data (file).getSize()))
+                return false;
         if (! images.getChildFile ("font.png").existsAsFile())
         {
             juce::FileOutputStream out (images.getChildFile ("font.png"));
@@ -319,21 +366,13 @@ namespace ambika_plugin::skin
         }
         if (pixelBase)
             return true;
-        // The files are copied byte for byte, never decoded and saved again:
-        // re-encoding would round the soft edges of the pictures.
         for (const auto& p : panelPictures())
             for (const char* scale : { "_1x.png", "_1h5x.png" })
             {
                 const juce::String file = juce::String (p.stem) + scale;
                 const auto out = images.getChildFile (file);
-                const auto own = s.folder == juce::File() ? juce::File()
-                                                          : s.folder.getChildFile ("images").getChildFile (file);
-                if (own.existsAsFile() && s.image (file).isValid())
-                {
-                    if (own != out && ! own.copyFileTo (out))
-                        return false;
+                if (out.existsAsFile())
                     continue;
-                }
                 int size = 0;
                 const char* data = ShambikaHardware::getNamedResource (file.replaceCharacter ('.', '_').toRawUTF8(), size);
                 if (data != nullptr && ! out.replaceWithData (data, (size_t) size))

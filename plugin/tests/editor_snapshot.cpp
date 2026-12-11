@@ -2228,7 +2228,21 @@ int main (int argc, char** argv)
         }
         shell->switchSkin (skin::kPanelId, false);
         check (processor.skin() == skin::kPanelId && shell->view()->themeId() == themes::hardware, "PANEL selected");
-        check (skin::available() == juce::StringArray ({ skin::kPanelId, skin::kPixelId }), "two built-in skins, no user skins yet");
+        check (skin::available() == juce::StringArray ({ skin::kPanelId, skin::kPixelId, skin::kAmbikaId }), "three built-in skins, no user skins yet");
+        {
+            // HARDWARE, built in: loads clean, and its export draws the same.
+            const auto hw = skin::load (skin::kAmbikaId);
+            check (hw->problems.isEmpty() && hw->base == themes::hardware && ! hw->frames && hw->files().size() > 20,
+                   "the built-in HARDWARE skin loads with no problems");
+            shell->switchSkin (skin::kAmbikaId, false);
+            const auto hw1 = paint (4), hw15 = paint (6);
+            writePng (hw1, dir.getChildFile ("hardware-builtin.png"));
+            const auto copy = skin::exportCopy (*hw);
+            shell->switchSkin (copy, false);
+            check (same (paint (4), hw1) && same (paint (6), hw15), "the exported HARDWARE draws exactly as HARDWARE");
+            skin::userFolder().getChildFile ("Hardware copy").deleteRecursively();
+            shell->switchSkin (skin::kPanelId, false);
+        }
 
         // Export round trips, Panel at 1x and 1.5x, Pixel.
         const auto panel1 = paint (4), panel15 = paint (6);
@@ -2244,12 +2258,12 @@ int main (int argc, char** argv)
         const auto pixelCopy = skin::exportCopy (*skin::load (skin::kPixelId));
         shell->switchSkin (pixelCopy, false);
         check (shell->view()->themeId() == themes::pixel && same (paint (4), pixel1), "the exported Pixel draws exactly as Pixel");
-        check (skin::available().size() == 4, "both copies are listed");
+        check (skin::available().size() == 5, "both copies are listed");
         {
             juce::StringArray seen;
             auto id = juce::String (skin::kPanelId);
-            for (int i = 0; i < 4; ++i) { seen.add (id); id = skin::nextId (id); }
-            check (id == skin::kPanelId && seen.size() == 4 && seen[1] == skin::kPixelId, "NEXT steps through every skin and wraps");
+            for (int i = 0; i < 5; ++i) { seen.add (id); id = skin::nextId (id); }
+            check (id == skin::kPanelId && seen == skin::available() && seen[1] == skin::kPixelId, "NEXT steps through every skin and wraps");
         }
 
         // Edit the Panel copy: an accent, a knob picture of the right size,

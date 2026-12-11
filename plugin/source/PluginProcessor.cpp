@@ -611,12 +611,19 @@ namespace ambika_plugin
             owner = 0;
         for (auto& step : currentSteps)
             step = 0xff;
+        hardwareLink = std::make_unique<HardwareLink> (static_cast<HardwareLink::Source&> (*this));
+        {
+            auto settings = openUserSettings();
+            linkOutputId = settings->getValue ("ambikaLinkOut");
+            linkInputId = settings->getValue ("ambikaLinkIn");
+        }
         startTimer (10);
     }
 
     AmbikaAudioProcessor::~AmbikaAudioProcessor()
     {
         stopTimer();
+        hardwareLink->close();
         if (preparedRenderActive.load (std::memory_order_acquire))
             finishOfflineProcessing();
     }
@@ -1485,6 +1492,16 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessor::timerCallback()
     {
+        // AMBIKA LINK: dumps the Ambika sent, and the project's link state.
+        hardwareLink->deliverDumps();
+        if (linkRestorePending)
+        {
+            linkRestorePending = false;
+            if (linkWanted && ! hardwareLink->isOpen() && linkOutputId.isNotEmpty())
+                hardwareLink->open (linkInputId, linkOutputId);
+            else if (! linkWanted && hardwareLink->isOpen())
+                hardwareLink->close();
+        }
         if (offlineTransitionPending.load (std::memory_order_acquire)
             || preparedRenderActive.load (std::memory_order_acquire))
             return;
@@ -1530,6 +1547,11 @@ namespace ambika_plugin
     void AmbikaAudioProcessor::handleMidi (const juce::MidiMessage& message)
     {
         const auto channel = (uint8_t) juce::jlimit (0, 15, message.getChannel() - 1);
+        // AMBIKA LINK, SOUND = AMBIKA or BOTH: the Ambika plays the notes too.
+        // With AMBIKA the plug-in's voices stay idle (silent, and no CPU).
+        hardwareLink->forward (message);
+        if (hardwareLink->pluginSilent() && (message.isNoteOn() || message.isNoteOff()))
+            return;
         if (message.isNoteOn())
             engine->NoteOn (channel, (uint8_t) message.getNoteNumber(), message.getVelocity());
         else if (message.isNoteOff())
@@ -1755,6 +1777,12 @@ namespace ambika_plugin
         else
             clearVST3ParameterPoints();
         applyParameters();
+        // Edits made on the Ambika's front panel (AMBIKA LINK with FOLLOW).
+        hardwareLink->drainEdits ([this, prepared] (int part, int param, int value)
+        {
+            if (part >= 0 && part < kNumParts && param >= 0 && param < ambika::plugin::NumParameters())
+                applyNrpnValue (part, param, value, prepared);
+        });
 
         // A voice set to "own output" plays there only while the host has
         // that bus enabled; otherwise it stays in the main mix.
@@ -2102,6 +2130,9 @@ namespace ambika_plugin
         tree.setProperty ("oversampling", oversampling(), nullptr);
         tree.setProperty ("receivePrograms", receivesPrograms(), nullptr);
         tree.setProperty ("yamImport", importsYam(), nullptr);
+        tree.setProperty ("ambikaLink", hardwareLink->isOpen() || (linkRestorePending && linkWanted), nullptr);
+        tree.setProperty ("ambikaSound", (int) hardwareLink->sound(), nullptr);
+        tree.setProperty ("ambikaFollow", hardwareLink->follows(), nullptr);
         presetManager.writeState (tree);
         if(preparedRenderActive.load(std::memory_order_acquire))
         {
@@ -2207,6 +2238,14 @@ namespace ambika_plugin
                 }
                 receivePrograms.store ((bool) tree.getProperty ("receivePrograms", true), std::memory_order_relaxed);
                 yamImport.store ((bool) tree.getProperty ("yamImport", false), std::memory_order_relaxed);
+                // AMBIKA LINK: reconnected by the timer (message thread).
+                hardwareLink->setSound ((HardwareLink::Sound) juce::jlimit (0, 2, (int) tree.getProperty ("ambikaSound", 0)));
+                hardwareLink->setFollow ((bool) tree.getProperty ("ambikaFollow", true));
+                linkWanted = (bool) tree.getProperty ("ambikaLink", false);
+                linkRestorePending = true;
+                tree.removeProperty ("ambikaLink", nullptr);
+                tree.removeProperty ("ambikaSound", nullptr);
+                tree.removeProperty ("ambikaFollow", nullptr);
                 tree.removeProperty ("receivePrograms", nullptr);
                 tree.removeProperty ("yamImport", nullptr);
                 for (int p = 0; p < kNumParts; ++p)
@@ -2228,4 +2267,92 @@ namespace ambika_plugin
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new ambika_plugin::AmbikaAudioProcessor();
+}
+
+namespace ambika_plugin
+{
+    // ---- AMBIKA LINK ----------------------------------------------------------
+
+    void AmbikaAudioProcessor::readPart (int part, int* values)
+    {
+        const auto& raw = rawParameters[(size_t) part];
+        for (size_t i = 0; i < raw.size(); ++i)
+            values[i] = toEngineValue (ambika::plugin::GetParameter ((int) i), raw[i]->load (std::memory_order_relaxed));
+    }
+
+    int AmbikaAudioProcessor::partChannel (int part)
+    {
+        const auto* c = rawKeyRange[(size_t) part][2];
+        return c != nullptr ? juce::jlimit (0, 16, juce::roundToInt (c->load (std::memory_order_relaxed))) : part + 1;
+    }
+
+    void AmbikaAudioProcessor::readMulti (hwlink::MultiBytes& multi)
+    {
+        for (int p = 0; p < kNumParts; ++p)
+        {
+            const auto& r = rawKeyRange[(size_t) p];
+            const auto get = [] (const std::atomic<float>* a, int fallback)
+            {
+                return a != nullptr ? juce::roundToInt (a->load (std::memory_order_relaxed)) : fallback;
+            };
+            uint8_t voices = 0;
+            for (int v = 0; v < kNumVoices; ++v)
+                if (get (rawVoiceParts[(size_t) v], 0) == p + 1)
+                    voices |= (uint8_t) (1 << v);
+            multi[(size_t) (p * 4 + 0)] = (uint8_t) juce::jlimit (0, 16, get (r[2], p + 1));
+            multi[(size_t) (p * 4 + 1)] = (uint8_t) juce::jlimit (0, 127, get (r[0], 0));
+            multi[(size_t) (p * 4 + 2)] = (uint8_t) juce::jlimit (0, 127, get (r[1], 127));
+            multi[(size_t) (p * 4 + 3)] = voices;
+        }
+        const auto get = [] (const std::atomic<float>* a, int fallback)
+        {
+            return a != nullptr ? juce::roundToInt (a->load (std::memory_order_relaxed)) : fallback;
+        };
+        multi[24] = (uint8_t) juce::jlimit (39, 240, get (tempo, 120));
+        multi[25] = (uint8_t) juce::jlimit (0, 5, get (grooveTemplate, 0));
+        multi[26] = (uint8_t) juce::jlimit (0, 127, get (grooveAmount, 0));
+        multi[27] = (uint8_t) juce::jlimit (0, 8, get (clockRelease, 4));
+    }
+
+    void AmbikaAudioProcessor::applyDump (int part, const std::vector<std::pair<int, hwlink::Bytes>>& objects)
+    {
+        ambika_format::Bundle bundle;
+        bundle.name = "AMBIKA";
+        bundle.yam = importsYam();
+        for (const auto& [key, data] : objects)
+        {
+            ambika_format::Object o;
+            o.type = key & 0xff;
+            o.alias = key >> 8;
+            o.data = data;
+            bundle.objects.push_back (std::move (o));
+        }
+        const auto result = presetManager.loadAmbika (part < 0 ? 0 : part, bundle, juce::File());
+        juce::ignoreUnused (result);
+    }
+
+    juce::Result AmbikaAudioProcessor::connectAmbika (const juce::String& inputId, const juce::String& outputId)
+    {
+        auto result = hardwareLink->open (inputId, outputId);
+        linkRestorePending = false;
+        if (result.wasOk())
+        {
+            linkOutputId = outputId;
+            linkInputId = inputId;
+            auto settings = openUserSettings();
+            settings->setValue ("ambikaLinkOut", outputId);
+            settings->setValue ("ambikaLinkIn", inputId);
+            settings->saveIfNeeded();
+        }
+        return result;
+    }
+
+    void AmbikaAudioProcessor::disconnectAmbika()
+    {
+        linkRestorePending = false;
+        hardwareLink->close();
+    }
+
+    void AmbikaAudioProcessor::setAmbikaSound (HardwareLink::Sound s) { hardwareLink->setSound (s); }
+    void AmbikaAudioProcessor::setAmbikaFollow (bool on) { hardwareLink->setFollow (on); }
 }

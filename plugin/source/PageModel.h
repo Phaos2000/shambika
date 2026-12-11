@@ -62,7 +62,7 @@ namespace ambika_plugin::page_model
     const char* pageName (int page);  // "SYNTH" ... "EXTRAS"
 
     // The popups and dialogs over a page.
-    enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours, List };
+    enum class Dialog { None, Save, SaveMulti, Rename, Init, Options, Colours, List, Link };
 
     // The MOD page's source and destination lists (a plug-in convenience:
     // the hardware only turns a knob). Every value in the firmware's order,

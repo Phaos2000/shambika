@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Extras.h"
+#include "HardwareLink.h"
 #include "MidiClock.h"
 #include "MidiRootMailbox.h"
 #include "PageModel.h"
@@ -21,7 +22,8 @@
 
 namespace ambika_plugin
 {
-    class AmbikaAudioProcessor final : public juce::AudioProcessor, private juce::Timer, public VST3ParameterEventSink
+    class AmbikaAudioProcessor final : public juce::AudioProcessor, private juce::Timer, public VST3ParameterEventSink,
+                                       private HardwareLink::Source
     {
     public:
         AmbikaAudioProcessor();
@@ -168,6 +170,16 @@ namespace ambika_plugin
         bool receivesPrograms() const { return receivePrograms.load(std::memory_order_relaxed); }
         void setReceivesPrograms(bool on);
         bool importsYam() const { return yamImport.load(std::memory_order_relaxed); }
+        // AMBIKA LINK (HardwareLink.h). Ports are a per-user setting (they
+        // belong to this computer); on/off, SOUND and FOLLOW are saved with
+        // the project. Message thread.
+        HardwareLink& ambikaLink() { return *hardwareLink; }
+        juce::Result connectAmbika (const juce::String& inputId, const juce::String& outputId);
+        void disconnectAmbika();
+        juce::String ambikaOutputId() const { return linkOutputId; }
+        juce::String ambikaInputId() const { return linkInputId; }
+        void setAmbikaSound (HardwareLink::Sound s);
+        void setAmbikaFollow (bool on);
         void setImportsYam(bool on) { yamImport.store(on, std::memory_order_relaxed); }
         int oversampling() const { return oversamplingSetting.load(); }
         void setOversampling (int factor);
@@ -352,11 +364,22 @@ namespace ambika_plugin
 #endif
         void loadPresetFolderSetting (const juce::PropertiesFile& settings);
 
+        // HardwareLink::Source
+        void readPart (int part, int* values) override;
+        void readMulti (hwlink::MultiBytes& multi) override;
+        int partChannel (int part) override;
+        bool yamHardware() override { return importsYam(); }
+        void applyDump (int part, const std::vector<std::pair<int, hwlink::Bytes>>& objects) override;
+        juce::String linkOutputId, linkInputId;
+        std::atomic<bool> linkWanted { false };  // project state: reconnect on load
+        std::atomic<bool> linkRestorePending { false };
+
         juce::AudioProcessorValueTreeState state;
         PresetManager presetManager { state };
         StorageClipboard storageClipboard { state };
         // Engine holds ~20 KB of voice state; keep it off the object.
         std::unique_ptr<ambika::plugin::Engine> engine;
+        std::unique_ptr<HardwareLink> hardwareLink;
 
         // Engine parameters per part, in engine table order.
         std::array<std::vector<std::atomic<float>*>, kNumParts> rawParameters;

@@ -539,6 +539,7 @@ namespace ambika_plugin
         closePresetContext();
         const int previous = page;
         page = juce::jlimit (0, kOptionsPage, newPage);
+        optionsShowsLink = false;
         const auto aside = [] (int p) { return p == page_model::kExtras || p == kOptionsPage; };
         if (aside (page) && ! aside (previous))
         {
@@ -2755,8 +2756,143 @@ namespace ambika_plugin
         listPage (gr, "EXTRAS: PLUG-IN ADDITIONS, NOT ON THE HARDWARE", lines, "extras", 13);
     }
 
+    // AMBIKA LINK, opened from OPTIONS (its own list: OPTIONS is full).
+    void HardwarePanelView::ambikaLinkPage (juce::Graphics& gr)
+    {
+        std::vector<ListLine> lines;
+        {
+            // AMBIKA LINK: Shambika as an editor for a real Ambika, through a
+            // MIDI port the plug-in opens itself.
+            auto& link = audioProcessor.ambikaLink();
+            const bool open = link.isOpen();
+            ListLine head;
+            head.group = "AMBIKA LINK  " + (open ? (link.status().isNotEmpty() ? link.status() : juce::String ("LINKED")) : juce::String ("OFF"));
+            lines.push_back (head);
+            const auto portName = [] (const juce::String& id, bool output)
+            {
+                if (id.isEmpty())
+                    return juce::String ("NONE");
+                for (const auto& d : output ? juce::MidiOutput::getAvailableDevices() : juce::MidiInput::getAvailableDevices())
+                    if (d.identifier == id)
+                        return d.name.toUpperCase();
+                return juce::String ("NOT FOUND");
+            };
+            const auto connect = [this] (const juce::String& in, const juce::String& out)
+            {
+                if (out.isEmpty())
+                    return;
+                const auto r = audioProcessor.connectAmbika (in, out);
+                juce::ignoreUnused (r);
+                dirty = true; repaint();
+            };
+            const auto choosePort = [this, connect] (bool output)
+            {
+                juce::PopupMenu menu;
+                const auto current = output ? audioProcessor.ambikaOutputId() : audioProcessor.ambikaInputId();
+                const auto devices = output ? juce::MidiOutput::getAvailableDevices() : juce::MidiInput::getAvailableDevices();
+                if (! output)
+                    menu.addItem (1, "None (no FOLLOW, no GET)", true, current.isEmpty());
+                for (int i = 0; i < devices.size(); ++i)
+                    menu.addItem (i + 2, devices[i].name, true, devices[i].identifier == current);
+                juce::Component::SafePointer<HardwarePanelView> safe (this);
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe, devices, output, connect] (int r)
+                {
+                    if (safe == nullptr || r == 0) return;
+                    const auto id = r == 1 ? juce::String() : devices[r - 2].identifier;
+                    connect (output ? safe->audioProcessor.ambikaInputId() : id, output ? id : safe->audioProcessor.ambikaOutputId());
+                });
+            };
+            {
+                ListLine l;
+                l.name = "MIDI OUT";
+                l.note = "TO THE AMBIKA: " + portName (audioProcessor.ambikaOutputId(), true);
+                l.choices = { { "CHOOSE", false } };
+                l.actions = { [choosePort] { choosePort (true); } };
+                l.choiceNotes = { "the MIDI port the Ambika's MIDI IN is on (the host must not use it too)" };
+                lines.push_back (l);
+            }
+            {
+                ListLine l;
+                l.name = "MIDI IN";
+                l.note = "FROM THE AMBIKA: " + portName (audioProcessor.ambikaInputId(), false);
+                l.choices = { { "CHOOSE", false } };
+                l.actions = { [choosePort] { choosePort (false); } };
+                l.choiceNotes = { "the port the Ambika's MIDI OUT is on: for FOLLOW and GET" };
+                lines.push_back (l);
+            }
+            {
+                ListLine l;
+                l.name = "LINK";
+                l.note = "SEND ALL OR GET ALL FIRST, SO BOTH START IN STEP";
+                l.choices = { { "OFF", ! open }, { "ON", open } };
+                l.actions = { [this] { audioProcessor.disconnectAmbika(); dirty = true; repaint(); },
+                              [this, connect] { connect (audioProcessor.ambikaInputId(), audioProcessor.ambikaOutputId()); } };
+                lines.push_back (l);
+            }
+            {
+                ListLine l;
+                l.name = "SOUND";
+                l.note = "WHAT PLAYS THE NOTES";
+                const int sound = (int) link.sound();
+                l.choices = { { "PLUGIN", sound == 0 }, { "AMBIKA", sound == 1 }, { "BOTH", sound == 2 } };
+                for (int i = 0; i < 3; ++i)
+                    l.actions.push_back ([this, i] { audioProcessor.setAmbikaSound ((HardwareLink::Sound) i); dirty = true; repaint(); });
+                l.choiceNotes = { "the plug-in plays; the Ambika follows the edits",
+                                  "notes go to the Ambika; the plug-in is silent",
+                                  "the plug-in and the Ambika play together" };
+                lines.push_back (l);
+            }
+            {
+                ListLine l;
+                l.name = "FOLLOW";
+                l.note = "EDITS ON THE AMBIKA COME BACK (ITS MIDI OUT: CTRL)";
+                const bool on = link.follows();
+                l.choices = { { "OFF", ! on }, { "ON", on } };
+                l.actions = { [this] { audioProcessor.setAmbikaFollow (false); dirty = true; repaint(); },
+                              [this] { audioProcessor.setAmbikaFollow (true); dirty = true; repaint(); } };
+                lines.push_back (l);
+            }
+            const int part = audioProcessor.editedPart();
+            {
+                ListLine l;
+                l.name = "SEND";
+                l.note = "THE PLUG-IN'S SOUNDS TO THE AMBIKA";
+                l.choices = { { "ALL PARTS", false }, { "PART " + juce::String (part + 1), false } };
+                l.actions = { [this] { audioProcessor.ambikaLink().sendAll(); dirty = true; repaint(); },
+                              [this, part] { audioProcessor.ambikaLink().sendPart (part); dirty = true; repaint(); } };
+                l.greyed = { ! open, ! open };
+                lines.push_back (l);
+            }
+            {
+                ListLine l;
+                l.name = "GET";
+                l.note = "THE AMBIKA'S SOUNDS INTO THE PLUG-IN";
+                l.choices = { { "ALL PARTS", false }, { "PART " + juce::String (part + 1), false } };
+                l.actions = { [this] { audioProcessor.ambikaLink().requestDump (-1); dirty = true; repaint(); },
+                              [this, part] { audioProcessor.ambikaLink().requestDump (part); dirty = true; repaint(); } };
+                l.greyed = { ! open, ! open };
+                lines.push_back (l);
+            }
+        }
+        lines.push_back ({});
+        {
+            ListLine l;
+            l.name = "OPTIONS";
+            l.note = "BACK TO THE OPTIONS";
+            l.choices = { { "BACK", false } };
+            l.actions = { [this] { optionsShowsLink = false; dirty = true; repaint(); } };
+            lines.push_back (l);
+        }
+        listPage (gr, "AMBIKA LINK", lines, "options", 12);
+    }
+
     void HardwarePanelView::optionsPage (juce::Graphics& gr)
     {
+        if (optionsShowsLink)
+        {
+            ambikaLinkPage (gr);
+            return;
+        }
         std::vector<ListLine> lines;
         {
             ListLine l;
@@ -2989,10 +3125,12 @@ namespace ambika_plugin
             // Two keys, not a choice: the adapted Ambika manual and the credits.
             ListLine l;
             l.name = "SHAMBIKA";
-            l.note = "HELP: THE MANUAL; ABOUT: CREDITS";
-            l.choices = { { "HELP", false }, { "ABOUT", false } };
-            l.actions = { [this] { showInfo (false); }, [this] { showInfo (true); } };
-            l.choiceNotes = { "the Ambika manual, adapted to the plug-in (F1)", "credits and licences" };
+            l.note = "HELP: THE MANUAL; ABOUT: CREDITS; LINK: A REAL AMBIKA";
+            l.choices = { { "HELP", false }, { "ABOUT", false }, { "LINK", audioProcessor.ambikaLink().isOpen() } };
+            l.actions = { [this] { showInfo (false); }, [this] { showInfo (true); },
+                          [this] { optionsShowsLink = true; dirty = true; repaint(); } };
+            l.choiceNotes = { "the Ambika manual, adapted to the plug-in (F1)", "credits and licences",
+                              "AMBIKA LINK: edit a real Ambika from the plug-in" };
             lines.push_back (l);
         }
         listPage (gr, "OPTIONS", lines, "options", 12);

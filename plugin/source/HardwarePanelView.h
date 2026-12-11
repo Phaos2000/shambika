@@ -81,6 +81,7 @@ namespace ambika_plugin
         void setHostPixelScale (float) override;
         void fitToScreen() override;
         void showOptions() override { showPage (kOptionsPage, 0); }
+        void showAmbikaLink() { showPage (kOptionsPage, 0); optionsShowsLink = true; repaint(); }
         void showInfo (bool about) override;
         void hideInfo() override;
         bool infoShown() const override { return info != nullptr; }
@@ -242,6 +243,8 @@ namespace ambika_plugin
         void listPage (juce::Graphics&, const juce::String& title, const std::vector<ListLine>&, const juce::String& section,
                        int anchorColumn);
         void savePage (juce::Graphics&);
+        void ambikaLinkPage (juce::Graphics&);
+        bool optionsShowsLink = false;
         void moveCursor (int dx, int dy);
         juce::Rectangle<int> saveCell (int i) const;  // a letter cell of the name, base pixels
         void seqBarCells (std::array<std::array<uint8_t, 8>, char_lcd::kColumns>& cells,

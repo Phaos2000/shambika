@@ -824,6 +824,38 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_recommended_config_flags)
 		add_test(NAME ambika_preset_test COMMAND ambika_preset_test)
 
+		# Six-part multitimbral use: per-part LIBRARY loads and channel routing.
+		juce_add_console_app(ambika_multitimbral_test PRODUCT_NAME "ambika_multitimbral_test")
+		target_sources(ambika_multitimbral_test PRIVATE
+			tests/multitimbral_test.cpp
+			source/AmbikaImport.cpp
+			source/PixelGfx.cpp
+			source/PluginEditor.cpp
+			source/PixelFaceplateView.cpp
+			source/HardwarePanelView.cpp
+			source/InfoOverlay.cpp
+			source/CharLcd.cpp
+			source/PluginParameters.cpp
+			source/PluginProcessor.cpp
+			source/Extras.cpp
+			source/PageModel.cpp
+			source/Scope.cpp
+			source/PresetManager.cpp)
+		target_include_directories(ambika_multitimbral_test PRIVATE source)
+		target_compile_definitions(ambika_multitimbral_test PRIVATE
+			AMBIKA_TEST_ROOT_MAILBOX=1
+			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
+			JUCE_WEB_BROWSER=0
+			JUCE_USE_CURL=0)
+		target_link_libraries(ambika_multitimbral_test PRIVATE
+			EurekaFactory
+			ShambikaHardware
+			ShambikaHelp
+			ambika_engine
+			juce::juce_audio_utils
+			juce::juce_recommended_config_flags)
+		add_test(NAME ambika_multitimbral_test COMMAND ambika_multitimbral_test)
+
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")
 		target_sources(ambika_knob_feel_test PRIVATE tests/knob_feel_test.cpp)

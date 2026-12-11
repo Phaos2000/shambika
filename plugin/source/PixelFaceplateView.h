@@ -430,6 +430,10 @@ namespace ambika_plugin
         bool presetContextValid() const;
         bool presetContextEnabled (int action) const;
         int presetContextAt (juce::Point<int>) const;
+        bool presetContextOffersParts() const;               // the LOAD row's part keys
+        juce::Rectangle<int> presetContextPartKey (int part) const;
+        int presetContextPartAt (juce::Point<int>) const;
+        void choosePresetContextPart (int part);             // load the row onto that part
         void openPresetContext (int row, juce::Point<int>);
         void closePresetContext();
         void choosePresetContext (int action);

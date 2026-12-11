@@ -25,7 +25,7 @@ namespace ambika_plugin
                   "Enables YAM waveforms and filter velocity/key modulation. Off: stock fallback; YAM settings kept", false,
                   "YAM waves and filter modulation" },
                 { AdditionId::VoiceRouting, "voice_routing", "VOICE LAYOUT",
-                  "Enables the ALL ON 1 voice layout option (all voices on part 1, every part omni). Off: INIT ALL splits the six voices between parts 1 and 2", false,
+                  "Enables OPTIONS > VOICES ON > PART 1 (all voices on part 1, every part omni). Off: INIT ALL splits the six voices between parts 1 and 2", false,
                   "Allow all six voices on Part 1" },
                 { AdditionId::OwnOutputs, "own_outputs", "OWN OUTS",
                   "Allows individual voice audio outputs. Off: every voice goes to the main mix", false,

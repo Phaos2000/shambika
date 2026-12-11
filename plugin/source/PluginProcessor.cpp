@@ -272,6 +272,43 @@ namespace ambika_plugin
         presetManager.applyLayout (presetManager.initLayoutAllOnPart1());
     }
 
+    int AmbikaAudioProcessor::voiceLayout() const
+    {
+        bool six = true;
+        for (int voice = 0; voice < kNumVoices && six; ++voice)
+            six = rawVoiceParts[(size_t) voice] != nullptr
+                  && juce::roundToInt (rawVoiceParts[(size_t) voice]->load (std::memory_order_relaxed)) == voice + 1;
+        for (int part = 0; part < kNumParts && six; ++part)
+            six = rawKeyRange[(size_t) part][2] != nullptr
+                  && juce::roundToInt (rawKeyRange[(size_t) part][2]->load (std::memory_order_relaxed)) == part + 1;
+        if (six)
+            return kLayoutParts16;
+        return allVoicesOnPart1() ? kLayoutPart1 : kLayoutParts12;
+    }
+
+    bool AmbikaAudioProcessor::partHasVoices (int part) const
+    {
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            if (rawVoiceParts[(size_t) voice] != nullptr
+                && juce::roundToInt (rawVoiceParts[(size_t) voice]->load (std::memory_order_relaxed)) == part + 1)
+                return true;
+        return false;
+    }
+
+    void AmbikaAudioProcessor::setVoiceLayout (int layout)
+    {
+        if (layout == kLayoutParts16)
+        {
+            presetManager.applySixPartLayout();
+            return;
+        }
+        const bool on = layout == kLayoutPart1;
+        if (on != allVoicesOnPart1())
+            setAllVoicesOnPart1 (on);
+        else if (voiceLayout() == kLayoutParts16)
+            presetManager.applyLayout (presetManager.initLayoutAllOnPart1());  // back from PARTS 1-6
+    }
+
     uint32_t AmbikaAudioProcessor::extrasMask() const
     {
         if (! extrasMasterOn())

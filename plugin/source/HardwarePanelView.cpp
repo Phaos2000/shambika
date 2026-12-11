@@ -648,8 +648,13 @@ namespace ambika_plugin
         const auto result = audioProcessor.presets().load (
             audioProcessor.editedPart(), library[(size_t) librarySelected].file);
         const auto& info = library[(size_t) librarySelected];
-        libraryMessage = result.wasOk() ? juce::String ("LOADED ") + preset_sort::fullTypeLabel (info.objectType) + " / " + preset_sort::provenanceLabel (info)
-                                        : upper (result.getErrorMessage());
+        const int part = audioProcessor.editedPart();
+        const bool multi = info.objectType == StorageObjectType::Multi;
+        libraryMessage = result.failed() ? upper (result.getErrorMessage())
+                       : ! multi && ! audioProcessor.partHasVoices (part)
+                           ? "PART " + juce::String (part + 1) + " HAS NO VOICES: OPTIONS > VOICES ON"
+                           : juce::String ("LOADED ") + preset_sort::fullTypeLabel (info.objectType) + " / " + preset_sort::provenanceLabel (info)
+                             + (multi ? juce::String (" / ALL PARTS") : " / PART " + juce::String (part + 1));
         dirty = true;
         repaint();
     }
@@ -2813,20 +2818,24 @@ namespace ambika_plugin
         }
         {
             ListLine l;
-            l.name = "VOICE LAYOUT";
-            l.note = "SET THE INITIAL VOICE AND CHANNEL ROUTING";
-            const bool allOn = audioProcessor.allVoicesOnPart1();
+            l.name = "VOICES ON";
+            l.note = "WHICH PARTS THE SIX VOICES PLAY";
+            const int layout = audioProcessor.voiceLayout();
             const bool allowed = audioProcessor.extraOn (AdditionId::VoiceRouting);
-            l.choices = { { "SPLIT 1/2", ! allOn }, { "ALL ON 1", allOn } };
-            l.actions = { [this] { audioProcessor.setAllVoicesOnPart1 (false); dirty = true; repaint(); },
-                          [this] {
-                              if (audioProcessor.extraOn (AdditionId::VoiceRouting))
-                                  audioProcessor.setAllVoicesOnPart1 (true);
-                              dirty = true; repaint();
-                          } };
-            l.greyed = { false, ! allowed };
-            l.choiceNotes = { "odd voices: part 1; even voices: part 2",
-                              allowed ? "all voices: part 1; omni channels" : "enable EXTRAS > VOICE LAYOUT first" };
+            l.choices = { { "PART 1", layout == AmbikaAudioProcessor::kLayoutPart1 },
+                          { "PARTS 1-2", layout == AmbikaAudioProcessor::kLayoutParts12 },
+                          { "PARTS 1-6", layout == AmbikaAudioProcessor::kLayoutParts16 } };
+            for (const int choice : { 0, 1, 2 })
+                l.actions.push_back ([this, choice]
+                {
+                    if (choice != AmbikaAudioProcessor::kLayoutPart1 || audioProcessor.extraOn (AdditionId::VoiceRouting))
+                        audioProcessor.setVoiceLayout (choice);
+                    dirty = true; repaint();
+                });
+            l.greyed = { ! allowed, false, false };
+            l.choiceNotes = { allowed ? "all six voices on part 1, every part on all channels" : "enable EXTRAS > VOICE LAYOUT first",
+                              "voices 1, 3, 5 on part 1 and 2, 4, 6 on part 2, as the hardware starts",
+                              "voice n on part n, part n on midi channel n: six parts, one voice each" };
             lines.push_back (l);
         }
         {
@@ -3481,7 +3490,7 @@ namespace ambika_plugin
             const int lw = packed && slot == 1 ? width1 (l.name) : nameW;
             if (l.group.isNotEmpty())
             {
-                fill (gr, kField, x0 + 1, ty + 1, pw - 2, kLine - 1);
+                fill (gr, kField, x0 + 1, ty + 5, pw - 2, kLine - 9);  // inset: clear of the button rows
                 text (gr, page_model::fitValue (l.group, (pw - 2 * nameX + 1) / 6), x0 + nameX, ty + 9, kGrey);
                 continue;
             }
@@ -3501,14 +3510,18 @@ namespace ambika_plugin
                 controls.push_back (nc);
             }
             const int rowButtons = l.toggle ? 1 : (int) l.choices.size();
+            // Every choice row fills the same block, so all rows share both edges.
+            const bool stretch = ! packed && ! l.toggle && rowButtons > 0;
+            const int rowW = stretch ? buttonsW : rowButtons * buttonW + (rowButtons - 1) * in;
             int x = packed ? rowStart + ((int) slot * half + half - 1) * (buttonW + in)
-                  : flipped ? x0 + pw - 2 * in - (rowButtons * buttonW + (rowButtons - 1) * in) : x0 + buttonsX;
+                  : flipped ? x0 + pw - 2 * in - rowW : x0 + buttonsX;
+            const int rowLeft = x;
             for (size_t c = 0; c < l.choices.size(); ++c)
             {
                 const auto& [label, on] = l.choices[c];
                 const bool inert = c < l.inert.size() && l.inert[c];
                 const bool greyed = c < l.greyed.size() && l.greyed[c];
-                const int w = buttonW;
+                const int w = stretch ? rowLeft + (rowW + in) * ((int) c + 1) / rowButtons - in - x : buttonW;
                 const bool filled = on && ! l.toggle;
                 fill (gr, filled ? kLegend : kBody, x, ty + 4, w, 16);
                 if (! filled)
@@ -4220,6 +4233,53 @@ namespace ambika_plugin
         return (at.y - inside.getY()) / pitch;
     }
 
+    bool HardwarePanelView::presetContextOffersParts() const
+    {
+        return presetContextValid() && ! presetContextConfirm
+            && library[(size_t) librarySelected].objectType != StorageObjectType::Multi;
+    }
+
+    juce::Rectangle<int> HardwarePanelView::presetContextPartKey (int part) const
+    {
+        // On the LOAD row, right-aligned: six keys, the part numbers.
+        const int pad = g.q (4), pitch = g.q (18), cell = g.q (15), gap = g.q (2);
+        const auto r = presetContextArea;
+        const int right = r.getRight() - pad - g.q (3);
+        const int x = right - (kNumParts - part) * cell - (kNumParts - 1 - part) * gap;
+        return { x, r.getY() + pad + g.q (2), cell, pitch - g.q (4) };
+    }
+
+    int HardwarePanelView::presetContextPartAt (juce::Point<int> at) const
+    {
+        if (! presetContextOffersParts())
+            return -1;
+        for (int part = 0; part < kNumParts; ++part)
+            if (presetContextPartKey (part).expanded (g.q (1), g.q (2)).contains (at))
+                return part;
+        return -1;
+    }
+
+    void HardwarePanelView::choosePresetContextPart (int part)
+    {
+        if (! presetContextOffersParts() || ! juce::isPositiveAndBelow (part, kNumParts))
+            return;
+        const auto file = library[(size_t) librarySelected].file;
+        closePresetContext();
+        if (part != audioProcessor.editedPart())
+        {
+            // The panel follows the load: the screen, the knobs, VERSIONS and
+            // SAVE then all show the part that was just loaded.
+            audioProcessor.setEditedPart (part);
+            rescan();
+            librarySelectionFile = file;
+            librarySelected = -1;
+            for (int i = 0; i < (int) library.size(); ++i)
+                if (library[(size_t) i].file == file)
+                    librarySelected = i;
+        }
+        loadLibrarySelection();
+    }
+
     void HardwarePanelView::closePresetContext()
     {
         presetContextArea = {};
@@ -4238,7 +4298,7 @@ namespace ambika_plugin
         presetContextPart = audioProcessor.editedPart();
         presetContextConfirm = false;
         presetContextHighlight = 0;
-        const int pad = g.q (4), pitch = g.q (18), w = g.q (154), h = 4 * pitch + 2 * pad;
+        const int pad = g.q (4), pitch = g.q (18), w = g.q (172), h = 4 * pitch + 2 * pad;
         const int edge = pad + 2;
         const int x = juce::jlimit (edge, g.W - w - edge, at.x);
         const int y = juce::jlimit (edge, g.H - h - edge, at.y + h + edge <= g.H ? at.y : at.y - h);
@@ -4306,7 +4366,8 @@ namespace ambika_plugin
         gr.setColour (ink[kGrey]);
         gr.drawRect (r, g.q (1));
         controls.clear();  // modal: do not expose underlying actions to accessibility
-        const juce::String labels[] { presetContextConfirm ? "CANCEL" : "LOAD",
+        const bool multiRow = library[(size_t) librarySelected].objectType == StorageObjectType::Multi;
+        const juce::String labels[] { presetContextConfirm ? "CANCEL" : multiRow ? "LOAD ALL PARTS" : "LOAD",
                                       presetContextConfirm ? "CONFIRM DELETE" : "EDIT", "DELETE", "MIDI SLOT" };
         for (int i = 0; i < (presetContextConfirm ? 2 : 4); ++i)
         {
@@ -4324,6 +4385,31 @@ namespace ambika_plugin
             }
             drawText (gr, labels[i], line.getX() + g.q (5), line.getY() + (pitch - g.FH) / 2,
                       ink[highlighted ? kPlate : enabled ? kLegend : kGrey], false);
+            if (i == 0 && presetContextOffersParts())
+            {
+                // LOAD TO PART: one key per part. Lit: the edited part. Dim: a
+                // part with no voices (it would load but not sound).
+                for (int part = 0; part < kNumParts; ++part)
+                {
+                    const auto box = presetContextPartKey (part);
+                    const bool hasVoices = audioProcessor.partHasVoices (part);
+                    const bool current = part == audioProcessor.editedPart();
+                    gr.setColour (ink[current ? kAccent : highlighted ? kPlate : kBody]);
+                    gr.fillRect (box);
+                    gr.setColour (ink[hasVoices ? kLegend : kGrey]);
+                    gr.drawRect (box, g.q (1));
+                    drawText (gr, juce::String (part + 1), box.getCentreX() - g.FW / 2, box.getY() + (box.getHeight() - g.FH) / 2,
+                              ink[current ? kPlate : hasVoices ? kLegend : kGrey], false);
+                    record (LayoutItem::button, "preset-menu-parts", "load to part " + juce::String (part + 1), box, {}, {}, false);
+                    Control c;
+                    c.area = box;
+                    c.label = "load to part " + juce::String (part + 1);
+                    c.section = "preset menu";
+                    c.note = hasVoices ? juce::String() : juce::String ("part " + juce::String (part + 1) + " has no voices");
+                    c.onClick = [this, part] { choosePresetContextPart (part); };
+                    controls.push_back (std::move (c));
+                }
+            }
             if (enabled)
             {
                 Control c;
@@ -4353,6 +4439,8 @@ namespace ambika_plugin
                 closePresetContext();
                 dirty = true; repaint();
             }
+            else if (const int part = presetContextPartAt (at); e.mods.isLeftButtonDown() && part >= 0)
+                choosePresetContextPart (part);
             else if (e.mods.isLeftButtonDown() && action >= 0)
                 choosePresetContext (action);
             return;
@@ -4917,6 +5005,8 @@ namespace ambika_plugin
             }
             else if (k == juce::KeyPress::returnKey)
                 choosePresetContext (presetContextHighlight);
+            else if (const auto digit = k.getTextCharacter(); digit >= '1' && digit <= '6')
+                choosePresetContextPart ((int) (digit - '1'));
             else if (k == juce::KeyPress::upKey || k == juce::KeyPress::downKey)
             {
                 const int step = k == juce::KeyPress::downKey ? 1 : -1;

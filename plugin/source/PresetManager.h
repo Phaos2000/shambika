@@ -236,6 +236,7 @@ namespace ambika_plugin
         // Voice cards and MIDI channels: the hardware layout (false) or every
         // voice on part 1 listening on all channels (true). Key ranges stay.
         void applyLayout (bool allOnPart1);
+        void applySixPartLayout();  // voice n on part n, part n on MIDI channel n
         // The layout initialiseAll() gives, from the current parameters.
         bool initLayoutAllOnPart1() const;
         // The per-user EXTRAS default (the processor reads eureka.settings);

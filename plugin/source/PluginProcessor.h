@@ -153,6 +153,13 @@ namespace ambika_plugin
         // automation and state loads only change what INIT ALL gives.
         bool allVoicesOnPart1() const { return rawAllVoicesOnPart1->load (std::memory_order_relaxed) >= 0.5f; }
         void setAllVoicesOnPart1 (bool on);
+        // OPTIONS > VOICES ON: 0 = PART 1, 1 = PARTS 1-2 (the hardware's start),
+        // 2 = PARTS 1-6 (voice n on part n, part n on MIDI channel n). 2 is
+        // read from the routing itself; it is not a stored default.
+        enum VoiceLayout { kLayoutPart1 = 0, kLayoutParts12 = 1, kLayoutParts16 = 2 };
+        int voiceLayout() const;
+        bool partHasVoices (int part) const;  // from the MULTI routing parameters
+        void setVoiceLayout (int layout);
         // Internal rate of the filter cards as a multiple of the hardware's
         // 39.2 kHz: 2 (default) or 4 (quality: the cutoff and the whistle stay
         // true up to the top of the range, at about twice the filter cost).

@@ -90,7 +90,9 @@ pixel| - (8) EDIT: edit the part this voice plays (it opens the SYNTH page).
 
 A key range whose lowest key is above its highest key plays the keys outside the range, as on the hardware. It is drawn as two bars: from the bottom to the highest key, and from the lowest key to the top.
 
-As on the hardware, voices 1, 3 and 5 start on part 1 (channel 1) and voices 2, 4 and 6 on part 2 (channel 2). For all six voices on part 1, turn on EXTRAS > VOICE LAYOUT and choose ALL ON 1 in OPTIONS; every part then listens to all channels (omni).
+As on the hardware, voices 1, 3 and 5 start on part 1 (channel 1) and voices 2, 4 and 6 on part 2 (channel 2), so parts 3 to 6 start with no voices and do not sound. OPTIONS > VOICES ON sets the voices in one click: PARTS 1-2 (the hardware's start), PARTS 1-6 (voice 1 on part 1 and so on, part n on MIDI channel n: six parts, one voice each, one MIDI channel per part) or PART 1 (all six voices on part 1, every part listening to all channels; turn on EXTRAS > VOICE LAYOUT first).
+
+Six-part multitimbral setup: choose OPTIONS > VOICES ON > PARTS 1-6, then load a program onto each part (right-click it in the LIBRARY and click a part number), and send each part's notes on its own MIDI channel, 1 to 6.
 
 The PART keys choose which part every page edits.
 
@@ -302,7 +304,7 @@ panel| Names use the letters A to Z, digits, space and -.
 
 A dot marks the preset loaded in the edited part, and a * after it means you have changed it since.
 
-Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELETE (not for ROM presets; DELETE asks again) and MIDI SLOT (programs and multis).
+Right-click a preset (or select it and press Shift-F10) for LOAD, EDIT and DELETE (not for ROM presets; DELETE asks again) and MIDI SLOT (programs and multis). The LOAD line has the six part numbers: click one (or type 1 to 6) to load the preset onto that part; the panel then shows that part. The lit number is the part you are editing; a dim number is a part with no voices, which would not sound. A multi loads all six parts, so its line reads LOAD ALL PARTS.
 
 panel| OPTIONS > INIT offers PART 1 to 6 (the edited part back to the starting program; the library's INIT key does the same) and ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
 pixel| INIT (beside SAVE) offers INIT PART (the edited part back to the starting program) and INIT ALL PARTS (every part, the voice routing, channels and key ranges, the voice allocation, the clock, the outputs, and the EXTRAS as saved with SAVE AS DEFAULT; every voice gets the default card from OPTIONS). INIT PART is stored as a PROG version and INIT ALL PARTS as a MULTI version, so VERSIONS << brings it back with TYPE on ALL or on that type. There is no INIT for the patch or the sequence alone.
@@ -344,9 +346,9 @@ panel| - SIZE: the window size: 1X, 1.5X or 2X. A size too big for the screen is
 panel| - KNOB VALUES: the numbers under the knobs, on or off.
 panel| - OVERSAMPLING: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
 pixel| - OVERSAMP: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
-panel| - VOICE LAYOUT: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now; it is also what INIT > ALL PARTS gives.
+panel| - VOICES ON: PARTS 1-2 (as the hardware), PARTS 1-6 (voice n on part n, part n on channel n) or PART 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now. PART 1 or PARTS 1-2 is also what INIT > ALL PARTS gives.
 panel| - INIT: PART (with the edited part's number) puts that part back to the starting program; ALL PARTS starts everything again (see LIBRARY > Saving).
-pixel| - VOICES: SPLIT 1/2 (as the hardware) or ALL ON 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now; it is also what INIT > INIT ALL PARTS gives.
+pixel| - VOICES ON: PARTS 1-2 (as the hardware), PARTS 1-6 (voice n on part n, part n on channel n) or PART 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now. PART 1 or PARTS 1-2 is also what INIT > INIT ALL PARTS gives.
 panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > ALL PARTS fit it to every voice.
 panel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
 pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > INIT ALL PARTS fit it to every voice.

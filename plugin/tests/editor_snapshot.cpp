@@ -1961,16 +1961,25 @@ int main (int argc, char** argv)
             };
             processor.setExtra (AdditionId::VoiceRouting, true);
             processor.setAllVoicesOnPart1 (true);
-            clickOption ("SPLIT 1/2", "options voice layout split 1/2");
+            clickOption ("PARTS 1-2", "options voices on parts 1-2");
             check (layoutIs (false), "hardware split layout");
             processor.setExtra (AdditionId::VoiceRouting, false);
-            clickOption ("ALL ON 1", "options voice layout all on 1");
+            clickOption ("PART 1", "options voices on part 1");
             check (layoutIs (false), "all-on-1 correctly gated");
             processor.setExtra (AdditionId::VoiceRouting, true);
-            clickOption ("ALL ON 1", "options voice layout all on 1");
+            clickOption ("PART 1", "options voices on part 1");
             check (layoutIs (true), "all-on-1 layout");
-            clickOption ("SPLIT 1/2", "options voice layout split 1/2");
+            clickOption ("PARTS 1-2", "options voices on parts 1-2");
             check (layoutIs (false), "restored split layout");
+            clickOption ("PARTS 1-6", "options voices on parts 1-6");
+            {
+                bool six = processor.voiceLayout() == AmbikaAudioProcessor::kLayoutParts16;
+                for (int v = 0; v < kNumVoices; ++v) six = six && raw (voicePartId (v)) == v + 1;
+                for (int p = 0; p < kNumParts; ++p) six = six && raw (partChannelId (p)) == p + 1;
+                check (six, "six-part layout: voice n on part n, part n on channel n");
+            }
+            clickOption ("PARTS 1-2", "options voices on parts 1-2");
+            check (layoutIs (false), "back from six parts to the split layout");
             processor.setExtra (AdditionId::VoiceRouting, false);
             const auto cardsAre = [&] (int value)
             {

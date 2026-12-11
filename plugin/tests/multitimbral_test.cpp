@@ -13,6 +13,7 @@
 
 #include "PluginProcessor.h"
 #include "HardwarePanelView.h"
+#include "PixelFaceplateView.h"
 #include "PageModel.h"
 
 using namespace ambika_plugin;
@@ -117,11 +118,18 @@ int main (int argc, char** argv)
                    processor.parameters().getParameter (partChannelId (part))->getValue()) == part + 1,
                "a new instance has part " + juce::String (part + 1) + " on MIDI channel " + juce::String (part + 1));
 
-    // MULTI page: voice N on part N (choice 0 is "off"), part N on channel N.
-    for (int voice = 0; voice < kNumVoices; ++voice)
-        set (processor, voicePartId (voice), (float) (voice + 1));
-    for (int part = 0; part < kNumParts; ++part)
-        set (processor, partChannelId (part), (float) (part + 1));
+    // The start-up layout has no voices on parts 3 to 6.
+    check (processor.voiceLayout() == AmbikaAudioProcessor::kLayoutParts12
+           && processor.partHasVoices (0) && processor.partHasVoices (1) && ! processor.partHasVoices (2),
+           "start-up layout: PARTS 1-2, parts 3 to 6 have no voices");
+    // OPTIONS > VOICES ON > PARTS 1-6: voice N on part N, part N on channel N.
+    processor.setVoiceLayout (AmbikaAudioProcessor::kLayoutParts16);
+    {
+        bool six = processor.voiceLayout() == AmbikaAudioProcessor::kLayoutParts16;
+        for (int part = 0; part < kNumParts; ++part)
+            six = six && processor.partHasVoices (part);
+        check (six, "VOICES ON > PARTS 1-6 puts voice n on part n");
+    }
 
     // A distinct program on every part, loaded through the panel: part key,
     // LIBRARY, a row, LOAD (Return).
@@ -201,6 +209,104 @@ int main (int argc, char** argv)
         check ((int) processor.parameters().getParameter (voicePartId (voice))->convertFrom0to1 (
                    processor.parameters().getParameter (voicePartId (voice))->getValue()) == voice + 1,
                "the load keeps voice " + juce::String (voice + 1) + " on part " + juce::String (voice + 1));
+
+    // Right-click LOAD row: a part key loads onto that part and selects it.
+    const juce::KeyPress menuKey (juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0);
+    auto mouseAt = [] (juce::Component& c, juce::Point<int> at)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                                 juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                 juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX,
+                                 juce::MouseInputSource::defaultTiltY, &c, &c, now, at.toFloat(), now, 1, false);
+    };
+    auto partKey = [] (ThemeView& v, int part)
+    {
+        std::vector<LayoutItem> items;
+        v.collectLayout (items);
+        for (const auto& item : items)
+            if (item.kind == LayoutItem::button && item.id == "load to part " + juce::String (part + 1))
+                return item.box;
+        return juce::Rectangle<int>();
+    };
+    auto namesNow = [&]
+    {
+        juce::StringArray now;
+        for (int part = 0; part < kNumParts; ++part) now.add (presets.presetName (part));
+        return now;
+    };
+    auto onlyChanged = [&] (const juce::StringArray& before, int changed)
+    {
+        for (int part = 0; part < kNumParts; ++part)
+            if ((presets.presetName (part) != before[part]) != (part == changed))
+                return false;
+        return processor.editedPart() == changed;
+    };
+    {
+        view.showPage (page_model::kPresets, 0);
+        for (int i = 0; i < 20; ++i)
+            view.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        view.renderImage();
+        view.keyPressed (menuKey);
+        view.renderImage();
+        const auto key = partKey (view, 4);
+        check (! key.isEmpty(), "panel: the LOAD row shows part keys");
+        auto before = namesNow();
+        view.mouseDown (mouseAt (view, key.getCentre()));
+        view.mouseUp (mouseAt (view, key.getCentre()));
+        view.renderImage();
+        check (onlyChanged (before, 4), "panel: clicking part key 5 loads onto part 5 only and selects part 5");
+
+        before = namesNow();
+        view.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        view.renderImage();
+        view.keyPressed (menuKey);
+        view.renderImage();
+        view.keyPressed (juce::KeyPress ('2', juce::ModifierKeys(), (juce::juce_wchar) '2'));
+        view.renderImage();
+        check (onlyChanged (before, 1), "panel: typing 2 in the menu loads onto part 2 only and selects part 2");
+    }
+    {
+        PixelFaceplateView pixel (processor);
+        pixel.showPage (page_model::kPresets);
+        pixel.renderCanvas();
+        pixel.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        pixel.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        pixel.renderCanvas();
+        pixel.keyPressed (menuKey);
+        pixel.renderCanvas();
+        check (! partKey (pixel, 5).isEmpty(), "pixel: the LOAD row shows part keys");
+        const auto before = namesNow();
+        pixel.keyPressed (juce::KeyPress ('6', juce::ModifierKeys(), (juce::juce_wchar) '6'));
+        pixel.renderCanvas();
+        check (onlyChanged (before, 5), "pixel: typing 6 in the menu loads onto part 6 only and selects part 6");
+        if (shots != juce::File())
+        {
+            shots.createDirectory();
+            pixel.keyPressed (menuKey);
+            juce::FileOutputStream out (shots.getChildFile ("pixel-menu.png"));
+            out.setPosition (0); out.truncate();
+            juce::PNGImageFormat().writeImageToStream (pixel.renderCanvas().toImage (2), out);
+            pixel.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        }
+    }
+    if (shots != juce::File())
+    {
+        shots.createDirectory();
+        view.keyPressed (menuKey);
+        juce::FileOutputStream out (shots.getChildFile ("panel-menu.png"));
+        out.setPosition (0); out.truncate();
+        juce::PNGImageFormat().writeImageToStream (view.renderImage(), out);
+        view.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        view.showPage (HardwarePanelView::kOptionsPage, 0);
+        juce::FileOutputStream out2 (shots.getChildFile ("panel-options.png"));
+        out2.setPosition (0); out2.truncate();
+        juce::PNGImageFormat().writeImageToStream (view.renderImage(), out2);
+    }
+    // Back to PARTS 1-2: the hardware layout again.
+    processor.setVoiceLayout (AmbikaAudioProcessor::kLayoutParts12);
+    check (processor.voiceLayout() == AmbikaAudioProcessor::kLayoutParts12 && ! processor.partHasVoices (5),
+           "VOICES ON > PARTS 1-2 restores the hardware layout");
 
     if (shots != juce::File())
     {

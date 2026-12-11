@@ -3231,9 +3231,9 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices", "cards", "jumper", "preset cards", "colours", "presets", "program rx", "import as", "info" };
+        static const char* const captions[] = { "theme", "size", "oversamp", "voices on", "cards", "jumper", "preset cards", "colours", "presets", "program rx", "import as", "info" };
         static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
-                                                       { "SPLIT 1/2", "ALL ON 1" },
+                                                       { "PART 1", "PARTS 1-2", "PARTS 1-6" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
                                                        { "4-POLE", "2-POLE" }, { "IGNORE", "LOAD" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
                                                        { "OFF", "ON" }, { "STOCK", "YAM" }, { "HELP", "ABOUT" } };
@@ -3304,17 +3304,19 @@ namespace ambika_plugin
             audioProcessor.setOversampling (factor);
             notify ("Filter oversampling " + juce::String (factor) + "x");
         });
-        // What INIT ALL gives; a click here also applies it now.
-        row (3, "voices", { "SPLIT 1/2", "ALL ON 1" }, audioProcessor.allVoicesOnPart1() ? 1 : 0, [this] (int i)
+        // Which parts the six voices play; a click applies it now. PART 1 and
+        // PARTS 1-2 are also what INIT ALL gives.
+        row (3, "voices on", { "PART 1", "PARTS 1-2", "PARTS 1-6" }, audioProcessor.voiceLayout(), [this] (int i)
         {
-            if (! audioProcessor.extraOn (AdditionId::VoiceRouting) && i == 1)
+            if (! audioProcessor.extraOn (AdditionId::VoiceRouting) && i == AmbikaAudioProcessor::kLayoutPart1)
             {
                 notify ("Turn on EXTRAS > VOICE LAYOUT to put every voice on part 1", true);
                 return;
             }
-            audioProcessor.setAllVoicesOnPart1 (i == 1);
-            notify (i == 1 ? "All six voices on part 1, every part on all channels"
-                           : "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)");
+            audioProcessor.setVoiceLayout (i);
+            notify (i == AmbikaAudioProcessor::kLayoutPart1 ? "All six voices on part 1, every part on all channels"
+                    : i == AmbikaAudioProcessor::kLayoutParts12 ? "Voices 1, 3, 5 on part 1 (channel 1), 2, 4, 6 on part 2 (channel 2)"
+                    : "Voice n on part n, part n on MIDI channel n: six parts, one voice each");
         });
         // The filter card of all six voices at once (per voice: the Multi
         // page). Lit when all six agree. A hardware choice.
@@ -3762,6 +3764,49 @@ namespace ambika_plugin
         return (at.y - inside.getY()) / pitch;
     }
 
+    bool PixelFaceplateView::presetContextOffersParts() const
+    {
+        return presetContextValid() && ! presetContextConfirm
+            && filtered[(size_t) selectedRow].objectType != StorageObjectType::Multi;
+    }
+
+    juce::Rectangle<int> PixelFaceplateView::presetContextPartKey (int part) const
+    {
+        // On the LOAD row, right-aligned: six keys, the part numbers.
+        const int pad = 4, pitch = 14, cell = 11, gap = 2;
+        const auto r = presetContextArea;
+        const int right = r.getRight() - pad - 2;
+        return { right - (kNumParts - part) * cell - (kNumParts - 1 - part) * gap, r.getY() + pad + 1, cell, pitch - 3 };
+    }
+
+    int PixelFaceplateView::presetContextPartAt (juce::Point<int> at) const
+    {
+        if (! presetContextOffersParts())
+            return -1;
+        for (int part = 0; part < kNumParts; ++part)
+            if (presetContextPartKey (part).expanded (1, 1).contains (at))
+                return part;
+        return -1;
+    }
+
+    void PixelFaceplateView::choosePresetContextPart (int part)
+    {
+        if (! presetContextOffersParts() || ! juce::isPositiveAndBelow (part, kNumParts))
+            return;
+        const auto file = filtered[(size_t) selectedRow].file;
+        closePresetContext();
+        if (part != audioProcessor.editedPart())
+        {
+            // The faceplate follows the load: the display, the knobs, VERSIONS
+            // and SAVE then all show the part that was just loaded.
+            editPart (part);
+            selectedLibraryFile = file;
+            applyFilter();
+        }
+        loadSelected();
+        refresh();
+    }
+
     void PixelFaceplateView::closePresetContext()
     {
         presetContextArea = {};
@@ -3780,7 +3825,7 @@ namespace ambika_plugin
         presetContextPart = audioProcessor.editedPart();
         presetContextConfirm = false;
         presetContextHighlight = 0;
-        const int pad = 4, pitch = 14, w = 112, h = 4 * pitch + 2 * pad;
+        const int pad = 4, pitch = 14, w = 132, h = 4 * pitch + 2 * pad;
         const int edge = pad + 2;
         const int x = juce::jlimit (edge, canvasWidth - w - edge, at.x);
         const int y = juce::jlimit (edge, canvasHeight - h - edge, at.y + h + edge <= canvasHeight ? at.y : at.y - h);
@@ -3844,7 +3889,8 @@ namespace ambika_plugin
         const auto r = presetContextArea;
         const int pad = 4, pitch = 14;
         listLayer (r.getX(), r.getY(), r.getWidth(), r.getHeight());
-        const juce::String labels[] { presetContextConfirm ? "CANCEL" : "LOAD",
+        const bool multiRow = filtered[(size_t) selectedRow].objectType == StorageObjectType::Multi;
+        const juce::String labels[] { presetContextConfirm ? "CANCEL" : multiRow ? "LOAD ALL PARTS" : "LOAD",
                                       presetContextConfirm ? "CONFIRM DELETE" : "EDIT", "DELETE", "MIDI SLOT" };
         for (int i = 0; i < (presetContextConfirm ? 2 : 4); ++i)
         {
@@ -3854,6 +3900,21 @@ namespace ambika_plugin
             if (! presetContextConfirm && i == 2)
                 canvas.fill (x, y, width, 1, MID);
             canvas.text5 (labels[i], x + 5, y + 3, presetContextEnabled (i) ? LT : MID);
+            if (i == 0 && presetContextOffersParts())
+            {
+                // LOAD TO PART: one key per part. Lit: the edited part. Dim: a
+                // part with no voices (it would load but not sound).
+                for (int part = 0; part < kNumParts; ++part)
+                {
+                    const auto box = presetContextPartKey (part);
+                    const bool hasVoices = audioProcessor.partHasVoices (part);
+                    const bool current = part == audioProcessor.editedPart();
+                    canvas.fill (box.getX(), box.getY(), box.getWidth(), box.getHeight(), current ? GOLD : D1);
+                    canvas.frame (box.getX(), box.getY(), box.getWidth(), box.getHeight(), hasVoices ? LT : D3);
+                    canvas.text5 (juce::String (part + 1), box.getX() + 4, box.getY() + 2, current ? BLK : hasVoices ? LT : MID);
+                    layoutItem (LayoutItem::button, box, "load to part " + juce::String (part + 1), "preset-menu-parts");
+                }
+            }
         }
     }
 
@@ -3874,6 +3935,8 @@ namespace ambika_plugin
                 closePresetContext();
                 refresh();
             }
+            else if (const int part = presetContextPartAt (at); e.mods.isLeftButtonDown() && part >= 0)
+                choosePresetContextPart (part);
             else if (e.mods.isLeftButtonDown() && action >= 0)
                 choosePresetContext (action);
             return;
@@ -4236,6 +4299,8 @@ namespace ambika_plugin
             }
             else if (key == juce::KeyPress::returnKey)
                 choosePresetContext (presetContextHighlight);
+            else if (const auto digit = key.getTextCharacter(); digit >= '1' && digit <= '6')
+                choosePresetContextPart ((int) (digit - '1'));
             else if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
             {
                 const int step = key == juce::KeyPress::downKey ? 1 : -1;
@@ -4457,7 +4522,9 @@ namespace ambika_plugin
         // As the hardware: a load with unsaved changes stores a version first (<< returns to it).
         audioProcessor.clipboard().snapshotBeforeLoad (type, part, presets);
         const auto result = presets.load (part, info->file);
-        if (result.wasOk())
+        if (result.wasOk() && type != StorageObjectType::Multi && ! audioProcessor.partHasVoices (part))
+            notify ("Loaded onto part " + juce::String (part + 1) + ", which has no voices: OPTIONS > VOICES ON or the MULTI page", true);
+        else if (result.wasOk())
             notify (juce::String ("Loaded ") + preset_sort::fullTypeLabel (type) + " \"" + name + "\""
                     + (type == StorageObjectType::Multi ? juce::String (" / all parts") : " / part " + juce::String (part + 1)));
         else

@@ -1668,6 +1668,23 @@ namespace ambika_plugin
             set (partChannelId (part), allOnPart1 ? 0 : -1);
     }
 
+    void PresetManager::applySixPartLayout()
+    {
+        auto set = [this] (const juce::String& id, int value)
+        {
+            if (auto* parameter = state.getParameter (id))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (parameter->convertTo0to1 ((float) value));
+                parameter->endChangeGesture();
+            }
+        };
+        for (int voice = 0; voice < kNumVoices; ++voice)
+            set (voicePartId (voice), voice + 1);  // choice 0 is "off"
+        for (int part = 0; part < kNumParts; ++part)
+            set (partChannelId (part), part + 1);  // choice 0 is omni
+    }
+
     juce::Result PresetManager::writePresetFile (const juce::File& file, const juce::String& name,
                                                  const juce::StringArray& tags, const juce::String& author,
                                                  const juce::String& comment, const std::vector<int>& values,

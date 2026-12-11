@@ -19,6 +19,8 @@ static bool init(af::VoiceFilter& f,af::Card card,int mode){
   return true;
 }
 int main(){
+  // Exact scalar parity: use the unfused AVX2 kernels (see SetFusedKernels).
+  ambika_filters::SetFusedKernels(false);
   const bool avxAvailable=ambika::plugin::DspAvx2Enabled();
   const int saved=std::fegetround();
   if(saved<0 || std::fesetround(FE_UPWARD)!=0){

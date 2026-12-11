@@ -53,6 +53,8 @@ bool check(int os,bool mixed,uint64_t& compared,uint64_t& dispatched) {
   return true;
 }
 int main(){
+  // Exact scalar parity: use the unfused AVX2 kernels (see SetFusedKernels).
+  ambika_filters::SetFusedKernels(false);
   if(!ambika::plugin::DspAvx2Enabled()) { std::puts("SKIP: AVX2 unavailable"); return 77; }
   const int old=std::fegetround();
   uint64_t compared=0,dispatched=0;

@@ -9,12 +9,51 @@
 #include <limits>
 #endif
 
+// AMBIKA_FMA_KERNELS: the SMR4 and 4P ladder kernels fuse their multiply-adds
+// (one rounding instead of two) and multiply by 1/S instead of dividing by S.
+// The runtime dispatch already requires FMA next to AVX2. The result differs
+// from the scalar path only at float rounding level (about 1e-7 relative),
+// and the ladders' serial RK4 chain gets shorter (SMR4 -19 %, 4P -17 %).
+// Each kernel is compiled both ways; SetFusedKernels(false) selects the
+// unfused copy, which is bit-identical to the scalar path (exactness tests).
+#if (defined(_M_AVX2) || defined(__AVX2__)) && defined(AMBIKA_FMA_KERNELS) && \
+    (defined(__FMA__) || defined(_MSC_VER))
+#define AMBIKA_FUSED_BUILT 1
+#else
+#define AMBIKA_FUSED_BUILT 0
+#endif
+
 namespace ambika_filters {
+
+namespace {
+bool gFusedKernels = AMBIKA_FUSED_BUILT != 0;
+}  // namespace
+bool FusedKernels() { return gFusedKernels; }
+void SetFusedKernels(bool enabled) { gFusedKernels = enabled && AMBIKA_FUSED_BUILT != 0; }
+
+#if defined(_M_AVX2) || defined(__AVX2__)
+namespace {
+// a * b + c and c - a * b; one rounding when Fused. The unfused forms keep
+// the scalar code's rounding (IEEE add and multiply commute exactly).
+template<bool Fused> inline __m256 Madd(__m256 a, __m256 b, __m256 c) {
+#if AMBIKA_FUSED_BUILT
+  if constexpr (Fused) return _mm256_fmadd_ps(a, b, c);
+#endif
+  return _mm256_add_ps(_mm256_mul_ps(a, b), c);
+}
+template<bool Fused> inline __m256 Nmadd(__m256 a, __m256 b, __m256 c) {
+#if AMBIKA_FUSED_BUILT
+  if constexpr (Fused) return _mm256_fnmadd_ps(a, b, c);
+#endif
+  return _mm256_sub_ps(c, _mm256_mul_ps(a, b));
+}
+}  // namespace
+#endif
 
 // Isolated AVX2 implementations. Only entered after runtime CPU/OS checks.
 // All active lanes keep the original scalar/SSE arithmetic order.
-template<int Count>
-bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+template<int Count, bool Fused>
+bool VoiceFilter::ProcessSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
@@ -34,8 +73,8 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
     auto mul = [] (__m256 x, __m256 y) { return _mm256_mul_ps(x, y); };
     auto div = [] (__m256 x, __m256 y) { return _mm256_div_ps(x, y); };
     auto tanhWithSquare = [&] (__m256 x, __m256 x2) {
-      const __m256 n = mul(x, add(b(135135.f), mul(x2, add(b(17325.f), mul(x2, add(b(378.f), x2))))));
-      const __m256 d = add(b(135135.f), mul(x2, add(b(62370.f), mul(x2, add(b(3150.f), mul(x2, b(28.f)))))));
+      const __m256 n = mul(x, Madd<Fused>(x2, Madd<Fused>(x2, add(b(378.f), x2), b(17325.f)), b(135135.f)));
+      const __m256 d = Madd<Fused>(x2, Madd<Fused>(x2, Madd<Fused>(x2, b(28.f), b(3150.f)), b(62370.f)), b(135135.f));
       const __m256 absX = _mm256_andnot_ps(b(-0.0f), x);
       const __m256 signedOne = _mm256_or_ps(_mm256_and_ps(b(-0.0f), x), b(1.f));
       return _mm256_blendv_ps(div(n, d), signedOne,
@@ -89,7 +128,9 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
       const __m256 rawInput = _mm256_loadu_ps(raw);
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&] (const __m256* state, __m256 ff, __m256* d) {
-        __m256 prev = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(0.237f), ff)), b(Sfb)))));
+        // Fused: ff arrives pre-scaled (-0.237 ff / Sfb), and 1/Sfb is a multiply.
+        __m256 prev = Fused ? Nmadd<Fused>(kSfb, tanh(Madd<Fused>(state[3], b(1.0f / Sfb), ff)), in)
+                            : sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(0.237f), ff)), b(Sfb)))));
         for (int i = 0; i < 4; ++i) {
           const __m256 e = mul(sub(prev, state[i]), b(invS)), e2 = mul(e, e);
           d[i] = mul(wS, add(tanhWithSquare(e, e2), div(mul(b(0.02f), e2), add(b(1.f), e2))));
@@ -98,28 +139,28 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
       };
       for (int c = 0; c < f[0]->inner_; ++c) {
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
-        const __m256 ff = sub(rawInput, ffLow);
+        const __m256 ff = Fused ? mul(sub(rawInput, ffLow), b(-0.237f / Sfb)) : sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
           __m256 sum[4], d[4], mid[4];
           derivative(v, ff, d);
           for (int i = 0; i < 4; ++i) {
             sum[i] = d[i];
-            mid[i] = add(v[i], mul(half, d[i]));
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(half, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(step, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(step, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
             const auto total = add(sum[i], d[i]);
-            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), add(v[i], mul(b(f[0]->step_/6.f), total))));
+            v[i] = _mm256_min_ps(b(6.5f), _mm256_max_ps(b(-6.5f), Madd<Fused>(b(f[0]->step_/6.f), total, v[i])));
           }
         }
         const __m256 filtered = _mm256_blendv_ps(v[3], v[1], poleMask);
@@ -159,15 +200,22 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
 #endif
         const __m256 out = sub(filtered, hpFloat);
         const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
-        outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
+        outLp = Madd<Fused>(lpCoeff, sub(x, outLp), outLp);
         y = outLp;
         if (f[0]->inner_ != 1) {
           for (int k = 0; k < kDecimatorSections; ++k) {
             const auto& d = f[0]->dec_[k];
-            const __m256 bx = mul(b(d.b0), y);
-            const __m256 next = add(bx, z1[k]);
-            z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
-            z2[k] = sub(bx, mul(b(d.a2), next));
+            __m256 next;
+            if constexpr (Fused) {
+              next = Madd<Fused>(b(d.b0), y, z1[k]);
+              z1[k] = Nmadd<Fused>(b(d.a1), next, Madd<Fused>(b(d.b1), y, z2[k]));
+              z2[k] = Nmadd<Fused>(b(d.a2), next, mul(b(d.b0), y));
+            } else {
+              const __m256 bx = mul(b(d.b0), y);
+              next = add(bx, z1[k]);
+              z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
+              z2[k] = sub(bx, mul(b(d.a2), next));
+            }
             y = next;
           }
         }
@@ -209,8 +257,8 @@ bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* o
 
 
 #if defined(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT)
-template<int Count>
-bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+template<int Count, bool Fused>
+bool VoiceFilter::Process4PSixSettledT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
     for (int j = 0; j < Count; ++j) {
       if (f[j]->card_ != CARD_4P || f[j]->inner_ != f[0]->inner_ ||
@@ -235,8 +283,8 @@ bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input,
     };
     auto tanh = [&] (__m256 x) {
       __m256 x2 = mul(x, x);
-      __m256 n = mul(x, add(b(135135.f), mul(x2, add(b(17325.f), mul(x2, add(b(378.f), x2))))));
-      __m256 d = add(b(135135.f), mul(x2, add(b(62370.f), mul(x2, add(b(3150.f), mul(x2, b(28.f)))))));
+      __m256 n = mul(x, Madd<Fused>(x2, Madd<Fused>(x2, add(b(378.f), x2), b(17325.f)), b(135135.f)));
+      __m256 d = Madd<Fused>(x2, Madd<Fused>(x2, Madd<Fused>(x2, b(28.f), b(3150.f)), b(62370.f)), b(135135.f));
       __m256 y = div(n, d);
       y = select(_mm256_cmp_ps(x, b(4.97f), _CMP_GT_OQ), b(1.f), y);
       return select(_mm256_cmp_ps(x, b(-4.97f), _CMP_LT_OQ), b(-1.f), y);
@@ -288,33 +336,36 @@ bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input,
           _mm256_castps128_ps256(_mm256_cvtpd_ps(inHpLo)), _mm256_cvtpd_ps(inHpHi), 1));
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&](const __m256* state, __m256 ff, __m256* d) {
-        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
+        // Fused: ff arrives pre-scaled (-ratio ff / Sfb), and 1/Sfb is a multiply.
+        const __m256 x = Fused ? Nmadd<Fused>(kSfb, tanh(Madd<Fused>(state[3], b(1.0f / Sfb), ff)), in)
+                               : sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
         d[0] = mul(negW, add(x, state[0]));
         for (int i = 1; i < 4; ++i) d[i] = mul(negW, add(state[i-1], state[i]));
       };
       for (int c = 0; c < f[0]->inner_; ++c) {
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
-        const __m256 ff = sub(rawInput, ffLow);
+        const __m256 ff = Fused ? mul(sub(rawInput, ffLow), b(-kFourPoleFeedforwardRatio / Sfb))
+                                : sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
           __m256 sum[4], d[4], mid[4];
           derivative(v, ff, d);
           for (int i = 0; i < 4; ++i) {
             sum[i] = d[i];
-            mid[i] = add(v[i], mul(half, d[i]));
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(half, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(step, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(step, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i)
-            v[i] = add(v[i], mul(sixth, add(sum[i], d[i])));
+            v[i] = Madd<Fused>(sixth, add(sum[i], d[i]), v[i]);
           // Plain Ambika 4P's paired Zener knee includes one forward junction
           // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
           if (f[0]->pair_law_4p_) {
@@ -346,15 +397,22 @@ bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input,
             _mm256_castps128_ps256(_mm256_cvtpd_ps(hpLo)), _mm256_cvtpd_ps(hpHi), 1);
         const __m256 out = sub(filtered, hpFloat);
         const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
-        outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
+        outLp = Madd<Fused>(lpCoeff, sub(x, outLp), outLp);
         y = outLp;
         if (f[0]->inner_ != 1) {
           for (int k = 0; k < kDecimatorSections; ++k) {
             const auto& d = f[0]->dec_[k];
-            const __m256 bx = mul(b(d.b0), y);
-            const __m256 next = add(bx, z1[k]);
-            z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
-            z2[k] = sub(bx, mul(b(d.a2), next));
+            __m256 next;
+            if constexpr (Fused) {
+              next = Madd<Fused>(b(d.b0), y, z1[k]);
+              z1[k] = Nmadd<Fused>(b(d.a1), next, Madd<Fused>(b(d.b1), y, z2[k]));
+              z2[k] = Nmadd<Fused>(b(d.a2), next, mul(b(d.b0), y));
+            } else {
+              const __m256 bx = mul(b(d.b0), y);
+              next = add(bx, z1[k]);
+              z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
+              z2[k] = sub(bx, mul(b(d.a2), next));
+            }
             y = next;
           }
         }
@@ -400,14 +458,14 @@ bool VoiceFilter::Process4PSixSettled(VoiceFilter* const* f, const float* input,
   }
 
 #endif
-template<int Count>
-bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+template<int Count, bool Fused>
+bool VoiceFilter::Process4PSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
 #if defined(_M_AVX2) || defined(__AVX2__)
 #if defined(AMBIKA_EXPERIMENTAL_4P_SETTLED_INPUT)
     // Only use the measured fast path for full settled 16-tick groups.
     if constexpr (Count >= 4) {
       if (input_hold > 0 && samples / input_hold == 16 && samples % input_hold == 0)
-        return Process4PSixSettled<Count>(f, input, output, samples, input_hold);
+        return Process4PSixSettledT<Count, Fused>(f, input, output, samples, input_hold);
     }
 #endif
     for (int j = 0; j < Count; ++j) {
@@ -433,8 +491,8 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
     };
     auto tanh = [&] (__m256 x) {
       __m256 x2 = mul(x, x);
-      __m256 n = mul(x, add(b(135135.f), mul(x2, add(b(17325.f), mul(x2, add(b(378.f), x2))))));
-      __m256 d = add(b(135135.f), mul(x2, add(b(62370.f), mul(x2, add(b(3150.f), mul(x2, b(28.f)))))));
+      __m256 n = mul(x, Madd<Fused>(x2, Madd<Fused>(x2, add(b(378.f), x2), b(17325.f)), b(135135.f)));
+      __m256 d = Madd<Fused>(x2, Madd<Fused>(x2, Madd<Fused>(x2, b(28.f), b(3150.f)), b(62370.f)), b(135135.f));
       __m256 y = div(n, d);
       y = select(_mm256_cmp_ps(x, b(4.97f), _CMP_GT_OQ), b(1.f), y);
       return select(_mm256_cmp_ps(x, b(-4.97f), _CMP_LT_OQ), b(-1.f), y);
@@ -480,33 +538,36 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
       const __m256 rawInput = _mm256_loadu_ps(raw);
       __m256 y = _mm256_setzero_ps();
       auto derivative = [&](const __m256* state, __m256 ff, __m256* d) {
-        const __m256 x = sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
+        // Fused: ff arrives pre-scaled (-ratio ff / Sfb), and 1/Sfb is a multiply.
+        const __m256 x = Fused ? Nmadd<Fused>(kSfb, tanh(Madd<Fused>(state[3], b(1.0f / Sfb), ff)), in)
+                               : sub(in, mul(kSfb, tanh(div(sub(state[3], mul(b(kFourPoleFeedforwardRatio), ff)), b(Sfb)))));
         d[0] = mul(negW, add(x, state[0]));
         for (int i = 1; i < 4; ++i) d[i] = mul(negW, add(state[i-1], state[i]));
       };
       for (int c = 0; c < f[0]->inner_; ++c) {
         ffLow = add(ffLow, mul(ffCoeff, sub(rawInput, ffLow)));
-        const __m256 ff = sub(rawInput, ffLow);
+        const __m256 ff = Fused ? mul(sub(rawInput, ffLow), b(-kFourPoleFeedforwardRatio / Sfb))
+                                : sub(rawInput, ffLow);
         for (int s = 0; s < f[0]->substeps_; ++s) {
           __m256 sum[4], d[4], mid[4];
           derivative(v, ff, d);
           for (int i = 0; i < 4; ++i) {
             sum[i] = d[i];
-            mid[i] = add(v[i], mul(half, d[i]));
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(half, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(half, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i) {
-            sum[i] = add(sum[i], mul(b(2.f), d[i]));
-            mid[i] = add(v[i], mul(step, d[i]));
+            sum[i] = Madd<Fused>(b(2.f), d[i], sum[i]);
+            mid[i] = Madd<Fused>(step, d[i], v[i]);
           }
           derivative(mid, ff, d);
           for (int i = 0; i < 4; ++i)
-            v[i] = add(v[i], mul(sixth, add(sum[i], d[i])));
+            v[i] = Madd<Fused>(sixth, add(sum[i], d[i]), v[i]);
           // Plain Ambika 4P's paired Zener knee includes one forward junction
           // (4.3 V); the SVF retains its separate 3.6 V capacitor clamp.
           if (f[0]->pair_law_4p_) {
@@ -564,15 +625,22 @@ bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float*
 #endif
         const __m256 out = sub(filtered, hpFloat);
         const __m256 x = mul(mul(vcaScale, tanh(mul(out, vcaInv))), vcaGain);
-        outLp = add(outLp, mul(lpCoeff, sub(x, outLp)));
+        outLp = Madd<Fused>(lpCoeff, sub(x, outLp), outLp);
         y = outLp;
         if (f[0]->inner_ != 1) {
           for (int k = 0; k < kDecimatorSections; ++k) {
             const auto& d = f[0]->dec_[k];
-            const __m256 bx = mul(b(d.b0), y);
-            const __m256 next = add(bx, z1[k]);
-            z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
-            z2[k] = sub(bx, mul(b(d.a2), next));
+            __m256 next;
+            if constexpr (Fused) {
+              next = Madd<Fused>(b(d.b0), y, z1[k]);
+              z1[k] = Nmadd<Fused>(b(d.a1), next, Madd<Fused>(b(d.b1), y, z2[k]));
+              z2[k] = Nmadd<Fused>(b(d.a2), next, mul(b(d.b0), y));
+            } else {
+              const __m256 bx = mul(b(d.b0), y);
+              next = add(bx, z1[k]);
+              z1[k] = add(sub(mul(b(d.b1), y), mul(b(d.a1), next)), z2[k]);
+              z2[k] = sub(bx, mul(b(d.a2), next));
+            }
             y = next;
           }
         }
@@ -872,6 +940,21 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
 #endif
   }
 
+
+template<int Count>
+bool VoiceFilter::ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+#if AMBIKA_FUSED_BUILT
+  if (gFusedKernels) return ProcessSixT<Count, true>(f, input, output, samples, input_hold);
+#endif
+  return ProcessSixT<Count, false>(f, input, output, samples, input_hold);
+}
+template<int Count>
+bool VoiceFilter::Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold) {
+#if AMBIKA_FUSED_BUILT
+  if (gFusedKernels) return Process4PSixT<Count, true>(f, input, output, samples, input_hold);
+#endif
+  return Process4PSixT<Count, false>(f, input, output, samples, input_hold);
+}
 
 template bool VoiceFilter::ProcessSix<2>(VoiceFilter* const*, const float*, float*, int, int);
 template bool VoiceFilter::ProcessSix<3>(VoiceFilter* const*, const float*, float*, int, int);

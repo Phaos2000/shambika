@@ -53,6 +53,14 @@ inline float FastTanh(float x) {
   return n / d;
 }
 
+// The AVX2 SMR4 and 4P ladder kernels use fused multiply-adds when the build
+// has AMBIKA_FMA_KERNELS (rounding-level difference from the scalar path).
+// SetFusedKernels(false) selects their unfused copies, bit-identical to the
+// scalar path; tests use it to check batch dispatch exactly. Not for the
+// audio thread: set it before rendering.
+bool FusedKernels();
+void SetFusedKernels(bool enabled);
+
 // ---- Per-card control front end -------------------------------------------
 
 struct CardConstants {
@@ -704,8 +712,13 @@ class VoiceFilter {
   static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
 
  private:
-  template<int Count>
-  static bool Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  // Kernel bodies; Fused selects the fused multiply-add copy (ambika_filters_avx2.cc).
+  template<int Count, bool Fused>
+  static bool Process4PSixSettledT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  template<int Count, bool Fused>
+  static bool Process4PSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  template<int Count, bool Fused>
+  static bool ProcessSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
 
   // One core sample, volts in, volts out (after the VCA).
   float ProcessCore(float in, float raw) {
@@ -739,10 +752,14 @@ class VoiceFilter {
     return out_lp_;
   }
 
-  // 8th-order Butterworth low-pass at 24 kHz on the core rate: -0.2 dB at
-  // 20 kHz, -62 dB at 58.4 kHz (the lowest frequency that folds below 20 kHz
-  // at 78.4 kHz). Four direct-form II transposed biquads.
-  static constexpr int kDecimatorSections = 4;
+  // 6th-order elliptic low-pass on the core rate: flat within +/-0.003 dB
+  // from DC to 20.5 kHz (the card's whole audio band), at most -89 dB from
+  // 58.4 kHz up (the lowest frequency that folds below 20 kHz at 78.4 kHz).
+  // Three direct-form II transposed biquads. The 8th-order Butterworth at
+  // 24 kHz it replaces drooped 0.14 dB at 19.5 kHz and 0.21 dB at 20 kHz and
+  // reached only -69 dB at 58.4 kHz. Each section keeps a symmetric
+  // numerator (b2 == b0, zeros on the unit circle): the SIMD paths rely on it.
+  static constexpr int kDecimatorSections = 3;
   // SIMD broadcasts decimator and output coupling coefficients from lane 0.
   // Record the arithmetic modes at their preparation boundaries so voices
   // initialized under different modes can safely fall back to scalar code.
@@ -761,7 +778,14 @@ class VoiceFilter {
   }
   void ConfigureInternalRate() {
     decimator_mode_ = CurrentPreparationMode();
+#if defined(AMBIKA_CORE_RATE_STUDY)
+    // Study builds only: env CORE_RATE scales the core rate of every card.
+    const char* study = std::getenv("CORE_RATE");
+    const double core_target = kCoreRate * (study ? std::atof(study) : 1.0);
+    inner_ = static_cast<int>(std::ceil(core_target / sample_rate_ - 1e-9));
+#else
     inner_ = static_cast<int>(std::ceil(kCoreRate / sample_rate_ - 1e-9));
+#endif
     if (inner_ < 1) inner_ = 1;
     core_rate_ = sample_rate_ * inner_;
     substeps_ = static_cast<int>(
@@ -785,19 +809,32 @@ class VoiceFilter {
   }
 
   void DesignDecimator() {
+    // Analogue prototype (scipy.signal.ellipap(6, 0.005 dB, 89 dB)),
+    // passband edge at 1 rad/s: per section the pole frequency, its Q and
+    // the notch frequency, lowest-Q pole with the highest notch.
+    static const double kPole[kDecimatorSections] = {
+      0.80686996802970, 1.03167176576573, 1.19987470689091 };
     static const double kQ[kDecimatorSections] = {
-      0.50979558, 0.60134489, 0.89997622, 2.56291545 };
-    const double w = 2.0 * kPi * 24000.0 / core_rate_;
-    const double c = std::cos(w), s = std::sin(w);
+      0.55211069363850, 1.02478107811393, 3.45375036699067 };
+    static const double kZero[kDecimatorSections] = {
+      11.81897182658930, 4.37651250351845, 3.24076935875536 };
+    static constexpr double kEdgeHz = 20500.0;
+    static constexpr double kRippleDb = 0.005;
+    // Bilinear transform, pre-warped at the passband edge.
+    const double k = 1.0 / std::tan(kPi * kEdgeHz / core_rate_);
+    const double kk = k * k;
     for (int i = 0; i < kDecimatorSections; ++i) {
-      const double alpha = s / (2.0 * kQ[i]);
-      const double a0 = 1.0 + alpha;
+      const double p = kPole[i], z = kZero[i];
+      // Unity gain at DC per section; the last one centres the ripple.
+      double g = (p * p) / (z * z);
+      if (i == kDecimatorSections - 1) g *= std::pow(10.0, -kRippleDb / 40.0);
+      const double a0 = kk + p * k / kQ[i] + p * p;
       Biquad& b = dec_[i];
-      b.b0 = static_cast<float>((1.0 - c) * 0.5 / a0);
-      b.b1 = static_cast<float>((1.0 - c) / a0);
+      b.b0 = static_cast<float>(g * (kk + z * z) / a0);
+      b.b1 = static_cast<float>(g * 2.0 * (z * z - kk) / a0);
       b.b2 = b.b0;
-      b.a1 = static_cast<float>(-2.0 * c / a0);
-      b.a2 = static_cast<float>((1.0 - alpha) / a0);
+      b.a1 = static_cast<float>(2.0 * (p * p - kk) / a0);
+      b.a2 = static_cast<float>((kk - p * k / kQ[i] + p * p) / a0);
       b.z1 = b.z2 = 0.0f;
     }
   }

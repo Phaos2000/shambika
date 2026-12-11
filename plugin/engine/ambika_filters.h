@@ -53,6 +53,14 @@ inline float FastTanh(float x) {
   return n / d;
 }
 
+// The AVX2 SMR4 and 4P ladder kernels use fused multiply-adds when the build
+// has AMBIKA_FMA_KERNELS (rounding-level difference from the scalar path).
+// SetFusedKernels(false) selects their unfused copies, bit-identical to the
+// scalar path; tests use it to check batch dispatch exactly. Not for the
+// audio thread: set it before rendering.
+bool FusedKernels();
+void SetFusedKernels(bool enabled);
+
 // ---- Per-card control front end -------------------------------------------
 
 struct CardConstants {
@@ -704,8 +712,13 @@ class VoiceFilter {
   static constexpr double kCoreRate = 313600.0;   // 8 x 39.2 kHz
 
  private:
-  template<int Count>
-  static bool Process4PSixSettled(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  // Kernel bodies; Fused selects the fused multiply-add copy (ambika_filters_avx2.cc).
+  template<int Count, bool Fused>
+  static bool Process4PSixSettledT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  template<int Count, bool Fused>
+  static bool Process4PSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+  template<int Count, bool Fused>
+  static bool ProcessSixT(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
 
   // One core sample, volts in, volts out (after the VCA).
   float ProcessCore(float in, float raw) {
@@ -761,7 +774,14 @@ class VoiceFilter {
   }
   void ConfigureInternalRate() {
     decimator_mode_ = CurrentPreparationMode();
+#if defined(AMBIKA_CORE_RATE_STUDY)
+    // Study builds only: env CORE_RATE scales the core rate of every card.
+    const char* study = std::getenv("CORE_RATE");
+    const double core_target = kCoreRate * (study ? std::atof(study) : 1.0);
+    inner_ = static_cast<int>(std::ceil(core_target / sample_rate_ - 1e-9));
+#else
     inner_ = static_cast<int>(std::ceil(kCoreRate / sample_rate_ - 1e-9));
+#endif
     if (inner_ < 1) inner_ = 1;
     core_rate_ = sample_rate_ * inner_;
     substeps_ = static_cast<int>(

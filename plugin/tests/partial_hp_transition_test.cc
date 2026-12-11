@@ -101,6 +101,8 @@ bool check(af::Card card,int os,bool mixed,Counts& c){
   return true;
 }
 int main(){
+  // Exact scalar parity: use the unfused AVX2 kernels (see SetFusedKernels).
+  ambika_filters::SetFusedKernels(false);
   if(!ambika::plugin::DspAvx2Enabled()) { std::puts("SKIP AVX2 unavailable"); return 77; }
   int original=std::fegetround();
   Counts c;

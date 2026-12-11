@@ -228,6 +228,7 @@ endif()
 # Compile only the filter and SRC kernels for AVX2. The dispatcher and the
 # rest of the engine must still run on machines without AVX2.
 option(AMBIKA_ENABLE_AVX2_BATCH "Enable runtime-dispatched AVX2 filters and SRC" ON)
+option(AMBIKA_FMA_KERNELS "Fused multiply-adds in the AVX2 SMR4/4P ladders (rounding-level change)" ON)
 if(AMBIKA_ENABLE_AVX2_BATCH)
     set(_ambika_avx2_options "")
     if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -244,6 +245,14 @@ if(AMBIKA_ENABLE_AVX2_BATCH)
         set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc
                      APPEND PROPERTY COMPILE_OPTIONS ${_ambika_avx2_options})
         target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
+        # Fused multiply-adds in the SMR4 and 4P ladder kernels (explicit
+        # intrinsics only; -ffp-contract=off still holds everywhere else).
+        if(AMBIKA_FMA_KERNELS)
+            if(NOT MSVC)
+                set_property(SOURCE engine/ambika_filters_avx2.cc APPEND PROPERTY COMPILE_OPTIONS -mfma)
+            endif()
+            target_compile_definitions(ambika_engine PUBLIC AMBIKA_FMA_KERNELS=1)
+        endif()
     endif()
 endif()
 
@@ -313,6 +322,9 @@ if(BUILD_TESTING)
 	target_link_libraries(ambika_settled_4p_span_test PRIVATE ambika_engine)
 	add_test(NAME ambika_settled_4p_span COMMAND ambika_settled_4p_span_test)
 	set_tests_properties(ambika_settled_4p_span PROPERTIES SKIP_RETURN_CODE 77)
+	add_executable(ambika_fused_kernel_test tests/fused_kernel_test.cc)
+	target_link_libraries(ambika_fused_kernel_test PRIVATE ambika_engine)
+	add_test(NAME ambika_fused_kernel COMMAND ambika_fused_kernel_test)
 	# Direct state-continuity coverage for the shipping SVF solver.
 	if(NOT AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
 		add_executable(ambika_partial_hp_transition_test tests/partial_hp_transition_test.cc)

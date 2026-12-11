@@ -35,6 +35,10 @@ namespace ambika_plugin
     class HardwarePanelView final : public ThemeView
     {
     public:
+        // The sections of the page drawn last (where they are drawn, before
+        // a skin layout moves them): what a layout places (tools, tests).
+        struct Mapped { juce::String id; juce::Rectangle<int> src, dest; };
+        std::vector<Mapped> sections() const;
         explicit HardwarePanelView (AmbikaAudioProcessor&);
         ~HardwarePanelView() override;
 
@@ -359,13 +363,11 @@ namespace ambika_plugin
         bool remap = false;
         juce::String layoutRefused;
         juce::Image sourceCanvas, overlayCanvas;
-        struct Mapped { juce::String id; juce::Rectangle<int> src, dest; };
         std::vector<Mapped> mapped;          // this drawing's sections, canvas pixels
         juce::Point<int> overlayOffset;      // where the overlay layer sits
         mutable int grabbedSection = -1;     // under the pointer at the last move / press (-2: overlay)
         juce::String pageKeyName() const;    // "synth", "mod"... of the page under any panel
         int pageHalf() const;                // 1 or 2
-        std::vector<Mapped> sections() const;  // the sections drawn last, unplaced
         juce::String validateLayout();       // empty: every section placed, inside, apart
         void compose();
         juce::Point<int> fromWindow (juce::Point<int>) const;

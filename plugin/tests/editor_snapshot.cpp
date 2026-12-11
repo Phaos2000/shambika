@@ -2144,6 +2144,7 @@ int main (int argc, char** argv)
         shell->switchTheme (themes::hardware, false);
         auto* panel = dynamic_cast<HardwarePanelView*> (shell->view());
         auto* panelPages = new juce::DynamicObject();
+        auto* panelLayoutPages = new juce::DynamicObject();
         for (int quarters : { 4, 6 })
         {
             panel->setSizeQuarters (quarters, false);
@@ -2154,7 +2155,13 @@ int main (int argc, char** argv)
                     const auto name = juce::String (names[page]) + "-" + juce::String (sub + 1);
                     writePng (panel->renderImage(), dir.getChildFile ("panel-" + name + (quarters == 4 ? "_1x.png" : "_1h5x.png")));
                     if (quarters == 4)
+                    {
                         panelPages->setProperty (name, itemsOf (*panel, 1.0f));
+                        auto* placed = new juce::DynamicObject();
+                        for (const auto& m : panel->sections())
+                            placed->setProperty (m.id, juce::Array<juce::var> { m.src.getX(), m.src.getY() });
+                        panelLayoutPages->setProperty (name, juce::var (placed));
+                    }
                 }
         }
         panel->setSizeQuarters (4, false);
@@ -2163,14 +2170,31 @@ int main (int argc, char** argv)
         shell->switchTheme (themes::pixel, false);
         auto* pixel = dynamic_cast<Editor*> (shell->view());
         auto* pixelPages = new juce::DynamicObject();
+        auto* pixelLayoutPages = new juce::DynamicObject();
         pixel->setZoom (2, false);
         for (int page = 0; page <= 4; ++page)
         {
             pixel->showPage (page);
             writePng (pixel->paintedImage (2), dir.getChildFile ("pixel-" + juce::String (names[page]) + "_1x.png"));
             pixelPages->setProperty (names[page], itemsOf (*pixel, 1.0f));
+            auto* placed = new juce::DynamicObject();
+            for (const auto& m : pixel->sections())
+                placed->setProperty (m.id, juce::Array<juce::var> { m.src.getX(), m.src.getY() });
+            pixelLayoutPages->setProperty (names[page], juce::var (placed));
         }
         root->setProperty ("pixel", juce::var (pixelPages));
+        // Starting layouts: every section where it is built in. Paste one as
+        // "layout" into a skin.json and move things from there.
+        const auto starter = [&dir] (const juce::String& file, int w, int h, juce::DynamicObject* pages)
+        {
+            auto* layout = new juce::DynamicObject();
+            layout->setProperty ("width", w);
+            layout->setProperty ("height", h);
+            layout->setProperty ("pages", juce::var (pages));
+            dir.getChildFile (file).replaceWithText (juce::JSON::toString (juce::var (layout)));
+        };
+        starter ("layout-panel.json", 1008, 648, panelLayoutPages);
+        starter ("layout-pixel.json", 640, 400, pixelLayoutPages);
         dir.getChildFile ("layout.json").replaceWithText (juce::JSON::toString (juce::var (root)));
         std::printf ("skin guides written\n");
         return 0;
@@ -2474,6 +2498,97 @@ int main (int argc, char** argv)
             check (off.contains ("off the window"), "a section off the window is refused: " + off);
             auto* view = dynamic_cast<HardwarePanelView*> (shell->view());
             check (view != nullptr && view->rasterSize() == HardwarePanelView::sizeAt (4), "a refused skin shows Panel");
+        }
+        {
+            // Pixel takes a layout too: every section moved 60 right, 40 down
+            // in a 760 x 480 window, still played where it is shown.
+            shell->switchSkin (skin::kPixelId, false);
+            auto* built = dynamic_cast<Editor*> (shell->view());
+            built->setZoom (2, false);
+            auto* pagesObject = new juce::DynamicObject();
+            const juce::var pagesHeld (pagesObject);
+            static const char* const pageNames[] = { "synth", "mod", "multi", "library", "seq" };
+            for (int page = 0; page <= 4; ++page)
+            {
+                built->showPage (page);
+                built->renderCanvas();
+                auto* placed = new juce::DynamicObject();
+                for (const auto& m : built->sections())
+                    placed->setProperty (m.id, juce::Array<juce::var> { m.src.getX() + 60, m.src.getY() + 40 });
+                pagesObject->setProperty (pageNames[page], juce::var (placed));
+            }
+            built->showPage (0);
+            const auto writeSkin = [&] (const juce::String& name, std::function<void (juce::DynamicObject&)> edit)
+            {
+                auto* layout = new juce::DynamicObject();
+                layout->setProperty ("width", 760);
+                layout->setProperty ("height", 480);
+                layout->setProperty ("pages", juce::JSON::parse (juce::JSON::toString (pagesHeld)));
+                if (edit) edit (*layout);
+                auto* root = new juce::DynamicObject();
+                root->setProperty ("name", name);
+                root->setProperty ("base", "pixel");
+                root->setProperty ("layout", juce::var (layout));
+                const auto folder = skin::userFolder().getChildFile (name);
+                folder.createDirectory();
+                folder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (juce::var (root)));
+                shell->switchSkin (juce::String (skin::kUserPrefix) + name, false);
+                return dynamic_cast<Editor*> (shell->view());
+            };
+            auto* px = writeSkin ("Pixel moved", {});
+            check (px != nullptr && px->layoutRefusal().isEmpty(), "a Pixel layout is accepted: " + (px != nullptr ? px->layoutRefusal() : juce::String()));
+            if (px != nullptr)
+            {
+                px->setZoom (2, false);
+                check (px->rasterSize() == juce::Point<int> (760, 480), "the Pixel layout's window is 760 x 480");
+                px->showPage (0);
+                px->renderCanvas();
+                std::vector<LayoutItem> items;
+                px->collectLayout (items);
+                juce::Rectangle<int> knobBox, modKey;
+                juce::String knobId;
+                for (const auto& item : items)
+                {
+                    if (item.kind == LayoutItem::knob && item.layer == 0 && item.id.containsIgnoreCase ("cutoff") && knobBox.isEmpty())
+                        { knobBox = item.box; knobId = item.id; }
+                    if (item.kind == LayoutItem::button && item.layer == 0 && item.id == "MOD")
+                        modKey = item.box;
+                }
+                auto* cutoff = processor.parameters().getParameter (knobId);
+                check (cutoff != nullptr && ! modKey.isEmpty(), "Pixel CUTOFF and MOD found");
+                if (cutoff != nullptr)
+                {
+                    const float before = cutoff->getValue();
+                    const auto at = px->toWindow (knobBox.getCentre());
+                    check (at == knobBox.getCentre() + juce::Point<int> (60, 40), "Pixel CUTOFF is shown moved");
+                    px->mouseDown (mouseAt (*px, at, at, false));
+                    px->mouseDrag (mouseAt (*px, at - juce::Point<int> (0, 30), at, true));
+                    px->mouseUp (mouseAt (*px, at - juce::Point<int> (0, 30), at, true));
+                    check (cutoff->getValue() > before, "dragging Pixel CUTOFF where the layout puts it turns it up");
+                }
+                writePng (px->paintedImage (2), dir.getChildFile ("pixel-layout.png"));
+                const auto keyAt = px->toWindow (modKey.getCentre());
+                px->mouseDown (mouseAt (*px, keyAt, keyAt, false));
+                px->mouseUp (mouseAt (*px, keyAt, keyAt, false));
+                px->renderCanvas();
+                check (px->debugState().startsWith ("page=1"), "the Pixel MOD key where the layout puts it opens MOD");
+                writePng (px->paintedImage (2), dir.getChildFile ("pixel-layout-mod.png"));
+                px->showOptions();
+                writePng (px->paintedImage (2), dir.getChildFile ("pixel-layout-options.png"));
+                px->showPage (0);
+                px->renderCanvas();
+            }
+            auto* refused = writeSkin ("Pixel no OSC 1", [] (juce::DynamicObject& l)
+            {
+                l.getProperty ("pages").getDynamicObject()->getProperty ("synth").getDynamicObject()->removeProperty ("OSC 1");
+            });
+            check (refused != nullptr && refused->layoutRefusal().contains ("OSC 1"), "a Pixel layout missing a section is refused: "
+                   + (refused != nullptr ? refused->layoutRefusal() : juce::String()));
+            if (refused != nullptr)
+            {
+                refused->setZoom (2, false);
+                check (refused->rasterSize() == juce::Point<int> (640, 400), "a refused Pixel layout shows Pixel");
+            }
         }
         shell->switchSkin (skin::kPanelId, false);
         std::printf ("skin checks: %d failure(s)\n", failures);

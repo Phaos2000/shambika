@@ -285,8 +285,8 @@ namespace ambika_plugin::skin
                 return true;
             };
             s->hasLayout = true;
-            s->width = juce::jlimit (640, 2048, layout->hasProperty ("width") ? (int) layout->getProperty ("width") : 1008);
-            s->height = juce::jlimit (400, 1400, layout->hasProperty ("height") ? (int) layout->getProperty ("height") : 648);
+            s->width = juce::jlimit (640, 2048, layout->hasProperty ("width") ? (int) layout->getProperty ("width") : s->base == themes::pixel ? 640 : 1008);
+            s->height = juce::jlimit (400, 1400, layout->hasProperty ("height") ? (int) layout->getProperty ("height") : s->base == themes::pixel ? 400 : 648);
             if (auto* modules = layout->getProperty ("modules").getDynamicObject())
                 for (const auto& m : modules->getProperties())
                 {

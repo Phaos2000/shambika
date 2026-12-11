@@ -35,12 +35,16 @@ namespace ambika_plugin
                                      private juce::AsyncUpdater
     {
     public:
+        // The sections of the page drawn last (where they are drawn, before
+        // a skin layout moves them): what a layout places (tools, tests).
+        struct Mapped { juce::String id; juce::Rectangle<int> src, dest; };
+        std::vector<Mapped> sections() const;
         explicit PixelFaceplateView (AmbikaAudioProcessor&);
         ~PixelFaceplateView() override;
 
         juce::String themeId() const override { return themes::pixel; }
         juce::Point<int> preferredSize() const override { return logicalSizeAt (zoomHalves); }
-        juce::Point<int> rasterSize() const override { return { scaled (canvasWidth), scaled (canvasHeight) }; }
+        juce::Point<int> rasterSize() const override { return { scaled (windowW), scaled (windowH) }; }
         void setHostPixelScale (float) override;
         void tick() override;
         const pixel::Palette& currentPalette() const { return palette; }
@@ -119,8 +123,21 @@ namespace ambika_plugin
         // engine id for part parameters, host id otherwise.
         void focusParameter (const juce::String& id, bool asEdit = false);  // asEdit: show the detailed line
         void selectSlot (int slot);  // modulation slot 0..13
-        // Draws the current state at 1x and returns it.
+        // Draws the current state at 1x and returns it (as shown: a skin's
+        // layout applied).
         const pixel::Canvas& renderCanvas();
+        // A skin layout refused on load (empty: none, or accepted).
+        juce::String layoutRefusal() const { return layoutRefused; }
+        // Where a point of the page as drawn (canvas pixels) is shown, in canvas
+        // pixels of the window (tests).
+        juce::Point<int> toWindow (juce::Point<int> source) const
+        {
+            for (const auto& m : mapped)
+                if (m.src.contains (source))
+                    return m.dest.getPosition() + juce::Point<int> ((source.x - m.src.getX()) * m.dest.getWidth() / m.src.getWidth(),
+                                                                    (source.y - m.src.getY()) * m.dest.getHeight() / m.src.getHeight());
+            return source;
+        }
 
     private:
         // How a value is drawn and answers the mouse (docs/review/20-control-types-review.md).
@@ -178,7 +195,20 @@ namespace ambika_plugin
         void renderOnce();
         void buildPlate();
         const Hit* hitAt (juce::Point<int> p) const;
-        juce::Point<int> toCanvas (juce::Point<int> p) const { return { p.x * 2 / rasterHalves, p.y * 2 / rasterHalves }; }
+        juce::Point<int> toCanvas (juce::Point<int> p) const
+        {
+            const juce::Point<int> c { p.x * 2 / rasterHalves, p.y * 2 / rasterHalves };
+            return remap ? fromWindow (c) : c;
+        }
+        // A skin's layout (Skin::place): every section of the page drawn on
+        // `canvas` as always, then copied where the skin puts it on `composed`,
+        // the canvas shown. Overlays (lists, OPTIONS, dialogs) follow the
+        // section they opened from, or are centred.
+        juce::String pageKeyName() const;
+        void compose();
+        juce::Point<int> fromWindow (juce::Point<int> p) const;
+        juce::String validateLayout();
+        const pixel::Canvas& shown() const { return remap ? composed : canvas; }
         void addHit (juce::Rectangle<int> area, std::function<void()> onClick);
         void addBackdrop (std::function<void()> close);
         // The key or cell the open overlay was opened from: a press on it only closes it.
@@ -380,6 +410,16 @@ namespace ambika_plugin
         std::shared_ptr<const skin::Skin> skinData;  // the skin drawn with (its inks)
         pixel::Canvas canvas { canvasWidth, canvasHeight };
         pixel::Canvas plateCache { canvasWidth, canvasHeight };
+        bool remap = false;
+        int windowW = canvasWidth, windowH = canvasHeight;  // the window in canvas pixels
+        juce::String layoutRefused;
+        pixel::Canvas pageCanvas { canvasWidth, canvasHeight };  // the page before overlays
+        pixel::Canvas composed { canvasWidth, canvasHeight };
+        pixel::Canvas composedPlate { canvasWidth, canvasHeight };
+        std::vector<Mapped> mapped;
+        juce::Rectangle<int> overlayBox;  // overlays drawn over the page (source pixels)
+        juce::Point<int> overlayOffset;
+        mutable int grabbedSection = -1;
         std::vector<uint8_t> shownPixels;
         juce::Image image;
         int zoomHalves = 4;
@@ -388,8 +428,8 @@ namespace ambika_plugin
         juce::Point<int> logicalSizeAt (int halves) const
         {
             const int physical = dpi::pixelRasterHalves (halves, hostPixelScale);
-            return { dpi::logicalPixels (canvasWidth * physical / 2, hostPixelScale),
-                     dpi::logicalPixels (canvasHeight * physical / 2, hostPixelScale) };
+            return { dpi::logicalPixels (windowW * physical / 2, hostPixelScale),
+                     dpi::logicalPixels (windowH * physical / 2, hostPixelScale) };
         }
         int headerStyle = 5;
         int logoVariant = 3;

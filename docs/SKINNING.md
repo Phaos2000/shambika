@@ -1,7 +1,7 @@
 # Skinning Shambika
 
 A skin can redesign how Shambika looks: background art, knobs, keys, LEDs,
-screws, logo, lettering and every colour, and (Panel skins) where each
+screws, logo, lettering and every colour, and where each
 section of the window sits (see **Layout** below). Skins are pictures,
 colours, a font and positions only; nothing in a skin runs.
 
@@ -201,7 +201,7 @@ top of a skin's `displayOn`, `displayHalo`, `displayOff`, `ledOn` and `ledOff`
 | `keyFace` | `#303034` | key faces |
 | `keyEdge` | `#37373c` | key edges |
 
-## Layout (Panel skins)
+## Layout (Panel and Pixel skins)
 
 An optional `"layout"` object in skin.json moves and scales whole sections:
 
@@ -216,11 +216,19 @@ An optional `"layout"` object in skin.json moves and scales whole sections:
 }
 ```
 
-- `width`/`height`: the window at 1x (640-2048 by 400-1400).
+- `width`/`height`: the window at 1x (640-2048 by 400-1400), in Panel
+  pixels or Pixel canvas pixels. Pixel shows it at its zoom, like the
+  640 x 400 built-in; use scale 1 or 2 there to keep the pixels square.
 - Each place is `[x, y]`, `[x, y, scale]` or `{x, y, scale}`, scale 0.5-2.
 - `modules` holds sections on every page; `pages.<page>` (or
   `pages.<page>-<half>`) holds that page's sections and wins over `modules`.
-- Section names per page are in `docs/skin-guides/layout.json`.
+- Section names per page: `docs/skin-guides/layout-panel.json` and
+  `layout-pixel.json` place every section where it is built in. Paste one
+  as `"layout"` into your skin.json and move things from there. Pixel pages
+  are synth, mod, multi, library, seq; Panel pages add `-1`/`-2` halves.
+- Lists and menus move with the section they open from; OPTIONS, EXTRAS
+  and dialogs stay centred on their usual place.
+- A Pixel skin's `background_1x.png` must be the layout's size.
 - Refused: a section with no place, smaller than 8 px, off the window, or
   covering another; any control outside every section.
 

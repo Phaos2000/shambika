@@ -134,12 +134,18 @@ namespace ambika_plugin
         setWantsKeyboardFocus (true);
         buildPlate();
         refreshLibrary();
-        setSize (scaled (canvasWidth), scaled (canvasHeight));
+        const auto applySkin = [this] (std::shared_ptr<const skin::Skin> chosen)
         {
             // The skin's inks under the COLOURS display and LED picks.
-            skinData = skin::load (p.skin());
+            skinData = chosen;
             if (skinData->base != themes::pixel)
                 skinData = skin::load (skin::kPixelId);
+            remap = skinData->hasLayout;
+            windowW = remap ? skinData->width : canvasWidth;
+            windowH = remap ? skinData->height : canvasHeight;
+            composed = pixel::Canvas (windowW, windowH);
+            composedPlate = pixel::Canvas (windowW, windowH);
+            composedPlate.plate();
             std::array<juce::uint32, pixel::kNumInks> inks {};
             const auto& roles = skin::pixelRoles();
             for (int i = 0; i < pixel::kNumInks; ++i)
@@ -151,16 +157,30 @@ namespace ambika_plugin
                 if (skinData->seeThrough.contains (roles[(size_t) i].name))
                     mask |= 1u << i;
             const auto art = skinData->image ("background_1x.png");
-            palette.setBackdrop (art.getWidth() == canvasWidth && art.getHeight() == canvasHeight ? art : juce::Image(), mask);
+            palette.setBackdrop (art.getWidth() == windowW && art.getHeight() == windowH ? art : juce::Image(), mask);
             pixel::setLettering (skinData->font != nullptr
                                      ? std::shared_ptr<const pixel::Font5Rows> (skinData->font, &skinData->font->rows)
                                      : nullptr);
-        }
+        };
+        applySkin (skin::load (p.skin()));
         shufflePalettes();
         applyTint();
+        if (remap)
+        {
+            // A layout that would hide anything is refused: Pixel as built.
+            layoutRefused = validateLayout();
+            if (layoutRefused.isNotEmpty())
+            {
+                applySkin (skin::load (skin::kPixelId));
+                tintApplied = false;
+                applyTint();
+                notify ("skin refused: " + layoutRefused, true);
+            }
+        }
+        setSize (scaled (windowW), scaled (windowH));
         render();
-        canvas.toImage (image, rasterHalves, palette);
-        shownPixels = canvas.pixels();
+        shown().toImage (image, rasterHalves, palette);
+        shownPixels = shown().pixels();
         shownPaletteVersion = palette.version();
     }
 
@@ -188,20 +208,21 @@ namespace ambika_plugin
             overlayZoomed = {};
             return {};
         }
-        const auto out = Canvas::outputArea ({ overlayOrigin.x, overlayOrigin.y, overlay1x.getWidth(), overlay1x.getHeight() },
+        const auto origin = overlayOrigin + overlayOffset;
+        const auto out = Canvas::outputArea ({ origin.x, origin.y, overlay1x.getWidth(), overlay1x.getHeight() },
                                              rasterHalves);
         overlayZoomed = juce::Image (juce::Image::ARGB, out.getWidth(), out.getHeight(), true, juce::SoftwareImageType());
         overlayZoomedOrigin = out.getPosition();
-        pixel::drawOverlay (overlayZoomed, overlayZoomedOrigin, overlay1x, overlayOrigin, rasterHalves);
+        pixel::drawOverlay (overlayZoomed, overlayZoomedOrigin, overlay1x, origin, rasterHalves);
         return out;
     }
 
     juce::Image PixelFaceplateView::paintedImage (int halves)
     {
         render();
-        auto out = canvas.toImage (halves, palette);
+        auto out = shown().toImage (halves, palette);
         if (overlay1x.isValid())
-            pixel::drawOverlay (out, {}, overlay1x, overlayOrigin, halves);
+            pixel::drawOverlay (out, {}, overlay1x, overlayOrigin + overlayOffset, halves);
         return out;
     }
 
@@ -281,25 +302,26 @@ namespace ambika_plugin
         if (! overlayArea.isEmpty())
             repaint (overlayArea);
         overlayShownArea = overlayArea;
-        const auto& px = canvas.pixels();
-        if (image.getWidth() != scaled (canvasWidth) || shownPixels.size() != px.size()
+        const auto& px = shown().pixels();
+        const int cw = shown().width(), ch = shown().height();
+        if (image.getWidth() != scaled (cw) || shownPixels.size() != px.size()
             || shownPaletteVersion != palette.version())
         {
             shownPixels = px;
             shownPaletteVersion = palette.version();
-            canvas.toImage (image, rasterHalves, palette);
+            shown().toImage (image, rasterHalves, palette);
             repaint();
             return;
         }
         // Convert and repaint only the rectangle that changed.
-        int minX = canvasWidth, maxX = -1, minY = canvasHeight, maxY = -1;
-        for (int y = 0; y < canvasHeight; ++y)
+        int minX = cw, maxX = -1, minY = ch, maxY = -1;
+        for (int y = 0; y < ch; ++y)
         {
-            const auto* a = px.data() + (size_t) y * canvasWidth;
-            const auto* b = shownPixels.data() + (size_t) y * canvasWidth;
-            if (std::memcmp (a, b, canvasWidth) == 0)
+            const auto* a = px.data() + (size_t) y * cw;
+            const auto* b = shownPixels.data() + (size_t) y * cw;
+            if (std::memcmp (a, b, cw) == 0)
                 continue;
-            int x0 = 0, x1 = canvasWidth - 1;
+            int x0 = 0, x1 = cw - 1;
             while (a[x0] == b[x0])
                 ++x0;
             while (a[x1] == b[x1])
@@ -313,16 +335,16 @@ namespace ambika_plugin
             return;
         const juce::Rectangle<int> area (minX, minY, maxX - minX + 1, maxY - minY + 1);
         for (int y = minY; y <= maxY; ++y)
-            std::memcpy (shownPixels.data() + (size_t) y * canvasWidth + minX, px.data() + (size_t) y * canvasWidth + minX,
+            std::memcpy (shownPixels.data() + (size_t) y * cw + minX, px.data() + (size_t) y * cw + minX,
                          (size_t) area.getWidth());
-        canvas.toImage (image, rasterHalves, area, palette);
+        shown().toImage (image, rasterHalves, area, palette);
         repaint (pixel::Canvas::outputArea (area, rasterHalves));
     }
 
     const Canvas& PixelFaceplateView::renderCanvas()
     {
         render();
-        return canvas;
+        return shown();
     }
 
     void PixelFaceplateView::render()
@@ -347,6 +369,7 @@ namespace ambika_plugin
         cardAnchors = {};
         listBarArea = {};
         overlay1x = {};
+        overlayBox = {};
         presetContextScrollArea = {};
         applyTint();
         canvas.unclip();
@@ -371,6 +394,8 @@ namespace ambika_plugin
             drawExtrasPage();
         }
         drawDisplay();
+        if (remap)
+            pageCanvas.copyFrom (canvas);
         if (dialog != Dialog::None) ++layoutLayer;
         if (dialog == Dialog::Init)
             drawInitPopup();
@@ -386,6 +411,8 @@ namespace ambika_plugin
             drawDialog();
         ++layoutLayer;
         drawPresetContext();
+        if (remap)
+            compose();
     }
 
     bool PixelFaceplateView::focusVisible() const
@@ -396,6 +423,192 @@ namespace ambika_plugin
             if (k.param == focus.param && k.section == focus.section)
                 return true;
         return false;
+    }
+
+    juce::String PixelFaceplateView::pageKeyName() const
+    {
+        static const char* const names[] = { "synth", "mod", "multi", "library", "seq" };
+        const int shownPage = page == page_model::kExtras ? (pageBeforeExtras == page_model::kExtras ? 0 : pageBeforeExtras) : page;
+        return names[juce::jlimit (0, 4, shownPage)];
+    }
+
+    std::vector<PixelFaceplateView::Mapped> PixelFaceplateView::sections() const
+    {
+        // The logo and the two displays, then every framed section of the
+        // page (the control row's included), named by the band inside it.
+        std::vector<Mapped> list {
+            { "LOGO", { kLeft, 8, 104, 42 }, {} },
+            { "DISPLAY", { 122, 8, 256, 42 }, {} },
+            { "PROGRAM DISPLAY", { 386, 8, kRight - 386, 42 }, {} },
+        };
+        for (const auto& item : layoutItems)
+        {
+            if (item.kind != LayoutItem::frame || item.layer != 0)
+                continue;
+            juce::String name;
+            for (const auto& head : layoutItems)
+                if (head.kind == LayoutItem::frameHead && head.layer == 0 && item.box.contains (head.box))
+                {
+                    name = head.id;
+                    break;
+                }
+            if (name.isEmpty())
+                name = item.box.getX() >= 590 && item.box.getY() < 120 ? juce::String ("OUT") : "SECTION";
+            int n = 1;
+            for (const auto& m : list)
+                if (m.id == name || m.id.upToFirstOccurrenceOf ("#", false, false) == name)
+                    ++n;
+            // The synth page's PART section is Panel's PART SETUP.
+            list.push_back ({ n > 1 && name == "PART" ? juce::String ("PART SETUP") : n > 1 ? name + "#" + juce::String (n) : name, item.box, {} });
+        }
+        return list;
+    }
+
+    void PixelFaceplateView::compose()
+    {
+        composed.copyFrom (composedPlate);
+        const auto blit = [this] (const Canvas& from, juce::Rectangle<int> src, juce::Rectangle<int> dest)
+        {
+            for (int y = 0; y < dest.getHeight(); ++y)
+                for (int x = 0; x < dest.getWidth(); ++x)
+                {
+                    const int sx = src.getX() + x * src.getWidth() / dest.getWidth();
+                    const int sy = src.getY() + y * src.getHeight() / dest.getHeight();
+                    if (sx >= 0 && sy >= 0 && sx < from.width() && sy < from.height())
+                        composed.put (dest.getX() + x, dest.getY() + y, from.at (sx, sy));
+                }
+        };
+        mapped.clear();
+        const auto key = pageKeyName();
+        for (auto m : sections())
+        {
+            if (const auto* place = skinData->place (key, 1, m.id))
+                m.dest = { place->x, place->y, juce::roundToInt (m.src.getWidth() * place->scale),
+                           juce::roundToInt (m.src.getHeight() * place->scale) };
+            else
+                m.dest = m.src;  // validateLayout refuses that; a state-dependent section stays put
+            if (! m.dest.isEmpty())
+                blit (pageCanvas, m.src, m.dest);
+            mapped.push_back (m);
+        }
+
+        // What was drawn over the page: lists, panels, dialogs.
+        auto box = overlayBox;
+        for (const auto& item : layoutItems)
+            if (item.layer > 0 && (item.kind == LayoutItem::popup || item.kind == LayoutItem::frame))
+                box = box.isEmpty() ? item.box : box.getUnion (item.box);
+        overlayBox = box.getIntersection ({ 0, 0, canvasWidth, canvasHeight });
+        overlayOffset = { (windowW - canvasWidth) / 2, (windowH - canvasHeight) / 2 };
+        juce::Point<int> anchor (-1, -1);
+        if (dialog == Dialog::List)
+            anchor = listAnchor.getCentre();
+        else if (! presetContextArea.isEmpty())
+            anchor = presetContextArea.getPosition();
+        if (anchor.x >= 0)
+            for (const auto& m : mapped)
+                if (m.src.contains (anchor))
+                {
+                    overlayOffset = m.dest.getPosition() - m.src.getPosition();
+                    break;
+                }
+        if (! overlayBox.isEmpty())
+        {
+            overlayOffset.x = juce::jlimit (-overlayBox.getX(), windowW - overlayBox.getRight(), overlayOffset.x);
+            overlayOffset.y = juce::jlimit (-overlayBox.getY(), windowH - overlayBox.getBottom(), overlayOffset.y);
+            blit (canvas, overlayBox, overlayBox + overlayOffset);
+        }
+    }
+
+    juce::Point<int> PixelFaceplateView::fromWindow (juce::Point<int> p) const
+    {
+        // A press keeps the mapping of where it started, so a drag that
+        // leaves its section still moves its control smoothly.
+        const bool held = juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown();
+        const auto viaSection = [this, p] (size_t i)
+        {
+            const auto& m = mapped[i];
+            if (m.dest.isEmpty())
+                return m.src.getPosition();
+            return m.src.getPosition() + juce::Point<int> ((p.x - m.dest.getX()) * m.src.getWidth() / m.dest.getWidth(),
+                                                           (p.y - m.dest.getY()) * m.src.getHeight() / m.dest.getHeight());
+        };
+        if (held && grabbedSection == -2)
+            return p - overlayOffset;
+        if (held && grabbedSection >= 0 && (size_t) grabbedSection < mapped.size())
+            return viaSection ((size_t) grabbedSection);
+        if ((overlayBox + overlayOffset).contains (p))
+        {
+            grabbedSection = -2;
+            return p - overlayOffset;
+        }
+        if (overlayBox.isEmpty() || dialog == Dialog::None)
+            for (size_t i = mapped.size(); i-- > 0;)
+                if (mapped[i].dest.contains (p))
+                {
+                    grabbedSection = (int) i;
+                    return viaSection (i);
+                }
+        grabbedSection = -1;
+        // Outside an open overlay: a point of the backdrop only (it closes
+        // the overlay); otherwise nothing.
+        if (! overlayBox.isEmpty())
+            for (const auto corner : { juce::Point<int> (0, 0), { canvasWidth - 1, canvasHeight - 1 }, { 0, canvasHeight - 1 }, { canvasWidth - 1, 0 } })
+                if (! overlayBox.contains (corner))
+                    return corner;
+        return { -100000, -100000 };
+    }
+
+    juce::String PixelFaceplateView::validateLayout()
+    {
+        for (const auto& problem : skinData->problems)
+            if (problem.startsWith ("layout:"))
+                return problem.fromFirstOccurrenceOf ("layout: ", false, false);
+        const int keptPage = page;
+        juce::String refusal;
+        for (int p = 0; p <= 4 && refusal.isEmpty(); ++p)
+        {
+            page = p;
+            render();
+            const auto where = pageKeyName() + " page";
+            const auto all = sections();
+            std::vector<std::pair<juce::String, juce::Rectangle<int>>> placed;
+            for (const auto& m : all)
+            {
+                const auto* place = skinData->place (pageKeyName(), 1, m.id);
+                if (place == nullptr)
+                {
+                    refusal = m.id + " has no place on the " + where;
+                    break;
+                }
+                const juce::Rectangle<int> r (place->x, place->y, juce::roundToInt (m.src.getWidth() * place->scale),
+                                              juce::roundToInt (m.src.getHeight() * place->scale));
+                if (r.getWidth() < 8 || r.getHeight() < 8)
+                    refusal = m.id + " is too small on the " + where;
+                else if (r.getX() < 0 || r.getY() < 0 || r.getRight() > windowW || r.getBottom() > windowH)
+                    refusal = m.id + " is off the window on the " + where;
+                for (const auto& [other, o] : placed)
+                    if (refusal.isEmpty() && r.intersects (o))
+                        refusal = m.id + " covers " + other + " on the " + where;
+                if (refusal.isNotEmpty())
+                    break;
+                placed.push_back ({ m.id, r });
+            }
+            // Every control lies in a section.
+            for (const auto& item : layoutItems)
+            {
+                if (refusal.isNotEmpty())
+                    break;
+                if (item.layer != 0 || ! (item.kind == LayoutItem::knob || item.kind == LayoutItem::button
+                                          || item.kind == LayoutItem::listCell || item.kind == LayoutItem::bar))
+                    continue;
+                const bool inside = std::any_of (all.begin(), all.end(), [&item] (const Mapped& m) { return m.src.contains (item.box.getCentre()); });
+                if (! inside)
+                    refusal = "control " + item.id + " is outside every section on the " + where;
+            }
+        }
+        page = keptPage;
+        render();
+        return refusal;
     }
 
     void PixelFaceplateView::buildPlate()
@@ -2804,6 +3017,7 @@ namespace ambika_plugin
     // fields below are black), a light rim, a black shadow 2 px right and down.
     void PixelFaceplateView::listLayer (int x, int y, int w, int h)
     {
+        overlayBox = overlayBox.isEmpty() ? juce::Rectangle<int> (x, y, w + 2, h + 2) : overlayBox.getUnion ({ x, y, w + 2, h + 2 });
         canvas.fill (x + 2, y + 2, w, h, BLK);
         canvas.fill (x, y, w, h, LT);
         canvas.fill (x + 1, y + 1, w - 2, h - 2, D2);
@@ -3870,10 +4084,10 @@ namespace ambika_plugin
         setTransform (juce::AffineTransform::scale (1.0f / hostPixelScale));
         if (remember)
             audioProcessor.setEditorZoomHalves (zoomHalves);
-        setSize (scaled (canvasWidth), scaled (canvasHeight));
+        setSize (scaled (windowW), scaled (windowH));
         render();
-        shownPixels = canvas.pixels();
-        canvas.toImage (image, rasterHalves, palette);
+        shownPixels = shown().pixels();
+        shown().toImage (image, rasterHalves, palette);
         overlayShownArea = buildOverlay();
         repaint();
         if (onPreferredSizeChanged)
@@ -3891,8 +4105,8 @@ namespace ambika_plugin
         headerStyle = juce::jlimit (0, 9, style);
         buildPlate();
         render();
-        shownPixels = canvas.pixels();
-        canvas.toImage (image, rasterHalves, palette);
+        shownPixels = shown().pixels();
+        shown().toImage (image, rasterHalves, palette);
         repaint();
     }
 

@@ -835,17 +835,18 @@ void TestFilterCards() {
   // is the converter hold and the decimator, not the SVF core: Process() holds
   // its input over the core samples (in the engine that continues the DAC's
   // 39.2 kHz hold, as on the card), and this test feeds it at 78.4 kHz, so it
-  // sees a 78.4 kHz hold, sinc(20 / 78.4) = -0.95 dB; the decimator is about -0.2 dB.
+  // sees a 78.4 kHz hold, sinc(20 / 78.4) = -0.95 dB; the elliptic decimator is flat
+  // there (within 0.003 dB).
   {
     const double drop = FilterGainDb(af::CARD_SVF, 0, 20000.0, 2) - FilterGainDb(af::CARD_SVF, 0, 1000.0, 2);
     const double x = af::kPi * 20000.0 / kFilterRate;
     const double hold = 20.0 * std::log10(std::sin(x) / x);
     const double pole = -10.0 * std::log10(1.0 + std::pow(20000.0 / 33863.0, 2.0));
-    const double decimator = -10.0 * std::log10(1.0 + std::pow(20000.0 / 24000.0, 16.0));
+    const double decimator = 0.0;
     std::snprintf(what, sizeof(what),
                   "filter SVF: open high-pass at 20 kHz is %.2f dB = hold %.2f + output pole %.2f + decimator %.2f",
                   drop, hold, pole, decimator);
-    Check(Near(drop, hold + pole + decimator, 0.2), what);  // decimator: 8th-order Butterworth estimate
+    Check(Near(drop, hold + pole + decimator, 0.2), what);
   }
 
   // Nothing blows up at the corners on any native card, in every SVF

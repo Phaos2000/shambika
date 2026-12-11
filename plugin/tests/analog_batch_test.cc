@@ -111,6 +111,8 @@ bool RunCase(int os, int scenario, size_t& compared, int voices = kVoices) {
 }  // namespace
 
 int main() {
+  // Exact scalar parity: use the unfused AVX2 kernels (see SetFusedKernels).
+  af::SetFusedKernels(false);
 #if defined(_M_X64) || defined(__SSE2__)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);

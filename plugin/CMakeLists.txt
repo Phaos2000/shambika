@@ -372,6 +372,12 @@ if(BUILD_TESTING)
 	add_test(NAME ambika_ladder_convergence COMMAND ambika_ladder_convergence_test)
 	# Renders a note through one card to a raw file, for comparisons with
 	# recordings.
+	add_executable(ambika_full_band_accuracy_test tests/full_band_accuracy_test.cc)
+	target_link_libraries(ambika_full_band_accuracy_test PRIVATE ambika_engine)
+	add_test(NAME ambika_full_band_accuracy COMMAND ambika_full_band_accuracy_test)
+	# Full-band accuracy study (production rate against a fine-step reference).
+	add_executable(ambika_full_band_render tests/full_band_render.cc)
+	target_link_libraries(ambika_full_band_render PRIVATE ambika_engine)
 	add_executable(ambika_filter_render tests/filter_render.cc)
 	target_link_libraries(ambika_filter_render PRIVATE ambika_engine)
 	# Level of a held note across the keyboard for every card, mode and

@@ -52,6 +52,14 @@ namespace ambika_plugin::skin
         std::array<std::array<uint8_t, 7>, 128> rows {};
     };
 
+    // Where a skin puts one section of Panel (a frame, the display, the PART
+    // keys...), in 1x window pixels; scale enlarges or shrinks it (0.5 - 2).
+    struct Placement
+    {
+        int x = 0, y = 0;
+        float scale = 1.0f;
+    };
+
     struct Skin
     {
         juce::String id;      // kPanelId, kPixelId or kUserPrefix + folder name
@@ -69,6 +77,18 @@ namespace ambika_plugin::skin
         bool frames = true, strips = true;
         // Pixel: inks drawn as see-through, showing the skin's background art.
         juce::StringArray seeThrough;
+        // Panel skins with their own layout ("layout" in skin.json): the
+        // window size at 1x and where every section goes, for all pages
+        // (modules) and per page ("synth-1", "synth"...: pages). The editor
+        // refuses a layout that leaves any section unplaced, off the window,
+        // or over another (see HardwarePanelView::validateLayout).
+        bool hasLayout = false;
+        int width = 1008, height = 648;
+        std::map<juce::String, Placement> modules;
+        std::map<juce::String, std::map<juce::String, Placement>> pages;
+        // The placement of section `id` on page `pageName` half `half` (1, 2), or null.
+        const Placement* place (const juce::String& pageName, int half, const juce::String& id) const;
+
         // The lettering, if the skin has images/font.png (else built in).
         std::shared_ptr<const Font5> font;
 

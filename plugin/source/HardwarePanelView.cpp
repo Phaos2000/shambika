@@ -262,8 +262,27 @@ namespace ambika_plugin
         setWantsKeyboardFocus (true);
         setTitle ("Shambika hardware panel");
         quarters = logicalQuarters = nearestSize (p.hardwareZoomQuarters());
+        remap = skinData->hasLayout;
         loadGeometry();
         rescan();
+        if (remap)
+        {
+            // A layout that would hide anything is refused: Panel instead.
+            layoutRefused = validateLayout();
+            if (layoutRefused.isNotEmpty())
+            {
+                remap = false;
+                skinData = skin::load (skin::kPanelId);
+                const auto& panelRoles = skin::panelRoles();
+                for (int i = 1; i < kNumInks; ++i)
+                    ink[i] = juce::Colour (panelRoles[(size_t) i - 1].argb);
+                backgrounds.clear();
+                loadGeometry();
+                focusNote = "skin refused: " + layoutRefused;
+                touchTime = juce::Time::getMillisecondCounter();
+            }
+            dirty = true;
+        }
     }
 
     HardwarePanelView::~HardwarePanelView()
@@ -479,7 +498,15 @@ namespace ambika_plugin
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
-        canvas = juce::Image (juce::Image::ARGB, g.W, g.H, false, juce::SoftwareImageType());
+        if (remap)
+        {
+            const auto window = windowAt (big ? 6 : 4);
+            sourceCanvas = juce::Image (juce::Image::ARGB, g.W, g.H, true, juce::SoftwareImageType());
+            overlayCanvas = juce::Image (juce::Image::ARGB, g.W, g.H, true, juce::SoftwareImageType());
+            canvas = juce::Image (juce::Image::ARGB, window.x, window.y, false, juce::SoftwareImageType());
+        }
+        else
+            canvas = juce::Image (juce::Image::ARGB, g.W, g.H, false, juce::SoftwareImageType());
         dirty = true;
     }
 
@@ -511,8 +538,8 @@ namespace ambika_plugin
     juce::Point<int> HardwarePanelView::logicalSizeAt (int requestedQuarters) const
     {
         const int rasterQuarters = dpi::panelRasterQuarters (requestedQuarters, hostPixelScale);
-        if (rasterQuarters <= 0) return sizeAt (requestedQuarters);
-        const auto raster = sizeAt (rasterQuarters);
+        if (rasterQuarters <= 0) return windowAt (requestedQuarters);
+        const auto raster = windowAt (rasterQuarters);
         return { dpi::logicalPixels (raster.x, hostPixelScale), dpi::logicalPixels (raster.y, hostPixelScale) };
     }
     void HardwarePanelView::setHostPixelScale (float scale)
@@ -1209,10 +1236,10 @@ namespace ambika_plugin
             if (! image.isValid() && g.big)
             {
                 const auto small = skinData->image (file + "_1x.png");
-                if (small.getWidth() == kWidth && small.getHeight() == kHeight)
-                    image = small.rescaled (g.W, g.H, juce::Graphics::highResamplingQuality);
+                if (small.getBounds().getBottomRight() == windowAt (4))
+                    image = small.rescaled (windowAt (6).x, windowAt (6).y, juce::Graphics::highResamplingQuality);
             }
-            if (image.getWidth() == g.W && image.getHeight() == g.H)
+            if (image.getBounds().getBottomRight() == windowAt (g.big ? 6 : 4))
             {
                 found = image;
                 break;
@@ -1222,11 +1249,183 @@ namespace ambika_plugin
         return found;
     }
 
+    juce::String HardwarePanelView::pageKeyName() const
+    {
+        static const char* const names[] = { "synth", "mod", "multi", "library", "seq" };
+        const bool aside = page == page_model::kExtras || page == kOptionsPage;
+        return names[juce::jlimit (0, 4, aside ? pageBeforeExtras : page)];
+    }
+
+    int HardwarePanelView::pageHalf() const
+    {
+        const bool aside = page == page_model::kExtras || page == kOptionsPage;
+        return (aside ? subPageBeforeExtras : subPage) + 1;
+    }
+
+    std::vector<HardwarePanelView::Mapped> HardwarePanelView::sections() const
+    {
+        // Every framed section of the page, and the three blocks of row 0.
+        std::vector<Mapped> list {
+            { "PART", sc (26, 26, 148, 116), {} },
+            { "DISPLAY", { g.q (178), g.q (44), g.LCDW, g.LCDH }, {} },
+            { "SETUP", sc (806, 26, 176, 116), {} },
+        };
+        for (const auto& item : drawn)
+            if (item.kind == LayoutItem::frame && item.group == "frames" && item.layer == 0)
+                list.push_back ({ item.id, item.box, {} });
+        return list;
+    }
+
+    void HardwarePanelView::compose()
+    {
+        const auto window = windowAt (g.big ? 6 : 4);
+        if (canvas.getBounds().getBottomRight() != window)
+            canvas = juce::Image (juce::Image::ARGB, window.x, window.y, false, juce::SoftwareImageType());
+        juce::Graphics out (canvas);
+        out.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        const auto art = skinBackground (page == page_model::kExtras || page == kOptionsPage ? pageBeforeExtras : page, pageHalf() - 1);
+        if (art.isValid())
+            out.drawImageAt (art, 0, 0);
+        else
+            out.fillAll (ink[kPlate]);
+
+        // Each section where the skin puts it; one the skin does not name
+        // (validateLayout refuses that, but a state-dependent one could) stays put.
+        mapped.clear();
+        const auto key = pageKeyName();
+        const int half = pageHalf();
+        const float unit = g.big ? 1.5f : 1.0f;
+        for (auto m : sections())
+        {
+            if (const auto* place = skinData->place (key, half, m.id))
+                m.dest = { juce::roundToInt (place->x * unit), juce::roundToInt (place->y * unit),
+                           juce::roundToInt (m.src.getWidth() * place->scale), juce::roundToInt (m.src.getHeight() * place->scale) };
+            else
+                m.dest = m.src;
+            out.drawImage (sourceCanvas, m.dest.getX(), m.dest.getY(), m.dest.getWidth(), m.dest.getHeight(),
+                           m.src.getX(), m.src.getY(), m.src.getWidth(), m.src.getHeight());
+            mapped.push_back (m);
+        }
+
+        // Panels (OPTIONS, EXTRAS, SAVE, editing) centred; a list or the
+        // library's menu moves with the section it opened from.
+        const bool panel = saving || presetEditing || page == page_model::kExtras || page == kOptionsPage;
+        overlayOffset = { (window.x - g.W) / 2, (window.y - g.H) / 2 };
+        if (! panel)
+        {
+            juce::Point<int> anchor (-1, -1);
+            if (listOpen())
+                anchor = listOpener.getCentre();
+            else if (! presetContextArea.isEmpty())
+                anchor = presetContextArea.getPosition();
+            for (const auto& m : mapped)
+                if (m.src.contains (anchor))
+                {
+                    overlayOffset = m.dest.getPosition() - m.src.getPosition();
+                    break;
+                }
+        }
+        out.drawImageAt (overlayCanvas, overlayOffset.x, overlayOffset.y);
+    }
+
+    juce::Point<int> HardwarePanelView::fromWindow (juce::Point<int> p) const
+    {
+        // A press keeps the transform of where it started, so a drag that
+        // leaves its section still moves its control smoothly.
+        const bool held = juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown();
+        const auto viaSection = [this, p] (size_t i)
+        {
+            const auto& m = mapped[i];
+            if (m.dest.isEmpty())
+                return m.src.getPosition();
+            return m.src.getPosition() + juce::Point<int> ((p.x - m.dest.getX()) * m.src.getWidth() / m.dest.getWidth(),
+                                                           (p.y - m.dest.getY()) * m.src.getHeight() / m.dest.getHeight());
+        };
+        if (held && grabbedSection == -2)
+            return p - overlayOffset;
+        if (held && grabbedSection >= 0 && (size_t) grabbedSection < mapped.size())
+            return viaSection ((size_t) grabbedSection);
+        const auto o = p - overlayOffset;
+        if (overlayCanvas.getBounds().contains (o) && overlayCanvas.getPixelAt (o.x, o.y).getAlpha() > 0)
+        {
+            grabbedSection = -2;
+            return o;
+        }
+        for (size_t i = mapped.size(); i-- > 0;)
+            if (mapped[i].dest.contains (p))
+            {
+                grabbedSection = (int) i;
+                return viaSection (i);
+            }
+        grabbedSection = -1;
+        // Between sections: nothing there, unless a panel is open (a click
+        // anywhere outside it closes it, as on Panel).
+        const bool panel = saving || presetEditing || page == page_model::kExtras || page == kOptionsPage;
+        return panel ? o : juce::Point<int> (-100000, -100000);
+    }
+
+    juce::String HardwarePanelView::validateLayout()
+    {
+        for (const auto& problem : skinData->problems)
+            if (problem.startsWith ("layout:"))
+                return problem.fromFirstOccurrenceOf ("layout: ", false, false);
+        const int keptPage = page, keptSub = subPage;
+        juce::String refusal;
+        const float unit = g.big ? 1.5f : 1.0f;
+        for (int p = 0; p <= 4 && refusal.isEmpty(); ++p)
+            for (int sub = 0; sub < 2 && refusal.isEmpty(); ++sub)
+            {
+                page = p;
+                subPage = sub;
+                render();
+                const auto where = pageKeyName() + " page " + juce::String (sub + 1);
+                std::vector<std::pair<juce::String, juce::Rectangle<float>>> placed;
+                for (const auto& m : sections())
+                {
+                    const auto* place = skinData->place (pageKeyName(), sub + 1, m.id);
+                    if (place == nullptr)
+                    {
+                        refusal = m.id + " has no place on the " + where;
+                        break;
+                    }
+                    const juce::Rectangle<float> r ((float) place->x, (float) place->y,
+                                                    m.src.getWidth() / unit * place->scale, m.src.getHeight() / unit * place->scale);
+                    if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                        refusal = m.id + " is too small on the " + where;
+                    else if (r.getX() < 0 || r.getY() < 0 || r.getRight() > (float) skinData->width + 0.5f
+                             || r.getBottom() > (float) skinData->height + 0.5f)
+                        refusal = m.id + " is off the window on the " + where;
+                    for (const auto& [other, o] : placed)
+                        if (refusal.isEmpty() && r.intersects (o) && ! r.getIntersection (o).isEmpty())
+                            refusal = m.id + " covers " + other + " on the " + where;
+                    if (refusal.isNotEmpty())
+                        break;
+                    placed.push_back ({ m.id, r });
+                }
+                // Every control belongs to a section (true of Panel; a guard).
+                const auto all = sections();
+                for (const auto& c : controls)
+                {
+                    if (refusal.isNotEmpty() || c.area.getWidth() >= g.W / 2)
+                        break;
+                    const bool inside = std::any_of (all.begin(), all.end(), [&c] (const Mapped& m) { return m.src.contains (c.area.getCentre()); });
+                    if (! inside)
+                        refusal = "control " + c.label + " is outside every section on the " + where;
+                }
+            }
+        page = keptPage;
+        subPage = keptSub;
+        dirty = true;
+        return refusal;
+    }
+
     void HardwarePanelView::drawStatic (juce::Graphics& gr)
     {
         // Plate: flat black with a lit edge; six screws. A skin's background
         // art for the page shown (under OPTIONS / EXTRAS: the page they opened
         // over) replaces the plate and its edge.
+        if (remap)
+            return;  // the sections are drawn on transparent; compose() puts the background under them
         const bool aside = page == page_model::kExtras || page == kOptionsPage;
         const auto background = skinBackground (aside ? pageBeforeExtras : page, aside ? subPageBeforeExtras : subPage);
         if (background.isValid())
@@ -1827,7 +2026,9 @@ namespace ambika_plugin
         libraryScrollArea = {};
         libraryScrollTrack = {};
         libraryScrollThumb = {};
-        juce::Graphics gr (canvas);
+        if (remap)
+            sourceCanvas.clear (sourceCanvas.getBounds());
+        juce::Graphics gr (remap ? sourceCanvas : canvas);
         gr.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         drawStatic (gr);
         drawLcd (gr);
@@ -1984,28 +2185,41 @@ namespace ambika_plugin
              "program", "loads the next preset");
 
 
+        // With a skin layout, panels and lists are drawn on their own layer.
+        std::unique_ptr<juce::Graphics> overlayGraphics;
+        if (remap)
+        {
+            overlayCanvas.clear (overlayCanvas.getBounds());
+            overlayGraphics = std::make_unique<juce::Graphics> (overlayCanvas);
+            overlayGraphics->setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        }
+        auto& og = overlayGraphics != nullptr ? *overlayGraphics : gr;
+
         // An open OPTIONS or EXTRAS panel sits over the whole panel, row 4 included.
         ++layoutLayer;
         if (! saving && page == page_model::kExtras)
-            extrasPage (gr);
+            extrasPage (og);
         else if (! saving && page == kOptionsPage)
-            optionsPage (gr);
+            optionsPage (og);
 
         // An open drop-down's list sits over everything else.
         ++layoutLayer;
         if (listOpen() && ! saving)
-            drawList (gr);
+            drawList (og);
 
         ++layoutLayer;
         if (saving)
-            savePage (gr);
+            savePage (og);
 
         ++layoutLayer;
         if (presetEditing)
-            drawPresetEdit (gr);
+            drawPresetEdit (og);
 
         ++layoutLayer;
-        drawPresetContext (gr);
+        drawPresetContext (og);
+        overlayGraphics.reset();
+        if (remap)
+            compose();
         syncAccessibility();
         dirty = false;
     }
@@ -3014,7 +3228,7 @@ namespace ambika_plugin
             for (int i = 1; i < kNumSizes; ++i)
             {
                 const int s = kSizes[i];
-                const bool fitsHere = fits (sizeAt (s));
+                const bool fitsHere = fits (windowAt (s));
                 l.choices.push_back ({ sizes[i], logicalQuarters == s });
                 l.actions.push_back ([this, s, fitsHere] { if (fitsHere) setSizeQuarters (s); });
                 l.choiceNotes.push_back (fitsHere ? juce::String() : juce::String ("too large for this screen"));
@@ -3885,7 +4099,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::refresh()
     {
-        const float sharp = sharpTextScaleFor (devicePerCanvas);
+        const float sharp = remap ? 0.0f : sharpTextScaleFor (devicePerCanvas);
         if (! dirty && ! canvas.isNull() && dpi::near (sharp, sharpTextScale))
             return;
         if (sharp > 0.0f)
@@ -3978,7 +4192,8 @@ namespace ambika_plugin
 
     juce::Point<int> HardwarePanelView::toBase (juce::Point<int> p) const
     {
-        return quarters == 8 ? juce::Point<int> (p.x / 2, p.y / 2) : quarters == 3 ? p * 2 : p;
+        p = quarters == 8 ? juce::Point<int> (p.x / 2, p.y / 2) : quarters == 3 ? p * 2 : p;
+        return remap ? fromWindow (p) : p;
     }
 
     const HardwarePanelView::Control* HardwarePanelView::controlAt (juce::Point<int> base) const

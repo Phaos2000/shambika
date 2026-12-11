@@ -78,7 +78,24 @@ namespace ambika_plugin
         static juce::Point<int> sizeAt (int quarters) { return { kWidth * quarters / 4, kHeight * quarters / 4 }; }
         void setSizeQuarters (int quarters, bool remember = true);
         int sizeQuarters() const { return logicalQuarters; }
-        juce::Point<int> rasterSize() const override { return sizeAt (quarters); }
+        juce::Point<int> rasterSize() const override { return windowAt (quarters); }
+        // The window at this size: Panel's, or a skin layout's (Skin.h).
+        juce::Point<int> windowAt (int quarters) const
+        {
+            if (! remap) return sizeAt (quarters);
+            return { skinData->width * quarters / 4, skinData->height * quarters / 4 };
+        }
+        // Why the skin's layout was refused (empty: not refused); Panel is shown instead.
+        juce::String layoutRefusal() const { return layoutRefused; }
+        // Tests: where a point of the unplaced page (canvas pixels) shows in the window.
+        juce::Point<int> toWindow (juce::Point<int> source) const
+        {
+            for (const auto& m : mapped)
+                if (m.src.contains (source))
+                    return m.dest.getPosition() + juce::Point<int> ((source.x - m.src.getX()) * m.dest.getWidth() / m.src.getWidth(),
+                                                                    (source.y - m.src.getY()) * m.dest.getHeight() / m.src.getHeight());
+            return source;
+        }
         void setHostPixelScale (float) override;
         void fitToScreen() override;
         void showOptions() override { showPage (kOptionsPage, 0); }
@@ -335,6 +352,23 @@ namespace ambika_plugin
         juce::Colour ink[kNumInks];
         std::shared_ptr<const skin::Skin> skinData;  // the skin drawn with (colours, pictures)
         std::map<juce::String, juce::Image> backgrounds;  // the skin's background art, by page and scale
+        // A skin layout (Skin.h): the page is drawn as always into
+        // sourceCanvas, open panels and lists into overlayCanvas; compose()
+        // then places each section where the skin says, into canvas. Mouse
+        // points come back through fromWindow().
+        bool remap = false;
+        juce::String layoutRefused;
+        juce::Image sourceCanvas, overlayCanvas;
+        struct Mapped { juce::String id; juce::Rectangle<int> src, dest; };
+        std::vector<Mapped> mapped;          // this drawing's sections, canvas pixels
+        juce::Point<int> overlayOffset;      // where the overlay layer sits
+        mutable int grabbedSection = -1;     // under the pointer at the last move / press (-2: overlay)
+        juce::String pageKeyName() const;    // "synth", "mod"... of the page under any panel
+        int pageHalf() const;                // 1 or 2
+        std::vector<Mapped> sections() const;  // the sections drawn last, unplaced
+        juce::String validateLayout();       // empty: every section placed, inside, apart
+        void compose();
+        juce::Point<int> fromWindow (juce::Point<int>) const;
         juce::Image skinBackground (int page, int subPage);
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;

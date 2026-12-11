@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # Modified 2026 by Phaos: new file, part of Shambika.
-"""Builds the "Hardware" example skin: the real Ambika's look (glossy black
+"""Builds the art of the HARDWARE skin: the real Ambika's look (glossy black
 acrylic, white silkscreen print, black knurled knobs with a white line,
-bicolour LEDs, the yellow-green 40x2 LCD) over Panel's layout, every control
-where it is.
+bicolour LEDs, the yellow-green 40x2 LCD) on the skin's own layout.
 
-    make_hardware_skin.py <guides dir> <out skin dir>
+    make_hardware_skin.py <guides dir> <skin dir>
 
 <guides dir> is the output of `ambika_editor_snapshot <dir> --skin-guides`
-(layout.json). Needs Pillow. A worked example of the skin toolkit: art is
-placed from layout.json, so it follows the panel's layout exactly.
+(layout.json: every section's size and title on each page); <skin dir> holds
+skin.json, whose "layout" says where each section goes. The silkscreen is
+drawn round each section where the layout puts it. Needs Pillow.
 """
 import json, math, os, sys
 from PIL import Image, ImageDraw, ImageFilter
 
-W, H = 1008, 648
+W, H = 1008, 648  # set from the skin layout in main()
 SS = 4  # supersampling for smooth edges
 NAMES = ["synth", "mod", "multi", "library", "seq"]
 
@@ -65,14 +65,35 @@ def print_layer(scale, frames, titles, dividers):
             d.line([(a * s, y * s), (b * s, y * s)], fill=ink, width=lw)
     return layer.resize((round(W * scale), round(H * scale)), Image.LANCZOS)
 
-def background(page, scale):
+FIXED = {"PART": (26, 26, 148, 116), "DISPLAY": (178, 44, 624, 80), "SETUP": (806, 26, 176, 116)}
+
+def place(layout, page, half, sid):
+    for key in (page + "-" + str(half), page):
+        p = layout.get("pages", {}).get(key, {})
+        if sid in p:
+            return p[sid]
+    return layout["modules"].get(sid)
+
+def background(items, layout, page, half, scale):
+    """The plate with a silkscreen outline round every section where the layout puts it."""
     img = plate(scale)
-    frames = [(i["x"], i["y"], i["w"], i["h"]) for i in page if i["kind"] == "frame" and i["group"] == "frames"]
-    titles = [(i["x"], i["y"], i["w"]) for i in page if i["group"] == "frame-titles"]
-    # PART and the logo block are drawn outside the page boxes.
-    frames += [(26, 26, 148, 116), (806, 26, 176, 116)]
-    titles += [(32, 29, 23)]
-    dividers = [(810, 978, 74, 808, 812 + 29 + 4)]  # the SETUP line, broken by its title
+    sections = {i["id"]: (i["x"], i["y"], i["w"], i["h"]) for i in items if i["kind"] == "frame" and i["group"] == "frames"}
+    sections.update(FIXED)
+    src_titles = [(i["x"], i["y"], i["w"]) for i in items if i["group"] == "frame-titles"] + [(32, 29, 23)]
+    frames, titles, dividers = [], [], []
+    for sid, (x, y, w, h) in sections.items():
+        p = place(layout, page, half, sid)
+        k = p[2] if len(p) > 2 else 1.0
+        dx, dy = p[0], p[1]
+        if sid == "DISPLAY":
+            continue  # the LCD draws its own bezel
+        frames.append((dx, dy, round(w * k), round(h * k)))
+        for (tx, ty, tw) in src_titles:
+            if x <= tx <= x + w and abs(ty - (y + 5)) <= 3:
+                titles.append((dx + round((tx - x) * k), dy + round((ty - y) * k), round(tw * k)))
+        if sid == "SETUP":  # the line under the logo, broken by SETUP
+            titles_gap = (dx + 2, dx + 6 + 29 + 4)
+            dividers.append((dx + 4, dx + w - 4, dy + 48, titles_gap[0], titles_gap[1]))
     ink = print_layer(scale, frames, titles, dividers)
     white = Image.new("RGB", img.size, (236, 236, 232))
     img.paste(white, (0, 0), ink)
@@ -127,12 +148,17 @@ def led(size, colour):
 
 def main():
     guides, out = sys.argv[1], sys.argv[2]
-    layout = json.load(open(os.path.join(guides, "layout.json")))["panel"]
+    global W, H
+    guide = json.load(open(os.path.join(guides, "layout.json")))["panel"]
+    layout = json.load(open(os.path.join(out, "skin.json")))["layout"]
+    W, H = layout["width"], layout["height"]
     images = os.path.join(out, "images")
     os.makedirs(images, exist_ok=True)
-    for name, page in layout.items():
+    for name, items in guide.items():
+        page, half = name.rsplit("-", 1)
         for scale, suffix in [(1, "_1x"), (1.5, "_1h5x")]:
-            background(page, scale).save(os.path.join(images, "background-" + name + suffix + ".png"), optimize=True)
+            background(items, layout, page, int(half), scale).save(
+                os.path.join(images, "background-" + name + suffix + ".png"), optimize=True)
     for scale, suffix in [(1, "_1x"), (1.5, "_1h5x")]:
         k = round(48 * scale)
         knob_strip(k).save(os.path.join(images, "knob" + suffix + ".png"), optimize=True)

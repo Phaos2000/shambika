@@ -2,7 +2,10 @@
   "name": "Hardware",
   "author": "Phaos",
   "base": "panel",
-  "panel": { "frames": false, "strips": false },
+  "panel": {
+    "frames": false,
+    "strips": false
+  },
   "colours": {
     "plate": "#0b0c0e",
     "held": "#121316",
@@ -25,5 +28,161 @@
     "keyFaceBottom": "#1c1d20",
     "keyEdgeTop": "#38393d",
     "keyEdgeBottom": "#0e0e10"
+  },
+  "layout": {
+    "width": 1260,
+    "height": 680,
+    "modules": {
+      "PART": [
+        24,
+        14
+      ],
+      "DISPLAY": [
+        318,
+        36
+      ],
+      "SETUP": [
+        1060,
+        14
+      ],
+      "PART SETUP": [
+        136,
+        544
+      ],
+      "PAGE": [
+        632,
+        544
+      ],
+      "PROGRAM": [
+        888,
+        544
+      ]
+    },
+    "pages": {
+      "synth": {
+        "OSC 1": [
+          62,
+          164
+        ],
+        "OSC 2": [
+          302,
+          164
+        ],
+        "MIXER": [
+          542,
+          164
+        ],
+        "VOICE LFO": [
+          1022,
+          164
+        ],
+        "OUT": [
+          1142,
+          164
+        ],
+        "FILTER": [
+          122,
+          284
+        ],
+        "ENV 1": [
+          422,
+          284
+        ],
+        "ENV 2": [
+          662,
+          284
+        ],
+        "ENV 3": [
+          902,
+          284
+        ],
+        "LFO 1": [
+          272,
+          404
+        ],
+        "LFO 2": [
+          512,
+          404
+        ],
+        "LFO 3": [
+          752,
+          404
+        ]
+      },
+      "mod": {
+        "SLOT": [
+          150,
+          164
+        ],
+        "MODIFIERS": [
+          870,
+          164
+        ]
+      },
+      "multi": {
+        "VOICES": [
+          152,
+          164
+        ],
+        "PARTS": [
+          632,
+          164
+        ],
+        "KEY RANGES": [
+          152,
+          404
+        ]
+      },
+      "library": {
+        "TAGS": [
+          152,
+          164
+        ],
+        "#": [
+          392,
+          164
+        ],
+        "ACTIONS": [
+          932,
+          164
+        ],
+        "VERSIONS": [
+          932,
+          373
+        ]
+      },
+      "seq-1": {
+        "ARPEGGIATOR": [
+          152,
+          164
+        ],
+        "LENGTH": [
+          752,
+          164
+        ],
+        "SEQUENCE 1": [
+          152,
+          284
+        ],
+        "SEQUENCE 2": [
+          152,
+          404
+        ]
+      },
+      "seq-2": {
+        "NOTES": [
+          152,
+          164
+        ],
+        "VELOCITY": [
+          152,
+          284
+        ],
+        "GATE": [
+          152,
+          404
+        ]
+      }
+    }
   }
 }

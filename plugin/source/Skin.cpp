@@ -160,6 +160,17 @@ namespace ambika_plugin::skin
         return true;
     }
 
+    const Placement* Skin::place (const juce::String& pageName, int half, const juce::String& id) const
+    {
+        for (const auto& key : { pageName + "-" + juce::String (half), pageName })
+            if (const auto p = pages.find (key); p != pages.end())
+                if (const auto m = p->second.find (id); m != p->second.end())
+                    return &m->second;
+        if (const auto m = modules.find (id); m != modules.end())
+            return &m->second;
+        return nullptr;
+    }
+
     juce::uint32 Skin::colour (const juce::String& role, juce::uint32 fallback) const
     {
         const auto it = colours.find (role);
@@ -274,6 +285,51 @@ namespace ambika_plugin::skin
             s->frames = ! panel->hasProperty ("frames") || (bool) panel->getProperty ("frames");
             s->strips = ! panel->hasProperty ("strips") || (bool) panel->getProperty ("strips");
         }
+        if (auto* layout = json.getProperty ("layout", {}).getDynamicObject())
+        {
+            // [x, y], [x, y, scale] or { "x", "y", "scale" }.
+            const auto placement = [&s] (const juce::String& where, const juce::var& v, Placement& out)
+            {
+                juce::var x, y, scale = 1.0;
+                if (auto* a = v.getArray(); a != nullptr && (a->size() == 2 || a->size() == 3))
+                {
+                    x = (*a)[0]; y = (*a)[1];
+                    if (a->size() == 3) scale = (*a)[2];
+                }
+                else if (auto* o = v.getDynamicObject())
+                {
+                    x = o->getProperty ("x"); y = o->getProperty ("y");
+                    if (o->hasProperty ("scale")) scale = o->getProperty ("scale");
+                }
+                const auto number = [] (const juce::var& n) { return n.isInt() || n.isInt64() || n.isDouble(); };
+                if (! number (x) || ! number (y) || ! number (scale) || (double) scale < 0.5 || (double) scale > 2.0)
+                {
+                    s->problems.add ("layout: " + where + " needs [x, y] or [x, y, scale 0.5-2]");
+                    return false;
+                }
+                out = { juce::roundToInt ((double) x), juce::roundToInt ((double) y), (float) (double) scale };
+                return true;
+            };
+            s->hasLayout = true;
+            s->width = juce::jlimit (640, 2048, layout->hasProperty ("width") ? (int) layout->getProperty ("width") : 1008);
+            s->height = juce::jlimit (400, 1400, layout->hasProperty ("height") ? (int) layout->getProperty ("height") : 648);
+            if (auto* modules = layout->getProperty ("modules").getDynamicObject())
+                for (const auto& m : modules->getProperties())
+                {
+                    Placement p;
+                    if (placement (m.name.toString(), m.value, p))
+                        s->modules[m.name.toString()] = p;
+                }
+            if (auto* pagesObject = layout->getProperty ("pages").getDynamicObject())
+                for (const auto& page : pagesObject->getProperties())
+                    if (auto* sections = page.value.getDynamicObject())
+                        for (const auto& m : sections->getProperties())
+                        {
+                            Placement p;
+                            if (placement (page.name.toString() + " " + m.name.toString(), m.value, p))
+                                s->pages[page.name.toString()][m.name.toString()] = p;
+                        }
+        }
         if (auto* pixelOptions = json.getProperty ("pixel", {}).getDynamicObject())
             if (auto* list = pixelOptions->getProperty ("seeThrough").getArray())
                 for (const auto& v : *list)
@@ -345,6 +401,33 @@ namespace ambika_plugin::skin
             options->setProperty ("frames", s.frames);
             options->setProperty ("strips", s.strips);
             root->setProperty ("panel", juce::var (options));
+        }
+        if (s.hasLayout)
+        {
+            const auto placed = [] (const Placement& p)
+            {
+                juce::Array<juce::var> a { p.x, p.y };
+                if (p.scale != 1.0f)
+                    a.add (p.scale);
+                return juce::var (a);
+            };
+            auto* layout = new juce::DynamicObject();
+            layout->setProperty ("width", s.width);
+            layout->setProperty ("height", s.height);
+            auto* modules = new juce::DynamicObject();
+            for (const auto& [id, p] : s.modules)
+                modules->setProperty (id, placed (p));
+            layout->setProperty ("modules", juce::var (modules));
+            auto* pagesObject = new juce::DynamicObject();
+            for (const auto& [page, sections] : s.pages)
+            {
+                auto* o = new juce::DynamicObject();
+                for (const auto& [id, p] : sections)
+                    o->setProperty (id, placed (p));
+                pagesObject->setProperty (page, juce::var (o));
+            }
+            layout->setProperty ("pages", juce::var (pagesObject));
+            root->setProperty ("layout", juce::var (layout));
         }
         if (! dir.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (juce::var (root)) + "\n"))
             return false;

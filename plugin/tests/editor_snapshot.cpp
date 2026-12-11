@@ -2393,6 +2393,102 @@ int main (int argc, char** argv)
                 }
             check (! same (shot, panel1), example.getFileName() + " draws");
         }
+        {
+            // HARDWARE's own layout: every section moved, and still played by
+            // the mouse where it now is.
+            shell->switchSkin (skin::kAmbikaId, false);
+            auto* hw = dynamic_cast<HardwarePanelView*> (shell->view());
+            check (hw != nullptr && hw->layoutRefusal().isEmpty() && hw->rasterSize() == juce::Point<int> (1260, 680),
+                   "HARDWARE's layout is accepted, window 1260 x 680");
+            hw->setSizeQuarters (4, false);
+            hw->showPage (0, 0);
+            hw->renderImage();
+            std::vector<LayoutItem> items;
+            hw->collectLayout (items);
+            const auto find = [&items] (LayoutItem::Kind kind, const juce::String& id)
+            {
+                for (const auto& item : items)
+                    if (item.kind == kind && item.id == id)
+                        return item.box;
+                return juce::Rectangle<int>();
+            };
+            // Drag CUTOFF up at its new place.
+            auto* cutoff = processor.parameters().getParameter ("filter_cutoff");
+            const auto knobBox = find (LayoutItem::knob, "filter_cutoff");
+            const float before = cutoff->getValue();
+            const auto at = hw->toWindow (knobBox.getCentre());
+            check (! knobBox.isEmpty() && at != knobBox.getCentre(), "CUTOFF has moved");
+            hw->mouseDown (mouseAt (*hw, at, at, false));
+            hw->mouseDrag (mouseAt (*hw, at - juce::Point<int> (0, 40), at, true));
+            hw->mouseUp (mouseAt (*hw, at - juce::Point<int> (0, 40), at, true));
+            check (cutoff->getValue() > before, "dragging CUTOFF where HARDWARE puts it turns it up");
+            // The MOD page key at its new place.
+            hw->renderImage();
+            items.clear();
+            hw->collectLayout (items);
+            juce::Rectangle<int> modKey;
+            for (const auto& item : items)
+                if (item.kind == LayoutItem::button && item.id.containsIgnoreCase ("mod") && item.box.getY() > 500)
+                    modKey = item.box;
+            const auto keyAt = hw->toWindow (modKey.getCentre());
+            hw->mouseDown (mouseAt (*hw, keyAt, keyAt, false));
+            hw->mouseUp (mouseAt (*hw, keyAt, keyAt, false));
+            hw->renderImage();
+            check (! modKey.isEmpty() && hw->debugState().contains ("page=1."), "the MOD key where HARDWARE puts it opens MOD");
+            writePng (hw->renderImage(), dir.getChildFile ("hardware-mod.png"));
+            for (int page : { 2, 3, 4 })
+            {
+                hw->showPage (page, 0);
+                writePng (hw->renderImage(), dir.getChildFile ("hardware-page" + juce::String (page) + ".png"));
+            }
+            hw->showPage (4, 1);
+            writePng (hw->renderImage(), dir.getChildFile ("hardware-page4-2.png"));
+            hw->showPage (0, 0);
+            hw->showOptions();
+            writePng (hw->renderImage(), dir.getChildFile ("hardware-options.png"));
+            hw->showPage (0, 0);
+            hw->openListFor ("osc1_shape");
+            writePng (hw->renderImage(), dir.getChildFile ("hardware-list.png"));
+            hw->closeList();
+            hw->setSizeQuarters (6, false);
+            hw->showPage (0, 0);
+            const auto big = hw->renderImage();
+            check (big.getWidth() == 1890 && big.getHeight() == 1020, "HARDWARE at 1.5x is 1890 x 1020");
+            writePng (big, dir.getChildFile ("hardware-15x.png"));
+            hw->setSizeQuarters (4, false);
+        }
+        {
+            // Layouts that would hide something are refused, with the reason,
+            // and Panel is shown.
+            const auto refusalFor = [&] (const juce::String& name, std::function<void (juce::DynamicObject&)> edit)
+            {
+                const auto folder = skin::userFolder().getChildFile (name);
+                skin::exportTo (*skin::load (skin::kAmbikaId), folder, name);
+                auto json = juce::JSON::parse (folder.getChildFile ("skin.json"));
+                edit (*json.getProperty ("layout", {}).getDynamicObject());
+                folder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (json));
+                shell->switchSkin (juce::String (skin::kUserPrefix) + name, false);
+                auto* view = dynamic_cast<HardwarePanelView*> (shell->view());
+                return view != nullptr ? view->layoutRefusal() : juce::String ("no panel view");
+            };
+            const auto missing = refusalFor ("No OSC 1", [] (juce::DynamicObject& l)
+            {
+                l.getProperty ("pages").getDynamicObject()->getProperty ("synth").getDynamicObject()->removeProperty ("OSC 1");
+            });
+            check (missing.contains ("OSC 1") && missing.contains ("no place"), "a section left out is refused: " + missing);
+            const auto over = refusalFor ("Overlap", [] (juce::DynamicObject& l)
+            {
+                l.getProperty ("pages").getDynamicObject()->getProperty ("synth").getDynamicObject()->setProperty ("OSC 2", juce::Array<juce::var> { 70, 170 });
+            });
+            check (over.contains ("covers"), "sections over each other are refused: " + over);
+            const auto off = refusalFor ("Off", [] (juce::DynamicObject& l)
+            {
+                l.getProperty ("modules").getDynamicObject()->setProperty ("PROGRAM", juce::Array<juce::var> { 1200, 544 });
+            });
+            check (off.contains ("off the window"), "a section off the window is refused: " + off);
+            auto* view = dynamic_cast<HardwarePanelView*> (shell->view());
+            check (view != nullptr && view->rasterSize() == HardwarePanelView::sizeAt (4), "a refused skin shows Panel");
+        }
         shell->switchSkin (skin::kPanelId, false);
         std::printf ("skin checks: %d failure(s)\n", failures);
         return failures ? 1 : 0;

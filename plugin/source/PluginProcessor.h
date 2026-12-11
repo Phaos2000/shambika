@@ -127,7 +127,13 @@ namespace ambika_plugin
         // hardware panel's size in quarter steps (3 = 0.75x, 4, 6 or 8 = 2x): per-user settings
         // like the zoom. Message thread only.
         juce::String theme() const { return themeSetting; }
+        // Switching the look: the built-in skin of that look (a user skin on
+        // the same look is kept).
         void setTheme (const juce::String& id);
+        // The skin (skin::available() id, see Skin.h): a per-user setting. Its
+        // base look is theme(). Message thread only.
+        juce::String skin() const { return skinSetting; }
+        void setSkin (const juce::String& id);
         bool showKnobValues() const { return showKnobValuesSetting; }
         void setShowKnobValues (bool show);
         int hardwareZoomQuarters() const { return hardwareZoomSetting; }
@@ -379,7 +385,9 @@ namespace ambika_plugin
         bool publishingEngineLatency = false;
         std::atomic<int> oversamplingSetting { 2 };  // applied factor for the editor and project state
         juce::uint32 displayColourSetting = 0, ledColourSetting = 0;
-        juce::String themeSetting { "pixel" };
+        juce::String themeSetting { "hardware" };
+        juce::String skinSetting { "panel" };
+        void readSkinSetting (juce::PropertiesFile&);
         bool showKnobValuesSetting = false;
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;

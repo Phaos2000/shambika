@@ -18,6 +18,7 @@
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "PresetEditPopup.h"
+#include "Skin.h"
 #include "ThemeView.h"
 
 namespace ambika_plugin
@@ -327,8 +328,9 @@ namespace ambika_plugin
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        static constexpr int kNumInks = 25;  // must match kInks in the .cpp
+        static constexpr int kNumInks = 25;  // ink 0 (transparent) + skin::kPanelInkRoles
         juce::Colour ink[kNumInks];
+        std::shared_ptr<const skin::Skin> skinData;  // the skin drawn with (colours, pictures)
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;

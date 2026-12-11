@@ -1,0 +1,28 @@
+{
+  "name": "Midnight",
+  "author": "Phaos",
+  "base": "panel",
+  "colours": {
+    "plate": "#06080c",
+    "held": "#0d1018",
+    "field": "#141a24",
+    "body": "#1e2430",
+    "lit": "#3a4458",
+    "lcdBack": "#02060c",
+    "lcdOff": "#0a1a2a",
+    "lcdOn": "#6ad0ff",
+    "accent": "#3cc8f0",
+    "accentDim": "#10303c",
+    "activity": "#f0a03c",
+    "tintWarm": "#3a2a5a",
+    "tintCool": "#1e4a6a",
+    "tintSlate": "#2a3060",
+    "tintSequence": "#4a2a5a",
+    "tintMulti": "#1e5060",
+    "tintConfig": "#283048",
+    "keyFaceTop": "#262c38",
+    "keyFaceBottom": "#1a1e28",
+    "keyEdgeTop": "#303848",
+    "keyEdgeBottom": "#0c0e14"
+  }
+}

@@ -1,0 +1,309 @@
+// Modified 2026 by Phaos: new file, part of Shambika.
+
+#include "Skin.h"
+
+#include "PixelGfx.h"
+#include "PresetManager.h"
+#include "ThemePalette.h"
+#include "ThemeView.h"
+#include "ShambikaHardware.h"
+
+namespace ambika_plugin::skin
+{
+    namespace
+    {
+        constexpr const palette::Theme& kHw = palette::kHardware;
+
+        juce::String hex (juce::uint32 argb)
+        {
+            const bool opaque = (argb >> 24) == 0xff;
+            return "#" + juce::String::toHexString ((juce::int64) (opaque ? (argb & 0xffffff) : argb))
+                             .paddedLeft ('0', opaque ? 6 : 8).toLowerCase();
+        }
+
+        std::shared_ptr<Skin> builtIn (const juce::String& id)
+        {
+            auto s = std::make_shared<Skin>();
+            s->id = id;
+            s->author = "Phaos";
+            if (id == kPixelId) { s->name = "Pixel"; s->base = themes::pixel; }
+            else                { s->id = kPanelId; s->name = "Panel"; s->base = themes::hardware; }
+            return s;
+        }
+
+        const std::vector<Role>& rolesFor (const juce::String& base)
+        {
+            return base == themes::pixel ? pixelRoles() : panelRoles();
+        }
+    }
+
+    const std::vector<Role>& panelRoles()
+    {
+        static const std::vector<Role> roles {
+            { "outline",          0xff000000, "outlines and the darkest shadows" },
+            { "plate",            0xff0a0b0d, "panel ground; text on lit keys" },
+            { "held",             0xff131518, "module faces, list backgrounds" },
+            { "field",            0xff1c1f23, "value fields, the selected list line" },
+            { "body",             0xff272a2e, "unlit keys and chips, bar bodies" },
+            { "lit",              kHw.neutralStrip, "frame lines and table rules" },
+            { "grey",             kHw.dimLegend, "dim legends, inactive keys" },
+            { "legend",           0xfff6f6f2, "legends, lit keys, the value cursor" },
+            { "white",            0xffffffff, "pure white highlights" },
+            { "lcdBack",          0xff0b0f04, "display background" },
+            { "lcdOff",           0xff1b2607, "display: unlit dots" },
+            { "lcdOn",            0xffb4e61e, "display: lit dots, HELP headings" },
+            { "green",            0xff3cdc3c, "spare green (OK marks)" },
+            { "accent",           kHw.accent, "accent: selections, lit LEDs' meaning" },
+            { "warning",          kHw.warning, "warnings, clipping" },
+            { "accentDim",        kHw.accentDim, "dim accent (backgrounds of selections)" },
+            { "activity",         kHw.activity, "note activity, second states (blue LEDs)" },
+            { "tintWarm",         kHw.tintWarm, "section strips: oscillators, mixer" },
+            { "tintCool",         kHw.tintCool, "section strips: filter, voice LFO, out" },
+            { "tintSlate",        kHw.tintSlate, "section strips: envelopes, LFOs, modulation" },
+            { "tintSequence",     kHw.tintSequence, "section strips: arpeggiator, sequencer" },
+            { "tintMulti",        kHw.tintMulti, "section strips: voices" },
+            { "tintConfig",       kHw.tintConfig, "section strips: settings, library, options" },
+            { "librarySecondary", 0xffb8bbc0, "second-line text in the library" },
+            { "keyFaceTop",       0xff303338, "key sprite: face, top" },
+            { "keyFaceBottom",    0xff222428, "key sprite: face, bottom" },
+            { "keyEdgeTop",       0xff373a3f, "key sprite: top edge" },
+            { "keyEdgeBottom",    0xff17181b, "key sprite: bottom edge" },
+        };
+        return roles;
+    }
+
+    const std::vector<Role>& pixelRoles()
+    {
+        static const std::vector<Role> roles = []
+        {
+            const char* const names[pixel::kNumInks][2] = {
+                { "black", "outlines, the darkest ground" },
+                { "dark1", "faceplate ground" },
+                { "dark2", "wells, frames" },
+                { "dark3", "raised parts, knob bodies" },
+                { "mid", "dim text, knob markings" },
+                { "light", "legends" },
+                { "white", "bright text, highlights" },
+                { "displayOff", "display: unlit dots (the COLOURS display pick replaces it)" },
+                { "displayHalo", "display: glow (the COLOURS display pick replaces it)" },
+                { "displayOn", "display: lit dots (the COLOURS display pick replaces it)" },
+                { "ledOff", "LED unlit (the COLOURS LED pick replaces it)" },
+                { "ledOn", "LED lit (the COLOURS LED pick replaces it)" },
+                { "woodDark", "section frames in some header styles" },
+                { "woodLight", "spare" },
+                { "accent", "accent: selections, the additions mark" },
+                { "navy", "section frames in some header styles" },
+                { "accentDim", "dim accent" },
+                { "tintWarm", "section strips: oscillators, mixer" },
+                { "tintCool", "section strips: filter, voice LFO, out" },
+                { "tintSlate", "section strips: envelopes, LFOs, modulation" },
+                { "tintSequence", "section strips: arpeggiator, sequencer" },
+                { "tintMulti", "section strips: voices" },
+                { "keyFace", "key faces" },
+                { "keyEdge", "key edges" },
+            };
+            std::vector<Role> r;
+            for (int i = 0; i < pixel::kNumInks; ++i)
+                r.push_back ({ names[i][0], pixel::defaultArgb (i), names[i][1] });
+            return r;
+        }();
+        return roles;
+    }
+
+    const std::vector<Picture>& panelPictures()
+    {
+        static const std::vector<Picture> pictures {
+            { "knob",      "knob filmstrip: 31 square frames stacked top to bottom, minimum first" },
+            { "knobdata",  "the DATA encoder: one square frame" },
+            { "key",       "a key, up (its face is then painted with the keyFace/keyEdge colours: set those to #00000000 to keep your own face)" },
+            { "keydown",   "a key, held down" },
+            { "ledoff",    "LED, unlit" },
+            { "ledorange", "LED, lit" },
+            { "ledactivity", "LED, note activity (optional: without it, the built-in lit LED in the activity colour)" },
+            { "ledred",    "LED, red (warnings)" },
+            { "screw",     "corner screw" },
+            { "logo",      "the logo, top left" },
+        };
+        return pictures;
+    }
+
+    bool parseColour (const juce::String& text, juce::uint32& out)
+    {
+        auto t = text.trim();
+        if (! t.startsWithChar ('#'))
+            return false;
+        t = t.substring (1);
+        if ((t.length() != 6 && t.length() != 8) || ! t.containsOnly ("0123456789abcdefABCDEF"))
+            return false;
+        out = (juce::uint32) t.getHexValue64();
+        if (t.length() == 6)
+            out |= 0xff000000u;
+        return true;
+    }
+
+    juce::uint32 Skin::colour (const juce::String& role, juce::uint32 fallback) const
+    {
+        const auto it = colours.find (role);
+        return it != colours.end() ? it->second : fallback;
+    }
+
+    juce::Image Skin::image (const juce::String& file) const
+    {
+        if (folder == juce::File())
+            return {};
+        const auto f = folder.getChildFile ("images").getChildFile (file);
+        if (! f.existsAsFile() || f.getSize() > 16 * 1024 * 1024)
+            return {};
+        auto image = juce::ImageFileFormat::loadFrom (f);
+        if (! image.isValid())
+            return {};
+        return juce::SoftwareImageType().convert (image.convertedToFormat (juce::Image::ARGB));
+    }
+
+    juce::File userFolder() { return PresetManager::userFolder().getChildFile ("Skins"); }
+
+    juce::StringArray available()
+    {
+        juce::StringArray ids { kPanelId, kPixelId };
+        juce::StringArray names;
+        for (const auto& d : userFolder().findChildFiles (juce::File::findDirectories, false))
+            if (d.getChildFile ("skin.json").existsAsFile())
+                names.add (d.getFileName());
+        names.sortNatural();
+        for (const auto& n : names)
+            ids.add (kUserPrefix + n);
+        return ids;
+    }
+
+    std::shared_ptr<const Skin> load (const juce::String& id)
+    {
+        if (! id.startsWith (kUserPrefix))
+            return builtIn (id);
+
+        const auto folder = userFolder().getChildFile (id.fromFirstOccurrenceOf (kUserPrefix, false, false));
+        const auto file = folder.getChildFile ("skin.json");
+        if (! file.existsAsFile())
+            return builtIn (kPanelId);
+
+        auto s = std::make_shared<Skin>();
+        s->id = id;
+        s->folder = folder;
+        s->name = folder.getFileName();
+        const auto json = juce::JSON::parse (file);
+        if (! json.isObject())
+        {
+            s->base = themes::hardware;
+            s->problems.add ("skin.json is not valid JSON");
+            return s;
+        }
+        if (const auto n = json.getProperty ("name", {}).toString().trim(); n.isNotEmpty())
+            s->name = n.substring (0, 24);
+        s->author = json.getProperty ("author", {}).toString().substring (0, 40);
+        const auto base = json.getProperty ("base", "panel").toString().trim().toLowerCase();
+        s->base = base == "pixel" ? themes::pixel : themes::hardware;
+        if (base != "pixel" && base != "panel")
+            s->problems.add ("base \"" + base + "\" unknown: panel used");
+
+        const auto& roles = rolesFor (s->base);
+        if (auto* colours = json.getProperty ("colours", {}).getDynamicObject())
+            for (const auto& p : colours->getProperties())
+            {
+                const auto role = p.name.toString();
+                const bool known = std::any_of (roles.begin(), roles.end(),
+                                                [&] (const Role& r) { return role == r.name; });
+                juce::uint32 c = 0;
+                if (! known)
+                    s->problems.add ("unknown colour role " + role);
+                else if (! parseColour (p.value.toString(), c))
+                    s->problems.add (role + ": not a #rrggbb colour");
+                else
+                    s->colours[role] = c;
+            }
+        return s;
+    }
+
+    juce::String baseOf (const juce::String& id)
+    {
+        if (id == kPixelId) return themes::pixel;
+        if (! id.startsWith (kUserPrefix)) return themes::hardware;
+        return load (id)->base;
+    }
+
+    bool exportTo (const Skin& s, const juce::File& dir, const juce::String& name)
+    {
+        if (! dir.createDirectory())
+            return false;
+        const bool pixelBase = s.base == themes::pixel;
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("name", name);
+        root->setProperty ("author", s.author);
+        root->setProperty ("base", pixelBase ? "pixel" : "panel");
+        auto* colours = new juce::DynamicObject();
+        for (const auto& r : rolesFor (s.base))
+            colours->setProperty (r.name, hex (s.colour (r.name, r.argb)));
+        root->setProperty ("colours", juce::var (colours));
+        if (! dir.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (juce::var (root)) + "\n"))
+            return false;
+
+        if (pixelBase)
+            return true;
+        const auto images = dir.getChildFile ("images");
+        if (! images.createDirectory())
+            return false;
+        // The files are copied byte for byte, never decoded and saved again:
+        // re-encoding would round the soft edges of the pictures.
+        for (const auto& p : panelPictures())
+            for (const char* scale : { "_1x.png", "_1h5x.png" })
+            {
+                const juce::String file = juce::String (p.stem) + scale;
+                const auto out = images.getChildFile (file);
+                const auto own = s.folder == juce::File() ? juce::File()
+                                                          : s.folder.getChildFile ("images").getChildFile (file);
+                if (own.existsAsFile() && s.image (file).isValid())
+                {
+                    if (own != out && ! own.copyFileTo (out))
+                        return false;
+                    continue;
+                }
+                int size = 0;
+                const char* data = ShambikaHardware::getNamedResource (file.replaceCharacter ('.', '_').toRawUTF8(), size);
+                if (data != nullptr && ! out.replaceWithData (data, (size_t) size))
+                    return false;
+            }
+        return true;
+    }
+
+    juce::File exportFolderFor (const Skin& s)
+    {
+        const auto base = juce::File::createLegalFileName (s.name + " copy");
+        auto dir = userFolder().getChildFile (base);
+        for (int n = 2; dir.exists() && n < 1000; ++n)
+            dir = userFolder().getChildFile (base + " " + juce::String (n));
+        return dir;
+    }
+
+    juce::String nextId (const juce::String& current)
+    {
+        const auto ids = available();
+        const int at = ids.indexOf (current);
+        return ids[(at + 1) % ids.size()];
+    }
+
+    juce::String exportCopy (const Skin& s)
+    {
+        if (! userFolder().createDirectory())
+            return {};
+        const auto dir = exportFolderFor (s);
+        if (! exportTo (s, dir, s.name + " copy"))
+            return {};
+        return kUserPrefix + dir.getFileName();
+    }
+
+    void openUserFolder()
+    {
+        if (testNoFileChooser) { ++testFolderChooserRequests; return; }
+        const auto dir = userFolder();
+        if (dir.createDirectory())
+            dir.startAsProcess();
+    }
+}

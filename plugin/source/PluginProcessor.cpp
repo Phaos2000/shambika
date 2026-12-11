@@ -1,6 +1,7 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "PluginProcessor.h"
+#include "Skin.h"
 #include <cstring>
 
 #include "PluginEditor.h"
@@ -183,12 +184,34 @@ namespace ambika_plugin
         const juce::String t = id == "hardware" ? "hardware" : "pixel";
         if (themeSetting == t)
             return;
+        setSkin (t == "hardware" ? skin::kPanelId : skin::kPixelId);
+    }
+
+    void AmbikaAudioProcessor::setSkin (const juce::String& id)
+    {
+        const auto t = skin::baseOf (id);
+        if (skinSetting == id && themeSetting == t)
+            return;
+        skinSetting = id;
         themeSetting = t;
         prepareUserSettings();
         auto settings = openUserSettings();
+        settings->setValue ("skin", id);
         settings->setValue ("theme", t);
         if (! settings->containsKey ("showKnobValues"))
             showKnobValuesSetting = t == "hardware";
+    }
+
+    // The saved skin; before skins, the saved theme picked the built-in one.
+    void AmbikaAudioProcessor::readSkinSetting (juce::PropertiesFile& settings)
+    {
+        if (settings.containsKey ("skin"))
+            skinSetting = settings.getValue ("skin");
+        else
+            skinSetting = settings.getValue ("theme", "hardware") == "pixel" ? skin::kPixelId : skin::kPanelId;  // Panel is the default
+        if (! skin::available().contains (skinSetting))
+            skinSetting = skin::kPanelId;
+        themeSetting = skin::baseOf (skinSetting);
     }
 
     void AmbikaAudioProcessor::setShowKnobValues (bool show)
@@ -471,7 +494,7 @@ namespace ambika_plugin
         oversamplingSetting = openUserSettings()->getIntValue ("oversampling", 2) >= 4 ? 4 : 2;
         displayColourSetting = (juce::uint32) openUserSettings()->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
-        themeSetting = openUserSettings()->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        readSkinSetting (*openUserSettings());
         showKnobValuesSetting = openUserSettings()->getBoolValue ("showKnobValues", themeSetting == "hardware");
         {
             // Older settings saved half steps (2, 3, 4) as "hardwareZoomHalves".
@@ -2084,7 +2107,7 @@ namespace ambika_plugin
         auto settings = openUserSettings();
         displayColourSetting = (juce::uint32) settings->getValue ("displayColour").getHexValue32() & 0xffffff;
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
-        themeSetting = settings->getValue ("theme", "pixel") == "hardware" ? "hardware" : "pixel";
+        readSkinSetting (*settings);
         showKnobValuesSetting = settings->getBoolValue ("showKnobValues", themeSetting == "hardware");
         presetSortSetting = presetSortOf (*settings);
         defaultCardSetting = juce::jlimit (0, kNumVoiceCards - 1, settings->getIntValue ("defaultCard", 0));

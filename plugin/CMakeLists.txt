@@ -665,6 +665,7 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/AmbikaImport.cpp
 		source/AmbikaImport.h
 		source/PixelGfx.cpp
+		source/Skin.cpp
 		source/PixelGfx.h
 		source/PluginParameters.cpp
 		source/PluginParameters.h
@@ -794,6 +795,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			tests/preset_test.cpp
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
+			source/Skin.cpp
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
@@ -830,6 +832,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			tests/multitimbral_test.cpp
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
+			source/Skin.cpp
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
@@ -872,6 +875,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			tests/render_baseline.cpp
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
+			source/Skin.cpp
 			source/PluginEditor.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
@@ -902,6 +906,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			tests/editor_snapshot.cpp
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
+			source/Skin.cpp
 			source/PluginParameters.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
@@ -934,6 +939,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			tests/ui_test.cpp
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
+			source/Skin.cpp
 			source/PluginParameters.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
@@ -971,6 +977,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/extras" --extras-check)
 		add_test(NAME ambika_ui_help COMMAND ambika_editor_snapshot
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/help" --help-shots)
+		add_test(NAME ambika_ui_skins COMMAND ambika_editor_snapshot
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/skins" --skin-check "${CMAKE_CURRENT_SOURCE_DIR}/skins/Midnight")
 		add_test(NAME ambika_ui_layout_selftest COMMAND ambika_ui_test --release-layout-selftest)
 		add_test(NAME ambika_ui_release_interactions COMMAND ambika_ui_test --release-interactions)
 		add_test(NAME ambika_ui_midi_slots COMMAND ambika_editor_snapshot

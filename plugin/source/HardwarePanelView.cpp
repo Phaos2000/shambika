@@ -24,15 +24,8 @@ namespace ambika_plugin
 {
     namespace
     {
-        // The theme's inks (index 0 is transparent); the roles come from the
-        // shared palette table (ThemePalette.h).
-        constexpr const palette::Theme& kTheme = palette::kHardware;
-        constexpr juce::uint32 kInks[25] = {
-            0x00000000, 0xff000000, 0xff0a0b0d, 0xff131518, 0xff1c1f23, 0xff272a2e, kTheme.neutralStrip, kTheme.dimLegend,
-            0xfff6f6f2, 0xffffffff, 0xff0b0f04, 0xff1b2607, 0xffb4e61e, 0xff3cdc3c, kTheme.accent, kTheme.warning,
-            kTheme.accentDim, kTheme.activity, kTheme.tintWarm, kTheme.tintCool, kTheme.tintSlate,
-            kTheme.tintSequence, kTheme.tintMulti, kTheme.tintConfig, 0xffb8bbc0,
-        };
+        // The theme's inks (index 0 is transparent) come from the skin; the
+        // built-in values are skin::panelRoles().
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
                    kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
                    kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22, kTintConfig = 23,
@@ -257,9 +250,14 @@ namespace ambika_plugin
     HardwarePanelView::HardwarePanelView (AmbikaAudioProcessor& p)
         : audioProcessor (p)
     {
-        static_assert (kNumInks == sizeof (kInks) / sizeof (kInks[0]), "Palette size mismatch");
-        for (int i = 0; i < kNumInks; ++i)
-            ink[i] = juce::Colour (kInks[i]);
+        static_assert (kNumInks == skin::kPanelInkRoles + 1, "Palette size mismatch");
+        skinData = skin::load (p.skin());
+        if (skinData->base != themes::hardware)
+            skinData = skin::load (skin::kPanelId);
+        ink[0] = juce::Colour (0x00000000);
+        const auto& roles = skin::panelRoles();
+        for (int i = 1; i < kNumInks; ++i)
+            ink[i] = juce::Colour (skinData->colour (roles[(size_t) i - 1].name, roles[(size_t) i - 1].argb));
         setOpaque (true);
         setWantsKeyboardFocus (true);
         setTitle ("Shambika hardware panel");
@@ -421,7 +419,16 @@ namespace ambika_plugin
         g.H = g.q (kHeight);
 
         const juce::String s = big ? "_1h5x_png" : "_1x_png";
-        const auto get = [&s] (const char* base) { return load ((juce::String (base) + s).toRawUTF8()); };
+        // A skin's picture replaces the built-in one only at exactly the same
+        // size: the layout is fixed, a skin changes looks only.
+        const auto get = [this, &s, big] (const char* base)
+        {
+            auto builtIn = load ((juce::String (base) + s).toRawUTF8());
+            const auto own = skinData->image (juce::String (base) + (big ? "_1h5x.png" : "_1x.png"));
+            if (own.isValid() && own.getBounds() == builtIn.getBounds())
+                return own;
+            return builtIn;
+        };
         sprites.knob = get ("knob");
         sprites.knobData = get ("knobdata");
         sprites.key = get ("key");
@@ -434,15 +441,22 @@ namespace ambika_plugin
             sprites.key = sprites.key.convertedToFormat (juce::Image::ARGB);
             juce::Graphics kg (sprites.key);
             const int t = g.T, w = sprites.key.getWidth(), steps = (g.KH - 2 * t) / t;
-            const juce::Colour top (0x30, 0x33, 0x38), bottom (0x22, 0x24, 0x28);
+            const auto role = [this] (const char* name)
+            {
+                for (const auto& r : skin::panelRoles())
+                    if (juce::String (r.name) == name)
+                        return juce::Colour (skinData->colour (name, r.argb));
+                return juce::Colour();
+            };
+            const auto top = role ("keyFaceTop"), bottom = role ("keyFaceBottom");
             for (int step = 0; step < steps; ++step)
             {
                 const float f = steps > 1 ? (float) step / (float) (steps - 1) : 0.0f;
                 auto c = top.interpolatedWith (bottom, f);
                 if (step == 0)
-                    c = juce::Colour (0x37, 0x3a, 0x3f);
+                    c = role ("keyEdgeTop");
                 else if (step == steps - 1)
-                    c = juce::Colour (0x17, 0x18, 0x1b);
+                    c = role ("keyEdgeBottom");
                 kg.setColour (c);
                 kg.fillRect (t, t + step * t, w - 2 * t, t);
             }
@@ -453,7 +467,15 @@ namespace ambika_plugin
         // activity and second states in blue, distinct for red-green colour
         // blindness (M101).
         sprites.ledOn = get ("ledorange");
-        sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (kTheme.activity));
+        {
+            // The activity LED: the skin's own ledactivity picture if it has one
+            // (same size as the LEDs), else the built-in orange LED in the
+            // activity colour (recolouredLed reads an orange picture).
+            const auto own = skinData->image (juce::String ("ledactivity") + (big ? "_1h5x.png" : "_1x.png"));
+            sprites.ledActivity = own.isValid() && own.getBounds() == sprites.ledOn.getBounds()
+                                      ? own
+                                      : recolouredLed (load ((juce::String ("ledorange") + s).toRawUTF8()), ink[kActivity]);
+        }
         sprites.ledRed = get ("ledred");
         sprites.screw = get ("screw");
         sprites.logo = get ("logo");
@@ -2764,11 +2786,32 @@ namespace ambika_plugin
             lines.push_back (l);
         }
         {
+            // Skins change the look only (Skin.h). NEXT steps through PANEL,
+            // PIXEL and the user skins; RELOAD rereads the skin's files after
+            // an edit; EXPORT copies the skin, every colour and picture, into
+            // the skins folder (then shows the copy); FOLDER opens that folder.
+            const auto next = skin::nextId (skinData->id);
+            const auto nextName = skin::load (next)->name;
             ListLine l;
-            l.name = "THEME";
-            l.note = "PIXEL = THE DISPLAY FACEPLATE";
-            l.choices = { { "PIXEL", false }, { "PANEL", true } };
-            l.actions = { [this] { if (onThemeRequest) onThemeRequest (themes::pixel); }, [] {} };
+            l.name = "SKIN";
+            l.note = "NOW: " + upper (skinData->name)
+                     + (skinData->problems.isEmpty() ? juce::String()
+                                                     : " - " + upper (skinData->problems[0])).substring (0, 40);
+            l.choices = { { "NEXT", false }, { "RELOAD", false }, { "EXPORT", false }, { "FOLDER", false } };
+            l.actions = { [this, next] { if (onSkinRequest) onSkinRequest (next); },
+                          [this] { if (onSkinRequest) onSkinRequest (skinData->id); },
+                          [this]
+                          {
+                              const auto copy = skin::exportCopy (*skinData);
+                              if (copy.isNotEmpty() && onSkinRequest)
+                                  onSkinRequest (copy);
+                          },
+                          [] { skin::openUserFolder(); } };
+            l.choiceNotes = { "next skin: " + nextName,
+                              "reread " + skinData->name + " from its files",
+                              "copy " + skinData->name + " into the skins folder, ready to edit",
+                              skin::userFolder().getFullPathName() };
+            l.greyed = { false, skinData->builtIn(), false, false };
             lines.push_back (l);
         }
         {

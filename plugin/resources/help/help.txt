@@ -43,7 +43,7 @@ panel| - (1) PART: the part you are editing; its light is on. The light of anoth
 pixel| - (1) PART: the part you are editing. Every page shows this part's settings.
 panel| - (2) The display: the part, its program (a * marks unsaved changes), the page, and the control you touched last with its value.
 pixel| - (2) The displays: on the left the control you touched last and its neighbours; on the right the part's program name (a * marks unsaved changes) and tags.
-panel| - (3) The logo: opens ABOUT. Shift-click turns the display into a scope of the section you touched last (Shift-click again to go back); Ctrl-click (Cmd-click on a Mac) switches to the pixel theme.
+panel| - (3) The logo: opens ABOUT. Shift-click turns the display into a scope of the section you touched last (Shift-click again to go back); Ctrl-click (Cmd-click on a Mac) switches to the PIXEL skin.
 pixel| - (3) The logo: opens ABOUT.
 - (4) SETUP: OPTIONS (the plug-in's settings) and EXTRAS (the features the hardware does not have).
 - (5) The page: the sound or setup of the edited part.
@@ -340,7 +340,7 @@ panel| The line at the top of the page explains the line under the mouse.
 @ OPTIONS
 # OPTIONS
 ! options
-- THEME: PANEL or PIXEL.
+- SKIN: the plug-in's look. PANEL is the default, PIXEL the pixel faceplate; skins you add show up here too. NEXT goes to the next skin, RELOAD rereads the skin's files after you edit them, EXPORT copies the skin shown into your skins folder (Documents/Shambika/Skins) as a starting point for your own and switches to the copy, FOLDER opens that folder. A skin changes colours and pictures only, never where things are. See SKINNING.md in the plug-in's docs.
 pixel| - SIZE: the window size: 1X, 1.5X, 2X or 3X. A size too big for the screen is struck through.
 panel| - SIZE: the window size: 1X, 1.5X or 2X. A size too big for the screen is struck through.
 panel| - KNOB VALUES: the numbers under the knobs, on or off.

@@ -157,6 +157,9 @@ namespace ambika_plugin
         std::function<void()> onPreferredSizeChanged;
         std::function<void (const juce::String&)> onThemeRequest;
         std::function<void (const juce::String&)> onDirectThemeRequest;
+        // A skin id (Skin.h): the shell remakes the view with it, even when it
+        // is the skin shown (RELOAD), and keeps the options open.
+        std::function<void (const juce::String&)> onSkinRequest;
         // Set by the shell: whether a window of this size fits the usable area
         // of the display the editor is on, with room left for the host's frame.
         // Unset (tools, tests): everything fits.
@@ -168,7 +171,7 @@ namespace ambika_plugin
 
     namespace themes
     {
-        inline const char* const pixel = "pixel";        // the pixel faceplate (default)
-        inline const char* const hardware = "hardware";  // the hardware panel sprites
+        inline const char* const pixel = "pixel";        // the pixel faceplate (the PIXEL skin)
+        inline const char* const hardware = "hardware";  // the hardware panel sprites (default, the PANEL skin)
     }
 }

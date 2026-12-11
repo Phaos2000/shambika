@@ -32,6 +32,8 @@ namespace ambika_plugin
         // Switches at once (tools and tests); the views ask through
         // onThemeRequest, which switches asynchronously.
         void switchTheme (const juce::String& id, bool keepOptions = true);
+        // Remakes the view with this skin (Skin.h), even the one shown (RELOAD).
+        void switchSkin (const juce::String& id, bool keepOptions = true);
         // Off: every size counts as fitting (tests, so results do not depend
         // on the screen of the machine they run on).
         static inline bool checkScreen = true;
@@ -54,6 +56,7 @@ namespace ambika_plugin
 
         AmbikaAudioProcessor& audioProcessor;
         std::unique_ptr<ThemeView> current;
+        juce::String installedSkin;  // the skin `current` was made with
         float appliedPixelScale = 1.0f;
         juce::Rectangle<int> lastWorkArea;
         bool fittedWhenShown = false;  // fitted again once on the real display

@@ -7,6 +7,7 @@
 #include "MidiSlotMenu.h"
 #include "Scope.h"
 #include "ThemePalette.h"
+#include "Skin.h"
 
 #include <cstring>
 
@@ -134,6 +135,17 @@ namespace ambika_plugin
         buildPlate();
         refreshLibrary();
         setSize (scaled (canvasWidth), scaled (canvasHeight));
+        {
+            // The skin's inks under the COLOURS display and LED picks.
+            skinData = skin::load (p.skin());
+            if (skinData->base != themes::pixel)
+                skinData = skin::load (skin::kPixelId);
+            std::array<juce::uint32, pixel::kNumInks> inks {};
+            const auto& roles = skin::pixelRoles();
+            for (int i = 0; i < pixel::kNumInks; ++i)
+                inks[(size_t) i] = skinData->colour (roles[(size_t) i].name, roles[(size_t) i].argb);
+            palette.setBase (inks);
+        }
         shufflePalettes();
         applyTint();
         render();
@@ -3231,8 +3243,8 @@ namespace ambika_plugin
         // top-left corner at the OPTIONS key, moved left only as far as the
         // window needs.
         // The last row has no keys: the preset folder's path, under its keys.
-        static const char* const captions[] = { "theme", "size", "oversamp", "voices on", "cards", "jumper", "preset cards", "colours", "presets", "program rx", "import as", "info" };
-        static const juce::StringArray rowLabels[] = { { "PIXEL", "PANEL" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
+        static const char* const captions[] = { "skin", "size", "oversamp", "voices on", "cards", "jumper", "preset cards", "colours", "presets", "program rx", "import as", "info" };
+        static const juce::StringArray rowLabels[] = { { "NEXT", "RELOAD", "EXPORT", "FOLDER" }, { "1X", "1.5X", "2X", "3X" }, { "2X", "4X" },
                                                        { "PART 1", "PARTS 1-2", "PARTS 1-6" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
                                                        { "4-POLE", "2-POLE" }, { "IGNORE", "LOAD" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
@@ -3257,7 +3269,8 @@ namespace ambika_plugin
         const int x = juce::jmin (keyX, kRight - w);
         addBackdrop ([this] { dialog = Dialog::None; });
         addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
-        popupPanel (x, y, w, h, "OPTIONS");
+        popupPanel (x, y, w, h, "OPTIONS", "SKIN: " + skinData->name.toUpperCase().substring (0, 16)
+                                               + (skinData->problems.isEmpty() ? "" : " (!)"));
         const int cx = x + 2 * layout::kInset, bx = cx + captionW + layout::kInset;
         auto row = [&] (int r, const juce::String& caption, const juce::StringArray& labels, int on,
                         std::function<void (int)> pick)
@@ -3276,10 +3289,29 @@ namespace ambika_plugin
             if (zoomHalves == halves[i])
                 zoomIndex = i;
         // The same rows, in the same order, as the hardware OPTIONS page.
-        row (0, "theme", { "PIXEL", "PANEL" }, 0, [this] (int i)
+        // Skins change the look only (Skin.h): NEXT steps through PANEL, PIXEL
+        // and the user skins, RELOAD rereads this skin's files, EXPORT copies
+        // it (every colour) into the skins folder and shows the copy, FOLDER
+        // opens that folder. The skin's name is in the title band.
+        row (0, "skin", rowLabels[0], -1, [this] (int i)
         {
-            if (i == 1 && onThemeRequest)
-                onThemeRequest (themes::hardware);
+            if (i == 0 && onSkinRequest)
+                onSkinRequest (skin::nextId (skinData->id));
+            else if (i == 1 && onSkinRequest && ! skinData->builtIn())
+                onSkinRequest (skinData->id);
+            else if (i == 2)
+            {
+                const auto copy = skin::exportCopy (*skinData);
+                if (copy.isEmpty())
+                    notify ("Could not write to " + skin::userFolder().getFullPathName(), true);
+                else if (onSkinRequest)
+                    onSkinRequest (copy);
+            }
+            else if (i == 3)
+            {
+                skin::openUserFolder();
+                notify ("Skins: " + skin::userFolder().getFullPathName());
+            }
         });
         row (1, "size", { "1X", "1.5X", "2X", "3X" }, zoomIndex, [this] (int i)
         {

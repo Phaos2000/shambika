@@ -56,7 +56,7 @@ Shambika has a different plug-in ID from eureka! and does not automatically repl
 - Select **LIBRARY**, then double-click a factory program or select it and press **LOAD**.
 - Edit the selected part on **SYNTH**, **MOD** or **SEQ**. Use **MULTI** for voice assignments, MIDI channels and keyboard ranges.
 - Drag knobs to change values. Panel offers optional knob-value readouts; Pixel shows the last-touched parameter in its display.
-- Switch between Panel and Pixel from the theme controls. Click the logo (either theme) for **ABOUT**; in Panel, Shift-click toggles the scope and Ctrl-click switches directly to Pixel. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
+- Pick a skin in **OPTIONS > SKIN**: Panel (the default), Pixel, or your own. Skins change colours and pictures, never the layout; see [docs/SKINNING.md](docs/SKINNING.md). Click the logo (either theme) for **ABOUT**; in Panel, Shift-click toggles the scope and Ctrl-click switches directly to Pixel. Panel supports 1x, 1.5x and 2x; Pixel also supports 3x. Size is a user preference.
 - Press **F1**, or use **OPTIONS > HELP**, for the built-in help: the Ambika manual adapted to the plug-in, with annotated pictures of the theme you use.
 - Click **SAVE** to update the current writable PROGRAM. Shift-click **SAVE**, or choose **SAVE AS** in the library, to open the storage dialog and choose PATCH, SEQUENCE, PROGRAM or MULTI. If the current PROGRAM has no writable file, SAVE opens the dialog instead.
 

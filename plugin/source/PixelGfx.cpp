@@ -284,7 +284,17 @@ namespace ambika_plugin::pixel
 
     juce::uint32 defaultArgb (int ink) { return kDefaultPalette[ink & 31]; }
 
-    Palette::Palette() : inks (makeDefaultPalette()) {}
+    Palette::Palette() : inks (makeDefaultPalette()), base (makeDefaultPalette()) {}
+
+    void Palette::setBase (const std::array<juce::uint32, kNumInks>& skinInks)
+    {
+        if (skinInks == base)
+            return;
+        base = skinInks;
+        const auto display = tintedDisplay, led = tintedLed;
+        tintedDisplay = tintedLed = 1;  // forces setTint to rebuild from the new base
+        setTint (display, led);
+    }
 
     const Palette& Palette::standard()
     {
@@ -300,7 +310,7 @@ namespace ambika_plugin::pixel
             return;
         tintedDisplay = displayOn;
         tintedLed = ledOn;
-        inks = makeDefaultPalette();
+        inks = base;
         // The default ramps: halo about 0.6 and unlit about 0.19 of the lit
         // brightness, a little more saturated; the unlit LED about 0.35.
         if (displayOn != 0)

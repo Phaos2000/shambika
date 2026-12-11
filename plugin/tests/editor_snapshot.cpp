@@ -1321,8 +1321,8 @@ int main (int argc, char** argv)
     render (processor, chord);
 
     std::unique_ptr<Shell> shell (dynamic_cast<Shell*> (processor.createEditor()));
-    if (shell != nullptr)
-        shell->switchTheme (ambika_plugin::themes::pixel);
+    if (shell != nullptr)  // Panel is the default look; these modes start in Pixel, options closed
+        shell->switchTheme (ambika_plugin::themes::pixel, false);
     auto* editor = shell != nullptr ? dynamic_cast<Editor*> (shell->view()) : nullptr;
     if (editor == nullptr)
     {
@@ -2065,6 +2065,185 @@ int main (int argc, char** argv)
             writePng (paint(), dir.getChildFile (prefix + "multi-global-unison.png"));
         }
         std::printf ("EXTRAS editor checks: %d failure(s)\n", failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc > 2 && juce::String (argv[2]) == "--skin-check")
+    {
+        // User skins (Skin.h): Panel is the default; an exported skin draws
+        // exactly as the skin it came from; a skin's colours and same-size
+        // pictures change the drawing, wrong-size pictures and unknown roles
+        // fall back; NEXT steps through every skin.
+        using namespace ambika_plugin;
+        auto check = [&] (bool ok, const juce::String& what) {
+            std::printf ("%s: %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+            if (! ok) ++failures;
+        };
+        const auto same = [] (const juce::Image& a, const juce::Image& b)
+        {
+            if (a.getBounds() != b.getBounds()) return false;
+            for (int y = 0; y < a.getHeight(); ++y)
+                for (int x = 0; x < a.getWidth(); ++x)
+                    if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) return false;
+            return true;
+        };
+        const auto paint = [&] (int quarters)
+        {
+            auto* view = shell->view();
+            if (auto* panel = dynamic_cast<HardwarePanelView*> (view))
+            {
+                panel->setSizeQuarters (quarters, false);
+                panel->showPage (0, 0);
+                return panel->renderImage();
+            }
+            auto* pixel = dynamic_cast<Editor*> (view);
+            pixel->showPage (0);
+            return pixel->paintedImage (2);
+        };
+        {
+            // A new user (no settings) gets Panel; a user who had picked the
+            // Pixel theme before skins keeps Pixel.
+            const auto kept = AmbikaAudioProcessor::userSettingsFile();
+            const auto fresh = juce::File::createTempFile ("shambika-skin.settings");
+            AmbikaAudioProcessor::userSettingsFile() = fresh;
+            {
+                AmbikaAudioProcessor first;
+                check (first.skin() == skin::kPanelId && first.theme() == themes::hardware, "a new user gets the Panel skin");
+            }
+            fresh.replaceWithText ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PROPERTIES>\n  <VALUE name=\"theme\" val=\"pixel\"/>\n</PROPERTIES>\n");
+            {
+                AmbikaAudioProcessor upgraded;
+                check (upgraded.skin() == skin::kPixelId && upgraded.theme() == themes::pixel, "a saved Pixel theme becomes the Pixel skin");
+            }
+            AmbikaAudioProcessor::userSettingsFile() = kept;
+            fresh.deleteFile();
+        }
+        shell->switchSkin (skin::kPanelId, false);
+        check (processor.skin() == skin::kPanelId && shell->view()->themeId() == themes::hardware, "PANEL selected");
+        check (skin::available() == juce::StringArray ({ skin::kPanelId, skin::kPixelId }), "two built-in skins, no user skins yet");
+
+        // Export round trips, Panel at 1x and 1.5x, Pixel.
+        const auto panel1 = paint (4), panel15 = paint (6);
+        writePng (panel1, dir.getChildFile ("panel.png"));
+        const auto panelCopy = skin::exportCopy (*skin::load (skin::kPanelId));
+        check (panelCopy == juce::String (skin::kUserPrefix) + "Panel copy", "EXPORT makes Skins/Panel copy");
+        shell->switchSkin (panelCopy, false);
+        check (processor.skin() == panelCopy && shell->view()->themeId() == themes::hardware, "the copy is shown");
+        check (same (paint (4), panel1) && same (paint (6), panel15), "the exported Panel draws exactly as Panel (1x, 1.5x)");
+        shell->switchSkin (skin::kPixelId, false);
+        const auto pixel1 = paint (4);
+        writePng (pixel1, dir.getChildFile ("pixel.png"));
+        const auto pixelCopy = skin::exportCopy (*skin::load (skin::kPixelId));
+        shell->switchSkin (pixelCopy, false);
+        check (shell->view()->themeId() == themes::pixel && same (paint (4), pixel1), "the exported Pixel draws exactly as Pixel");
+        check (skin::available().size() == 4, "both copies are listed");
+        {
+            juce::StringArray seen;
+            auto id = juce::String (skin::kPanelId);
+            for (int i = 0; i < 4; ++i) { seen.add (id); id = skin::nextId (id); }
+            check (id == skin::kPanelId && seen.size() == 4 && seen[1] == skin::kPixelId, "NEXT steps through every skin and wraps");
+        }
+
+        // Edit the Panel copy: an accent, a knob picture of the right size,
+        // a key picture of the wrong size, an unknown role.
+        const auto folder = skin::userFolder().getChildFile ("Panel copy");
+        auto json = juce::JSON::parse (folder.getChildFile ("skin.json"));
+        auto* colours = json.getProperty ("colours", {}).getDynamicObject();
+        colours->setProperty ("accent", "#ff00ff");
+        colours->setProperty ("tintWarm", "#205020");
+        colours->setProperty ("nonsense", "#123456");
+        folder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (json));
+        {
+            auto knob = juce::ImageFileFormat::loadFrom (folder.getChildFile ("images/knob_1x.png"));
+            knob = knob.convertedToFormat (juce::Image::ARGB);
+            juce::Graphics g (knob);
+            g.setColour (juce::Colour (0xff20c0ff));
+            for (int y = 0; y < knob.getHeight(); y += knob.getWidth())
+                g.fillEllipse ((float) knob.getWidth() * 0.4f, (float) y + knob.getWidth() * 0.4f, knob.getWidth() * 0.2f, knob.getWidth() * 0.2f);
+            folder.getChildFile ("images/knob_1x.png").deleteFile();
+            juce::FileOutputStream out (folder.getChildFile ("images/knob_1x.png"));
+            juce::PNGImageFormat().writeImageToStream (knob, out);
+        }
+        {
+            juce::Image wrong (juce::Image::ARGB, 7, 7, true);
+            folder.getChildFile ("images/key_1x.png").deleteFile();
+            juce::FileOutputStream out (folder.getChildFile ("images/key_1x.png"));
+            juce::PNGImageFormat().writeImageToStream (wrong, out);
+        }
+        shell->switchSkin (panelCopy, false);  // RELOAD
+        const auto edited = paint (4);
+        writePng (edited, dir.getChildFile ("panel-edited.png"));
+        const auto loaded = skin::load (panelCopy);
+        check (loaded->problems.size() == 1 && loaded->problems[0].contains ("nonsense"), "an unknown colour role is reported");
+        int accentPixels = 0, knobPixels = 0;
+        for (int y = 0; y < edited.getHeight(); ++y)
+            for (int x = 0; x < edited.getWidth(); ++x)
+            {
+                const auto c = edited.getPixelAt (x, y).getARGB() & 0xffffffu;
+                accentPixels += c == 0xff00ffu;
+                knobPixels += c == 0x20c0ffu;
+            }
+        check (accentPixels > 0, "the skin's accent colour is drawn");
+        check (knobPixels > 0, "the skin's knob picture is drawn");
+        {
+            // The wrong-size key fell back: a key's face matches Panel's.
+            bool keysSame = true;
+            std::vector<LayoutItem> items;
+            shell->view()->collectLayout (items);
+            int keys = 0;
+            for (const auto& item : items)
+                if (item.kind == LayoutItem::button && item.group.containsIgnoreCase ("key") && keys < 4)
+                {
+                    ++keys;
+                    const auto r = item.box.reduced (item.box.getWidth() / 3, item.box.getHeight() / 3);
+                    for (int y = r.getY(); y < r.getBottom(); ++y)
+                        for (int x = r.getX(); x < r.getRight(); ++x)
+                            keysSame = keysSame && edited.getPixelAt (x, y) == panel1.getPixelAt (x, y);
+                }
+            check (keys > 0 && keysSame, "a wrong-size picture falls back to the built-in one");
+        }
+        shell->switchSkin (skin::kPanelId, false);
+        check (same (paint (4), panel1), "back to the built-in Panel");
+
+        // A broken skin.json gives Panel, with the problem named.
+        skin::userFolder().getChildFile ("Broken").createDirectory();
+        skin::userFolder().getChildFile ("Broken/skin.json").replaceWithText ("{ not json");
+        const auto broken = skin::load (juce::String (skin::kUserPrefix) + "Broken");
+        check (broken->base == themes::hardware && broken->colours.empty() && ! broken->problems.isEmpty(), "a broken skin.json falls back to Panel");
+
+        // A user skin on Pixel's look: an ink changes the drawing.
+        const auto pixelFolder = skin::userFolder().getChildFile ("Pixel copy");
+        auto pj = juce::JSON::parse (pixelFolder.getChildFile ("skin.json"));
+        pj.getProperty ("colours", {}).getDynamicObject()->setProperty ("dark1", "#203040");
+        pixelFolder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (pj));
+        shell->switchSkin (pixelCopy, false);
+        const auto pixelEdited = paint (4);
+        writePng (pixelEdited, dir.getChildFile ("pixel-edited.png"));
+        check (! same (pixelEdited, pixel1), "a Pixel skin's ink is drawn");
+        shell->view()->showOptions();
+        writePng (paint (4), dir.getChildFile ("pixel-options.png"));
+        shell->switchSkin (panelCopy, false);
+        shell->view()->showOptions();
+        if (auto* panel = dynamic_cast<HardwarePanelView*> (shell->view()))
+            writePng (panel->renderImage(), dir.getChildFile ("panel-options.png"));
+        if (argc > 3)
+        {
+            // The example skin shipped in the source (argv[3]): installs, loads
+            // with no problems, and draws.
+            const juce::File example { juce::String (argv[3]) };
+            const auto installed = skin::userFolder().getChildFile (example.getFileName());
+            check (example.getChildFile ("skin.json").existsAsFile() && example.copyDirectoryTo (installed), "example skin installs");
+            const auto id = juce::String (skin::kUserPrefix) + example.getFileName();
+            const auto loadedExample = skin::load (id);
+            check (loadedExample->problems.isEmpty() && ! loadedExample->colours.empty(), "example skin loads with no problems");
+            shell->switchSkin (id, false);
+            const auto shot = paint (4);
+            writePng (shot, dir.getChildFile ("example.png"));
+            writePng (paint (6), dir.getChildFile ("example-15x.png"));
+            check (! same (shot, panel1), "example skin draws");
+        }
+        shell->switchSkin (skin::kPanelId, false);
+        std::printf ("skin checks: %d failure(s)\n", failures);
         return failures ? 1 : 0;
     }
 

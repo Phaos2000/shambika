@@ -21,6 +21,7 @@
 #include "PluginProcessor.h"
 #include "PresetManager.h"
 #include "PresetEditPopup.h"
+#include "Skin.h"
 #include "ThemeView.h"
 
 namespace ambika_plugin
@@ -370,6 +371,7 @@ namespace ambika_plugin
         PresetManager& presets;
 
         pixel::Palette palette;
+        std::shared_ptr<const skin::Skin> skinData;  // the skin drawn with (its inks)
         pixel::Canvas canvas { canvasWidth, canvasHeight };
         pixel::Canvas plateCache { canvasWidth, canvasHeight };
         std::vector<uint8_t> shownPixels;

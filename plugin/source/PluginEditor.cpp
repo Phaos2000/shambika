@@ -37,6 +37,7 @@ namespace ambika_plugin
         if (current != nullptr)
             removeChildComponent (current.get());
         current = std::move (v);
+        installedSkin = audioProcessor.skin();
         addAndMakeVisible (*current);
         current->onPreferredSizeChanged = [this] { fitToView(); };
         current->sizeFits = [this] (juce::Point<int> size) { return sizeFitsScreen (size); };
@@ -49,6 +50,15 @@ namespace ambika_plugin
             {
                 if (safe != nullptr)
                     safe->switchTheme (id, false);
+            });
+        };
+
+        current->onSkinRequest = [safe] (const juce::String& id)
+        {
+            juce::MessageManager::callAsync ([safe, id]
+            {
+                if (safe != nullptr)
+                    safe->switchSkin (id);
             });
         };
 
@@ -67,9 +77,23 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::switchTheme (const juce::String& id, bool keepOptions)
     {
-        audioProcessor.setTheme (id);
-        if (current != nullptr && current->themeId() == audioProcessor.theme())
+        // A look ("pixel" / "hardware") or a skin id (Skin.h).
+        if (id == themes::pixel || id == themes::hardware)
+            audioProcessor.setTheme (id);
+        else
+            audioProcessor.setSkin (id);
+        if (current != nullptr && current->themeId() == audioProcessor.theme() && installedSkin == audioProcessor.skin())
             return;
+        stopTimer();
+        install (makeView (audioProcessor.theme()));
+        if (keepOptions)
+            current->showOptions();
+        startTimerHz (30);
+    }
+
+    void AmbikaAudioProcessorEditor::switchSkin (const juce::String& id, bool keepOptions)
+    {
+        audioProcessor.setSkin (id);
         stopTimer();
         install (makeView (audioProcessor.theme()));
         if (keepOptions)

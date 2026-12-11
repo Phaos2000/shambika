@@ -43,6 +43,9 @@ namespace ambika_plugin::pixel
         // stays indices, so only toImage changes; every other ink, GOLD (the
         // additions mark) included, never changes.
         void setTint (juce::uint32 displayOn, juce::uint32 ledOn);
+        // A skin's inks (pixel::Ink order) under the tint; the tint, when set,
+        // still replaces the display and LED inks on top.
+        void setBase (const std::array<juce::uint32, kNumInks>& skinInks);
         juce::uint32 displayTint() const { return tintedDisplay; }  // 0 = default
         juce::uint32 ledTint() const { return tintedLed; }
         int version() const { return changes; }  // changes whenever the inks do
@@ -50,6 +53,7 @@ namespace ambika_plugin::pixel
 
     private:
         std::array<juce::uint32, kNumInks> inks {};
+        std::array<juce::uint32, kNumInks> base {};
         juce::uint32 tintedDisplay = 0, tintedLed = 0;
         int changes = 0;
     };

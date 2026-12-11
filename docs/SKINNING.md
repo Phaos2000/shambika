@@ -1,9 +1,15 @@
 # Skinning Shambika
 
-A skin changes how Shambika looks: every colour, and on the Panel look every
-picture (knobs, keys, LEDs, screws, logo). It never moves anything: the
-layout belongs to the look a skin is built on, **Panel** or **Pixel**.
-Skins are colours and pictures only; nothing in a skin runs.
+A skin can redesign how Shambika looks: background art, knobs, keys, LEDs,
+screws, logo, lettering and every colour. It never moves anything: every
+knob and function stays where it is, on the layout of the look the skin is
+built on, **Panel** or **Pixel**. Skins are pictures, colours and a font
+only; nothing in a skin runs.
+
+`plugin/skins/Hardware` shows how far that goes: the real Ambika's glossy
+black acrylic, white silkscreen print, black knurled knobs and red/green
+LEDs over Panel's layout. It is made by `plugin/tools/skins/make_hardware_skin.py`
+from the layout guides below, a worked example of placing art by script.
 
 ## Choosing a skin
 
@@ -27,9 +33,10 @@ folder:
 ```
 My Skin/
   skin.json
-  images/          (Panel skins only, optional)
+  images/          (optional)
+    background-synth-1_1x.png
     knob_1x.png
-    knob_1h5x.png
+    font.png
     ...
 ```
 
@@ -55,12 +62,47 @@ folder and press NEXT until it shows (or reopen the plug-in window).
 
 - `name`: shown in OPTIONS (24 characters at most). Without it, the folder name.
 - `base`: `"panel"` or `"pixel"`, the look (and layout) the skin is built on.
+- `panel` (Panel skins): `"frames": false` stops drawing the module frames,
+  `"strips": false` the tinted title strips, for skins whose background art
+  has its own. Section titles are still drawn, in the `legend` colour.
+- `pixel` (Pixel skins): `"seeThrough": ["dark1", ...]`, the inks through
+  which the background art shows (see Background art).
 - `colours`: any of the roles below, as `#rrggbb` (or `#aarrggbb`). A role you
   leave out keeps the built-in colour, so a skin can be just a few lines.
 
 Mistakes never break the plug-in: an unknown role or a bad colour is skipped
 and named in OPTIONS next to the skin's name; a skin.json that does not parse
 gives the built-in Panel.
+
+## Background art
+
+- Panel: `images/background-<page>-<1|2>_1x.png`, else
+  `images/background-<page>_1x.png`, else `images/background_1x.png`,
+  1008 x 648 (and `_1h5x`, 1512 x 972; without it the 1x picture is scaled
+  up). Pages: `synth`, `mod`, `multi`, `library`, `seq`; 1 and 2 are the
+  page's two halves (SEQ 2 is PATT). OPTIONS and EXTRAS open over the page
+  they came from, on its background. The art replaces the plate; everything
+  else is drawn on top of it.
+- Pixel: `images/background_1x.png`, 640 x 400. Pixel is drawn in inks; the
+  art shows wherever an ink listed in `seeThrough` is drawn (`dark1` is the
+  faceplate ground, so `["dark1"]` puts the art behind every section).
+
+### Layout guides
+
+`docs/skin-guides/` has every page of both looks as built in
+(`panel-<page>-<1|2>_1x.png` / `_1h5x.png`, `pixel-<page>_1x.png`) to paint
+over, and `layout.json`: on each page, where every frame, frame title, knob,
+key, LED, field and list sits, in 1x pixels. Regenerate them after a layout
+change with `ambika_editor_snapshot <dir> --skin-guides`.
+
+## Lettering
+
+`images/font.png`: 96 x 64, 16 columns by 8 rows of 6 x 8 cells holding
+ASCII 0-127 (left to right, top to bottom). Each glyph is the cell's top-left
+5 x 7 pixels; an opaque pixel is ink, a transparent one is not. The size is
+fixed so nothing moves. Panel: every legend and title. Pixel: its small text
+and displays (key labels keep the built-in font). EXPORT writes the current
+lettering as a starting point. The LCD keeps the hardware's character set.
 
 ## Pictures (Panel skins)
 
@@ -160,5 +202,3 @@ top of a skin's `displayOn`, `displayHalo`, `displayOff`, `ledOn` and `ledOff`
 | `keyFace` | `#303034` | key faces |
 | `keyEdge` | `#37373c` | key edges |
 
-The display font is the hardware's 5x7 character set and is not skinnable, so
-pages read like the real Ambika.

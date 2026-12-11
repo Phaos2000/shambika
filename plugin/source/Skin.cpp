@@ -2,6 +2,7 @@
 
 #include "Skin.h"
 
+#include "CharLcd.h"
 #include "PixelGfx.h"
 #include "PresetManager.h"
 #include "ThemePalette.h"
@@ -19,6 +20,23 @@ namespace ambika_plugin::skin
             const bool opaque = (argb >> 24) == 0xff;
             return "#" + juce::String::toHexString ((juce::int64) (opaque ? (argb & 0xffffff) : argb))
                              .paddedLeft ('0', opaque ? 6 : 8).toLowerCase();
+        }
+
+        std::shared_ptr<const Font5> fontFrom (const juce::Image& sheet)
+        {
+            if (sheet.getWidth() != 16 * 6 || sheet.getHeight() != 8 * 8)
+                return {};
+            auto f = std::make_shared<Font5>();
+            for (int c = 0; c < 128; ++c)
+                for (int r = 0; r < 7; ++r)
+                {
+                    uint8_t bits = 0;
+                    for (int n = 0; n < 5; ++n)
+                        if (sheet.getPixelAt ((c % 16) * 6 + n, (c / 16) * 8 + r).getAlpha() >= 128)
+                            bits |= (uint8_t) (1u << n);
+                    f->rows[(size_t) c][(size_t) r] = bits;
+                }
+            return f;
         }
 
         std::shared_ptr<Skin> builtIn (const juce::String& id)
@@ -204,6 +222,29 @@ namespace ambika_plugin::skin
         if (base != "pixel" && base != "panel")
             s->problems.add ("base \"" + base + "\" unknown: panel used");
 
+        if (auto* panel = json.getProperty ("panel", {}).getDynamicObject())
+        {
+            s->frames = ! panel->hasProperty ("frames") || (bool) panel->getProperty ("frames");
+            s->strips = ! panel->hasProperty ("strips") || (bool) panel->getProperty ("strips");
+        }
+        if (auto* pixelOptions = json.getProperty ("pixel", {}).getDynamicObject())
+            if (auto* list = pixelOptions->getProperty ("seeThrough").getArray())
+                for (const auto& v : *list)
+                {
+                    const auto role = v.toString();
+                    const auto& pr = pixelRoles();
+                    if (std::any_of (pr.begin(), pr.end(), [&] (const Role& r) { return role == r.name; }))
+                        s->seeThrough.addIfNotAlreadyThere (role);
+                    else
+                        s->problems.add ("seeThrough: unknown ink " + role);
+                }
+        if (const auto sheet = s->image ("font.png"); sheet.isValid())
+        {
+            s->font = fontFrom (sheet);
+            if (s->font == nullptr)
+                s->problems.add ("font.png is not 96 x 64");
+        }
+
         const auto& roles = rolesFor (s->base);
         if (auto* colours = json.getProperty ("colours", {}).getDynamicObject())
             for (const auto& p : colours->getProperties())
@@ -242,14 +283,42 @@ namespace ambika_plugin::skin
         for (const auto& r : rolesFor (s.base))
             colours->setProperty (r.name, hex (s.colour (r.name, r.argb)));
         root->setProperty ("colours", juce::var (colours));
+        if (pixelBase)
+        {
+            auto* options = new juce::DynamicObject();
+            juce::Array<juce::var> list;
+            for (const auto& r : s.seeThrough)
+                list.add (r);
+            options->setProperty ("seeThrough", list);
+            root->setProperty ("pixel", juce::var (options));
+        }
+        else
+        {
+            auto* options = new juce::DynamicObject();
+            options->setProperty ("frames", s.frames);
+            options->setProperty ("strips", s.strips);
+            root->setProperty ("panel", juce::var (options));
+        }
         if (! dir.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (juce::var (root)) + "\n"))
             return false;
 
-        if (pixelBase)
-            return true;
         const auto images = dir.getChildFile ("images");
         if (! images.createDirectory())
             return false;
+        // Every other file of the skin (backgrounds, the font) as it is; the
+        // built-in font sheet when the skin has none.
+        if (s.folder != juce::File())
+            for (const auto& f : s.folder.getChildFile ("images").findChildFiles (juce::File::findFiles, false, "*.png"))
+                if (! images.getChildFile (f.getFileName()).existsAsFile() && ! f.copyFileTo (images.getChildFile (f.getFileName())))
+                    return false;
+        if (! images.getChildFile ("font.png").existsAsFile())
+        {
+            juce::FileOutputStream out (images.getChildFile ("font.png"));
+            if (! out.openedOk() || ! juce::PNGImageFormat().writeImageToStream (builtInFontSheet (s.base), out))
+                return false;
+        }
+        if (pixelBase)
+            return true;
         // The files are copied byte for byte, never decoded and saved again:
         // re-encoding would round the soft edges of the pictures.
         for (const auto& p : panelPictures())
@@ -305,5 +374,20 @@ namespace ambika_plugin::skin
         const auto dir = userFolder();
         if (dir.createDirectory())
             dir.startAsProcess();
+    }
+
+    juce::Image builtInFontSheet (const juce::String& base)
+    {
+        juce::Image sheet (juce::Image::ARGB, 16 * 6, 8 * 8, true);
+        for (int c = 0; c < 128; ++c)
+            for (int r = 0; r < 7; ++r)
+            {
+                const int bits = base == themes::pixel ? pixel::glyph5Row ((juce::juce_wchar) c, r)
+                                                       : char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) c)[(size_t) r];
+                for (int n = 0; n < 5; ++n)
+                    if ((bits >> n) & 1)
+                        sheet.setPixelAt ((c % 16) * 6 + n, (c / 16) * 8 + r, juce::Colours::white);
+            }
+        return sheet;
     }
 }

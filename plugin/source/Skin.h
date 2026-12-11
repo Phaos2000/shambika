@@ -11,6 +11,7 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <vector>
@@ -41,6 +42,15 @@ namespace ambika_plugin::skin
     inline const char* const kPixelId = "pixel";
     inline const char* const kUserPrefix = "user:";
 
+    // A 5x7 lettering font from a skin's images/font.png: 16 columns by 8
+    // rows of 6 x 8 cells, ASCII 0-127 left to right, top to bottom; a glyph
+    // is the cell's top-left 5 x 7, an opaque pixel (alpha >= 128) is ink.
+    // rows[c][r] bit n = column n from the left.
+    struct Font5
+    {
+        std::array<std::array<uint8_t, 7>, 128> rows {};
+    };
+
     struct Skin
     {
         juce::String id;      // kPanelId, kPixelId or kUserPrefix + folder name
@@ -50,6 +60,15 @@ namespace ambika_plugin::skin
         juce::File folder;    // user skins only
         std::map<juce::String, juce::uint32> colours;  // only the roles the skin sets
         juce::StringArray problems;  // what was ignored, for the options note
+
+        // Panel: draw the built-in module frames and their tinted title strips
+        // (a skin with its own background art usually turns them off; titles
+        // are still drawn, in the legend colour).
+        bool frames = true, strips = true;
+        // Pixel: inks drawn as see-through, showing the skin's background art.
+        juce::StringArray seeThrough;
+        // The lettering, if the skin has images/font.png (else built in).
+        std::shared_ptr<const Font5> font;
 
         juce::uint32 colour (const juce::String& role, juce::uint32 fallback) const;
         // images/<file>, ARGB; null when the skin has none (or it does not load).
@@ -91,6 +110,9 @@ namespace ambika_plugin::skin
     // FOLDER: creates userFolder() and opens it in the file browser (tests:
     // only counts testFolderChooserRequests).
     void openUserFolder();
+
+    // The built-in lettering of a look as a font sheet (see Font5), for EXPORT.
+    juce::Image builtInFontSheet (const juce::String& base);
 
     // Parses "#rrggbb" or "#aarrggbb"; false if it is neither.
     bool parseColour (const juce::String&, juce::uint32& out);

@@ -167,8 +167,36 @@ namespace ambika_plugin::pixel
             return f;
         }
 
+        std::shared_ptr<const Font5Rows>& lettering()
+        {
+            static std::shared_ptr<const Font5Rows> font;
+            return font;
+        }
+
         const uint8_t* glyph5 (juce::juce_wchar c)
         {
+            // A skin's lettering is stored left = bit 0; the built-in rows
+            // left = bit 4. Converted once per character into this table.
+            static std::array<std::array<uint8_t, 8>, 128> converted {};
+            static const Font5Rows* convertedFrom = nullptr;
+            const auto& custom = lettering();
+            if (custom != nullptr)
+            {
+                if (convertedFrom != custom.get())
+                {
+                    for (size_t ch = 0; ch < 128; ++ch)
+                        for (size_t r = 0; r < 7; ++r)
+                        {
+                            uint8_t bits = 0;
+                            for (int n = 0; n < 5; ++n)
+                                if (((*custom)[ch][r] >> n) & 1)
+                                    bits |= (uint8_t) (1u << (4 - n));
+                            converted[ch][r] = bits;
+                        }
+                    convertedFrom = custom.get();
+                }
+                return converted[(size_t) (c > 0 && c < 128 ? c : ' ')].data();
+            }
             return fonts().g5[(size_t) (c > 0 && c < 128 ? c : ' ')].data();
         }
         bool dot5 (const uint8_t* g, int row, int col)
@@ -284,7 +312,38 @@ namespace ambika_plugin::pixel
 
     juce::uint32 defaultArgb (int ink) { return kDefaultPalette[ink & 31]; }
 
+    int glyph5Row (juce::juce_wchar c, int r)
+    {
+        const auto& g = fonts().g5[(size_t) (c > 0 && c < 128 ? c : ' ')];
+        int bits = 0;
+        for (int n = 0; n < 5; ++n)
+            if ((g[(size_t) r] >> (4 - n)) & 1)
+                bits |= 1 << n;
+        return bits;
+    }
+
+    void setLettering (std::shared_ptr<const Font5Rows> font) { lettering() = std::move (font); }
+
     Palette::Palette() : inks (makeDefaultPalette()), base (makeDefaultPalette()) {}
+
+    void Palette::setBackdrop (const juce::Image& art, juce::uint32 seeThroughMask)
+    {
+        if (art.isValid() && seeThroughMask != 0)
+        {
+            // Flattened onto black once, so toImage copies opaque pixels.
+            backdropArt = juce::Image (juce::Image::ARGB, art.getWidth(), art.getHeight(), false, juce::SoftwareImageType());
+            juce::Graphics g (backdropArt);
+            g.fillAll (juce::Colours::black);
+            g.drawImageAt (art, 0, 0);
+            seeThroughInks = seeThroughMask;
+        }
+        else
+        {
+            backdropArt = {};
+            seeThroughInks = 0;
+        }
+        ++changes;
+    }
 
     void Palette::setBase (const std::array<juce::uint32, kNumInks>& skinInks)
     {
@@ -868,13 +927,23 @@ namespace ambika_plugin::pixel
             sourceX[(size_t) x] = (out.getX() + x) * 2 / zoomHalves;
         juce::Image::BitmapData data (image, out.getX(), out.getY(), out.getWidth(), out.getHeight(),
                                       juce::Image::BitmapData::writeOnly);
+        const auto& art = palette.backdrop();
+        const juce::uint32 clear = art.getWidth() == w && art.getHeight() == h ? palette.seeThrough() : 0u;
+        std::unique_ptr<juce::Image::BitmapData> artData;
+        if (clear != 0)
+            artData = std::make_unique<juce::Image::BitmapData> (art, juce::Image::BitmapData::readOnly);
         for (int y = 0; y < out.getHeight(); ++y)
         {
             auto* dest = data.getLinePointer (y);
-            const auto* row = &px[(size_t) (((out.getY() + y) * 2 / zoomHalves) * w)];
+            const int sy = (out.getY() + y) * 2 / zoomHalves;
+            const auto* row = &px[(size_t) (sy * w)];
+            const auto* artRow = clear != 0 ? reinterpret_cast<const juce::PixelARGB*> (artData->getLinePointer (sy)) : nullptr;
             for (int x = 0; x < out.getWidth(); ++x)
             {
-                *reinterpret_cast<juce::PixelARGB*> (dest) = colours[row[sourceX[(size_t) x]]];
+                const int sx = sourceX[(size_t) x];
+                const auto ink = row[sx];
+                *reinterpret_cast<juce::PixelARGB*> (dest) = clear != 0 && ((clear >> ink) & 1u) != 0
+                                                                  ? artRow[sx] : colours[ink];
                 dest += data.pixelStride;
             }
         }

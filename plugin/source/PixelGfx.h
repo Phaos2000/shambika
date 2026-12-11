@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <vector>
 
 namespace ambika_plugin::pixel
@@ -31,6 +32,14 @@ namespace ambika_plugin::pixel
     static_assert (kNumInks <= 32, "inks are masked with 31");
     juce::uint32 defaultArgb (int ink);  // 0xffrrggbb, untinted
 
+    // The built-in 5x7 lettering, row r of character c, bit n = column n
+    // from the left (for a skin's font sheet).
+    int glyph5Row (juce::juce_wchar c, int r);
+    // A skin's 5x7 lettering (128 characters, rows as glyph5Row), or null for
+    // the built-in one. Per-user like the skin, so one for all views.
+    using Font5Rows = std::array<std::array<uint8_t, 7>, 128>;
+    void setLettering (std::shared_ptr<const Font5Rows>);
+
     // The inks as one view shows them. Each view owns its own, so two
     // plug-in instances with different colours never repaint each other.
     class Palette
@@ -46,6 +55,11 @@ namespace ambika_plugin::pixel
         // A skin's inks (pixel::Ink order) under the tint; the tint, when set,
         // still replaces the display and LED inks on top.
         void setBase (const std::array<juce::uint32, kNumInks>& skinInks);
+        // A skin's background art (canvas size, 1x) seen wherever the canvas
+        // holds one of the see-through inks (bit i of mask = ink i).
+        void setBackdrop (const juce::Image& art, juce::uint32 seeThroughMask);
+        const juce::Image& backdrop() const { return backdropArt; }
+        juce::uint32 seeThrough() const { return seeThroughInks; }
         juce::uint32 displayTint() const { return tintedDisplay; }  // 0 = default
         juce::uint32 ledTint() const { return tintedLed; }
         int version() const { return changes; }  // changes whenever the inks do
@@ -54,6 +68,8 @@ namespace ambika_plugin::pixel
     private:
         std::array<juce::uint32, kNumInks> inks {};
         std::array<juce::uint32, kNumInks> base {};
+        juce::Image backdropArt;
+        juce::uint32 seeThroughInks = 0;
         juce::uint32 tintedDisplay = 0, tintedLed = 0;
         int changes = 0;
     };

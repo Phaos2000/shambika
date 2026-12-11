@@ -909,7 +909,10 @@ namespace ambika_plugin
         for (int k = 0; k < s.length(); ++k)
         {
             const auto c = s[k];
-            const auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
+            auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
+            if (skinData->font != nullptr && c >= 0 && c < 128)  // a skin's lettering
+                for (size_t r = 0; r < 7; ++r)
+                    rows[r] = skinData->font->rows[(size_t) c][r];
             const int gx = x + k * g.FA;
             if (! g.big)
             {
@@ -1188,11 +1191,51 @@ namespace ambika_plugin
         controls.push_back (c);
     }
 
+    juce::Image HardwarePanelView::skinBackground (int forPage, int forSub)
+    {
+        // images/background-<page>-<1|2>, else background-<page>, else
+        // background, at _1x / _1h5x; exactly the panel's size at that scale.
+        // A missing _1h5x is the _1x picture scaled up. Kept per page.
+        static const char* const names[] = { "synth", "mod", "multi", "library", "seq", "extras", "options" };
+        const auto name = juce::String (names[juce::jlimit (0, 6, forPage)]);
+        const auto key = name + "-" + juce::String (forSub + 1) + (g.big ? "@" : "");
+        if (const auto it = backgrounds.find (key); it != backgrounds.end())
+            return it->second;
+        juce::Image found;
+        for (const auto& stem : { name + "-" + juce::String (forSub + 1), name, juce::String() })
+        {
+            const auto file = "background" + (stem.isEmpty() ? juce::String() : "-" + stem);
+            auto image = skinData->image (file + (g.big ? "_1h5x.png" : "_1x.png"));
+            if (! image.isValid() && g.big)
+            {
+                const auto small = skinData->image (file + "_1x.png");
+                if (small.getWidth() == kWidth && small.getHeight() == kHeight)
+                    image = small.rescaled (g.W, g.H, juce::Graphics::highResamplingQuality);
+            }
+            if (image.getWidth() == g.W && image.getHeight() == g.H)
+            {
+                found = image;
+                break;
+            }
+        }
+        backgrounds[key] = found;
+        return found;
+    }
+
     void HardwarePanelView::drawStatic (juce::Graphics& gr)
     {
-        // Plate: flat black with a lit edge; six screws.
-        gr.fillAll (ink[kPlate]);
-        frame (gr, kLit, 0, 0, kWidth, kHeight);
+        // Plate: flat black with a lit edge; six screws. A skin's background
+        // art for the page shown (under OPTIONS / EXTRAS: the page they opened
+        // over) replaces the plate and its edge.
+        const bool aside = page == page_model::kExtras || page == kOptionsPage;
+        const auto background = skinBackground (aside ? pageBeforeExtras : page, aside ? subPageBeforeExtras : subPage);
+        if (background.isValid())
+            gr.drawImageAt (background, 0, 0);
+        else
+        {
+            gr.fillAll (ink[kPlate]);
+            frame (gr, kLit, 0, 0, kWidth, kHeight);
+        }
         for (auto [x, y] : { std::pair { 4, 4 }, { 496, 4 }, { 988, 4 }, { 4, 628 }, { 496, 628 }, { 988, 628 } })
             gr.drawImageAt (sprites.screw, g.q (x), g.q (y));
     }
@@ -1209,13 +1252,20 @@ namespace ambika_plugin
                                                        int c0, int n, int y, int h)
     {
         Box b { e1 (c0) + 2, y, 60 * n - 4, h, 0 };
-        frame (gr, kGrey, b.x, b.y, b.w, b.h);
+        if (skinData->frames)
+            frame (gr, kGrey, b.x, b.y, b.w, b.h);
         const juce::String boxId = titles.size() > 0 ? titles.begin()->first : juce::String();
-        fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
+        if (skinData->strips)
+            fill (gr, stripInk (boxId), b.x + 1, b.y + 1, b.w - 2, 15);  // tinted by section family (M101)
         record (LayoutItem::frame, "frames", boxId, sc (b.x, b.y, b.w, b.h), sc (b.x + 1, b.y + 17, b.w - 2, b.h - 18));
         record (LayoutItem::frameHead, "frame-heads", boxId, sc (b.x + 1, b.y + 1, b.w - 2, 15), {}, {}, false);
         for (const auto& [title, c] : titles)
-            text (gr, title, juce::jmax (b.x, e1 (c) + 2) + 6, b.y + 5, kLegend);
+        {
+            const int tx = juce::jmax (b.x, e1 (c) + 2) + 6;
+            text (gr, title, tx, b.y + 5, kLegend);
+            // Where the title sits, for skin guides (layout.json).
+            record (LayoutItem::text, "frame-titles", title, sc (tx, b.y + 5, width1 (title), 7), sc (tx, b.y + 5, width1 (title), 7), {}, false);
+        }
         b.top = b.y + 17;
         return b;
     }
@@ -1783,8 +1833,10 @@ namespace ambika_plugin
         drawLcd (gr);
 
         // PART: six keys with an LED and a number plate, in two columns of three.
-        frame (gr, kGrey, 26, 26, 148, 116);
-        fill (gr, stripInk ("PART"), 27, 27, 146, 15);
+        if (skinData->frames)
+            frame (gr, kGrey, 26, 26, 148, 116);
+        if (skinData->strips)
+            fill (gr, stripInk ("PART"), 27, 27, 146, 15);
         text (gr, "PART", 32, 29, kLegend);
         const int edited = audioProcessor.editedPart();
         for (int n = 0; n < kNumParts; ++n)
@@ -1823,7 +1875,8 @@ namespace ambika_plugin
         }
 
         // The right block: the logo, SIZE, the DATA knob and VIEW.
-        frame (gr, kGrey, 806, 26, 176, 116);
+        if (skinData->frames)
+            frame (gr, kGrey, 806, 26, 176, 116);
         gr.drawImageAt (sprites.logo, g.q (813), g.q (34));
         {
             Control c;
@@ -1849,7 +1902,8 @@ namespace ambika_plugin
             controls.push_back (std::move (c));
         }
 
-        fill (gr, stripInk ("SETUP"), 807, 66, 174, 15);
+        if (skinData->strips)
+            fill (gr, stripInk ("SETUP"), 807, 66, 174, 15);
         text (gr, "SETUP", 812, 68, kLegend);
 
 
@@ -3763,7 +3817,10 @@ namespace ambika_plugin
             for (int k = 0; k < run.s.length(); ++k)
             {
                 const auto c = run.s[k];
-                const auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
+                auto rows = char_lcd::glyph (c == '\\' ? (uint8_t) 6 : (uint8_t) juce::jlimit (0, 255, (int) c));
+            if (skinData->font != nullptr && c >= 0 && c < 128)  // a skin's lettering
+                for (size_t r = 0; r < 7; ++r)
+                    rows[r] = skinData->font->rows[(size_t) c][r];
                 const int gx = run.x + k * g.FA;
                 // A dot shows where drawing the text changed the canvas: text
                 // under a pop-up or a cursor frame stays hidden.

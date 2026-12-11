@@ -145,6 +145,16 @@ namespace ambika_plugin
             for (int i = 0; i < pixel::kNumInks; ++i)
                 inks[(size_t) i] = skinData->colour (roles[(size_t) i].name, roles[(size_t) i].argb);
             palette.setBase (inks);
+            // Background art seen through the skin's see-through inks.
+            juce::uint32 mask = 0;
+            for (int i = 0; i < pixel::kNumInks; ++i)
+                if (skinData->seeThrough.contains (roles[(size_t) i].name))
+                    mask |= 1u << i;
+            const auto art = skinData->image ("background_1x.png");
+            palette.setBackdrop (art.getWidth() == canvasWidth && art.getHeight() == canvasHeight ? art : juce::Image(), mask);
+            pixel::setLettering (skinData->font != nullptr
+                                     ? std::shared_ptr<const pixel::Font5Rows> (skinData->font, &skinData->font->rows)
+                                     : nullptr);
         }
         shufflePalettes();
         applyTint();

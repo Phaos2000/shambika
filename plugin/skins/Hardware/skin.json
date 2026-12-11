@@ -1,0 +1,29 @@
+{
+  "name": "Hardware",
+  "author": "Phaos",
+  "base": "panel",
+  "panel": { "frames": false, "strips": false },
+  "colours": {
+    "plate": "#0b0c0e",
+    "held": "#121316",
+    "field": "#1a1c20",
+    "body": "#25272b",
+    "lit": "#3a3d42",
+    "grey": "#8a8c90",
+    "legend": "#f2f2ee",
+    "accent": "#cfe642",
+    "accentDim": "#3a4410",
+    "activity": "#ff4a30",
+    "warning": "#ff3a2a",
+    "tintWarm": "#2a2c30",
+    "tintCool": "#2a2c30",
+    "tintSlate": "#2a2c30",
+    "tintSequence": "#2a2c30",
+    "tintMulti": "#2a2c30",
+    "tintConfig": "#2a2c30",
+    "keyFaceTop": "#2c2d30",
+    "keyFaceBottom": "#1c1d20",
+    "keyEdgeTop": "#38393d",
+    "keyEdgeBottom": "#0e0e10"
+  }
+}

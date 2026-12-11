@@ -2108,6 +2108,74 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (argc > 2 && juce::String (argv[2]) == "--skin-guides")
+    {
+        // For skin makers (docs/SKINNING.md): every page of both looks, drawn
+        // as built in, at 1x and 1.5x (Panel) / 1x (Pixel), plus layout.json:
+        // where every frame, title and control sits on each page, in 1x pixels.
+        using namespace ambika_plugin;
+        static const char* const names[] = { "synth", "mod", "multi", "library", "seq" };
+        auto* root = new juce::DynamicObject();
+        const auto itemsOf = [] (ThemeView& view, float scale)
+        {
+            std::vector<LayoutItem> items;
+            view.collectLayout (items);
+            juce::Array<juce::var> list;
+            static const char* const kinds[] = { "frame", "frameHead", "table", "cell", "button", "plate", "knob", "bar",
+                                                 "listCell", "led", "text", "popup", "popupEntry" };
+            for (const auto& item : items)
+            {
+                if (item.kind == LayoutItem::cell || item.kind == LayoutItem::popupEntry
+                    || (item.kind == LayoutItem::text && item.group != "frame-titles"))
+                    continue;
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("kind", kinds[item.kind]);
+                o->setProperty ("group", item.group);
+                o->setProperty ("id", item.id);
+                const auto b = item.box.toFloat() / scale;
+                o->setProperty ("x", juce::roundToInt (b.getX()));
+                o->setProperty ("y", juce::roundToInt (b.getY()));
+                o->setProperty ("w", juce::roundToInt (b.getWidth()));
+                o->setProperty ("h", juce::roundToInt (b.getHeight()));
+                list.add (juce::var (o));
+            }
+            return list;
+        };
+        shell->switchTheme (themes::hardware, false);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell->view());
+        auto* panelPages = new juce::DynamicObject();
+        for (int quarters : { 4, 6 })
+        {
+            panel->setSizeQuarters (quarters, false);
+            for (int page = 0; page <= 4; ++page)
+                for (int sub = 0; sub < 2; ++sub)
+                {
+                    panel->showPage (page, sub);
+                    const auto name = juce::String (names[page]) + "-" + juce::String (sub + 1);
+                    writePng (panel->renderImage(), dir.getChildFile ("panel-" + name + (quarters == 4 ? "_1x.png" : "_1h5x.png")));
+                    if (quarters == 4)
+                        panelPages->setProperty (name, itemsOf (*panel, 1.0f));
+                }
+        }
+        panel->setSizeQuarters (4, false);
+        panel->showPage (0, 0);
+        root->setProperty ("panel", juce::var (panelPages));
+        shell->switchTheme (themes::pixel, false);
+        auto* pixel = dynamic_cast<Editor*> (shell->view());
+        auto* pixelPages = new juce::DynamicObject();
+        pixel->setZoom (2, false);
+        for (int page = 0; page <= 4; ++page)
+        {
+            pixel->showPage (page);
+            writePng (pixel->paintedImage (2), dir.getChildFile ("pixel-" + juce::String (names[page]) + "_1x.png"));
+            pixelPages->setProperty (names[page], itemsOf (*pixel, 1.0f));
+        }
+        root->setProperty ("pixel", juce::var (pixelPages));
+        dir.getChildFile ("layout.json").replaceWithText (juce::JSON::toString (juce::var (root)));
+        std::printf ("skin guides written\n");
+        return 0;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--skin-check")
     {
         // User skins (Skin.h): Panel is the default; an exported skin draws
@@ -2255,32 +2323,61 @@ int main (int argc, char** argv)
         const auto pixelFolder = skin::userFolder().getChildFile ("Pixel copy");
         auto pj = juce::JSON::parse (pixelFolder.getChildFile ("skin.json"));
         pj.getProperty ("colours", {}).getDynamicObject()->setProperty ("dark1", "#203040");
+        {
+            // Background art seen through one ink, and a lettering sheet.
+            auto* options = new juce::DynamicObject();
+            options->setProperty ("seeThrough", juce::Array<juce::var> { "dark1" });
+            pj.getDynamicObject()->setProperty ("pixel", juce::var (options));
+            juce::Image art (juce::Image::ARGB, Editor::canvasWidth, Editor::canvasHeight, false);
+            art.clear (art.getBounds(), juce::Colour (0xff10e0a0));
+            pixelFolder.getChildFile ("images/background_1x.png").deleteFile();
+            juce::FileOutputStream out (pixelFolder.getChildFile ("images/background_1x.png"));
+            juce::PNGImageFormat().writeImageToStream (art, out);
+        }
         pixelFolder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (pj));
         shell->switchSkin (pixelCopy, false);
         const auto pixelEdited = paint (4);
         writePng (pixelEdited, dir.getChildFile ("pixel-edited.png"));
         check (! same (pixelEdited, pixel1), "a Pixel skin's ink is drawn");
+        {
+            int artPixels = 0;
+            for (int y = 0; y < pixelEdited.getHeight(); ++y)
+                for (int x = 0; x < pixelEdited.getWidth(); ++x)
+                    artPixels += (pixelEdited.getPixelAt (x, y).getARGB() & 0xffffffu) == 0x10e0a0u;
+            check (artPixels > 1000, "a Pixel skin's background shows through its see-through ink");
+            check (skin::load (pixelCopy)->font != nullptr, "an exported skin carries its lettering sheet");
+        }
         shell->view()->showOptions();
         writePng (paint (4), dir.getChildFile ("pixel-options.png"));
         shell->switchSkin (panelCopy, false);
         shell->view()->showOptions();
         if (auto* panel = dynamic_cast<HardwarePanelView*> (shell->view()))
             writePng (panel->renderImage(), dir.getChildFile ("panel-options.png"));
-        if (argc > 3)
+        for (int arg = 3; arg < argc; ++arg)
         {
             // The example skin shipped in the source (argv[3]): installs, loads
             // with no problems, and draws.
-            const juce::File example { juce::String (argv[3]) };
+            const juce::File example { juce::String (argv[arg]) };
             const auto installed = skin::userFolder().getChildFile (example.getFileName());
-            check (example.getChildFile ("skin.json").existsAsFile() && example.copyDirectoryTo (installed), "example skin installs");
+            check (example.getChildFile ("skin.json").existsAsFile() && example.copyDirectoryTo (installed), example.getFileName() + " installs");
             const auto id = juce::String (skin::kUserPrefix) + example.getFileName();
             const auto loadedExample = skin::load (id);
-            check (loadedExample->problems.isEmpty() && ! loadedExample->colours.empty(), "example skin loads with no problems");
+            check (loadedExample->problems.isEmpty() && ! loadedExample->colours.empty(), example.getFileName() + " loads with no problems");
             shell->switchSkin (id, false);
             const auto shot = paint (4);
-            writePng (shot, dir.getChildFile ("example.png"));
-            writePng (paint (6), dir.getChildFile ("example-15x.png"));
-            check (! same (shot, panel1), "example skin draws");
+            writePng (shot, dir.getChildFile (example.getFileName() + ".png"));
+            writePng (paint (6), dir.getChildFile (example.getFileName() + "-15x.png"));
+            shell->view()->showOptions();
+            if (auto* panel = dynamic_cast<HardwarePanelView*> (shell->view()))
+                writePng (panel->renderImage(), dir.getChildFile (example.getFileName() + "-options.png"));
+            if (auto* panel = dynamic_cast<HardwarePanelView*> (shell->view()))
+                for (int page = 1; page <= 4; ++page)
+                {
+                    panel->setSizeQuarters (4, false);
+                    panel->showPage (page, 0);
+                    writePng (panel->renderImage(), dir.getChildFile (example.getFileName() + "-page" + juce::String (page) + ".png"));
+                }
+            check (! same (shot, panel1), example.getFileName() + " draws");
         }
         shell->switchSkin (skin::kPanelId, false);
         std::printf ("skin checks: %d failure(s)\n", failures);

@@ -334,6 +334,8 @@ namespace ambika_plugin
         static constexpr int kNumInks = 25;  // ink 0 (transparent) + skin::kPanelInkRoles
         juce::Colour ink[kNumInks];
         std::shared_ptr<const skin::Skin> skinData;  // the skin drawn with (colours, pictures)
+        std::map<juce::String, juce::Image> backgrounds;  // the skin's background art, by page and scale
+        juce::Image skinBackground (int page, int subPage);
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;

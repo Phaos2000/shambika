@@ -2590,6 +2590,40 @@ int main (int argc, char** argv)
                 check (refused->rasterSize() == juce::Point<int> (640, 400), "a refused Pixel layout shows Pixel");
             }
         }
+        {
+            // PART COLOURS (OPTIONS, off by default): the display and part keys
+            // in each part's colour, on Panel and Pixel.
+            check (! processor.partColours(), "part colours are off by default");
+            shell->switchSkin (skin::kPanelId, false);
+            const auto plain = paint (4);
+            processor.setPartColours (true);
+            processor.setEditedPart (2);
+            shell->switchSkin (skin::kPanelId, false);
+            const auto coloured = paint (4);
+            check (! same (plain, coloured), "Panel draws part colours");
+            const auto lcdHas = [] (const juce::Image& im, juce::Colour c)
+            {
+                for (int y = 50; y < 110; ++y)
+                    for (int x = 200; x < 790; ++x)
+                        if (im.getPixelAt (x, y).getPixelARGB().getNativeARGB() == c.getPixelARGB().getNativeARGB())
+                            return true;
+                return false;
+            };
+            check (lcdHas (coloured, juce::Colour (0xfff0647a)), "Panel's display is in part 3's colour (coral)");
+            writePng (coloured, dir.getChildFile ("panel-part-colours.png"));
+            shell->switchSkin (skin::kPixelId, false);
+            auto* px = dynamic_cast<Editor*> (shell->view());
+            px->renderCanvas();
+            check (px->currentPalette().argb (pixel::VON) == 0xfff0647a, "Pixel's display is in part 3's colour");
+            writePng (px->paintedImage (4), dir.getChildFile ("pixel-part-colours.png"));
+            processor.setEditedPart (4);
+            px->renderCanvas();
+            check (px->currentPalette().argb (pixel::VON) == 0xff6cb8ff, "Pixel's display follows the edited part (part 5, sky)");
+            processor.setPartColours (false);
+            processor.setEditedPart (0);
+            px->renderCanvas();
+            check (px->currentPalette().argb (pixel::VON) == pixel::defaultArgb (pixel::VON), "part colours off: the usual display");
+        }
         shell->switchSkin (skin::kPanelId, false);
         std::printf ("skin checks: %d failure(s)\n", failures);
         return failures ? 1 : 0;

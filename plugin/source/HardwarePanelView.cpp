@@ -971,6 +971,15 @@ namespace ambika_plugin
         drawText (gr, title, x0, y - g.q (3) - g.FH, ink[kLegend], false);
     }
 
+    juce::Colour HardwarePanelView::partColour (int part) const
+    {
+        static const char* const names[] = { "part1", "part2", "part3", "part4", "part5", "part6" };
+        const auto& roles = skin::panelRoles();
+        const juce::String name (names[juce::jlimit (0, 5, part)]);
+        const auto role = std::find_if (roles.begin(), roles.end(), [&] (const skin::Role& r) { return name == r.name; });
+        return juce::Colour (skinData->colour (name, role != roles.end() ? role->argb : 0xffffffff));
+    }
+
     void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y, bool active, int width) const
     {
         // One width for every plate of a group (M85), the text centred on it.
@@ -983,7 +992,7 @@ namespace ambika_plugin
         const int pw = juce::jmax (width, tw + 2 * g.PAD), x0 = cx - pw / 2;
         const juce::Rectangle<int> r { x0, y - g.PAD, pw,
                                       g.FH + 2 * g.PAD + (twoLines ? lineStep : 0) };
-        auto face = ink[active ? kLegend : kGrey];
+        auto face = plateFace.isTransparent() ? ink[active ? kLegend : kGrey] : plateFace;
 
         if (page == page_model::kSeq && ! saving)
         {
@@ -2020,6 +2029,21 @@ namespace ambika_plugin
             }
             focusPart = part;
         }
+        {
+            // PART COLOURS: the display in the edited part's colour.
+            const auto& roles = skin::panelRoles();
+            const auto skinInk = [this, &roles] (int i) { return juce::Colour (skinData->colour (roles[(size_t) i - 1].name, roles[(size_t) i - 1].argb)); };
+            if (audioProcessor.partColours())
+            {
+                const auto c = partColour (audioProcessor.editedPart());
+                ink[kLcdOn] = c;
+                ink[kLcdOff] = c.withMultipliedBrightness (0.17f).withMultipliedSaturation (1.1f);
+                ink[kLcdBack] = c.withMultipliedBrightness (0.06f);
+            }
+            else
+                for (int i : { kLcdBack, kLcdOff, kLcdOn })
+                    ink[i] = skinInk (i);
+        }
         controls.clear();
         drawn.clear();
         layoutLayer = 0;
@@ -2053,7 +2077,10 @@ namespace ambika_plugin
             // Every key looks the same, edited or not: the LED says which (M77/M78).
             // A click leaves no outline; only the arrow keys' cursor draws one.
             gr.drawImageAt (sprites.key, g.q (x + 12), g.q (y));
+            if (audioProcessor.partColours())
+                plateFace = partColour (n);
             plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6));
+            plateFace = {};
             drawn.back().group = "part-plates";
             Control c;
             c.area = sc (x, y, 72, 16);
@@ -3241,9 +3268,22 @@ namespace ambika_plugin
             l.name = "KNOB VALUES";
             l.note = "SHOW READOUTS BELOW THE KNOBS";
             const bool shown = audioProcessor.showKnobValues();
-            l.choices = { { "OFF", ! shown }, { "ON", shown } };
-            l.actions = { [this] { audioProcessor.setShowKnobValues (false); dirty = true; repaint(); },
-                          [this] { audioProcessor.setShowKnobValues (true); dirty = true; repaint(); } };
+            // One switch each, the two sharing a row (as EXTRAS packs them).
+            l.choices = { { shown ? "ON" : "OFF", shown } };
+            l.toggle = true;
+            l.packed = true;
+            l.actions = { [this, shown] { audioProcessor.setShowKnobValues (! shown); dirty = true; repaint(); } };
+            lines.push_back (l);
+        }
+        {
+            ListLine l;
+            l.name = "PART COLOUR";
+            l.note = "DISPLAY AND PART KEYS IN EACH PART'S COLOUR";
+            const bool on = audioProcessor.partColours();
+            l.choices = { { on ? "ON" : "OFF", on } };
+            l.toggle = true;
+            l.packed = true;
+            l.actions = { [this, on] { audioProcessor.setPartColours (! on); dirty = true; repaint(); } };
             lines.push_back (l);
         }
         lines.push_back ({});

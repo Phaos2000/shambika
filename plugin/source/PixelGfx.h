@@ -27,6 +27,7 @@ namespace ambika_plugin::pixel
         WOOD_DK, WOOD_LT,              // wood (metal face only, unused)
         GOLD, NAVY,
         GOLD_DIM, TINT_WARM, TINT_COOL, TINT_SLATE, TINT_SEQ, TINT_MULTI, KEY_FACE, KEY_EDGE,  // theme roles (ThemePalette.h)
+        PART1, PART2, PART3, PART4, PART5, PART6,  // OPTIONS > PART COLOURS
         kNumInks
     };
     static_assert (kNumInks <= 32, "inks are masked with 31");

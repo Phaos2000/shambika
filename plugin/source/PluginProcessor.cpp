@@ -214,6 +214,15 @@ namespace ambika_plugin
         themeSetting = skin::baseOf (skinSetting);
     }
 
+    void AmbikaAudioProcessor::setPartColours (bool on)
+    {
+        if (partColoursSetting == on)
+            return;
+        partColoursSetting = on;
+        prepareUserSettings();
+        openUserSettings()->setValue ("partColours", on);
+    }
+
     void AmbikaAudioProcessor::setShowKnobValues (bool show)
     {
         if (showKnobValuesSetting == show)
@@ -496,6 +505,7 @@ namespace ambika_plugin
         ledColourSetting = (juce::uint32) openUserSettings()->getValue ("ledColour").getHexValue32() & 0xffffff;
         readSkinSetting (*openUserSettings());
         showKnobValuesSetting = openUserSettings()->getBoolValue ("showKnobValues", themeSetting == "hardware");
+        partColoursSetting = openUserSettings()->getBoolValue ("partColours", false);
         {
             // Older settings saved half steps (2, 3, 4) as "hardwareZoomHalves".
             const auto settings = openUserSettings();
@@ -2137,6 +2147,7 @@ namespace ambika_plugin
         ledColourSetting = (juce::uint32) settings->getValue ("ledColour").getHexValue32() & 0xffffff;
         readSkinSetting (*settings);
         showKnobValuesSetting = settings->getBoolValue ("showKnobValues", themeSetting == "hardware");
+        partColoursSetting = settings->getBoolValue ("partColours", false);
         presetSortSetting = presetSortOf (*settings);
         defaultCardSetting = juce::jlimit (0, kNumVoiceCards - 1, settings->getIntValue ("defaultCard", 0));
         presetCardsSetting = settings->getBoolValue ("presetCards", false);

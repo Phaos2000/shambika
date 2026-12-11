@@ -228,7 +228,9 @@ namespace ambika_plugin
 
     void PixelFaceplateView::applyTint()
     {
-        const auto display = audioProcessor.displayColour();
+        const auto display = audioProcessor.partColours()
+                                 ? (palette.argb (pixel::PART1 + juce::jlimit (0, kNumParts - 1, audioProcessor.editedPart())) & 0xffffff)
+                                 : audioProcessor.displayColour();
         const auto led = audioProcessor.ledColour();
         if (tintApplied && display == appliedDisplay && led == appliedLed)
             return;
@@ -1424,6 +1426,9 @@ namespace ambika_plugin
             const auto xs = buttonRow (kLeft, kPartBoxW, labels, 12);
             for (int i = 0; i < kNumParts; ++i)
                 button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], i == part, [this, i] { editPart (i); });
+            if (audioProcessor.partColours())
+                for (int i = 0; i < kNumParts; ++i)
+                    canvas.fill (xs[(size_t) i].getStart() + 2, by + Canvas::buttonHeight + 1, xs[(size_t) i].getLength() - 4, 2, pixel::PART1 + i);
         }
         sectionBand (kLeft, bandY, kPartBoxW, "PART");
         sectionFrame (kLeft, boxY, kPartBoxW, boxH);
@@ -3631,9 +3636,16 @@ namespace ambika_plugin
         // Two keys, not a choice: CHOOSE opens the picker, DEFAULT puts the
         // default colours back (greyed while they are already the defaults).
         const bool custom = audioProcessor.displayColour() != 0 || audioProcessor.ledColour() != 0;
-        row (7, "colours", { "CHOOSE", "DEFAULT" }, -1, [this, custom] (int i)
+        // PARTS: each part's own colour on the display and under its key.
+        const bool parts = audioProcessor.partColours();
+        row (7, "colours", { "CHOOSE", "DEFAULT", "PARTS" }, parts ? 2 : -1, [this, custom, parts] (int i)
         {
-            if (i == 0)
+            if (i == 2)
+            {
+                audioProcessor.setPartColours (! parts);
+                notify (parts ? "Part colours off" : "Part colours on: the display and part keys in each part's colour");
+            }
+            else if (i == 0)
                 dialog = Dialog::Colours;
             else if (custom)
             {
@@ -3643,7 +3655,7 @@ namespace ambika_plugin
         });
         if (! custom)
         {
-            const auto xs = equalRow (bx, bw, 2);
+            const auto xs = equalRow (bx, bw, 3);
             const int ry = popRowY (7), bxs = xs[1].getStart(), bws = xs[1].getLength();
             canvas.fill (bxs + 1, ry + 1, bws - 2, Canvas::buttonHeight - 2, D2);
             canvas.text7c ("DEFAULT", bxs + (bws >> 1), ry + (Canvas::buttonHeight - 7) / 2, MID);

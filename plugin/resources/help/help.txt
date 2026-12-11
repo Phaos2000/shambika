@@ -344,6 +344,7 @@ panel| The line at the top of the page explains the line under the mouse.
 pixel| - SIZE: the window size: 1X, 1.5X, 2X or 3X. A size too big for the screen is struck through.
 panel| - SIZE: the window size: 1X, 1.5X or 2X. A size too big for the screen is struck through.
 panel| - KNOB VALUES: the numbers under the knobs, on or off.
+panel| - PART COLOUR (beside KNOB VALUES): off by default. On, the display takes the colour of the part you are editing and each part key's number shows its part's colour (amber, teal, coral, lime, sky, violet; a skin can change them).
 panel| - OVERSAMPLING: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
 pixel| - OVERSAMP: the analog stage at 2X or 4X. Saved with the project, and the default for new instances.
 panel| - VOICES ON: PARTS 1-2 (as the hardware), PARTS 1-6 (voice n on part n, part n on channel n) or PART 1 (needs EXTRAS > VOICE LAYOUT; it also sets every part to omni). Choosing one sets the voices now. PART 1 or PARTS 1-2 is also what INIT > ALL PARTS gives.
@@ -353,7 +354,7 @@ panel| - ALL CARDS and SMR4 JUMPER: the filter card of all six voices, and the S
 panel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
 pixel| - CARDS and JUMPER: the filter card of all six voices, and the SMR4 jumper (4-POLE or 2-POLE). Your choice is also remembered as the default card: new instances and INIT > INIT ALL PARTS fit it to every voice.
 pixel| - PRESET CARDS: IGNORE (the default) plays every program and multi through the cards fitted now, as the hardware does with its installed voicecards. LOAD gives each program and multi the cards saved with it.
-pixel| - COLOURS: CHOOSE the display and light colours, or go back to the DEFAULT ones.
+pixel| - COLOURS: CHOOSE the display and light colours, or go back to the DEFAULT ones. PARTS (lit when on) shows each part in its own colour: the display takes the colour of the part you are editing and a bar under each part key shows its colour.
 panel| - PRESET FOLDER: CHOOSE the preset folder, or go back to the DEFAULT one. The FILES line shows where it is.
 pixel| - PRESETS: CHOOSE the preset folder, or go back to the DEFAULT one. Its path is shown at the bottom.
 - PROGRAM RX: MIDI program change reception, saved with the project.

@@ -86,6 +86,12 @@ namespace ambika_plugin::skin
             { "keyFaceBottom",    0xff222428, "key sprite: face, bottom" },
             { "keyEdgeTop",       0xff373a3f, "key sprite: top edge" },
             { "keyEdgeBottom",    0xff17181b, "key sprite: bottom edge" },
+            { "part1",            0xfff0a33a, "PART COLOURS: part 1 (display and number plate)" },
+            { "part2",            0xff3cc8b4, "PART COLOURS: part 2" },
+            { "part3",            0xfff0647a, "PART COLOURS: part 3" },
+            { "part4",            0xffa6d84a, "PART COLOURS: part 4" },
+            { "part5",            0xff6cb8ff, "PART COLOURS: part 5" },
+            { "part6",            0xffc4a2ff, "PART COLOURS: part 6" },
         };
         return roles;
     }
@@ -119,6 +125,12 @@ namespace ambika_plugin::skin
                 { "tintMulti", "section strips: voices" },
                 { "keyFace", "key faces" },
                 { "keyEdge", "key edges" },
+                { "part1", "PART COLOURS: part 1 (display and key)" },
+                { "part2", "PART COLOURS: part 2" },
+                { "part3", "PART COLOURS: part 3" },
+                { "part4", "PART COLOURS: part 4" },
+                { "part5", "PART COLOURS: part 5" },
+                { "part6", "PART COLOURS: part 6" },
             };
             std::vector<Role> r;
             for (int i = 0; i < pixel::kNumInks; ++i)

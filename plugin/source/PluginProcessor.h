@@ -138,6 +138,10 @@ namespace ambika_plugin
         void setSkin (const juce::String& id);
         bool showKnobValues() const { return showKnobValuesSetting; }
         void setShowKnobValues (bool show);
+        // OPTIONS > PART COLOURS (off by default): the display and the part
+        // keys in each part's own colour (skin roles part1..part6).
+        bool partColours() const { return partColoursSetting; }
+        void setPartColours (bool on);
         int hardwareZoomQuarters() const { return hardwareZoomSetting; }
         void setHardwareZoomQuarters (int quarters);
         // The preset lists' order (preset_sort::Order as a number, 0-3), shared
@@ -412,6 +416,7 @@ namespace ambika_plugin
         juce::String skinSetting { "panel" };
         void readSkinSetting (juce::PropertiesFile&);
         bool showKnobValuesSetting = false;
+        bool partColoursSetting = false;
         int hardwareZoomSetting = 4;
         int presetSortSetting = 0;
         std::atomic<int> defaultCardSetting { 0 };

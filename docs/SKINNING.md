@@ -234,3 +234,10 @@ An optional `"layout"` object in skin.json moves and scales whole sections:
 
 A worked example is `plugin/tests/skins/Layout/skin.json`.
 
+## Part colours
+
+OPTIONS > PART COLOUR (Pixel: COLOURS > PARTS) shows each part in its own
+colour: the display takes the edited part's colour, and the part keys show
+theirs. The colours are the roles `part1` to `part6` (both bases; defaults
+amber, teal, coral, lime, sky, violet), so a skin can set its own.
+

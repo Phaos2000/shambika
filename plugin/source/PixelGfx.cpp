@@ -21,6 +21,7 @@ namespace ambika_plugin::pixel
             0xffd8b04a, 0xff000080,
             palette::kPixel.accentDim, palette::kPixel.tintWarm, palette::kPixel.tintCool, palette::kPixel.tintSlate,
             palette::kPixelTintSeq, palette::kPixelTintMulti, 0xff303034, 0xff37373c,
+            0xfff0a33a, 0xff3cc8b4, 0xfff0647a, 0xffa6d84a, 0xff6cb8ff, 0xffc4a2ff,
         };
 
         constexpr int kBayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };

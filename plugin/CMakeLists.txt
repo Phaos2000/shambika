@@ -671,14 +671,6 @@ if(AMBIKA_BUILD_PLUGIN)
 		SOURCES ${SHAMBIKA_HARDWARE_SPRITES})
 	target_link_libraries(AmbikaPlugin PRIVATE ShambikaHardware)
 
-	# The built-in HARDWARE skin (skin.json and its pictures).
-	file(GLOB SHAMBIKA_SKIN_FILES CONFIGURE_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/skins/Hardware/skin.json"
-		"${CMAKE_CURRENT_SOURCE_DIR}/skins/Hardware/images/*.png")
-	juce_add_binary_data(ShambikaSkins HEADER_NAME ShambikaSkins.h NAMESPACE ShambikaSkins
-		SOURCES ${SHAMBIKA_SKIN_FILES})
-	target_link_libraries(AmbikaPlugin PRIVATE ShambikaSkins)
-
 	# HELP: the adapted Ambika manual (CC BY-SA 3.0) and its annotated screenshots.
 	file(GLOB SHAMBIKA_HELP_FILES CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/resources/help/*.txt"
@@ -850,7 +842,6 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_preset_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
-			ShambikaSkins
 			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
@@ -886,7 +877,6 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_multitimbral_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
-			ShambikaSkins
 			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
@@ -949,7 +939,6 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_render_baseline PRIVATE
 			EurekaFactory
 			ShambikaHardware
-			ShambikaSkins
 			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
@@ -983,7 +972,6 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_editor_snapshot PRIVATE
 			EurekaFactory
 			ShambikaHardware
-			ShambikaSkins
 			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
@@ -1018,7 +1006,6 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		target_link_libraries(ambika_ui_test PRIVATE
 			EurekaFactory
 			ShambikaHardware
-			ShambikaSkins
 			ShambikaHelp
 			ambika_engine
 			juce::juce_audio_utils
@@ -1037,7 +1024,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 		add_test(NAME ambika_ui_help COMMAND ambika_editor_snapshot
 			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/help" --help-shots)
 		add_test(NAME ambika_ui_skins COMMAND ambika_editor_snapshot
-			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/skins" --skin-check "${CMAKE_CURRENT_SOURCE_DIR}/skins/Midnight" "${CMAKE_CURRENT_SOURCE_DIR}/skins/Hardware")
+			"${CMAKE_CURRENT_BINARY_DIR}/ui-regression/skins" --skin-check "${CMAKE_CURRENT_SOURCE_DIR}/skins/Midnight" "${CMAKE_CURRENT_SOURCE_DIR}/tests/skins/Layout")
 		add_test(NAME ambika_ui_layout_selftest COMMAND ambika_ui_test --release-layout-selftest)
 		add_test(NAME ambika_ui_release_interactions COMMAND ambika_ui_test --release-interactions)
 		add_test(NAME ambika_ui_midi_slots COMMAND ambika_editor_snapshot

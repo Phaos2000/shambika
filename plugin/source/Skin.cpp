@@ -8,7 +8,6 @@
 #include "ThemePalette.h"
 #include "ThemeView.h"
 #include "ShambikaHardware.h"
-#include "ShambikaSkins.h"
 
 namespace ambika_plugin::skin
 {
@@ -179,17 +178,6 @@ namespace ambika_plugin::skin
 
     juce::MemoryBlock Skin::data (const juce::String& file) const
     {
-        if (embedded)
-        {
-            for (int i = 0; i < ShambikaSkins::namedResourceListSize; ++i)
-                if (file == ShambikaSkins::originalFilenames[i])
-                {
-                    int size = 0;
-                    const char* bytes = ShambikaSkins::getNamedResource (ShambikaSkins::namedResourceList[i], size);
-                    return { bytes, (size_t) size };
-                }
-            return {};
-        }
         if (folder == juce::File())
             return {};
         const auto f = folder.getChildFile ("images").getChildFile (file);
@@ -202,13 +190,7 @@ namespace ambika_plugin::skin
     juce::StringArray Skin::files() const
     {
         juce::StringArray list;
-        if (embedded)
-        {
-            for (int i = 0; i < ShambikaSkins::namedResourceListSize; ++i)
-                if (juce::String (ShambikaSkins::originalFilenames[i]).endsWithIgnoreCase (".png"))
-                    list.add (ShambikaSkins::originalFilenames[i]);
-        }
-        else if (folder != juce::File())
+        if (folder != juce::File())
             for (const auto& f : folder.getChildFile ("images").findChildFiles (juce::File::findFiles, false, "*.png"))
                 list.add (f.getFileName());
         list.sortNatural();
@@ -230,7 +212,7 @@ namespace ambika_plugin::skin
 
     juce::StringArray available()
     {
-        juce::StringArray ids { kPanelId, kPixelId, kAmbikaId };
+        juce::StringArray ids { kPanelId, kPixelId };
         juce::StringArray names;
         for (const auto& d : userFolder().findChildFiles (juce::File::findDirectories, false))
             if (d.getChildFile ("skin.json").existsAsFile())
@@ -246,15 +228,7 @@ namespace ambika_plugin::skin
         auto s = std::make_shared<Skin>();
         s->id = id;
         juce::var json;
-        if (id == kAmbikaId)
-        {
-            s->embedded = true;
-            s->name = "Hardware";
-            int size = 0;
-            const char* text = ShambikaSkins::getNamedResource ("skin_json", size);
-            json = juce::JSON::parse (juce::String::fromUTF8 (text, size));
-        }
-        else if (! id.startsWith (kUserPrefix))
+        if (! id.startsWith (kUserPrefix))
             return builtIn (id);
         else
         {
@@ -369,7 +343,7 @@ namespace ambika_plugin::skin
     juce::String baseOf (const juce::String& id)
     {
         if (id == kPixelId) return themes::pixel;
-        if (! id.startsWith (kUserPrefix) && id != kAmbikaId) return themes::hardware;
+        if (! id.startsWith (kUserPrefix)) return themes::hardware;
         return load (id)->base;
     }
 

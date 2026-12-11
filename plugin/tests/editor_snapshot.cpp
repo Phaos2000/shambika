@@ -2228,22 +2228,7 @@ int main (int argc, char** argv)
         }
         shell->switchSkin (skin::kPanelId, false);
         check (processor.skin() == skin::kPanelId && shell->view()->themeId() == themes::hardware, "PANEL selected");
-        check (skin::available() == juce::StringArray ({ skin::kPanelId, skin::kPixelId, skin::kAmbikaId }), "three built-in skins, no user skins yet");
-        {
-            // HARDWARE, built in: loads clean, and its export draws the same.
-            const auto hw = skin::load (skin::kAmbikaId);
-            check (hw->problems.isEmpty() && hw->base == themes::hardware && ! hw->frames && hw->files().size() > 20,
-                   "the built-in HARDWARE skin loads with no problems");
-            shell->switchSkin (skin::kAmbikaId, false);
-            const auto hw1 = paint (4), hw15 = paint (6);
-            writePng (hw1, dir.getChildFile ("hardware-builtin.png"));
-            const auto copy = skin::exportCopy (*hw);
-            shell->switchSkin (copy, false);
-            check (same (paint (4), hw1) && same (paint (6), hw15), "the exported HARDWARE draws exactly as HARDWARE");
-            skin::userFolder().getChildFile ("Hardware copy").deleteRecursively();
-            shell->switchSkin (skin::kPanelId, false);
-        }
-
+        check (skin::available() == juce::StringArray ({ skin::kPanelId, skin::kPixelId }), "two built-in skins, no user skins yet");
         // Export round trips, Panel at 1x and 1.5x, Pixel.
         const auto panel1 = paint (4), panel15 = paint (6);
         writePng (panel1, dir.getChildFile ("panel.png"));
@@ -2258,11 +2243,11 @@ int main (int argc, char** argv)
         const auto pixelCopy = skin::exportCopy (*skin::load (skin::kPixelId));
         shell->switchSkin (pixelCopy, false);
         check (shell->view()->themeId() == themes::pixel && same (paint (4), pixel1), "the exported Pixel draws exactly as Pixel");
-        check (skin::available().size() == 5, "both copies are listed");
+        check (skin::available().size() == 4, "both copies are listed");
         {
             juce::StringArray seen;
             auto id = juce::String (skin::kPanelId);
-            for (int i = 0; i < 5; ++i) { seen.add (id); id = skin::nextId (id); }
+            for (int i = 0; i < 4; ++i) { seen.add (id); id = skin::nextId (id); }
             check (id == skin::kPanelId && seen == skin::available() && seen[1] == skin::kPixelId, "NEXT steps through every skin and wraps");
         }
 
@@ -2394,12 +2379,13 @@ int main (int argc, char** argv)
             check (! same (shot, panel1), example.getFileName() + " draws");
         }
         {
-            // HARDWARE's own layout: every section moved, and still played by
-            // the mouse where it now is.
-            shell->switchSkin (skin::kAmbikaId, false);
+            // The test layout (tests/skins/Layout): every section moved, and
+            // still played by the mouse where it now is.
+            const juce::String layoutId = juce::String (skin::kUserPrefix) + "Layout";
+            shell->switchSkin (layoutId, false);
             auto* hw = dynamic_cast<HardwarePanelView*> (shell->view());
             check (hw != nullptr && hw->layoutRefusal().isEmpty() && hw->rasterSize() == juce::Point<int> (1260, 680),
-                   "HARDWARE's layout is accepted, window 1260 x 680");
+                   "the test layout is accepted, window 1260 x 680");
             hw->setSizeQuarters (4, false);
             hw->showPage (0, 0);
             hw->renderImage();
@@ -2421,7 +2407,7 @@ int main (int argc, char** argv)
             hw->mouseDown (mouseAt (*hw, at, at, false));
             hw->mouseDrag (mouseAt (*hw, at - juce::Point<int> (0, 40), at, true));
             hw->mouseUp (mouseAt (*hw, at - juce::Point<int> (0, 40), at, true));
-            check (cutoff->getValue() > before, "dragging CUTOFF where HARDWARE puts it turns it up");
+            check (cutoff->getValue() > before, "dragging CUTOFF where the layout puts it turns it up");
             // The MOD page key at its new place.
             hw->renderImage();
             items.clear();
@@ -2434,27 +2420,27 @@ int main (int argc, char** argv)
             hw->mouseDown (mouseAt (*hw, keyAt, keyAt, false));
             hw->mouseUp (mouseAt (*hw, keyAt, keyAt, false));
             hw->renderImage();
-            check (! modKey.isEmpty() && hw->debugState().contains ("page=1."), "the MOD key where HARDWARE puts it opens MOD");
-            writePng (hw->renderImage(), dir.getChildFile ("hardware-mod.png"));
+            check (! modKey.isEmpty() && hw->debugState().contains ("page=1."), "the MOD key where the layout puts it opens MOD");
+            writePng (hw->renderImage(), dir.getChildFile ("layout-mod.png"));
             for (int page : { 2, 3, 4 })
             {
                 hw->showPage (page, 0);
-                writePng (hw->renderImage(), dir.getChildFile ("hardware-page" + juce::String (page) + ".png"));
+                writePng (hw->renderImage(), dir.getChildFile ("layout-page" + juce::String (page) + ".png"));
             }
             hw->showPage (4, 1);
-            writePng (hw->renderImage(), dir.getChildFile ("hardware-page4-2.png"));
+            writePng (hw->renderImage(), dir.getChildFile ("layout-page4-2.png"));
             hw->showPage (0, 0);
             hw->showOptions();
-            writePng (hw->renderImage(), dir.getChildFile ("hardware-options.png"));
+            writePng (hw->renderImage(), dir.getChildFile ("layout-options.png"));
             hw->showPage (0, 0);
             hw->openListFor ("osc1_shape");
-            writePng (hw->renderImage(), dir.getChildFile ("hardware-list.png"));
+            writePng (hw->renderImage(), dir.getChildFile ("layout-list.png"));
             hw->closeList();
             hw->setSizeQuarters (6, false);
             hw->showPage (0, 0);
             const auto big = hw->renderImage();
-            check (big.getWidth() == 1890 && big.getHeight() == 1020, "HARDWARE at 1.5x is 1890 x 1020");
-            writePng (big, dir.getChildFile ("hardware-15x.png"));
+            check (big.getWidth() == 1890 && big.getHeight() == 1020, "the layout at 1.5x is 1890 x 1020");
+            writePng (big, dir.getChildFile ("layout-15x.png"));
             hw->setSizeQuarters (4, false);
         }
         {
@@ -2463,7 +2449,7 @@ int main (int argc, char** argv)
             const auto refusalFor = [&] (const juce::String& name, std::function<void (juce::DynamicObject&)> edit)
             {
                 const auto folder = skin::userFolder().getChildFile (name);
-                skin::exportTo (*skin::load (skin::kAmbikaId), folder, name);
+                skin::exportTo (*skin::load (juce::String (skin::kUserPrefix) + "Layout"), folder, name);
                 auto json = juce::JSON::parse (folder.getChildFile ("skin.json"));
                 edit (*json.getProperty ("layout", {}).getDynamicObject());
                 folder.getChildFile ("skin.json").replaceWithText (juce::JSON::toString (json));

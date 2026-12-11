@@ -1,26 +1,24 @@
 # Skinning Shambika
 
 A skin can redesign how Shambika looks: background art, knobs, keys, LEDs,
-screws, logo, lettering and every colour. It never moves anything: every
-knob and function stays where it is, on the layout of the look the skin is
-built on, **Panel** or **Pixel**. Skins are pictures, colours and a font
-only; nothing in a skin runs.
+screws, logo, lettering and every colour, and (Panel skins) where each
+section of the window sits (see **Layout** below). Skins are pictures,
+colours, a font and positions only; nothing in a skin runs.
 
-The built-in HARDWARE skin (source: `plugin/skins/Hardware`) shows how far that goes: the real Ambika's glossy
-black acrylic, white silkscreen print, black knurled knobs and red/green
-LEDs over Panel's layout. It is made by `plugin/tools/skins/make_hardware_skin.py`
-from the layout guides below, a worked example of placing art by script.
+The one rule: **no function can ever be hidden.** Every section must have a
+place, inside the window, at a readable size, not over another section.
+Shambika checks this when it loads a skin; a skin that breaks it is refused
+(OPTIONS shows why) and Panel is shown instead.
 
 ## Choosing a skin
 
 OPTIONS > SKIN:
 
-- **NEXT**: the next skin (PANEL, PIXEL, HARDWARE, then your skins in name order).
+- **NEXT**: the next skin (PANEL, PIXEL, then your skins in name order).
 - **RELOAD**: reads the skin's files again after you edit them.
 - **EXPORT**: copies the skin shown, with every colour and picture filled in,
   into your skins folder as "<name> copy", and switches to it. This is the
-  template: export, then edit the copy. Exporting HARDWARE gives a complete
-  example of background art, pictures and settings to start from.
+  template: export, then edit the copy.
 - **FOLDER**: opens the skins folder.
 
 The skin is a per-user setting, like the window size: every instance uses it.
@@ -202,4 +200,29 @@ top of a skin's `displayOn`, `displayHalo`, `displayOff`, `ledOn` and `ledOff`
 | `tintMulti` | `#315661` | section strips: voices |
 | `keyFace` | `#303034` | key faces |
 | `keyEdge` | `#37373c` | key edges |
+
+## Layout (Panel skins)
+
+An optional `"layout"` object in skin.json moves and scales whole sections:
+
+```json
+"layout": {
+  "width": 1260, "height": 680,
+  "modules": { "PART": [24, 14], "DISPLAY": [318, 36, 1.0], "SETUP": [1060, 14] },
+  "pages": {
+    "synth": { "OSC 1": [62, 164], "FILTER": { "x": 122, "y": 284, "scale": 1.0 } },
+    "seq-2": { "NOTES": [152, 164] }
+  }
+}
+```
+
+- `width`/`height`: the window at 1x (640-2048 by 400-1400).
+- Each place is `[x, y]`, `[x, y, scale]` or `{x, y, scale}`, scale 0.5-2.
+- `modules` holds sections on every page; `pages.<page>` (or
+  `pages.<page>-<half>`) holds that page's sections and wins over `modules`.
+- Section names per page are in `docs/skin-guides/layout.json`.
+- Refused: a section with no place, smaller than 8 px, off the window, or
+  covering another; any control outside every section.
+
+A worked example is `plugin/tests/skins/Layout/skin.json`.
 

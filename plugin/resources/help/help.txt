@@ -340,7 +340,7 @@ panel| The line at the top of the page explains the line under the mouse.
 @ OPTIONS
 # OPTIONS
 ! options
-- SKIN: the plug-in's look. PANEL is the default, PIXEL the pixel faceplate, HARDWARE the look of the real Ambika; skins you add show up here too. NEXT goes to the next skin, RELOAD rereads the skin's files after you edit them, EXPORT copies the skin shown into your skins folder (Documents/Shambika/Skins) as a starting point for your own and switches to the copy, FOLDER opens that folder. A skin can redesign the whole look (background art, knobs, keys, LEDs, lettering, colours) but never moves a control. See SKINNING.md in the plug-in's docs.
+- SKIN: the plug-in's look. PANEL is the default, PIXEL the pixel faceplate; skins you add show up here too. NEXT goes to the next skin, RELOAD rereads the skin's files after you edit them, EXPORT copies the skin shown into your skins folder (Documents/Shambika/Skins) as a starting point for your own and switches to the copy, FOLDER opens that folder. A skin can redesign the whole look (background art, knobs, keys, LEDs, lettering, colours) and can rearrange the sections, but can never hide a control: a skin that would is refused and PANEL is shown. See SKINNING.md in the plug-in's docs.
 pixel| - SIZE: the window size: 1X, 1.5X, 2X or 3X. A size too big for the screen is struck through.
 panel| - SIZE: the window size: 1X, 1.5X or 2X. A size too big for the screen is struck through.
 panel| - KNOB VALUES: the numbers under the knobs, on or off.

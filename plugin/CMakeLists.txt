@@ -708,6 +708,8 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/CharLcd.h
 		source/ThemeView.h
 		source/PluginProcessor.cpp
+		source/HardwareLink.cpp
+		source/HardwareLinkProtocol.cpp
 		source/PluginProcessor.h
 		source/PluginParameterEventSink.h)
 
@@ -821,6 +823,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
+			source/HardwareLink.cpp
+			source/HardwareLinkProtocol.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
 			source/Scope.cpp
@@ -858,6 +862,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
+			source/HardwareLink.cpp
+			source/HardwareLinkProtocol.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
 			source/Scope.cpp
@@ -876,6 +882,24 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_audio_utils
 			juce::juce_recommended_config_flags)
 		add_test(NAME ambika_multitimbral_test COMMAND ambika_multitimbral_test)
+
+		# AMBIKA LINK: SysEx/NRPN formats against the firmware, and the link
+		# against a fake port (no MIDI device needed).
+		juce_add_console_app(ambika_hardware_link_test PRODUCT_NAME "ambika_hardware_link_test")
+		target_sources(ambika_hardware_link_test PRIVATE
+			tests/hardware_link_test.cpp
+			source/AmbikaImport.cpp
+			source/PluginParameters.cpp
+			source/Extras.cpp
+			source/HardwareLink.cpp
+			source/HardwareLinkProtocol.cpp)
+		target_include_directories(ambika_hardware_link_test PRIVATE source)
+		target_compile_definitions(ambika_hardware_link_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+		target_link_libraries(ambika_hardware_link_test PRIVATE
+			ambika_engine
+			juce::juce_audio_utils
+			juce::juce_recommended_config_flags)
+		add_test(NAME ambika_hardware_link_test COMMAND ambika_hardware_link_test "${AMBIKA_ROOT}/controller/data/programs")
 
 		# The knob feel and wheel rules both editor themes share.
 		juce_add_console_app(ambika_knob_feel_test PRODUCT_NAME "ambika_knob_feel_test")
@@ -901,6 +925,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/CharLcd.cpp
 			source/PluginParameters.cpp
 			source/PluginProcessor.cpp
+			source/HardwareLink.cpp
+			source/HardwareLinkProtocol.cpp
 			source/Extras.cpp
 			source/PageModel.cpp
 			source/Scope.cpp
@@ -935,7 +961,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
 			source/CharLcd.cpp
-			source/PluginProcessor.cpp)
+			source/PluginProcessor.cpp
+			source/HardwareLink.cpp source/HardwareLinkProtocol.cpp)
 		target_include_directories(ambika_editor_snapshot PRIVATE source)
 		target_compile_definitions(ambika_editor_snapshot PRIVATE
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"
@@ -968,7 +995,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
 			source/CharLcd.cpp
-			source/PluginProcessor.cpp)
+			source/PluginProcessor.cpp
+			source/HardwareLink.cpp source/HardwareLinkProtocol.cpp)
 		target_include_directories(ambika_ui_test PRIVATE source)
 		target_compile_definitions(ambika_ui_test PRIVATE
 			JucePlugin_Name="${AMBIKA_PLUGIN_NAME}"

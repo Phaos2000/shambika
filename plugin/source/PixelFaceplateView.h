@@ -93,6 +93,9 @@ namespace ambika_plugin
         // The part's CARD list (page_model::PartCardSetting), from its FILTER key.
         void showPartCards (int setting);
         void hideOptions() { if (dialog == Dialog::Options) dialog = Dialog::None; refresh(); }
+        // AMBIKA LINK popup (tests and screenshots): ports 1/2 opens a port list.
+        void showAmbikaLink (int ports = 0) { dialog = Dialog::Link; linkPortList = ports; refresh(); }
+        bool ambikaLinkShown() const { return dialog == Dialog::Link; }
         // The colours popup; a non-zero seed deals the random palettes from it.
         void showColours (juce::int64 seed = 0);
         // The editor as it paints at this zoom: the canvas plus the few things
@@ -311,6 +314,9 @@ namespace ambika_plugin
         void drawPresetsPage();
         void drawDialog();
         void drawInitPopup();
+        void drawLinkPopup();
+        int linkPortList = 0;  // AMBIKA LINK port drop-down: 0 closed, 1 out, 2 in
+        std::array<juce::Rectangle<int>, 2> linkPortAnchors {};
         void drawOptionsPopup();
         void drawColoursPopup();
         void shufflePalettes();

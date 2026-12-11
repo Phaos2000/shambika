@@ -247,6 +247,8 @@ namespace ambika_plugin
         mix (toast.isNotEmpty() && now - toastTime < kToastMs ? 1u : 0u);
         mix (lastEditTime != 0 && now - lastEditTime < kDetailMs ? 1u : 0u);
         mix ((juce::uint32) palette.version());
+        if (dialog == Dialog::Link)
+            mix ((juce::uint32) audioProcessor.ambikaLink().status().hashCode());
         mix (audioProcessor.extrasMask() | (audioProcessor.extrasMasterOn() ? 1u << 31 : 0u));
         return hash;
     }
@@ -368,6 +370,8 @@ namespace ambika_plugin
             drawColoursPopup();
         else if (dialog == Dialog::List)
             drawModList();
+        else if (dialog == Dialog::Link)
+            drawLinkPopup();
         else if (dialog != Dialog::None)
             drawDialog();
         ++layoutLayer;
@@ -575,6 +579,7 @@ namespace ambika_plugin
         {
             case Dialog::List: return listAnchor;
             case Dialog::Options:
+            case Dialog::Link:
             case Dialog::Colours: return optionsKeyArea;
             case Dialog::Init: return initKeyArea;
             default: break;
@@ -669,6 +674,7 @@ namespace ambika_plugin
             case Dialog::Colours: s << "colours"; break;
             case Dialog::Init: s << "init"; break;
             case Dialog::List: s << "list"; break;
+            case Dialog::Link: s << "link"; break;
             default: s << (page == page_model::kExtras ? "extras" : (dialog == Dialog::None ? "none" : "dialog")); break;
         }
         s << "; focus=" << (focus.param != nullptr ? focus.param->paramID : juce::String ("-"))
@@ -3248,7 +3254,7 @@ namespace ambika_plugin
                                                        { "PART 1", "PARTS 1-2", "PARTS 1-6" },
                                                        page_model::k4PHidden ? juce::StringArray { "SVF", "SMR4" } : juce::StringArray { "SVF", "4P", "SMR4" },
                                                        { "4-POLE", "2-POLE" }, { "IGNORE", "LOAD" }, { "CHOOSE", "DEFAULT" }, { "CHOOSE", "DEFAULT" },
-                                                       { "OFF", "ON" }, { "STOCK", "YAM" }, { "HELP", "ABOUT" } };
+                                                       { "OFF", "ON" }, { "STOCK", "YAM" }, { "HELP", "ABOUT", "LINK" } };
         // Twelve rows and the path: 20 px rows (the other popups' 22 would
         // run past the window's foot).
         constexpr int rows = 12, pathRow = rows, y = kPopY, rowH = 20, h = 12 + kPopBandH + (rows + 1) * rowH;
@@ -3445,12 +3451,150 @@ namespace ambika_plugin
         row (10, "import as", { "STOCK", "YAM" }, audioProcessor.importsYam() ? 1 : 0,
              [this] (int i) { audioProcessor.setImportsYam (i == 1); notify (i ? "Import hardware files as YAM" : "Import hardware files as stock Ambika"); });
         // HELP (the adapted Ambika manual) and ABOUT (the credits): two keys, not a choice.
-        row (11, "info", { "HELP", "ABOUT" }, -1, [this] (int i) { dialog = Dialog::None; showInfo (i == 1); });
+        // HELP, ABOUT, and LINK (AMBIKA LINK: Shambika as an editor for a
+        // real Ambika): keys, not a choice.
+        row (11, "info", { "HELP", "ABOUT", "LINK" }, audioProcessor.ambikaLink().isOpen() ? 2 : -1, [this] (int i)
+        {
+            if (i == 2) { linkPortList = 0; dialog = Dialog::Link; return; }
+            dialog = Dialog::None;
+            showInfo (i == 1);
+        });
         {
             // The path, as much of its end as fits the key column.
             // The 5x7 font has no backslash: Windows paths show with /.
             const auto path = PresetManager::shortPath (audioProcessor.presetFolder(), (bw + 1) / 6).replaceCharacter ('\\', '/');
             canvas.text5 (path, bx, popRowY (pathRow) + (Canvas::buttonHeight - 7) / 2, VHALO);
+        }
+    }
+
+    // AMBIKA LINK popup, opened from OPTIONS: the ports, what plays, and the
+    // transfers. The port keys open a drop-down of this computer's MIDI ports.
+    void PixelFaceplateView::drawLinkPopup()
+    {
+        auto& link = audioProcessor.ambikaLink();
+        static const char* const captions[] = { "midi out", "midi in", "link", "sound", "follow", "firmware", "send", "get" };
+        constexpr int rows = 8, rowH = 20, w = 320, h = 12 + kPopBandH + (rows + 1) * rowH;
+        const auto popRowY = [] (int r) { return kPopY + 7 + kPopBandH + r * rowH; };
+        const int keyX = optionsKeyArea.isEmpty() ? kRight : optionsKeyArea.getX();
+        const int x = juce::jmin (keyX, kRight - w), y = kPopY;
+        addBackdrop ([this] { dialog = Dialog::None; linkPortList = 0; });
+        addHit ({ x - 1, y - 1, w + 2, h + 2 }, [] {});
+        popupPanel (x, y, w, h, "AMBIKA LINK");
+        int captionW = 0;
+        for (const auto* c : captions)
+            captionW = juce::jmax (captionW, Canvas::width5 (c));
+        const int cx = x + 2 * layout::kInset, bx = cx + captionW + layout::kInset, bw = x + w - layout::kInset - bx;
+        auto row = [&] (int r, const juce::StringArray& labels, int on, std::function<void (int)> pick, bool greyed = false)
+        {
+            const int ry = popRowY (r);
+            canvas.text5 (captions[r], cx, ry + (Canvas::buttonHeight - 7) / 2, VHALO);
+            const auto xs = equalRow (bx, bw, labels.size());
+            for (int i = 0; i < labels.size(); ++i)
+            {
+                const auto area = juce::Rectangle<int> (xs[(size_t) i].getStart(), ry, xs[(size_t) i].getLength(), Canvas::buttonHeight);
+                if (r < 2)
+                    linkPortAnchors[(size_t) r] = area;
+                button (area.getX(), ry, area.getWidth(), labels[i], i == on,
+                        greyed ? std::function<void()> ([] {}) : std::function<void()> ([pick, i] { pick (i); }), false);
+            }
+        };
+        const auto portName = [] (const juce::String& id, bool output)
+        {
+            if (id.isEmpty())
+                return juce::String ("NONE");
+            for (const auto& d : output ? juce::MidiOutput::getAvailableDevices() : juce::MidiInput::getAvailableDevices())
+                if (d.identifier == id)
+                    return d.name.toUpperCase().substring (0, 40);
+            return juce::String ("(NOT FOUND)");
+        };
+        const auto reconnect = [this, &link] (bool on)
+        {
+            if (! on) { audioProcessor.disconnectAmbika(); notify ("Ambika link off"); return; }
+            if (audioProcessor.ambikaOutputId().isEmpty()) { notify ("Choose the MIDI OUT port the Ambika is on", true); return; }
+            const auto r = audioProcessor.connectAmbika (audioProcessor.ambikaInputId(), audioProcessor.ambikaOutputId());
+            notify (r.wasOk() ? juce::String ("Ambika linked: SEND ALL or GET ALL to start in step") : "Link failed: " + r.getErrorMessage(), ! r.wasOk());
+            juce::ignoreUnused (link);
+        };
+        const bool open = link.isOpen();
+        row (0, { portName (audioProcessor.ambikaOutputId(), true) }, -1, [this] (int) { linkPortList = linkPortList == 1 ? 0 : 1; });
+        row (1, { portName (audioProcessor.ambikaInputId(), false) }, -1, [this] (int) { linkPortList = linkPortList == 2 ? 0 : 2; });
+        row (2, { "OFF", "ON" }, open ? 1 : 0, [reconnect] (int i) { reconnect (i == 1); });
+        row (3, { "PLUGIN", "AMBIKA", "BOTH" }, (int) link.sound(), [this] (int i)
+        {
+            audioProcessor.setAmbikaSound ((HardwareLink::Sound) i);
+            notify (i == 0 ? "The plug-in plays" : i == 1 ? "The Ambika plays (notes go to it; the plug-in is silent)" : "Both play");
+        });
+        row (4, { "OFF", "ON" }, link.follows() ? 1 : 0, [this] (int i)
+        {
+            audioProcessor.setAmbikaFollow (i == 1);
+            notify (i ? "Edits on the Ambika come back (its MIDI OUT: ctrl)" : "Edits on the Ambika are ignored");
+        });
+        row (5, { "STOCK", "YAM" }, audioProcessor.importsYam() ? 1 : 0, [this] (int i) { audioProcessor.setImportsYam (i == 1); });
+        const int part = audioProcessor.editedPart();
+        row (6, { "ALL PARTS", "PART " + juce::String (part + 1) }, -1, [this, &link, part] (int i)
+        {
+            if (! link.isOpen()) { notify ("Turn the link on first", true); return; }
+            if (i == 0) link.sendAll();
+            else link.sendPart (part);
+        });
+        row (7, { "ALL PARTS", "PART " + juce::String (part + 1) }, -1, [this, &link, part] (int i)
+        {
+            if (! link.isOpen()) { notify ("Turn the link on first", true); return; }
+            link.requestDump (i == 0 ? -1 : part);
+        });
+        {
+            auto status = link.status();
+            if (status.isEmpty())
+                status = open ? "LINKED" : "NOT LINKED";
+            canvas.text5 (status.toLowerCase(), cx, popRowY (rows) + (Canvas::buttonHeight - 7) / 2, VHALO);
+        }
+        if (linkPortList != 0)
+        {
+            ++layoutLayer;
+            const bool output = linkPortList == 1;
+            const auto current = output ? audioProcessor.ambikaOutputId() : audioProcessor.ambikaInputId();
+            std::vector<ListLine> lines;
+            int index = 0;
+            const auto choose = [this, output] (const juce::String& id)
+            {
+                const auto in = output ? audioProcessor.ambikaInputId() : id;
+                const auto out = output ? id : audioProcessor.ambikaOutputId();
+                linkPortList = 0;
+                if (out.isEmpty()) { notify ("Choose the MIDI OUT port the Ambika is on", true); return; }
+                const auto r = audioProcessor.connectAmbika (in, out);
+                notify (r.wasOk() ? juce::String ("Ambika linked: SEND ALL or GET ALL to start in step") : "Link failed: " + r.getErrorMessage(), ! r.wasOk());
+            };
+            ListLine head;
+            head.text = output ? "MIDI OUT TO THE AMBIKA" : "MIDI IN FROM THE AMBIKA";
+            head.head = true;
+            lines.push_back (head);
+            if (! output)
+            {
+                ListLine none;
+                none.text = "NONE (NO FOLLOW, NO GET)";
+                none.on = current.isEmpty();
+                none.index = index++;
+                none.pick = [choose] { choose ({}); };
+                lines.push_back (none);
+            }
+            for (const auto& d : output ? juce::MidiOutput::getAvailableDevices() : juce::MidiInput::getAvailableDevices())
+            {
+                ListLine l;
+                l.text = d.name.toUpperCase().substring (0, 40);
+                l.on = d.identifier == current;
+                l.index = index++;
+                const auto id = d.identifier;
+                l.pick = [choose, id] { choose (id); };
+                lines.push_back (l);
+            }
+            if (index == 0)
+            {
+                ListLine l;
+                l.text = "NO MIDI PORTS FOUND";
+                l.head = true;
+                lines.push_back (l);
+            }
+            drawDropDown (lines, linkPortAnchors[(size_t) (linkPortList - 1)], [this] { linkPortList = 0; });
         }
     }
 

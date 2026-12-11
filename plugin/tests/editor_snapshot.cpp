@@ -1452,6 +1452,46 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 
+    if (argc > 2 && juce::String (argv[2]) == "--ambika-link")
+    {
+        // AMBIKA LINK: OPTIONS > AMBIKA LINK in the pixel theme (popup and
+        // port list) and the panel theme's OPTIONS list.
+        using namespace ambika_plugin;
+        int linkFailures = 0;
+        const auto shotPresets = presetDir.getChildFile ("Shambika").getChildFile ("Presets");
+        shotPresets.createDirectory();
+        processor.setPresetFolder (shotPresets);
+        for (const auto& theme : { themes::pixel, themes::hardware })
+        {
+            shell->switchTheme (theme);
+            auto* view = shell->view();
+            auto* pixel = dynamic_cast<Editor*> (view);
+            auto* panel = dynamic_cast<HardwarePanelView*> (view);
+            if (pixel) pixel->setZoom (2, false); else panel->setSizeQuarters (4, false);
+            const auto paint = [&] { return pixel ? pixel->paintedImage (2) : panel->renderImage(); };
+            const auto prefix = juce::String (pixel ? "pixel-" : "panel-");
+            view->showOptions();
+            writePng (paint(), dir.getChildFile (prefix + "options.png"));
+            if (pixel)
+            {
+                clickLabel (*view, "LINK");
+                const bool shown = pixel->ambikaLinkShown();
+                std::printf ("%s: OPTIONS > LINK opens AMBIKA LINK\n", shown ? "PASS" : "FAIL");
+                linkFailures += shown ? 0 : 1;
+                writePng (paint(), dir.getChildFile ("pixel-link.png"));
+                pixel->showAmbikaLink (1);
+                writePng (paint(), dir.getChildFile ("pixel-link-ports.png"));
+                pixel->hideOptions();
+            }
+            else
+            {
+                panel->showAmbikaLink();
+                writePng (paint(), dir.getChildFile ("panel-link.png"));
+            }
+        }
+        return linkFailures == 0 ? 0 : 1;
+    }
+
     if (argc > 2 && juce::String (argv[2]) == "--help-shots")
     {
         // HELP: the plain 1x pages the help pictures are annotated from

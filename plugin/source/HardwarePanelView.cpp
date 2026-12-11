@@ -992,7 +992,7 @@ namespace ambika_plugin
         const int pw = juce::jmax (width, tw + 2 * g.PAD), x0 = cx - pw / 2;
         const juce::Rectangle<int> r { x0, y - g.PAD, pw,
                                       g.FH + 2 * g.PAD + (twoLines ? lineStep : 0) };
-        auto face = ink[active ? kLegend : kGrey];
+        auto face = plateFace.isTransparent() ? ink[active ? kLegend : kGrey] : plateFace;
 
         if (page == page_model::kSeq && ! saving)
         {
@@ -2072,29 +2072,15 @@ namespace ambika_plugin
                 sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
             // Each note flashes the LED orange; the edited part rests green, others orange while sounding.
             const bool flash = partFlashing (n, juce::Time::getMillisecondCounter());
-            const auto ledKind = flash ? Led::Activity : n == edited ? Led::On : sounding ? Led::Activity : Led::Off;
-            if (ledKind == Led::On && audioProcessor.partColours())
-            {
-                // PART COLOUR: the edited part's LED in that part's colour
-                // (the green LED's shading, the part's hue).
-                const auto& from = sprite (Led::On);
-                juce::Image led (juce::Image::ARGB, from.getWidth(), from.getHeight(), true, juce::SoftwareImageType());
-                const auto hue = partColour (n);
-                for (int yy = 0; yy < from.getHeight(); ++yy)
-                    for (int xx = 0; xx < from.getWidth(); ++xx)
-                    {
-                        const auto c = from.getPixelAt (xx, yy);
-                        if (c.getAlpha() > 0)
-                            led.setPixelAt (xx, yy, juce::Colour (hue.getHue(), c.getSaturation() * hue.getSaturation(), c.getBrightness(), c.getAlpha()));
-                    }
-                gr.drawImageAt (led, g.q (x), g.q (y + 5));
-            }
-            else
-                gr.drawImageAt (sprite (ledKind), g.q (x), g.q (y + 5));
+            gr.drawImageAt (sprite (flash ? Led::Activity : n == edited ? Led::On : sounding ? Led::Activity : Led::Off),
+                            g.q (x), g.q (y + 5));
             // Every key looks the same, edited or not: the LED says which (M77/M78).
             // A click leaves no outline; only the arrow keys' cursor draws one.
             gr.drawImageAt (sprites.key, g.q (x + 12), g.q (y));
+            if (audioProcessor.partColours())
+                plateFace = partColour (n);
             plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6));
+            plateFace = {};
             drawn.back().group = "part-plates";
             Control c;
             c.area = sc (x, y, 72, 16);

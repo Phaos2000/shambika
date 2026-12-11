@@ -237,7 +237,7 @@ A worked example is `plugin/tests/skins/Layout/skin.json`.
 ## Part colours
 
 OPTIONS > PART COLOUR (Pixel: COLOURS > PARTS) shows each part in its own
-colour: the display and the edited part's LED take that part's colour
-The colours are the roles `part1` to `part6` (both bases; defaults
+colour: the display takes the edited part's colour, and the part keys show
+theirs. The colours are the roles `part1` to `part6` (both bases; defaults
 amber, teal, coral, lime, sky, violet), so a skin can set its own.
 

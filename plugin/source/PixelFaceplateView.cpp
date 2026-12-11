@@ -1427,12 +1427,8 @@ namespace ambika_plugin
             for (int i = 0; i < kNumParts; ++i)
                 button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], i == part, [this, i] { editPart (i); });
             if (audioProcessor.partColours())
-            {
-                // PART COLOUR: the edited part's LED in that part's colour.
-                const int ledX = xs[(size_t) part].getStart() + (xs[(size_t) part].getLength() >> 1) - 2;
-                canvas.fill (ledX, by - 8, 4, 3, pixel::PART1 + part);
-                canvas.put (ledX + 1, by - 8, WH);
-            }
+                for (int i = 0; i < kNumParts; ++i)
+                    canvas.fill (xs[(size_t) i].getStart() + 2, by + Canvas::buttonHeight + 1, xs[(size_t) i].getLength() - 4, 2, pixel::PART1 + i);
         }
         sectionBand (kLeft, bandY, kPartBoxW, "PART");
         sectionFrame (kLeft, boxY, kPartBoxW, boxH);

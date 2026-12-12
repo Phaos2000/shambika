@@ -1,0 +1,43 @@
+name: Shambika SD card recall lifecycle
+on:
+  push:
+    branches: [qa/sd-card-recall-lifecycle]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: sd-card-recall-lifecycle
+  cancel-in-progress: true
+jobs:
+  coremidi:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Wait for the preceding Linux build slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 45); do
+            status=$(gh run view 49035344541 --repo Phaos2000/shambika --json status --jq .status)
+            [ "$status" = completed ] && exit 0
+            sleep 15
+          done
+          exit 1
+      - name: Verify source and build the virtual MIDI fixture
+        working-directory: shambika
+        run: |
+          base64 -D < ../sd-card-recall-lifecycle.patch.b64 > "$RUNNER_TEMP/sd-card-recall-lifecycle.patch"
+          echo "3e4f569c664138eea1e81e7eb7770302bf30ae2c566e144d40468f889dc33a68  $RUNNER_TEMP/sd-card-recall-lifecycle.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/sd-card-recall-lifecycle.patch"
+          test "$(git write-tree)" = 2f42b99fa977e356fd7392941223ee5327e37a9d
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_virtual_midi_test ambika_hardware_midi_test
+      - name: Exercise the dialog through CoreMIDI
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_(virtual_midi|virtual_midi_yam|virtual_midi_card|hardware_midi)$'

@@ -1,0 +1,128 @@
+name: Shambika exact SD recall candidate packages
+on:
+  push:
+    branches: [qa/sd-card-recall-candidate-packages]
+permissions:
+  contents: read
+concurrency:
+  group: sd-card-recall-candidate-packages
+  cancel-in-progress: false
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and check universal macOS bundles
+        working-directory: shambika
+        shell: bash
+        run: |
+          base64 -D < ../sd-card-recall-lifecycle.patch.b64 > "$RUNNER_TEMP/candidate.patch"
+          echo "3e4f569c664138eea1e81e7eb7770302bf30ae2c566e144d40468f889dc33a68  $RUNNER_TEMP/candidate.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/candidate.patch"
+          test "$(git write-tree)" = 2f42b99fa977e356fd7392941223ee5327e37a9d
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+          cmake --build build --parallel 2 --target AmbikaPlugin_Standalone AmbikaPlugin_VST3 AmbikaPlugin_AU
+          mkdir dist
+          cp LICENSE dist/
+          root=build/AmbikaPlugin_artefacts/Release
+          ditto "$root/VST3/Shambika.vst3" dist/Shambika.vst3
+          ditto "$root/AU/Shambika.component" dist/Shambika.component
+          ditto "$root/Standalone/Shambika.app" dist/Shambika.app
+          ditto -c -k --sequesterRsrc dist Shambika-macos-universal-candidate.zip
+          shasum -a 256 Shambika-macos-universal-candidate.zip | tee Shambika-macos-universal-candidate.sha256
+          ditto -x -k Shambika-macos-universal-candidate.zip unpack
+          for bundle in unpack/Shambika.vst3 unpack/Shambika.component unpack/Shambika.app; do
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")
+            lipo "$bundle/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+            codesign --verify --deep --strict "$bundle"
+            shasum -a 256 "$bundle/Contents/MacOS/$executable"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-macos-candidate
+          path: shambika/Shambika-macos-universal-candidate.*
+          if-no-files-found: error
+          retention-days: 7
+  linux:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            vst_dir: x86_64-linux
+            machine: X86-64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            vst_dir: aarch64-linux
+            machine: AArch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Linux build and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils
+      - name: Build and test the exact source
+        working-directory: shambika
+        shell: bash
+        run: |
+          base64 -d ../sd-card-recall-lifecycle.patch.b64 > "$RUNNER_TEMP/candidate.patch"
+          echo "3e4f569c664138eea1e81e7eb7770302bf30ae2c566e144d40468f889dc33a68  $RUNNER_TEMP/candidate.patch" | sha256sum -c
+          git apply --index "$RUNNER_TEMP/candidate.patch"
+          test "$(git write-tree)" = 2f42b99fa977e356fd7392941223ee5327e37a9d
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test ambika_preset_test AmbikaPlugin_Standalone AmbikaPlugin_VST3 AmbikaPlugin_LV2
+          xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure --no-tests=error -R '^ambika_(panel_skin|hardware_midi|preset_test)$'
+      - name: Package and smoke-test Linux bundles
+        working-directory: shambika
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          VST_DIR: ${{ matrix.vst_dir }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          root=build/AmbikaPlugin_artefacts/Release
+          mkdir dist unpack
+          cp LICENSE dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" dist/
+          readelf -h "dist/Shambika.vst3/Contents/$VST_DIR/Shambika.so" | grep "Machine:.*$MACHINE"
+          archive="Shambika-linux-$ARCH-candidate.tar.gz"
+          tar -C dist -czf "$archive" .
+          sha256sum "$archive" | tee "Shambika-linux-$ARCH-candidate.sha256"
+          tar -xzf "$archive" -C unpack
+          LV2_PATH="$PWD/unpack" lv2info https://github.com/phaos2000/shambika | tee lv2-discovery.log
+          grep -Fq Shambika lv2-discovery.log
+          result=0
+          timeout 5 xvfb-run -a -s "-screen 0 1920x1200x24" ./unpack/Shambika > standalone.log 2>&1 || result=$?
+          cat standalone.log
+          test "$result" -eq 124
+          echo "PASS: LV2 discovery and Standalone launch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-linux-${{ matrix.arch }}-candidate
+          path: |
+            shambika/Shambika-linux-${{ matrix.arch }}-candidate.tar.gz
+            shambika/Shambika-linux-${{ matrix.arch }}-candidate.sha256
+          if-no-files-found: error
+          retention-days: 7

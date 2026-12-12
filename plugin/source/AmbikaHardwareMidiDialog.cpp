@@ -1,9 +1,8 @@
 #include "AmbikaHardwareMidiDialog.h"
 #include "AmbikaHardwareMidi.h"
-#include "AmbikaImport.h"
-#include "parameters.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 
 #include <chrono>
 #include <mutex>
@@ -31,7 +30,8 @@ namespace ambika_plugin
                 for (auto* component : std::initializer_list<juce::Component*> {
                          &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
                          &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
-                         &patchLabel, &monitorLabel, &status, &patchValues })
+                         &patchLabel, &monitorLabel, &status, &patchValues, &dumpBox, &captureButton,
+                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus })
                     addAndMakeVisible (*component);
 
                 inputBox.setTitle ("Ambika MIDI input");
@@ -51,18 +51,27 @@ namespace ambika_plugin
                 channelBox.setSelectedId (17, juce::dontSendNotification);
                 channelBox.onChange = [this] { monitor = {}; monitorLabel.setText ({}, juce::dontSendNotification); };
 
-                parameterBox.setTitle ("Stock patch parameter");
+                parameterBox.setTitle ("Stock Ambika parameter");
                 for (const auto& parameter : stock_ambika::parameters)
                     parameterBox.addItem (parameter.name, parameter.offset + 1);
                 parameterBox.setSelectedId (stock_ambika::kResonanceOffset + 1, juce::dontSendNotification);
-                parameterBox.onChange = [this] { syncParameter(); updateStatus(); };
-                editValue.setTitle ("Patch value to send");
+                parameterBox.onChange = [this]
+                {
+                    if (parameter().object() != transfer.object() && ! transfer.waiting())
+                    {
+                        transfer.reset (nowMs());
+                        original.reset();
+                    }
+                    syncParameter();
+                    updateStatus();
+                };
+                editValue.setTitle ("Hardware value to send");
                 editValue.setSliderStyle (juce::Slider::LinearHorizontal);
                 editValue.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 24);
                 editValue.onValueChange = [this] { updateButtons(); };
                 syncParameter();
                 status.setJustificationType (juce::Justification::centredLeft);
-                patchValues.setTitle ("Readback patch parameters");
+                patchValues.setTitle ("Hardware parameter readback");
                 patchValues.setMultiLine (true);
                 patchValues.setReadOnly (true);
                 patchValues.setScrollbarsShown (true);
@@ -71,11 +80,12 @@ namespace ambika_plugin
                 {
                     transfer.reset (nowMs());
                     original.reset();
+                    resetBackup();
                     updateStatus();
                 };
                 refreshButton.onClick = [this] { refreshPorts(); };
                 connectButton.onClick = [this] { if (input != nullptr) disconnect(); else connect(); };
-                readButton.onClick = [this] { send (transfer.read (partBox.getSelectedId(), nowMs())); updateStatus(); };
+                readButton.onClick = [this] { send (transfer.read (partBox.getSelectedId(), nowMs(), parameter().object())); updateStatus(); };
                 writeButton.onClick = [this]
                 {
                     send (transfer.editParameter (parameter().offset, juce::roundToInt (editValue.getValue()), nowMs()));
@@ -84,13 +94,41 @@ namespace ambika_plugin
                 restoreButton.onClick = [this]
                 {
                     if (original)
-                        send (transfer.editParameter (parameter().offset, parameter().decode ((*original)[parameter().offset]), nowMs()));
+                        send (transfer.editParameter (parameter().offset, parameter().decode ((*original)[parameter().payloadOffset()]), nowMs()));
                     updateStatus();
+                };
+
+                dumpBox.setTitle ("Stock Ambika backup type");
+                const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Part data", "Multi" };
+                for (size_t i = 0; i < dumpNames.size(); ++i)
+                    dumpBox.addItem (dumpNames[i], static_cast<int> (i + 1));
+                dumpBox.setSelectedId (1, juce::dontSendNotification);
+                dumpBox.onChange = [this] { resetBackup(); updateButtons(); };
+                captureButton.onClick = [this]
+                {
+                    loadedBackup.reset();
+                    send (dump.read (dumpType(), partBox.getSelectedId(), nowMs()));
+                    updateBackupStatus();
+                };
+                saveButton.onClick = [this] { chooseBackup (true); };
+                loadButton.onClick = [this] { chooseBackup (false); };
+                sendDumpButton.onClick = [this]
+                {
+                    if (loadedBackup.getSize() == 0)
+                        return;
+                    auto message = dump.restore (dumpType(), partBox.getSelectedId(), backupBytes(), nowMs());
+                    if (! message)
+                        return;
+                    transfer.reset (nowMs());
+                    original.reset();
+                    send (message);
+                    updateStatus();
+                    updateBackupStatus();
                 };
 
                 refreshPorts();
                 updateStatus();
-                setSize (475, 465);
+                setSize (560, 570);
             }
 
             ~HardwareMidiControls() override { disconnect(); }
@@ -123,12 +161,26 @@ namespace ambika_plugin
                 patchLabel.setBounds (feedback.removeFromLeft (200));
                 monitorLabel.setBounds (feedback);
                 status.setBounds (area.removeFromTop (43));
-                patchValues.setBounds (area);
+                auto backup = area.removeFromBottom (38);
+                dumpStatus.setBounds (backup);
+                auto backupActions = area.removeFromBottom (33).withHeight (28);
+                loadButton.setBounds (backupActions.removeFromLeft (119));
+                backupActions.removeFromLeft (8);
+                sendDumpButton.setBounds (backupActions.removeFromLeft (170));
+                auto backupSelection = area.removeFromBottom (33).withHeight (28);
+                dumpBox.setBounds (backupSelection.removeFromLeft (115));
+                backupSelection.removeFromLeft (8);
+                captureButton.setBounds (backupSelection.removeFromLeft (125));
+                backupSelection.removeFromLeft (8);
+                saveButton.setBounds (backupSelection.removeFromLeft (120));
+                patchValues.setBounds (area.reduced (0, 5));
             }
 
             void disconnect()
             {
-                const bool writeSent = transfer.state() == PatchExchange::State::settling
+                const bool writeSent = dump.state() == stock_ambika::DumpExchange::State::sending
+                                    || dump.state() == stock_ambika::DumpExchange::State::verifying
+                                    || transfer.state() == PatchExchange::State::settling
                                     || transfer.state() == PatchExchange::State::verifying;
                 stopTimer();
                 if (input != nullptr)
@@ -147,6 +199,7 @@ namespace ambika_plugin
                 }
                 transfer.reset (nowMs());
                 original.reset();
+                resetBackup();
                 monitor = {};
                 monitorLabel.setText ({}, juce::dontSendNotification);
                 updateStatus();
@@ -156,6 +209,103 @@ namespace ambika_plugin
             }
 
         private:
+            stock_ambika::Object dumpType() const
+            {
+                return static_cast<stock_ambika::Object> (dumpBox.getSelectedId());
+            }
+
+            std::span<const uint8_t> backupBytes() const
+            {
+                return { static_cast<const uint8_t*> (loadedBackup.getData()), loadedBackup.getSize() };
+            }
+
+            void resetBackup()
+            {
+                dump.reset (nowMs());
+                loadedBackup.reset();
+                updateBackupStatus();
+            }
+
+            void updateBackupStatus()
+            {
+                using State = stock_ambika::DumpExchange::State;
+                const char* label = "";
+                switch (dump.state())
+                {
+                    case State::idle: break;
+                    case State::reading: label = "Receiving the active hardware backup."; break;
+                    case State::ready: label = "Backup complete. Save it as a SysEx file."; break;
+                    case State::sending: label = "Sending to active hardware memory."; break;
+                    case State::verifying: label = "Checking hardware readback against the file."; break;
+                    case State::verified: label = "Backup restored and verified byte for byte."; break;
+                    case State::mismatch: label = "Readback differs. Capture the hardware before retrying."; break;
+                    case State::timedOut: label = "Transfer timed out. Capture the hardware before retrying."; break;
+                }
+                dumpStatus.setText (juce::String::fromUTF8 (label), juce::dontSendNotification);
+                updateButtons();
+            }
+
+            void chooseBackup (bool save)
+            {
+                if (chooser != nullptr)
+                    return;
+                chooser = std::make_unique<juce::FileChooser> (save ? "Save stock Ambika backup" : "Load stock Ambika backup",
+                                                             juce::File(), "*.syx");
+                const int mode = save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
+                                      : juce::FileBrowserComponent::openMode;
+                juce::Component::SafePointer<HardwareMidiControls> safe (this);
+                chooser->launchAsync (mode | juce::FileBrowserComponent::canSelectFiles, [safe, save] (const juce::FileChooser& dialog)
+                {
+                    if (safe == nullptr)
+                        return;
+                    const auto file = dialog.getResult();
+                    if (file != juce::File())
+                        safe->handleBackupFile (save, file);
+                    // Release the chooser after its completion callback has returned.
+                    juce::MessageManager::callAsync ([safe]
+                    {
+                        if (safe != nullptr)
+                        {
+                            safe->chooser.reset();
+                            safe->updateButtons();
+                        }
+                    });
+                });
+                updateButtons();
+            }
+
+            void handleBackupFile (bool save, juce::File file)
+            {
+                if (save)
+                {
+                    juce::MemoryBlock bytes;
+                    for (const auto& object : dump.captured())
+                    {
+                        const auto frame = stock_ambika::objectFrame (object.type, object.alias, std::span (object.data).first (object.size()));
+                        bytes.append (frame.bytes.data(), frame.size);
+                    }
+                    const bool saved = bytes.getSize() != 0 && file.withFileExtension (".syx").replaceWithData (bytes.getData(), bytes.getSize());
+                    dumpStatus.setText (saved ? "Backup saved." : "Could not save the backup.", juce::dontSendNotification);
+                    return;
+                }
+                loadedBackup.reset();
+                constexpr int maxBackupSize = (1 + 2 * stock_ambika::kPartCount) * (11 + 2 * 112);
+                if (file.getSize() > 0 && file.getSize() <= maxBackupSize && file.loadFileAsData (loadedBackup)
+                    && stock_ambika::parseDump (dumpType(), backupBytes()))
+                {
+                    const auto target = dumpType() == stock_ambika::Object::multi
+                                      ? juce::String ("all six active parts")
+                                      : "active part " + juce::String (partBox.getSelectedId());
+                    dumpStatus.setText ("Loaded " + file.getFileName() + ". Send replaces " + target + ".",
+                                        juce::dontSendNotification);
+                }
+                else
+                {
+                    loadedBackup.reset();
+                    dumpStatus.setText ("File does not match this backup type or contains invalid SysEx.", juce::dontSendNotification);
+                }
+            }
+
             void refreshPorts()
             {
                 inputs = juce::MidiInput::getAvailableDevices();
@@ -233,11 +383,16 @@ namespace ambika_plugin
                 }
 
                 const auto before = transfer.state();
+                const auto backupBefore = dump.state();
                 for (const auto& message : messages)
                 {
                     if (message.isSysEx())
                     {
-                        send (transfer.receive ({ message.getRawData(), (size_t) message.getRawDataSize() }, nowMs()));
+                        const std::span<const uint8_t> bytes { message.getRawData(), (size_t) message.getRawDataSize() };
+                        if (dump.waiting())
+                            dump.receive (bytes, nowMs());
+                        else
+                            send (transfer.receive (bytes, nowMs()));
                     }
                     else if (! transfer.waiting() && message.getChannel() == channelBox.getSelectedId())
                     {
@@ -246,6 +401,9 @@ namespace ambika_plugin
                                                     + " " + juce::String (value->value), juce::dontSendNotification);
                     }
                 }
+                send (dump.tick (nowMs()));
+                if (dump.state() != backupBefore)
+                    updateBackupStatus();
                 send (transfer.tick (nowMs()));
                 if (transfer.state() != before)
                 {
@@ -271,29 +429,35 @@ namespace ambika_plugin
                 const auto& field = parameter();
                 editValue.setRange (field.minimum, field.maximum, 1);
                 if (const auto& patch = transfer.patch())
-                    editValue.setValue (field.decode ((*patch)[field.offset]), juce::dontSendNotification);
+                    editValue.setValue (field.decode ((*patch)[field.payloadOffset()]), juce::dontSendNotification);
             }
 
             void updateButtons()
             {
                 const bool connected = input != nullptr;
-                const bool waiting = transfer.waiting();
+                const bool waiting = transfer.waiting() || dump.waiting() || chooser != nullptr;
                 const auto& patch = transfer.patch();
-                const bool canRequest = connected && transfer.canRequest (nowMs());
-                const bool editable = canRequest && patch && (transfer.state() == PatchExchange::State::ready
+                const bool canRequest = connected && ! waiting && transfer.canRequest (nowMs()) && dump.canRequest (nowMs());
+                const bool editable = canRequest && patch && transfer.object() == parameter().object() && (transfer.state() == PatchExchange::State::ready
                                                           || transfer.state() == PatchExchange::State::verified);
                 connectButton.setButtonText (connected ? "Disconnect" : "Connect");
                 refreshButton.setEnabled (! connected);
                 inputBox.setEnabled (! connected);
                 outputBox.setEnabled (! connected);
                 partBox.setEnabled (! waiting);
+                dumpBox.setEnabled (! waiting);
+                captureButton.setEnabled (canRequest);
+                saveButton.setEnabled (! waiting && dump.state() == stock_ambika::DumpExchange::State::ready);
+                loadButton.setEnabled (! waiting);
+                sendDumpButton.setEnabled (canRequest && loadedBackup.getSize() > 0);
+                readButton.setButtonText (parameter().object() == stock_ambika::Object::part ? "Read part" : "Read patch");
                 readButton.setEnabled (canRequest);
                 parameterBox.setEnabled (! waiting);
                 editValue.setEnabled (editable);
                 const auto& field = parameter();
-                writeButton.setEnabled (editable && juce::roundToInt (editValue.getValue()) != field.decode ((*patch)[field.offset]));
-                restoreButton.setEnabled (editable && original && (*original)[field.offset] != (*patch)[field.offset]
-                                          && field.accepts (field.decode ((*original)[field.offset])));
+                writeButton.setEnabled (editable && juce::roundToInt (editValue.getValue()) != field.decode ((*patch)[field.payloadOffset()]));
+                restoreButton.setEnabled (editable && original && (*original)[field.payloadOffset()] != (*patch)[field.payloadOffset()]
+                                          && field.accepts (field.decode ((*original)[field.payloadOffset()])));
             }
 
             void updateStatus()
@@ -304,19 +468,19 @@ namespace ambika_plugin
                 {
                     case State::idle: if (input != nullptr) label = "Connected. Read the selected part."; break;
                     case State::reading: label = "Reading the active patch…"; break;
-                    case State::ready: label = "Patch read. Select a parameter and a value to send."; break;
+                    case State::ready: label = "Read complete. Select a parameter and a value to send."; break;
                     case State::checking: label = "Checking that the hardware patch still matches…"; break;
                     case State::settling: label = "Edit sent. Waiting for the hardware…"; break;
                     case State::verifying: label = "Verifying the complete patch…"; break;
-                    case State::verified: label = "Verified. Every patch byte matches the requested edit."; break;
-                    case State::changed: label = "Patch changed on the hardware. Read it again before sending."; break;
+                    case State::verified: label = "Verified. Every byte matches the requested edit."; break;
+                    case State::changed: label = "Data changed on the hardware. Read it again before sending."; break;
                     case State::mismatch: label = "Readback differs from the edit. Read the hardware before retrying."; break;
-                    case State::timedOut: label = "No patch reply. Check MIDI routing and Ambika's SysEx filter."; break;
+                    case State::timedOut: label = "No reply. Check MIDI routing and Ambika's SysEx filter."; break;
                 }
                 status.setText (juce::String::fromUTF8 (label), juce::dontSendNotification);
                 const auto& patch = transfer.patch();
                 const auto& field = parameter();
-                patchLabel.setText (patch ? "Readback " + juce::String (field.name) + " " + juce::String (field.decode ((*patch)[field.offset]))
+                patchLabel.setText (patch ? "Readback " + juce::String (field.name) + " " + juce::String (field.decode ((*patch)[field.payloadOffset()]))
                                           : juce::String(),
                                     juce::dontSendNotification);
                 if (patch != displayedPatch)
@@ -325,21 +489,22 @@ namespace ambika_plugin
                     juce::String text;
                     if (patch)
                     {
-                        using namespace ambika::plugin;
-                        const auto values = ambika_format::toEngineValues (patch->data(), nullptr);
-                        for (int i = 0; i < NumParameters(); ++i)
-                        {
-                            const auto& info = GetParameter (i);
-                            if (info.target == TARGET_PATCH && info.address < 104)
-                                text << info.group << " / " << info.name << "   " << values[(size_t) i] << "\n";
-                        }
+                        for (const auto& entry : stock_ambika::parameters)
+                            if (entry.object() == transfer.object())
+                                text << entry.name << "   " << entry.decode ((*patch)[entry.payloadOffset()]) << "\n";
                     }
                     patchValues.setText (text, false);
                 }
                 updateButtons();
             }
 
-            juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox;
+            juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox;
+            juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
+            juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };
+            juce::Label dumpStatus;
+            juce::MemoryBlock loadedBackup;
+            std::unique_ptr<juce::FileChooser> chooser;
+            stock_ambika::DumpExchange dump;
             juce::TextButton connectButton { "Connect" }, refreshButton { "Refresh ports" }, readButton { "Read patch" };
             juce::TextButton writeButton { "Send value" }, restoreButton { "Restore original" };
             juce::Slider editValue;

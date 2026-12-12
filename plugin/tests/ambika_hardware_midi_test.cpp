@@ -114,6 +114,81 @@ int main()
     exchange.receive (firmwareReply (edited), 3620);
     require (exchange.state() == State::mismatch, "a change to any unrelated byte fails verification");
 
+    require (parameters.size() == 117 && ! findParameter (30) && ! findParameter (104),
+             "101 editable patch bytes and 16 part parameters, excluding padding");
+    PatchExchange part;
+    const std::vector<uint8_t> partRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x14, 6, 0, 0, 0xf7 };
+    require (bytes (part.read (6, 0, Object::part)) == partRequest, "part data request targets part six");
+    part.receive (firmwareReply (original), 5);
+    require (part.state() == State::reading, "patch replies cannot satisfy a part data request");
+    std::array<uint8_t, ambika_plugin::ambika_format::kPartSize> config {};
+    config[2] = 25;
+    config.back() = 179;
+    const auto response = objectFrame (Object::part, 0, config);
+    part.receive ({ response.bytes.data(), response.size }, 20);
+    require (part.state() == State::ready && part.patch()->at (2) == 25, "part data decoded");
+    require (! part.editParameter (2, 13, 180), "patch parameter cannot edit part data");
+    require (bytes (part.editParameter (114, -25, 180)) == partRequest, "signed part tuning preflight");
+    const auto partWrite = bytes (part.receive ({ response.bytes.data(), response.size }, 200));
+    config[2] = static_cast<uint8_t> (-25);
+    const auto target = objectFrame (Object::part, 6, config);
+    require (partWrite == std::vector<uint8_t> (target.bytes.begin(), target.bytes.begin() + target.size),
+             "part edit preserves sequence data and padding byte for byte");
+    require (bytes (part.tick (350)) == partRequest, "part verification targets the same part");
+    const auto readback = objectFrame (Object::part, 0, config);
+    part.receive ({ readback.bytes.data(), readback.size }, 370);
+    require (part.state() == State::verified, "complete part verification");
+
+    using DumpState = DumpExchange::State;
+    // The layout below is stock Storage::ForEachObject's response to 0x15.
+    const auto stockMulti = dumpLayout (Object::multi);
+    require (stockMulti.size() == 13 && stockMulti[0].type == Object::multi
+          && stockMulti[1].type == Object::patch && stockMulti[1].alias == 1
+          && stockMulti[12].type == Object::part && stockMulti[12].alias == 6,
+             "multi starts with settings and carries six addressed patch/part pairs");
+    const auto stockProgram = dumpLayout (Object::program);
+    require (stockProgram.size() == 2 && stockProgram[0].type == Object::patch && stockProgram[0].alias == 0
+          && stockProgram[1].type == Object::part && stockProgram[1].alias == 0,
+             "program response contains an unaliased patch followed by part data");
+    auto sendObject = [] (DumpExchange& dump, const DumpObject& object, uint64_t now)
+    {
+        const auto frame = objectFrame (object.type, object.alias, std::span (object.data).first (object.size()));
+        dump.receive ({ frame.bytes.data(), frame.size }, now);
+    };
+    DumpExchange dumps;
+    const std::vector<uint8_t> multiRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x15, 0, 0, 0, 0xf7 };
+    require (bytes (dumps.read (Object::multi, 4, 0)) == multiRequest, "multi request uses the global alias");
+    sendObject (dumps, stockMulti.back(), 5);
+    require (dumps.state() == DumpState::reading, "an out-of-order frame cannot complete a dump");
+    std::vector<uint8_t> backup;
+    uint64_t now = 50;
+    for (const auto& object : stockMulti)
+    {
+        sendObject (dumps, object, now += 100);
+        const auto reply = objectFrame (object.type, object.alias, std::span (object.data).first (object.size()));
+        backup.insert (backup.end(), reply.bytes.begin(), reply.bytes.begin() + reply.size);
+    }
+    require (dumps.state() == DumpState::ready && dumps.captured() == stockMulti, "multi captures all thirteen messages");
+    auto damaged = backup;
+    damaged.back() = 0;
+    require (! dumps.restore (Object::multi, 1, damaged, 1700), "a malformed file sends no writes");
+    require (! dumps.restore (Object::program, 1, backup, 1700), "a different file type sends no writes");
+    auto pending = dumps.restore (Object::multi, 4, backup, 1700);
+    now = 1700;
+    for (const auto& object : stockMulti)
+    {
+        const auto message = bytes (pending);
+        require (message[6] == static_cast<uint8_t> (object.type) && message[7] == object.alias,
+                 "multi restore preserves every destination");
+        require (! dumps.tick (now + 149), "DIN output is paced");
+        pending = dumps.tick (now += 150);
+    }
+    require (bytes (pending) == multiRequest && dumps.state() == DumpState::verifying, "multi restore begins full verification");
+    for (const auto& object : stockMulti)
+        sendObject (dumps, object, now += 80);
+    require (dumps.state() == DumpState::verified && dumps.captured() == stockMulti,
+             "multi restore verifies all settings and all six active parts");
+
     ParameterMonitor monitor;
     require (! monitor.receive (38, 31), "orphan NRPN value ignored");
     monitor.receive (99, 0);
@@ -132,5 +207,11 @@ int main()
     require (tune && tune->offset == 3 && tune->value == -31, "decode signed stock NRPN");
     monitor.receive (6, 2);
     require (! monitor.receive (38, 97), "out-of-range high data byte ignored");
-    std::cout << "PASS: stock Ambika patch read, addressed edit, verify, restore and NRPN monitor\n";
+    monitor.receive (99, 0);
+    monitor.receive (98, 114);
+    monitor.receive (6, 1);
+    const auto hardwareTuning = monitor.receive (38, 103);
+    require (hardwareTuning && hardwareTuning->offset == 114 && hardwareTuning->value == -25,
+             "stock part tuning NRPN is decoded independently of patch tuning");
+    std::cout << "PASS: stock Ambika patch and part edit, multi backup and restore, and NRPN monitor\n";
 }

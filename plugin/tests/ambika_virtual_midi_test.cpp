@@ -214,7 +214,7 @@ int main (int argc, char** argv)
     selectPort (combo ("Ambika MIDI output"), "Shambika QA to Ambika");
     click ("Connect");
     combo ("Ambika controller monitor channel").setSelectedId (3);
-    combo ("Stock patch parameter").setSelectedId (4, juce::sendNotificationSync);
+    combo ("Stock Ambika parameter").setSelectedId (4, juce::sendNotificationSync);
     click ("Read patch");
     require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
     auto& resonance = find<juce::Slider> (panel, [] (auto&) { return true; });

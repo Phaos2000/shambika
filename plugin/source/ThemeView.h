@@ -171,7 +171,8 @@ namespace ambika_plugin
 
     namespace themes
     {
-        inline const char* const pixel = "pixel";        // the pixel faceplate (default)
-        inline const char* const hardware = "hardware";  // the hardware panel sprites
+        inline const char* const panel = "panel";       // the sole built-in editor and fallback
+        inline const char* const pixel = "pixel";        // the converted Pixel user skin
+        inline const char* const hardware = "hardware";  // legacy preference retained for migration/tests
     }
 }

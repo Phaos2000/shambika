@@ -111,6 +111,20 @@ namespace ambika_plugin
                  | static_cast<juce::uint32> (p[3]);
         }
 
+        bool readExactly (juce::InputStream& stream, void* destination, int bytes)
+        {
+            auto* output = static_cast<juce::uint8*> (destination);
+            int total = 0;
+            while (total < bytes)
+            {
+                const int count = stream.read (output + total, bytes - total);
+                if (count <= 0)
+                    return false;
+                total += count;
+            }
+            return true;
+        }
+
         bool loadArtwork (const juce::File& file, juce::Image& image, juce::String& error)
         {
             if (! file.existsAsFile() || file.isSymbolicLink())
@@ -134,7 +148,7 @@ namespace ambika_plugin
             }
 
             juce::uint8 header[24] {};
-            if (! stream->readFully (header, 24))
+            if (! readExactly (*stream, header, 24))
             {
                 error = "panel.png has an incomplete header";
                 return false;
@@ -158,7 +172,7 @@ namespace ambika_plugin
             juce::MemoryBlock bytes;
             bytes.setSize (static_cast<size_t> (size), false);
             stream->setPosition (0);
-            if (! stream->readFully (bytes.getData(), static_cast<int> (size)))
+            if (! readExactly (*stream, bytes.getData(), static_cast<int> (size)))
             {
                 error = "panel.png could not be read completely";
                 return false;

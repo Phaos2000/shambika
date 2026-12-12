@@ -99,7 +99,7 @@ namespace ambika_plugin
                 };
 
                 dumpBox.setTitle ("Stock Ambika backup type");
-                const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Part data", "Multi" };
+                const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Multi", "Part data" };
                 for (size_t i = 0; i < dumpNames.size(); ++i)
                     dumpBox.addItem (dumpNames[i], static_cast<int> (i + 1));
                 dumpBox.setSelectedId (1, juce::dontSendNotification);

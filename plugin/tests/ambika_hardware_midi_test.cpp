@@ -117,7 +117,7 @@ int main()
     require (parameters.size() == 117 && ! findParameter (30) && ! findParameter (104),
              "101 editable patch bytes and 16 part parameters, excluding padding");
     PatchExchange part;
-    const std::vector<uint8_t> partRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x14, 6, 0, 0, 0xf7 };
+    const std::vector<uint8_t> partRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x15, 6, 0, 0, 0xf7 };
     require (bytes (part.read (6, 0, Object::part)) == partRequest, "part data request targets part six");
     part.receive (firmwareReply (original), 5);
     require (part.state() == State::reading, "patch replies cannot satisfy a part data request");
@@ -140,7 +140,7 @@ int main()
     require (part.state() == State::verified, "complete part verification");
 
     using DumpState = DumpExchange::State;
-    // The layout below is stock Storage::ForEachObject's response to 0x15.
+    // The layout below is stock Storage::ForEachObject's response to 0x14.
     const auto stockMulti = dumpLayout (Object::multi);
     require (stockMulti.size() == 13 && stockMulti[0].type == Object::multi
           && stockMulti[1].type == Object::patch && stockMulti[1].alias == 1
@@ -156,7 +156,7 @@ int main()
         dump.receive ({ frame.bytes.data(), frame.size }, now);
     };
     DumpExchange dumps;
-    const std::vector<uint8_t> multiRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x15, 0, 0, 0, 0xf7 };
+    const std::vector<uint8_t> multiRequest { 0xf0, 0, 0x21, 2, 0, 4, 0x14, 0, 0, 0, 0xf7 };
     require (bytes (dumps.read (Object::multi, 4, 0)) == multiRequest, "multi request uses the global alias");
     sendObject (dumps, stockMulti.back(), 5);
     require (dumps.state() == DumpState::reading, "an out-of-order frame cannot complete a dump");

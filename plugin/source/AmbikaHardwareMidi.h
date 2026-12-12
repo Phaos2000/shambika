@@ -11,7 +11,7 @@ namespace ambika_plugin::stock_ambika
     inline constexpr int kResonanceOffset = 17;
     inline constexpr int kPartCount = 6;
 
-    enum class Object : uint8_t { patch = 1, sequence = 2, program = 3, part = 4, multi = 5 };
+    enum class Object : uint8_t { patch = 1, sequence = 2, program = 3, multi = 4, part = 5 };
 
     struct Parameter
     {

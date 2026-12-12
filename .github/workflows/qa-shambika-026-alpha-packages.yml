@@ -1,0 +1,178 @@
+name: Shambika 0.2.6-alpha staging qualification
+on:
+  push:
+    branches: [qa/shambika-026-alpha-packages]
+permissions:
+  contents: read
+concurrency:
+  group: shambika-026-alpha-packages
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      MSBUILDDISABLENODEREUSE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source and build the versioned release
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '5a167bbcd5ad9e94aaf44147d439e59894d46b77') { throw 'Unexpected source commit' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne 'd688b6dcb582e574e6eb4a4ba253bb6931b4952b') { throw 'Unexpected source tree' }
+          cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          if (!(Select-String -LiteralPath build/CMakeCache.txt -SimpleMatch 'CMAKE_PROJECT_VERSION:STATIC=0.2.6')) { throw 'Unexpected project version' }
+          cmake --build build --config Release --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test AmbikaPlugin_Standalone ambika_plugin_host_test
+      - name: Run Windows plug-in and hardware regression checks
+        shell: pwsh
+        run: ctest --test-dir build -C Release -R '^ambika_(panel_skin|hardware_midi|vst3_program_test|vst3_state_footer_test|vst3_offline_test)$' --output-on-failure --no-tests=error
+      - name: Package and verify Windows bundles
+        shell: pwsh
+        run: |
+          $root='build/AmbikaPlugin_artefacts/Release'
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item LICENSE dist
+          Copy-Item -Recurse "$root/VST3/Shambika.vst3" dist
+          Copy-Item "$root/Standalone/Shambika.exe" dist
+          $archive='Shambika-0.2.6-alpha-windows-x64.zip'
+          Compress-Archive -Path dist/* -DestinationPath $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath unpack
+          $exe=Get-Item -LiteralPath 'unpack/Shambika.exe'
+          $vst=Get-Item -LiteralPath 'unpack/Shambika.vst3/Contents/x86_64-win/Shambika.vst3'
+          foreach ($binary in @($exe,$vst)) {
+            $version=$binary.VersionInfo
+            if (($version.FileMajorPart,$version.FileMinorPart,$version.FileBuildPart -join '.') -ne '0.2.6') { throw "Unexpected file version in $($binary.Name): $($version.FileVersion)" }
+          }
+          Get-FileHash -Algorithm SHA256 -LiteralPath @($exe.FullName,$vst.FullName) | Format-List
+          $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$hash  $archive" | Set-Content -Encoding ascii 'Shambika-0.2.6-alpha-windows-x64.sha256'
+          Get-Content -LiteralPath 'Shambika-0.2.6-alpha-windows-x64.sha256'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-026-alpha-windows
+          path: Shambika-0.2.6-alpha-windows-x64.*
+          if-no-files-found: error
+          retention-days: 14
+  macos:
+    needs: windows
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and check universal macOS bundles
+        working-directory: shambika
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          test "$(git rev-parse 'HEAD^{tree}')" = d688b6dcb582e574e6eb4a4ba253bb6931b4952b
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+          grep -Fx 'CMAKE_PROJECT_VERSION:STATIC=0.2.6' build/CMakeCache.txt
+          cmake --build build --parallel 2 --target AmbikaPlugin_Standalone AmbikaPlugin_VST3 AmbikaPlugin_AU
+          mkdir dist
+          cp LICENSE dist/
+          root=build/AmbikaPlugin_artefacts/Release
+          ditto "$root/VST3/Shambika.vst3" dist/Shambika.vst3
+          ditto "$root/AU/Shambika.component" dist/Shambika.component
+          ditto "$root/Standalone/Shambika.app" dist/Shambika.app
+          ditto -c -k --sequesterRsrc dist Shambika-0.2.6-alpha-macos-universal.zip
+          shasum -a 256 Shambika-0.2.6-alpha-macos-universal.zip | tee Shambika-0.2.6-alpha-macos-universal.sha256
+          ditto -x -k Shambika-0.2.6-alpha-macos-universal.zip unpack
+          for bundle in unpack/Shambika.vst3 unpack/Shambika.component unpack/Shambika.app; do
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.2.6
+            lipo "$bundle/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+            codesign --verify --deep --strict "$bundle"
+            shasum -a 256 "$bundle/Contents/MacOS/$executable"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-026-alpha-macos
+          path: shambika/Shambika-0.2.6-alpha-macos-universal.*
+          if-no-files-found: error
+          retention-days: 7
+  linux:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            vst_dir: x86_64-linux
+            machine: X86-64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            vst_dir: aarch64-linux
+            machine: AArch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Linux build and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth lilv-utils
+      - name: Build and test the exact source
+        working-directory: shambika
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          test "$(git rev-parse 'HEAD^{tree}')" = d688b6dcb582e574e6eb4a4ba253bb6931b4952b
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          grep -Fx 'CMAKE_PROJECT_VERSION:STATIC=0.2.6' build/CMakeCache.txt
+          cmake --build build --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test ambika_preset_test AmbikaPlugin_Standalone AmbikaPlugin_VST3 AmbikaPlugin_LV2
+          xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure --no-tests=error -R '^ambika_(panel_skin|hardware_midi|preset_test)$'
+      - name: Package and smoke-test Linux bundles
+        working-directory: shambika
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          VST_DIR: ${{ matrix.vst_dir }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          root=build/AmbikaPlugin_artefacts/Release
+          mkdir dist unpack
+          cp LICENSE dist/
+          cp -a "$root/VST3/Shambika.vst3" "$root/LV2/Shambika.lv2" "$root/Standalone/Shambika" dist/
+          readelf -h "dist/Shambika.vst3/Contents/$VST_DIR/Shambika.so" | grep "Machine:.*$MACHINE"
+          archive="Shambika-0.2.6-alpha-linux-$ARCH.tar.gz"
+          tar -C dist -czf "$archive" .
+          sha256sum "$archive" | tee "Shambika-0.2.6-alpha-linux-$ARCH.sha256"
+          tar -xzf "$archive" -C unpack
+          LV2_PATH="$PWD/unpack" lv2info https://github.com/phaos2000/shambika | tee lv2-discovery.log
+          grep -Fq Shambika lv2-discovery.log
+          result=0
+          timeout 5 xvfb-run -a -s "-screen 0 1920x1200x24" ./unpack/Shambika > standalone.log 2>&1 || result=$?
+          cat standalone.log
+          test "$result" -eq 124
+          echo "PASS: LV2 discovery and Standalone launch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-026-alpha-linux-${{ matrix.arch }}
+          path: |
+            shambika/Shambika-0.2.6-alpha-linux-${{ matrix.arch }}.tar.gz
+            shambika/Shambika-0.2.6-alpha-linux-${{ matrix.arch }}.sha256
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,57 @@
+name: Shambika packaged Linux smoke
+on:
+  push:
+    branches: [qa/combined-shambika-linux-smoke]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: x64
+            run: 49031754926
+            head: e83f1cad73daead7ad2e29efc7f6fe2e80d61ec3
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+            run: 49031889287
+            head: 1e85f487690e87db76c2067df90d87af8e3c3a10
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Verify the exact package producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER: ${{ matrix.run }}
+          EXPECTED_HEAD: ${{ matrix.head }}
+          ARCH: ${{ matrix.architecture }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 45); do
+            status=$(gh run view "$PRODUCER" --repo Phaos2000/shambika --json status --jq .status)
+            [ "$status" = completed ] && break
+            sleep 15
+          done
+          test "$(gh run view "$PRODUCER" --repo Phaos2000/shambika --json conclusion --jq .conclusion)" = success
+          test "$(gh run view "$PRODUCER" --repo Phaos2000/shambika --json headSha --jq .headSha)" = "$EXPECTED_HEAD"
+          gh run download "$PRODUCER" --repo Phaos2000/shambika --name "shambika-linux-$ARCH-candidate"
+          sha256sum -c "Shambika-linux-$ARCH-candidate.sha256"
+          mkdir unpack
+          tar -xzf "Shambika-linux-$ARCH-candidate.tar.gz" -C unpack
+      - name: Discover LV2 and start Standalone
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y -qq lilv-utils libasound2t64 libjack-jackd2-0 xvfb xauth
+          LV2_PATH="$PWD/unpack" lv2info https://github.com/phaos2000/shambika | tee lv2-discovery.log
+          grep -Fq Shambika lv2-discovery.log
+          set +e
+          timeout 5 xvfb-run -a -s "-screen 0 1920x1200x24" ./unpack/Shambika > standalone.log 2>&1
+          result=$?
+          set -e
+          cat standalone.log
+          test "$result" -eq 124
+          echo "PASS: exact package LV2 discovery and Standalone launch"

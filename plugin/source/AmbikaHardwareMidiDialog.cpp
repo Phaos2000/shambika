@@ -125,6 +125,11 @@ namespace ambika_plugin
                 if (input != nullptr)
                     input->stop();
                 input.reset();
+                if (output != nullptr)
+                {
+                    output->clearAllPendingMessages();
+                    output->stopBackgroundThread();
+                }
                 output.reset();
                 {
                     const std::scoped_lock lock (queueMutex);
@@ -174,6 +179,7 @@ namespace ambika_plugin
                     status.setText ("Could not open the selected MIDI ports.", juce::dontSendNotification);
                     return;
                 }
+                output->startBackgroundThread();
                 input->start();
                 startTimer (20);
                 updateStatus();
@@ -194,7 +200,11 @@ namespace ambika_plugin
             void send (const std::optional<stock_ambika::Frame>& frame)
             {
                 if (frame && output != nullptr)
-                    output->sendMessageNow (juce::MidiMessage (frame->bytes.data(), (int) frame->size));
+                {
+                    juce::MidiBuffer messages;
+                    messages.addEvent (juce::MidiMessage (frame->bytes.data(), (int) frame->size), 0);
+                    output->sendBlockOfMessages (messages, juce::Time::getMillisecondCounter() + 4.0, 1000.0);
+                }
             }
 
             void timerCallback() override

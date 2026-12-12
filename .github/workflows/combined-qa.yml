@@ -22,10 +22,10 @@ jobs:
       - name: Verify exact Panel source and build
         working-directory: shambika
         run: |
-          base64 -d ../combined.patch.b64 > "$RUNNER_TEMP/combined.patch"
-          echo "f25de7375add631b87be75898eb4a3296fe78f57f3d5067c280c3a9dc28711e2  $RUNNER_TEMP/combined.patch" | sha256sum -c
-          git apply --index "$RUNNER_TEMP/combined.patch"
-          test "$(git write-tree)" = 528201db4d05fc75e889385ca85cdfe78eba25be
+          base64 -d ../combined-final-candidate.patch.b64 > "$RUNNER_TEMP/combined-final-candidate.patch"
+          echo "e7d1c6a9c69a23b07a4318180263cf706ac57515d41d9f8eb4e081600d5a6f02  $RUNNER_TEMP/combined-final-candidate.patch" | sha256sum -c
+          git apply --index "$RUNNER_TEMP/combined-final-candidate.patch"
+          test "$(git write-tree)" = 59338888a153c35ff00945ad7e0725bc6b5a7646
           cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test AmbikaPlugin_Standalone AmbikaPlugin_VST3 ambika_preset_test
       - name: Check native Linux skin behavior

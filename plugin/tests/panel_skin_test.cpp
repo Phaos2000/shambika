@@ -404,6 +404,34 @@ int main()
            "separate instances render at 200%");
     check (imagesDiffer (firstTwoX, secondTwoX), "instances retain independent palettes at 200%");
 
+    constexpr juce::uint32 partAccents[] {
+        0xfff0a33a, 0xff3cc8b4, 0xfff0647a, 0xffa6d84a, 0xff5aa8f0, 0xffb08cf5
+    };
+    static_assert (sizeof (partAccents) / sizeof (partAccents[0]) == ambika_plugin::kNumParts);
+    const int savedPart = migrated.editedPart();
+    const auto legatoHasColour = [] (const juce::Image& image, int scale, juce::uint32 colour)
+    {
+        return image.getPixelAt (94 * scale, 544 * scale).getARGB() == colour
+            || image.getPixelAt (94 * scale, 564 * scale).getARGB() == colour;
+    };
+    for (const int scale : { 1, 2 })
+    {
+        pixelView.setSizeQuarters (4 * scale, false);
+        panelScreenshot.setSizeQuarters (4 * scale, false);
+        for (int part = 0; part < ambika_plugin::kNumParts; ++part)
+        {
+            migrated.setEditedPart (part);
+            check (legatoHasColour (pixelView.renderImage(), scale, partAccents[part]),
+                   "Pixel LEGATO uses part " + juce::String (part + 1) + " colour at " + juce::String (scale) + "x");
+            check (legatoHasColour (panelScreenshot.renderImage(), scale, partAccents[0]),
+                   "the other editor keeps its own part colour");
+        }
+    }
+    migrated.setEditedPart (savedPart);
+    check (pixelView.currentSkin().pixelColours.argb (ambika_plugin::pixel::VON) == 0xff123456
+           && pixelView.currentSkin().pixelColours.argb (ambika_plugin::pixel::LED_ON) == 0xff654321,
+           "part changes preserve the user's Pixel display and global LED colours");
+
     checkRasterSizes (reopened, shippedPixel.skin, "shipped Pixel user skin");
     checkRasterSizes (reopened, installedPixel.skin, "installed Pixel skin");
     checkRasterSizes (reopened, ember.skin, "Panel skin");

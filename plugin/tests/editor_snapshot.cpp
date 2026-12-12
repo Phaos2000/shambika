@@ -1114,6 +1114,56 @@ namespace
             amount->setValueNotifyingHost (before);
     }
 
+    void panelPartColours (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell)
+    {
+        using namespace ambika_plugin;
+        shell.switchTheme (themes::hardware);
+        auto* panel = dynamic_cast<HardwarePanelView*> (shell.view());
+        if (panel == nullptr)
+        {
+            std::printf ("FAIL: missing Panel view\n");
+            ++failures;
+            return;
+        }
+
+        constexpr juce::uint32 expected[] {
+            0xfff0a33a, 0xff3cc8b4, 0xfff0647a, 0xffa6d84a, 0xff5aa8f0, 0xffb08cf5
+        };
+        static_assert (sizeof (expected) / sizeof (expected[0]) == kNumParts);
+
+        for (const int quarters : HardwarePanelView::kSizes)
+        {
+            panel->setSizeQuarters (quarters, false);
+            const auto scaled = [quarters] (int x, int y) {
+                return juce::Point<int> (x * quarters / 4, y * quarters / 4);
+            };
+            for (int part = 0; part < kNumParts; ++part)
+            {
+                // Select by the on-screen key after setting a different part through the processor.
+                processor.setEditedPart ((part + 1) % kNumParts);
+                panel->showPage (page_model::kSynth, 0);
+                panel->renderImage();
+                const auto key = scaled (58 + 66 * (part / 3), 60 + 30 * (part % 3));
+                panel->mouseDown (mouseAt (*panel, key, key, false));
+                panel->mouseUp (mouseAt (*panel, key, key, false));
+                const auto synth = panel->renderImage();
+                const auto upper = scaled (94, 544), lower = scaled (94, 564);
+                const bool legatoFollowsPart = synth.getPixelAt (upper.x, upper.y).getARGB() == expected[part]
+                                           || synth.getPixelAt (lower.x, lower.y).getARGB() == expected[part];
+                panel->showPage (page_model::kMod, 0);
+                const auto mod = panel->renderImage();
+                const auto marker = scaled (28, 168);
+                const bool modFollowsPart = mod.getPixelAt (marker.x, marker.y).getARGB() == expected[part];
+                const bool pass = processor.editedPart() == part && legatoFollowsPart && modFollowsPart;
+                std::printf ("%s: Panel part %d at %d/4, key %s, LEGATO %s, MOD %s\n",
+                             pass ? "PASS" : "FAIL", part + 1, quarters,
+                             processor.editedPart() == part ? "PASS" : "FAIL",
+                             legatoFollowsPart ? "PASS" : "FAIL", modFollowsPart ? "PASS" : "FAIL");
+                if (! pass) ++failures;
+            }
+        }
+    }
+
     // The hardware theme: every page and second page at every size; the
     // window follows the panel size.
     void hardwareSnapshots (ambika_plugin::AmbikaAudioProcessor& processor, Shell& shell, const juce::File& dir)
@@ -1332,7 +1382,8 @@ int main (int argc, char** argv)
     }
     const juce::String requestedMode = argc > 2 ? juce::String (argv[2]) : juce::String();
     if (requestedMode == "--library-contrast" || requestedMode == "--library-before"
-        || requestedMode.startsWith ("--storage-") || requestedMode == "--mod-screenshots" || requestedMode == "--dpi-mapping" || requestedMode == "--panel-dpi-shots" || requestedMode == "--dpi-coordinates" || requestedMode == "--storage-import-search-sort")
+        || requestedMode.startsWith ("--storage-") || requestedMode == "--mod-screenshots" || requestedMode == "--dpi-mapping" || requestedMode == "--panel-dpi-shots" || requestedMode == "--dpi-coordinates" || requestedMode == "--storage-import-search-sort"
+        || requestedMode == "--panel-part-colours")
     {
         using namespace ambika_plugin;
         if (! fixtureIsolation (processor, presetDir, settingsFile)) return 1;
@@ -1342,6 +1393,7 @@ int main (int argc, char** argv)
         else if (requestedMode == "--dpi-mapping") dpiMapping (processor, *shell);
         else if (requestedMode == "--panel-dpi-shots") panelDpiShots (*shell, dir);
         else if (requestedMode == "--dpi-coordinates") dpiCoordinatesAndLifecycle (processor, *shell);
+        else if (requestedMode == "--panel-part-colours") panelPartColours (processor, *shell);
         else if (requestedMode == "--storage-import-search-sort") storageImportSearchSort (processor, *shell, presetDir, settingsFile, input);
         else if (requestedMode == "--mod-screenshots")
         {

@@ -97,7 +97,8 @@ namespace ambika_plugin
         enum Ink { kOutline = 1, kPlate = 2, kHeld = 3, kField = 4, kBody = 5, kLit = 6, kGrey = 7, kLegend = 8,
                    kLcdBack = 10, kLcdOff = 11, kLcdOn = 12, kAccent = 14, kAccentDim = 16, kActivity = 17,
                    kTintWarm = 18, kTintCool = 19, kTintSlate = 20, kTintSeq = 21, kTintMulti = 22, kTintConfig = 23,
-                   kLibrarySecondary = 24 };
+                   kLibrarySecondary = 24, kPartAccent = 25 };
+        static_assert (sizeof (palette::kPartAccents) / sizeof (palette::kPartAccents[0]) == kNumParts);
 
         int stripInk (const juce::String& title)
         {
@@ -514,9 +515,6 @@ namespace ambika_plugin
         }
         sprites.keyDown = get ("keydown");
         sprites.ledOff = get ("ledoff");
-        // On (selected part, current page, a key's state) in the accent; note
-        // activity and second states in blue, distinct for red-green colour
-        // blindness (M101).
         sprites.ledOn = get ("ledorange");
         sprites.ledActivity = recolouredLed (sprites.ledOn, juce::Colour (skin.colours.activity));
         sprites.gateNote = recolouredLed (sprites.ledOn, juce::Colour (0xfff4d34c));
@@ -543,6 +541,32 @@ namespace ambika_plugin
             sprites.ledActivity = sprites.ledOn;
             sprites.ledRed = sprites.ledOn;
             sprites.gateNote = sprites.ledOn;
+
+            std::array<juce::uint32, pixel::kNumInks> chipInks;
+            for (int i = 0; i < pixel::kNumInks; ++i)
+                chipInks[i] = skin.pixelColours.argb (i);
+            for (int part = 0; part < kNumParts; ++part)
+            {
+                const auto& accent = palette::kPartAccents[part];
+                chipInks[pixel::GOLD] = accent.bright;
+                chipInks[pixel::GOLD_DIM] = accent.sustained;
+                partPixelColours[part].setInks (chipInks);
+
+                auto ledColours = skin.pixelColours;
+                ledColours.setSkinTint (0, accent.bright);
+                sprites.partLed[part] = pixelLedImage (ledColours, true, zoom);
+                ledColours.setSkinTint (0, accent.sustained);
+                sprites.partLedSustained[part] = pixelLedImage (ledColours, true, zoom);
+            }
+        }
+        else
+        {
+            for (int part = 0; part < kNumParts; ++part)
+            {
+                const auto& accent = palette::kPartAccents[part];
+                sprites.partLed[part] = recolouredLed (sprites.ledOn, juce::Colour (accent.bright));
+                sprites.partLedSustained[part] = recolouredLed (sprites.ledOn, juce::Colour (accent.sustained));
+            }
         }
         canvas = juce::Image (juce::Image::ARGB, g.W, g.H, false, juce::SoftwareImageType());
         dirty = true;
@@ -998,6 +1022,7 @@ namespace ambika_plugin
         switch (led)
         {
             case Led::On:  return sprites.ledOn;
+            case Led::EditedPart: return sprites.partLed[focusPart];
             case Led::Activity: return sprites.ledActivity;
             case Led::Red:    return sprites.ledRed;
             default:          return sprites.ledOff;
@@ -1061,7 +1086,8 @@ namespace ambika_plugin
         drawText (gr, title, x0, y - g.q (3) - g.FH, ink[kLegend], false);
     }
 
-    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y, bool active, int width) const
+    void HardwarePanelView::plateLabel (juce::Graphics& gr, const juce::String& s, int cx, int y,
+                                        bool active, int width, int faceInk) const
     {
         // One width for every plate of a group (M85), the text centred on it.
         const bool twoLines = s.containsChar ('\n');
@@ -1073,7 +1099,7 @@ namespace ambika_plugin
         const int pw = juce::jmax (width, tw + 2 * g.PAD), x0 = cx - pw / 2;
         const juce::Rectangle<int> r { x0, y - g.PAD, pw,
                                       g.FH + 2 * g.PAD + (twoLines ? lineStep : 0) };
-        auto face = ink[active ? kLegend : kGrey];
+        auto face = ink[faceInk >= 0 ? faceInk : active ? kLegend : kGrey];
 
         if (skin.renderer == PanelSkinRenderer::pixel)
         {
@@ -1081,14 +1107,19 @@ namespace ambika_plugin
             const int baseHeight = juce::jmax (pixel::Canvas::buttonHeight, un (r.getHeight()));
             pixel::Canvas art (baseWidth, baseHeight);
             art.selectorWell (0, 0, baseWidth, baseHeight);
+            const bool partPlate = faceInk == kPartAccent;
+            const auto legend = partPlate ? pixel::BLK : active ? pixel::WH : pixel::MID;
+            if (partPlate)
+                art.fill (1, 1, baseWidth - 2, baseHeight - 2, pixel::GOLD);
             if (twoLines)
             {
-                art.text7Box (first, 1, 1, baseWidth - 2, 7, active ? pixel::WH : pixel::MID);
-                art.text7Box (second, 1, baseHeight - 8, baseWidth - 2, 7, active ? pixel::WH : pixel::MID);
+                art.text7Box (first, 1, 1, baseWidth - 2, 7, legend);
+                art.text7Box (second, 1, baseHeight - 8, baseWidth - 2, 7, legend);
             }
             else
-                art.text7Box (first, 1, 1, baseWidth - 2, baseHeight - 2, active ? pixel::WH : pixel::MID);
-            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+                art.text7Box (first, 1, 1, baseWidth - 2, baseHeight - 2, legend);
+            const auto& colours = partPlate ? partPixelColours[focusPart] : skin.pixelColours;
+            const auto image = art.toImage (g.big ? 3 : 2, colours);
             gr.drawImage (image, r.getX(), r.getY(), r.getWidth(), r.getHeight(),
                           0, 0, image.getWidth(), image.getHeight(), false);
             record (LayoutItem::plate, "plates", s, r,
@@ -1542,8 +1573,8 @@ namespace ambika_plugin
         gr.fillRect (g.q (x), g.q (y), g.q (x + w) - g.q (x), g.T);
     }
 
-    void HardwarePanelView::chip (juce::Graphics& gr, int x, int y, int w, const juce::String& s, bool lit, bool inert,
-                                   bool dim) const
+    void HardwarePanelView::chip (juce::Graphics& gr, int x, int y, int w, const juce::String& s, bool lit, int litInk,
+                                  bool inert, bool dim) const
     {
         const auto shown = page_model::fitValue (s, (w + 1) / 6);
         record (LayoutItem::button, "chips-" + juce::String (w), s, sc (x, y, w, 16), {}, {}, false);
@@ -1561,13 +1592,14 @@ namespace ambika_plugin
                     art.line (2, pixel::Canvas::buttonHeight / 2, w - 3,
                               pixel::Canvas::buttonHeight / 2, pixel::MID);
             }
-            const auto image = art.toImage (g.big ? 3 : 2, skin.pixelColours);
+            const auto& colours = lit && litInk == kPartAccent ? partPixelColours[focusPart] : skin.pixelColours;
+            const auto image = art.toImage (g.big ? 3 : 2, colours);
             gr.drawImage (image, g.q (x), g.q (y), g.q (w), g.q (16),
                           0, 0, image.getWidth(), image.getHeight(), false);
             return;
         }
 
-        fill (gr, lit ? kAccent : kBody, x, y, w, 16);
+        fill (gr, lit ? litInk : kBody, x, y, w, 16);
         if (! lit)
             frame (gr, kLit, x, y, w, 16);
         const int inkIndex = lit ? kPlate : (inert || dim) ? kGrey : kLegend;
@@ -1591,7 +1623,7 @@ namespace ambika_plugin
         {
             const int y = cy - h / 2 + i * 20;
             const bool isInert = i < (int) inert.size() && inert[(size_t) i];
-            chip (gr, cx - 24, y, 48, names[(size_t) i], i == current, isInert);
+            chip (gr, cx - 24, y, 48, names[(size_t) i], i == current, kPartAccent, isInert);
             Control c;
             c.kind = Kind::Chip;
             c.area = sc (cx - 24, y - 2, 48, 20);
@@ -1653,8 +1685,8 @@ namespace ambika_plugin
 
     void HardwarePanelView::chipCell (juce::Graphics& gr, const Col& col, int ty, juce::RangedAudioParameter* p,
                                       const juce::String& label, const juce::String& sectionName,
-                                      const std::vector<juce::String>& names, const juce::String& note, bool active,
-                                      int only)
+                                      const std::vector<juce::String>& names, int litInk, const juce::String& note,
+                                      bool active, int only)
     {
         // One chip per value across the cell: 48 px chips, or half chips for a
         // pair in a 60 px cell; 4 px apart, centred. With `only`, the one chip
@@ -1676,7 +1708,7 @@ namespace ambika_plugin
             if (only >= 0 && i != only)
                 continue;
             chip (gr, x, ty + 4, w, names[(size_t) i],
-                  (active || label == "OUTPUT") && i == current, false, ! active);
+                  (active || label == "OUTPUT") && i == current, litInk, false, ! active);
             Control c;
             c.kind = Kind::Chip;
             c.area = sc (x, ty + 2, w, 20);
@@ -2067,7 +2099,8 @@ namespace ambika_plugin
     {
         // The part changed (keys 1-6, the host, a PART key): DATA and +/- follow
         // the same control of the part now shown, never a hidden one (UA-019).
-        if (const int part = audioProcessor.editedPart(); part != focusPart)
+        const int edited = audioProcessor.editedPart();
+        if (edited != focusPart)
         {
             if (focused != nullptr)
             {
@@ -2075,8 +2108,9 @@ namespace ambika_plugin
                 if (focused->paramID == partParameterId (focusPart, engineId))
                     focused = partParameter (engineId);
             }
-            focusPart = part;
+            focusPart = edited;
         }
+        ink[kPartAccent] = juce::Colour (palette::kPartAccents[edited].bright);
         controls.clear();
         drawn.clear();
         layoutLayer = 0;
@@ -2102,21 +2136,26 @@ namespace ambika_plugin
         else
             fill (gr, stripInk ("PART"), 27, 27, 146, 15);
         text (gr, "PART", 32, 29, kLegend);
-        const int edited = audioProcessor.editedPart();
+        const auto now = juce::Time::getMillisecondCounter();
         for (int n = 0; n < kNumParts; ++n)
         {
             const int x = 34 + 66 * (n >= 3 ? 1 : 0), y = 52 + 30 * (n % 3);
             bool sounding = false;
             for (int v = 0; v < kNumVoices; ++v)
                 sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
-            // Each note flashes the LED orange; the edited part rests green, others orange while sounding.
-            const bool flash = partFlashing (n, juce::Time::getMillisecondCounter());
-            gr.drawImageAt (sprite (flash ? Led::Activity : n == edited ? Led::On : sounding ? Led::Activity : Led::Off),
-                            g.q (x), g.q (y + 5));
-            // Every key looks the same, edited or not: the LED says which (M77/M78).
-            // A click leaves no outline; only the arrow keys' cursor draws one.
+            const bool selected = n == edited;
+            const bool flash = partFlashing (n, now);
+            // Pulse down on the selected part and up on other sounding parts.
+            const auto& led = selected && flash ? sprites.partLedSustained[n]
+                            : selected || flash ? sprites.partLed[n]
+                            : sounding          ? sprites.partLedSustained[n]
+                                                : sprites.ledOff;
+            gr.drawImageAt (led, g.q (x), g.q (y + 5));
+            // The selected number plate stays lit during note activity.
+            // Only the keyboard cursor adds an outline.
             gr.drawImageAt (sprites.key, g.q (x + 12), g.q (y));
-            plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6));
+            plateLabel (gr, juce::String (n + 1), g.q (x + 54), g.q (y + 6),
+                        selected, 0, selected ? kPartAccent : -1);
             drawn.back().group = "part-plates";
             Control c;
             c.area = sc (x, y, 72, 16);
@@ -2221,9 +2260,10 @@ namespace ambika_plugin
         {
             const bool on = page == keys[i].page && ! saving;
             const int target = keys[i].page;
-            key (gr, g.CX (8 + i), g.CY (4),
-                 keys[i].label, on,
-                 on ? (subPage == 1 ? Led::Activity : Led::On) : Led::Off,
+            // The paired SEQ/PATT pages retain their amber/blue state indication.
+            const auto led = target != page_model::kSeq ? Led::EditedPart
+                           : subPage == 1 ? Led::Activity : Led::On;
+            key (gr, g.CX (8 + i), g.CY (4), keys[i].label, on, on ? led : Led::Off,
                  [this, target] { selectPage (target); });
         }
 
@@ -2632,6 +2672,7 @@ namespace ambika_plugin
         const std::vector<Col> cols { { e1 (0) + 2, 58, true }, { e1 (1), 180, false }, { e1 (4), 180, false },
                                       { e1 (7), e1 (12) - 2 - e1 (7), false } };
         field (gr, b, cols, b.top, 14, modSlot - 1, false);
+        fill (gr, kPartAccent, b.x + 1, b.top + (modSlot - 1) * kLine, 3, kLine);
         for (int s = 0; s < 14; ++s)
         {
             const juce::String n (s + 1), sec = "slot " + n;
@@ -2672,7 +2713,7 @@ namespace ambika_plugin
                 const auto& range = amount->getNormalisableRange();
                 const float span = juce::jmax (std::abs (range.start), std::abs (range.end), 1.0f);
                 const int end = z + juce::roundToInt (value / span * (float) (w / 2));
-                fill (gr, s == modSlot - 1 ? kAccent : kGrey, juce::jmin (z, end), y + 1, std::abs (end - z), 6);
+                fill (gr, s == modSlot - 1 ? kPartAccent : kGrey, juce::jmin (z, end), y + 1, std::abs (end - z), 6);
             }
         }
 
@@ -2797,7 +2838,7 @@ namespace ambika_plugin
             cellText (gr, ac[(size_t) i], a.top, heads[i], false, kLegend);
             const int ty = a.top + kLine;
             if (i == 0 && ! chipNamesOf (p).empty())
-                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p));
+                chipCell (gr, ac[0], ty, p, heads[i], "arp", chipNamesOf (p), kPartAccent);
             else if (i == 2)
                 paramCell (gr, ac[2], ty, p, heads[i], "arp");
             else
@@ -2948,7 +2989,7 @@ namespace ambika_plugin
             const Col cell { col.x, col.w, false };
             dropCell (gr, cell, v.top + kLine, parameter (voicePartId (i)), "PART", sec, voiceNote);
             const bool mixOnly = audioProcessor.extraOn (AdditionId::MixOnly);
-            chipCell (gr, col, v.top + 2 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec, { "MIX", "OWN" },
+            chipCell (gr, col, v.top + 2 * kLine, parameter (voiceOutputId (i)), "OUTPUT", sec, { "MIX", "OWN" }, kAccent,
                       mixOnly ? juce::String ("MIX ONLY active; stored routing kept") : juce::String ("MIX or OWN (available host bus)"),
                       ! mixOnly);
             const int stored = storedCardOf (i);
@@ -2960,7 +3001,7 @@ namespace ambika_plugin
                 if (lineOf (3 + k) < 0)
                     continue;
                 const int ty = v.top + lineOf (3 + k) * kLine, x = col.x + (col.w - kTableChip) / 2;
-                chip (gr, x, ty + 4, kTableChip, cardNames[k], card == k);
+                chip (gr, x, ty + 4, kTableChip, cardNames[k], card == k, kAccent);
                 Control c;
                 c.kind = Kind::Chip;
                 c.area = sc (x, ty + 2, kTableChip, 20);
@@ -2989,7 +3030,7 @@ namespace ambika_plugin
             {
                 const int half = (kTableChip - 4) / 2;
                 const int ty = v.top + lineOf (8) * kLine, x = col.x + (col.w - kTableChip) / 2 + j * (half + 4);
-                chip (gr, x, ty + 4, half, jumperNames[j], smr4 && twoPole == (j == 1), false, ! smr4);
+                chip (gr, x, ty + 4, half, jumperNames[j], smr4 && twoPole == (j == 1), kAccent, false, ! smr4);
                 Control c;
                 c.kind = Kind::Chip;
                 c.area = sc (x, ty + 2, half, 20);
@@ -3088,8 +3129,8 @@ namespace ambika_plugin
             const int low = intOf (parameter (partKeyLowId (i))), high = intOf (parameter (partKeyHighId (i)));
             // Six bars, 9 px apart, in the two lines over the keyboard.
             const int y = k.top + 2 + i * 9;
-            text (gr, juce::String (i + 1), 36, y, i == edited ? kAccent : kLegend);
-            const int ink = i == edited ? kAccent : hasVoices ? kLit : kHeld;
+            text (gr, juce::String (i + 1), 36, y, i == edited ? kPartAccent : kLegend);
+            const int rangeInk = i == edited ? kPartAccent : hasVoices ? kLit : kHeld;
             std::vector<std::pair<int, int>> spans;
             if (low <= high)
                 spans.push_back ({ low, high });
@@ -3098,7 +3139,7 @@ namespace ambika_plugin
             for (const auto& [from, to] : spans)
             {
                 const int x = kx + from * 7, w = (to - from + 1) * 7;
-                fill (gr, ink, x, y, w, 7);
+                fill (gr, rangeInk, x, y, w, 7);
                 Control c;
                 c.area = sc (x, y - 1, w, 9);
                 c.label = "key range";

@@ -123,9 +123,10 @@ namespace ambika_plugin
         struct Sprites
         {
             juce::Image knob, knobData, key, keyDown, ledOff, ledOn, ledActivity, ledRed, gateNote, screw, logo;
+            std::array<juce::Image, kNumParts> partLed, partLedSustained;
         };
 
-        enum class Led { None, Off, On, Activity, Red };
+        enum class Led { None, Off, On, Activity, Red, EditedPart };
 
         // What a control does under the mouse (docs/review/20-control-types-review.md):
         // a knob, number cell or bar drags and wheels; a chip picks on a click;
@@ -193,7 +194,8 @@ namespace ambika_plugin
         // The 1x number of a scaled base coordinate (to go back from E, CX and the like).
         int un (int v) const { return g.big ? juce::roundToInt (v / 1.5) : v; }
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
-        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y, bool active = true, int width = 0) const;  // width: canvas px, 0 = the text's
+        void plateLabel (juce::Graphics&, const juce::String&, int cx, int y,
+                         bool active = true, int width = 0, int faceInk = -1) const;  // width: canvas px, 0 = the text's
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                    const juce::String& section, const juce::String& fixedValue = {}, const juce::String& note = {},
                    int shift = 0, int compactY = -1);  // compactY: shared sequencer lane centre
@@ -215,7 +217,8 @@ namespace ambika_plugin
                                           bool selected, bool editable, int inkIndex, const juce::String& id);
         void strike (juce::Graphics&, int x, int y, int w, int inkIndex) const;  // a 1 px line struck through
         // A 1x chip with its text; lit = inverted; inert = struck through.
-        void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, bool inert = false, bool dim = false) const;
+        void chip (juce::Graphics&, int x, int y, int w, const juce::String&, bool lit, int litInk,
+                   bool inert = false, bool dim = false) const;
         // Chips and drop-downs in a knob's place (outside tables).
         void chipStack (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,
                         const juce::String& section, const std::vector<juce::String>& names, int shift = 0,
@@ -224,7 +227,7 @@ namespace ambika_plugin
                        const juce::String& section, int shift = 0, const juce::String& note = {});
         // A table cell of chips (one per value, or half chips for a pair) and a drop-down cell.
         void chipCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
-                       const juce::String& section, const std::vector<juce::String>& names, const juce::String& note = {},
+                       const juce::String& section, const std::vector<juce::String>& names, int litInk, const juce::String& note = {},
                        bool active = true, int only = -1);
         void dropCell (juce::Graphics&, const Col&, int ty, juce::RangedAudioParameter*, const juce::String& label,
                        const juce::String& section, const juce::String& note = {}, int inkIndex = 8,
@@ -338,8 +341,9 @@ namespace ambika_plugin
         Geometry g;
         Sprites sprites;
         juce::Image canvas, scaledCanvas;
-        static constexpr int kNumInks = 25;  // must match kInks in the .cpp
+        static constexpr int kNumInks = 26;  // skin inks and the current part accent
         juce::Colour ink[kNumInks];
+        std::array<pixel::Palette, kNumParts> partPixelColours;
         std::vector<Control> controls;
         std::vector<std::unique_ptr<juce::Component>> proxies;
         int page = 0, subPage = 0;

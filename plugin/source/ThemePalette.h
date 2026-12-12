@@ -48,6 +48,22 @@ namespace ambika_plugin::palette
     constexpr juce::uint32 kPixelTintSeq = kPixel.tintSequence;
     constexpr juce::uint32 kPixelTintMulti = kPixel.tintMulti;
 
+    struct PartAccent
+    {
+        juce::uint32 bright;
+        juce::uint32 sustained;
+    };
+
+    // The six part hues from the Panel colour study, in PART key order.
+    constexpr PartAccent kPartAccents[] {
+        { 0xfff0a33a, 0xffa8701c },  // amber
+        { 0xff3cc8b4, 0xff24887a },  // teal
+        { 0xfff0647a, 0xffa83e50 },  // coral
+        { 0xffa6d84a, 0xff6c922a },  // lime
+        { 0xff5aa8f0, 0xff3270b0 },  // sky
+        { 0xffb08cf5, 0xff6e54a8 }   // violet
+    };
+
     enum class Section { neutral, warm, cool, slate, sequence, multi };
     enum class NotesContext { modulation, pattern };
 

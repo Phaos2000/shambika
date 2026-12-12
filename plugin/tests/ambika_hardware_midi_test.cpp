@@ -213,6 +213,34 @@ int main()
     controls.receive (firmwareReply (section), 370);
     require (controls.state() == State::verified, "grouped controls are verified byte for byte");
 
+    PatchExchange yam;
+    yam.read (5, 0);
+    yam.receive (firmwareReply (original), 10);
+    yam.setFirmware (Firmware::yam, 170);
+    require (! yam.patch() && ! yam.editParameter (105, -47, 325), "changing firmware invalidates stale readback");
+    yam.read (5, 330);
+    yam.receive (firmwareReply (original), 350);
+    require (! yam.editParameter (104, -1, 510), "YAM velocity bytes are unsigned");
+    require (bytes (yam.editParameter (105, -47, 510)) == request, "YAM tracking uses stock targeted preflight");
+    auto yamPatch = original;
+    yamPatch[105] = static_cast<uint8_t> (-47);
+    require (bytes (yam.receive (firmwareReply (original), 540)) == firmwareReply (yamPatch, 5),
+             "YAM tracking changes byte 105 only");
+    yam.tick (690);
+    yam.receive (firmwareReply (yamPatch), 710);
+    require (yam.state() == State::verified, "YAM tracking verifies full patch");
+    require (findParameter (18, Firmware::yam)->accepts (3) && ! findParameter (18)->accepts (3),
+             "YAM notch mode remains separate from stock");
+    require (findParameter (0, Firmware::yam)->accepts (42) && ! findParameter (0)->accepts (42),
+             "extended YAM waveforms remain separate from stock");
+    ParameterMonitor yamMonitor;
+    yamMonitor.receive (99, 0);
+    yamMonitor.receive (98, 105);
+    yamMonitor.receive (6, 1);
+    require (! yamMonitor.receive (38, 81), "stock monitor ignores YAM tracking address");
+    const auto yamTracking = yamMonitor.receive (38, 81, Firmware::yam);
+    require (yamTracking && yamTracking->offset == 105 && yamTracking->value == -47, "YAM tracking NRPN decoded");
+
     ParameterMonitor monitor;
     require (! monitor.receive (38, 31), "orphan NRPN value ignored");
     monitor.receive (99, 0);

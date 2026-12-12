@@ -424,7 +424,7 @@ int main()
 
     {
         ambika_plugin::AmbikaAudioProcessor original;
-        const ambika_plugin::HardwareMidiConfiguration route { "test-midi-input", "test-midi-output", 6, 3 };
+        const ambika_plugin::HardwareMidiConfiguration route { "test-midi-input", "test-midi-output", 6, 3, ambika_plugin::stock_ambika::Firmware::yam };
         original.setHardwareMidiConfiguration (route, original.hardwareMidiStateGeneration());
         juce::MemoryBlock project;
         original.getStateInformation (project);
@@ -458,6 +458,20 @@ int main()
                && ! ambika_plugin::readStockParameter (state, 6, 3),
                "CHAIN, reserved patch bytes and invalid parts cannot be copied into Shambika");
         using ambika_plugin::stock_ambika::Object;
+        using ambika_plugin::stock_ambika::Firmware;
+        check (ambika_plugin::applyStockParameter (state, 2, 0, 1, Firmware::yam)
+               && ambika_plugin::readStockParameter (state, 2, 0, Firmware::yam) == 1
+               && ! ambika_plugin::readStockParameter (state, 2, 0),
+               "YAM saw maps reversibly to its distinct Shambika waveform");
+        check (ambika_plugin::applyStockParameter (state, 2, 104, 61, Firmware::yam)
+               && ambika_plugin::applyStockParameter (state, 2, 105, -47, Firmware::yam)
+               && ambika_plugin::readStockParameter (state, 2, 104, Firmware::yam) == 61
+               && ambika_plugin::readStockParameter (state, 2, 105, Firmware::yam) == -47
+               && ! ambika_plugin::applyStockParameter (state, 2, 104, -1, Firmware::yam)
+               && ! ambika_plugin::readStockParameter (state, 2, 105)
+               && ! ambika_plugin::applyStockParameter (state, 2, 18, 3, Firmware::yam),
+               "YAM cutoff fields round trip without leaking into stock or mapping unsupported notch mode");
+        check (ambika_plugin::applyStockParameter (state, 2, 0, 1), "restore stock saw for the next section test");
         ambika_plugin::stock_ambika::Patch templateBytes {};
         templateBytes[30] = 0x81;
         templateBytes[19] = 17;

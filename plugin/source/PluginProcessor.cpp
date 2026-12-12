@@ -2409,6 +2409,7 @@ namespace ambika_plugin
         tree.setProperty ("hardwareMidiOutput", hardwareMidiConfig.outputId, nullptr);
         tree.setProperty ("hardwareMidiPart", hardwareMidiConfig.part, nullptr);
         tree.setProperty ("hardwareMidiMonitor", hardwareMidiConfig.monitorChannel, nullptr);
+        tree.setProperty ("hardwareMidiYam", hardwareMidiConfig.firmware == stock_ambika::Firmware::yam, nullptr);
         presetManager.writeState (tree);
         if(preparedRenderActive.load(std::memory_order_acquire))
         {
@@ -2444,12 +2445,14 @@ namespace ambika_plugin
                     tree.getProperty ("hardwareMidiInput").toString().substring (0, 512),
                     tree.getProperty ("hardwareMidiOutput").toString().substring (0, 512),
                     juce::jlimit (0, kNumParts, (int) tree.getProperty ("hardwareMidiPart", 0)),
-                    juce::jlimit (1, 17, (int) tree.getProperty ("hardwareMidiMonitor", 17))
+                    juce::jlimit (1, 17, (int) tree.getProperty ("hardwareMidiMonitor", 17)),
+                    (bool) tree.getProperty ("hardwareMidiYam", false) ? stock_ambika::Firmware::yam : stock_ambika::Firmware::stock
                 };
                 tree.removeProperty ("hardwareMidiInput", nullptr);
                 tree.removeProperty ("hardwareMidiOutput", nullptr);
                 tree.removeProperty ("hardwareMidiPart", nullptr);
                 tree.removeProperty ("hardwareMidiMonitor", nullptr);
+                tree.removeProperty ("hardwareMidiYam", nullptr);
                 hardwareMidiGeneration.fetch_add (1, std::memory_order_release);
                 // The project's oversampling, so that it renders the same on
                 // every machine. Older projects keep this instance's setting.

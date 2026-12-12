@@ -228,10 +228,10 @@ namespace ambika_plugin
 
     namespace
     {
-        const ambika::plugin::ParameterInfo* stockParameterInfo (int offset)
+        const ambika::plugin::ParameterInfo* stockParameterInfo (int offset, stock_ambika::Firmware firmware)
         {
             using namespace ambika::plugin;
-            const auto* stock = stock_ambika::findParameter (offset);
+            const auto* stock = stock_ambika::findParameter (offset, firmware);
             if (stock == nullptr)
                 return nullptr;
             constexpr std::array partFields {
@@ -241,7 +241,9 @@ namespace ambika_plugin
                 static_cast<PartField> (PART_SEQUENCE_LENGTH + 2), PART_POLYPHONY_MODE
             };
             const bool part = stock->object() == stock_ambika::Object::part;
-            const int address = part ? partFields.at (stock->payloadOffset()) : offset;
+            int address = part ? partFields.at (stock->payloadOffset()) : offset;
+            if (firmware == stock_ambika::Firmware::yam && (offset == 104 || offset == 105))
+                address = offset == 104 ? kPatchYamVelocity : kPatchYamTracking;
             for (int i = 0; i < NumParameters(); ++i)
             {
                 const auto& info = GetParameter (i);
@@ -250,27 +252,46 @@ namespace ambika_plugin
             }
             return nullptr;
         }
+
+        int toPanelControl (stock_ambika::Firmware firmware, int offset, int validValue)
+        {
+            if (firmware == stock_ambika::Firmware::yam && (offset == 0 || offset == 4))
+                return ambika_format::kYamWaveformToEngine[static_cast<size_t> (validValue)];
+            return validValue;
+        }
     }
 
-    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset)
+    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset,
+                                           stock_ambika::Firmware firmware)
     {
-        const auto* info = stockParameterInfo (offset);
+        const auto* info = stockParameterInfo (offset, firmware);
         if (info == nullptr || part < 0 || part >= kNumParts)
             return {};
         if (const auto* value = state.getRawParameterValue (partParameterId (part, *info)))
         {
-            const int decoded = toEngineValue (*info, value->load());
-            if (stock_ambika::findParameter (offset)->accepts (decoded))
+            int decoded = toEngineValue (*info, value->load());
+            if (firmware == stock_ambika::Firmware::yam && (offset == 0 || offset == 4))
+            {
+                const auto& map = ambika_format::kYamWaveformToEngine;
+                const auto it = std::find (map.begin(), map.end(), decoded);
+                if (it == map.end())
+                    return {};
+                decoded = static_cast<int> (it - map.begin());
+            }
+            if (stock_ambika::findParameter (offset, firmware)->accepts (decoded))
                 return decoded;
         }
         return {};
     }
 
-    bool applyStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset, int value)
+    bool applyStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset, int value,
+                              stock_ambika::Firmware firmware)
     {
-        const auto* info = stockParameterInfo (offset);
-        if (info == nullptr || part < 0 || part >= kNumParts || value < info->min_value || value > info->max_value
-            || ! stock_ambika::findParameter (offset)->accepts (value))
+        const auto* info = stockParameterInfo (offset, firmware);
+        if (info == nullptr || part < 0 || part >= kNumParts || ! stock_ambika::findParameter (offset, firmware)->accepts (value))
+            return false;
+        value = toPanelControl (firmware, offset, value);
+        if (value < info->min_value || value > info->max_value)
             return false;
         auto* param = state.getParameter (partParameterId (part, *info));
         if (param == nullptr)
@@ -286,16 +307,17 @@ namespace ambika_plugin
     }
 
     std::optional<stock_ambika::Patch> captureStockControls (
-        juce::AudioProcessorValueTreeState& state, int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+        juce::AudioProcessorValueTreeState& state, int part, stock_ambika::Object object, const stock_ambika::Patch& hardware,
+        stock_ambika::Firmware firmware)
     {
         if (object != stock_ambika::Object::patch && object != stock_ambika::Object::part)
             return {};
         auto updated = hardware;
-        for (const auto& field : stock_ambika::parameters)
+        for (const auto& field : stock_ambika::parametersFor (firmware))
         {
-            if (field.object() != object || stockParameterInfo (field.offset) == nullptr)
+            if (field.object() != object || stockParameterInfo (field.offset, firmware) == nullptr)
                 continue;
-            const auto value = readStockParameter (state, part, field.offset);
+            const auto value = readStockParameter (state, part, field.offset, firmware);
             if (! value)
                 return {};
             updated[field.payloadOffset()] = static_cast<uint8_t> (*value);
@@ -304,27 +326,31 @@ namespace ambika_plugin
     }
 
     bool applyStockControls (juce::AudioProcessorValueTreeState& state, int part, stock_ambika::Object object,
-                             const stock_ambika::Patch& hardware)
+                             const stock_ambika::Patch& hardware,
+        stock_ambika::Firmware firmware)
     {
         if (part < 0 || part >= kNumParts
             || (object != stock_ambika::Object::patch && object != stock_ambika::Object::part))
             return false;
         // Validate every control before changing any host parameter.
-        for (const auto& field : stock_ambika::parameters)
+        for (const auto& field : stock_ambika::parametersFor (firmware))
         {
             if (field.object() != object)
                 continue;
-            const auto* info = stockParameterInfo (field.offset);
+            const auto* info = stockParameterInfo (field.offset, firmware);
             if (info == nullptr)
                 continue;
             const int value = field.decode (hardware[field.payloadOffset()]);
-            if (! field.accepts (value) || value < info->min_value || value > info->max_value
+            if (! field.accepts (value))
+                return false;
+            const int mapped = toPanelControl (firmware, field.offset, value);
+            if (mapped < info->min_value || mapped > info->max_value
                 || state.getParameter (partParameterId (part, *info)) == nullptr)
                 return false;
         }
-        for (const auto& field : stock_ambika::parameters)
-            if (field.object() == object && stockParameterInfo (field.offset) != nullptr)
-                applyStockParameter (state, part, field.offset, field.decode (hardware[field.payloadOffset()]));
+        for (const auto& field : stock_ambika::parametersFor (firmware))
+            if (field.object() == object && stockParameterInfo (field.offset, firmware) != nullptr)
+                applyStockParameter (state, part, field.offset, field.decode (hardware[field.payloadOffset()]), firmware);
         return true;
     }
 }

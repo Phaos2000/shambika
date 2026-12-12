@@ -1,6 +1,6 @@
-# Stock Ambika MIDI
+# Ambika hardware MIDI
 
-Open **OPTIONS → HARDWARE MIDI** in the Panel. Select the MIDI input from the Ambika and the MIDI output to the Ambika, then click **Connect**. Enable SysEx reception on the Ambika. For knob monitoring, select **controllr** for the Ambika's MIDI output and select the matching channel in Shambika. An omni part sends controller changes on MIDI channel 1.
+Open **OPTIONS → HARDWARE MIDI** in the Panel. Select **Stock firmware** or **YAM firmware**, choose the input from the Ambika and the output to the Ambika, then click **Connect**. Enable SysEx reception on the Ambika. For knob monitoring, select **controllr** for the Ambika's MIDI output and select the matching channel in Shambika. An omni part sends controller changes on MIDI channel 1.
 
 | Shambika format | Hardware dialog transport | Project reopen |
 | --- | --- | --- |
@@ -32,4 +32,6 @@ The **Copy patch controls** and **Send Shambika patch controls** actions transfe
 
 A program includes its patch and part data. A multi includes global settings and the six active patch/part pairs. These transfers address active memory. Use the Ambika's own storage controls to save a slot on its card. Stock SysEx has no transaction identifier or atomic multi-object write. A disconnect during transfer can leave partial changes, so capture the active setup before replacing it. Use a dedicated MIDI input and avoid front-panel dumps during an exchange.
 
-The hardware dialog uses the stock format. Shambika's YAM import setting continues to control file import independently.
+The YAM profile adds its waveforms, hardware notch mode, and cutoff velocity and tracking controls. It translates YAM waveforms for Shambika. Hardware-only filter modes stay available in the hardware dialog. The selected firmware is saved with the project and can be changed while disconnected. Use backups from the same firmware profile. Shambika's YAM file import setting remains independent.
+
+The YAM profile follows the [upstream firmware source](https://github.com/bjoeri/ambika/tree/d110867de7da32a4ddfa905f0cc80106765bc346).

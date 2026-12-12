@@ -11,6 +11,8 @@ namespace ambika_plugin::stock_ambika
     inline constexpr int kResonanceOffset = 17;
     inline constexpr int kPartCount = 6;
 
+    enum class Firmware { stock, yam };
+
     enum class Object : uint8_t { patch = 1, sequence = 2, program = 3, multi = 4, part = 5 };
 
     struct Parameter
@@ -145,11 +147,37 @@ namespace ambika_plugin::stock_ambika
         Parameter { 127, 0, 4, "Part polyphony mode" }
     };
 
-    inline const Parameter* findParameter (int offset)
+    // bjoeri/ambika d110867 extends waveform and filter mode bounds
+    // and assigns patch offsets 104 and 105 to velocity and tracking.
+    inline constexpr auto yamParameters = []
     {
-        const auto it = std::find_if (parameters.begin(), parameters.end(),
+        std::array<Parameter, parameters.size() + 2> result {};
+        for (size_t i = 0; i < parameters.size(); ++i)
+        {
+            auto field = parameters[i];
+            if (field.offset == 0 || field.offset == 4)
+                field.maximum = 42;
+            else if (field.offset == 18 || field.offset == 21)
+                field.maximum = 3;
+            result[i] = field;
+        }
+        result[parameters.size()] = { 104, 0, 63, "Filter cutoff velocity" };
+        result[parameters.size() + 1] = { 105, -63, 63, "Filter cutoff tracking" };
+        return result;
+    }();
+
+    inline std::span<const Parameter> parametersFor (Firmware firmware)
+    {
+        return firmware == Firmware::yam ? std::span<const Parameter> (yamParameters)
+                                         : std::span<const Parameter> (parameters);
+    }
+
+    inline const Parameter* findParameter (int offset, Firmware firmware = Firmware::stock)
+    {
+        const auto fields = parametersFor (firmware);
+        const auto it = std::find_if (fields.begin(), fields.end(),
                                       [offset] (const auto& p) { return p.offset == offset; });
-        return it == parameters.end() ? nullptr : &*it;
+        return it == fields.end() ? nullptr : &*it;
     }
 
     struct Frame
@@ -195,6 +223,14 @@ namespace ambika_plugin::stock_ambika
 
         State state() const { return phase; }
         Object object() const { return target; }
+        void setFirmware (Firmware value, uint64_t now)
+        {
+            if (firmware != value)
+            {
+                reset (now);
+                firmware = value;
+            }
+        }
         const std::optional<Patch>& patch() const { return snapshot; }
         bool waiting() const
         {
@@ -216,7 +252,7 @@ namespace ambika_plugin::stock_ambika
 
         std::optional<Frame> editParameter (int offset, int value, uint64_t now)
         {
-            const auto* parameter = findParameter (offset);
+            const auto* parameter = findParameter (offset, firmware);
             if (! snapshot || parameter == nullptr || parameter->object() != target || ! parameter->accepts (value))
                 return {};
             auto candidate = *snapshot;
@@ -234,7 +270,7 @@ namespace ambika_plugin::stock_ambika
             {
                 if (candidate[i] == (*snapshot)[i])
                     continue;
-                const auto* field = findParameter (base + static_cast<int> (i));
+                const auto* field = findParameter (base + static_cast<int> (i), firmware);
                 if (i >= payloadSize() || field == nullptr || field->object() != target || ! field->accepts (field->decode (candidate[i])))
                     return {};
             }
@@ -310,6 +346,7 @@ namespace ambika_plugin::stock_ambika
         std::optional<Patch> snapshot;
         Patch expected {};
         Object target = Object::patch;
+        Firmware firmware = Firmware::stock;
         int part = 0;
         uint64_t deadline = 0, quietUntil = 0;
     };
@@ -483,7 +520,7 @@ namespace ambika_plugin::stock_ambika
     public:
         struct Event { int offset, value; };
 
-        std::optional<Event> receive (int controller, int value)
+        std::optional<Event> receive (int controller, int value, Firmware firmware = Firmware::stock)
         {
             if (value < 0 || value > 127)
                 return {};
@@ -495,7 +532,7 @@ namespace ambika_plugin::stock_ambika
                 case 100:
                 case 101: address = -1; addressMsb = 0; dataMsb = 0; break;
                 case 38:
-                    if (const auto* parameter = findParameter (address); parameter != nullptr && dataMsb <= 128)
+                    if (const auto* parameter = findParameter (address, firmware); parameter != nullptr && dataMsb <= 128)
                     {
                         const int decoded = parameter->decode (static_cast<uint8_t> (dataMsb | value));
                         if (parameter->accepts (decoded))

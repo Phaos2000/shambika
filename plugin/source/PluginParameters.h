@@ -68,12 +68,16 @@ namespace ambika_plugin
     // Converts a host parameter's raw value to the engine's integer value.
     int toEngineValue (const ambika::plugin::ParameterInfo& info, float rawValue);
 
-    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset);
-    bool applyStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset, int value);
+    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset,
+                                           stock_ambika::Firmware = stock_ambika::Firmware::stock);
+    bool applyStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset, int value,
+                              stock_ambika::Firmware = stock_ambika::Firmware::stock);
 
     std::optional<stock_ambika::Patch> captureStockControls (
-        juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch& hardware);
-    bool applyStockControls (juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch&);
+        juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch& hardware,
+        stock_ambika::Firmware = stock_ambika::Firmware::stock);
+    bool applyStockControls (juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch&,
+                             stock_ambika::Firmware = stock_ambika::Firmware::stock);
 
     juce::String noteName (int note);
 }

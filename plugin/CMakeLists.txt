@@ -1006,7 +1006,8 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 				JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 			target_link_libraries(ambika_virtual_midi_test PRIVATE ambika_engine juce::juce_audio_utils)
 			add_test(NAME ambika_virtual_midi COMMAND ambika_virtual_midi_test)
-			set_tests_properties(ambika_virtual_midi PROPERTIES TIMEOUT 30)
+			add_test(NAME ambika_virtual_midi_yam COMMAND ambika_virtual_midi_test --yam)
+			set_tests_properties(ambika_virtual_midi ambika_virtual_midi_yam PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 		endif()
 
 		juce_add_console_app(ambika_editor_snapshot PRODUCT_NAME "ambika_editor_snapshot")

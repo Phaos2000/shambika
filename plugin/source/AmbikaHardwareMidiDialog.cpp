@@ -30,7 +30,7 @@ namespace ambika_plugin
                 : configuration (std::move (saved)), configurationChanged (std::move (callback)), panelAccess (std::move (access))
             {
                 for (auto* component : std::initializer_list<juce::Component*> {
-                         &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
+                         &inputBox, &outputBox, &partBox, &channelBox, &firmwareBox, &connectButton, &refreshButton,
                          &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
                          &patchLabel, &monitorLabel, &status, &patchValues, &dumpBox, &captureButton,
                          &saveButton, &loadButton, &sendDumpButton, &dumpStatus, &copyToPanel, &sendPanelValue, &copyControlsToPanel, &sendPanelControls })
@@ -58,10 +58,33 @@ namespace ambika_plugin
                     publishConfiguration();
                 };
 
-                parameterBox.setTitle ("Stock Ambika parameter");
-                for (const auto& parameter : stock_ambika::parameters)
-                    parameterBox.addItem (parameter.name, parameter.offset + 1);
-                parameterBox.setSelectedId (stock_ambika::kResonanceOffset + 1, juce::dontSendNotification);
+                firmwareBox.setTitle ("Ambika firmware");
+                firmwareBox.addItem ("Stock firmware", 1);
+                firmwareBox.addItem ("YAM firmware", 2);
+                firmwareBox.setSelectedId (configuration.firmware == stock_ambika::Firmware::yam ? 2 : 1,
+                                           juce::dontSendNotification);
+                transfer.setFirmware (firmware(), nowMs());
+                parameterBox.setTitle ("Ambika parameter");
+                populateParameters();
+                firmwareBox.onChange = [this]
+                {
+                    if (input != nullptr)
+                    {
+                        firmwareBox.setSelectedId (configuration.firmware == stock_ambika::Firmware::yam ? 2 : 1,
+                                                   juce::dontSendNotification);
+                        return;
+                    }
+                    transfer.setFirmware (firmware(), nowMs());
+                    monitor = {};
+                    original.reset();
+                    displayedPatch.reset();
+                    patchValues.clear();
+                    populateParameters();
+                    syncParameter();
+                    resetBackup();
+                    publishConfiguration();
+                    updateStatus();
+                };
                 parameterBox.onChange = [this]
                 {
                     if (parameter().object() != transfer.object() && ! transfer.waiting())
@@ -112,7 +135,7 @@ namespace ambika_plugin
                         return;
                     const auto& field = parameter();
                     const int value = field.decode ((*transfer.patch())[field.payloadOffset()]);
-                    const bool applied = panelAccess.apply (partBox.getSelectedId() - 1, field.offset, value);
+                    const bool applied = panelAccess.apply (partBox.getSelectedId() - 1, field.offset, value, firmware());
                     status.setText (applied ? "Copied readback to Shambika Part " + juce::String (partBox.getSelectedId()) + "."
                                             : "This hardware value has no matching Shambika control value.",
                                     juce::dontSendNotification);
@@ -121,10 +144,10 @@ namespace ambika_plugin
                 {
                     if (! sendPanelValue.isEnabled())
                         return;
-                    const auto value = panelAccess.read (partBox.getSelectedId() - 1, parameter().offset);
+                    const auto value = panelAccess.read (partBox.getSelectedId() - 1, parameter().offset, firmware());
                     if (! value || ! parameter().accepts (*value))
                     {
-                        status.setText ("This Shambika value is unavailable on stock Ambika.", juce::dontSendNotification);
+                        status.setText ("This Shambika value is unavailable in the selected firmware.", juce::dontSendNotification);
                         return;
                     }
                     if (auto request = transfer.editParameter (parameter().offset, *value, nowMs()))
@@ -143,7 +166,7 @@ namespace ambika_plugin
                     if (! copyControlsToPanel.isEnabled() || ! transfer.patch())
                         return;
                     const bool copied = panelAccess.applyControls (
-                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch());
+                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch(), firmware());
                     status.setText (copied ? "Copied controls to Shambika Part " + juce::String (partBox.getSelectedId()) + "."
                                            : "A hardware control value has no equivalent in Shambika.",
                                     juce::dontSendNotification);
@@ -153,10 +176,10 @@ namespace ambika_plugin
                     if (! sendPanelControls.isEnabled() || ! transfer.patch())
                         return;
                     const auto values = panelAccess.readControls (
-                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch());
+                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch(), firmware());
                     if (! values)
                     {
-                        status.setText ("A Shambika control value is unavailable on stock Ambika.", juce::dontSendNotification);
+                        status.setText ("A Shambika control value is unavailable in the selected firmware.", juce::dontSendNotification);
                         return;
                     }
                     if (auto request = transfer.editControls (*values, nowMs()))
@@ -170,7 +193,7 @@ namespace ambika_plugin
                 copyControlsToPanel.setVisible (static_cast<bool> (panelAccess.applyControls));
                 sendPanelControls.setVisible (static_cast<bool> (panelAccess.readControls));
 
-                dumpBox.setTitle ("Stock Ambika backup type");
+                dumpBox.setTitle ("Ambika backup type");
                 const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Multi", "Part data" };
                 for (size_t i = 0; i < dumpNames.size(); ++i)
                     dumpBox.addItem (dumpNames[i], static_cast<int> (i + 1));
@@ -218,6 +241,8 @@ namespace ambika_plugin
                 connectButton.setBounds (ports.removeFromLeft (115));
                 ports.removeFromLeft (8);
                 refreshButton.setBounds (ports.removeFromLeft (110));
+                ports.removeFromLeft (8);
+                firmwareBox.setBounds (ports.removeFromLeft (150));
                 auto target = row();
                 partBox.setBounds (target.removeFromLeft (125));
                 target.removeFromLeft (8);
@@ -420,7 +445,7 @@ namespace ambika_plugin
                 configuration = {
                     in >= 0 && in < inputs.size() ? inputs[in].identifier : configuration.inputId,
                     out >= 0 && out < outputs.size() ? outputs[out].identifier : configuration.outputId,
-                    partBox.getSelectedId(), channelBox.getSelectedId()
+                    partBox.getSelectedId(), channelBox.getSelectedId(), firmware()
                 };
                 if (configurationChanged)
                     configurationChanged (configuration);
@@ -502,8 +527,8 @@ namespace ambika_plugin
                     }
                     else if (! transfer.waiting() && message.getChannel() == channelBox.getSelectedId())
                     {
-                        if (const auto value = monitor.receive (message.getControllerNumber(), message.getControllerValue()))
-                            monitorLabel.setText ("Hardware " + juce::String (stock_ambika::findParameter (value->offset)->name)
+                        if (const auto value = monitor.receive (message.getControllerNumber(), message.getControllerValue(), firmware()))
+                            monitorLabel.setText ("Hardware " + juce::String (stock_ambika::findParameter (value->offset, firmware())->name)
                                                     + " " + juce::String (value->value), juce::dontSendNotification);
                     }
                 }
@@ -525,9 +550,24 @@ namespace ambika_plugin
                     updateButtons();
             }
 
+            stock_ambika::Firmware firmware() const
+            {
+                return firmwareBox.getSelectedId() == 2 ? stock_ambika::Firmware::yam : stock_ambika::Firmware::stock;
+            }
+
+            void populateParameters()
+            {
+                const int selected = parameterBox.getSelectedId();
+                parameterBox.clear (juce::dontSendNotification);
+                for (const auto& field : stock_ambika::parametersFor (firmware()))
+                    parameterBox.addItem (field.name, field.offset + 1);
+                parameterBox.setSelectedId (stock_ambika::findParameter (selected - 1, firmware()) != nullptr
+                    ? selected : stock_ambika::kResonanceOffset + 1, juce::dontSendNotification);
+            }
+
             const stock_ambika::Parameter& parameter() const
             {
-                return *stock_ambika::findParameter (parameterBox.getSelectedId() - 1);
+                return *stock_ambika::findParameter (parameterBox.getSelectedId() - 1, firmware());
             }
 
             void syncParameter()
@@ -549,6 +589,7 @@ namespace ambika_plugin
                 connectButton.setButtonText (connected ? "Disconnect" : "Connect");
                 refreshButton.setEnabled (! connected);
                 inputBox.setEnabled (! connected);
+                firmwareBox.setEnabled (! connected && ! waiting);
                 outputBox.setEnabled (! connected);
                 partBox.setEnabled (! waiting);
                 dumpBox.setEnabled (! waiting);
@@ -576,7 +617,7 @@ namespace ambika_plugin
             void updateStatus()
             {
                 using State = PatchExchange::State;
-                const char* label = "Choose both MIDI ports and connect.";
+                const char* label = "Choose the firmware and both MIDI ports, then connect.";
                 switch (transfer.state())
                 {
                     case State::idle: if (input != nullptr) label = "Connected. Read the selected part."; break;
@@ -602,7 +643,7 @@ namespace ambika_plugin
                     juce::String text;
                     if (patch)
                     {
-                        for (const auto& entry : stock_ambika::parameters)
+                        for (const auto& entry : stock_ambika::parametersFor (firmware()))
                             if (entry.object() == transfer.object())
                                 text << entry.name << "   " << entry.decode ((*patch)[entry.payloadOffset()]) << "\n";
                     }
@@ -616,7 +657,7 @@ namespace ambika_plugin
             HardwareMidiPanelAccess panelAccess;
             juce::TextButton copyToPanel { "Copy readback to Shambika" }, sendPanelValue { "Send Shambika value" };
             juce::TextButton copyControlsToPanel, sendPanelControls;
-            juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox;
+            juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox, firmwareBox;
             juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
             juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };
             juce::Label dumpStatus;
@@ -645,7 +686,7 @@ namespace ambika_plugin
         public:
             HardwareMidiDialog (int part, HardwareMidiConfiguration config,
                                 std::function<void (HardwareMidiConfiguration)> callback, HardwareMidiPanelAccess access)
-                : DialogWindow ("Stock Ambika MIDI", juce::Colour (0xff252527), true)
+                : DialogWindow ("Ambika MIDI", juce::Colour (0xff252527), true)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new HardwareMidiControls (part, std::move (config), std::move (callback), std::move (access)), true);

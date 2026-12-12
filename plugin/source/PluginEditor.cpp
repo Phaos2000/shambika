@@ -69,28 +69,28 @@ namespace ambika_plugin
                             audioProcessor.setHardwareMidiConfiguration (std::move (config), hardwareMidiGeneration);
                         },
                         {
-                            [this] (int part, int offset) -> std::optional<int>
+                            [this] (int part, int offset, stock_ambika::Firmware firmware) -> std::optional<int>
                             {
                                 if (hardwareMidiGeneration != audioProcessor.hardwareMidiStateGeneration())
                                     return {};
-                                return readStockParameter (audioProcessor.parameters(), part, offset);
+                                return readStockParameter (audioProcessor.parameters(), part, offset, firmware);
                             },
-                            [this] (int part, int offset, int value)
+                            [this] (int part, int offset, int value, stock_ambika::Firmware firmware)
                             {
                                 return hardwareMidiGeneration == audioProcessor.hardwareMidiStateGeneration()
-                                    && applyStockParameter (audioProcessor.parameters(), part, offset, value);
+                                    && applyStockParameter (audioProcessor.parameters(), part, offset, value, firmware);
                             },
-                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware, stock_ambika::Firmware firmware)
                                 -> std::optional<stock_ambika::Patch>
                             {
                                 if (hardwareMidiGeneration != audioProcessor.hardwareMidiStateGeneration())
                                     return {};
-                                return captureStockControls (audioProcessor.parameters(), part, object, hardware);
+                                return captureStockControls (audioProcessor.parameters(), part, object, hardware, firmware);
                             },
-                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware, stock_ambika::Firmware firmware)
                             {
                                 return hardwareMidiGeneration == audioProcessor.hardwareMidiStateGeneration()
-                                    && applyStockControls (audioProcessor.parameters(), part, object, hardware);
+                                    && applyStockControls (audioProcessor.parameters(), part, object, hardware, firmware);
                             }
                         });
                     hardwareMidi->centreAroundComponent (this, hardwareMidi->getWidth(), hardwareMidi->getHeight());

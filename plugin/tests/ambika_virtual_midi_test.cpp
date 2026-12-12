@@ -26,11 +26,12 @@ namespace
     class VirtualAmbika final : private juce::MidiInputCallback
     {
     public:
-        VirtualAmbika()
+        explicit VirtualAmbika (int offset) : testedOffset (offset)
         {
             for (size_t part = 0; part < parts.size(); ++part)
                 for (size_t offset = 0; offset < parts[part].size(); ++offset)
                     parts[part][offset] = static_cast<uint8_t> (part + offset);
+            parts[2][static_cast<size_t> (testedOffset)] = 5;
             receive = juce::MidiInput::createNewDevice ("Shambika QA to Ambika", this);
             transmit = juce::MidiOutput::createNewDevice ("Shambika QA from Ambika");
             require (receive != nullptr && transmit != nullptr, "open virtual MIDI endpoints");
@@ -91,10 +92,10 @@ namespace
                     require (data[8 + 2 * i] < 16 && data[9 + 2 * i] < 16, "valid write nibbles");
                     updated[i] = static_cast<uint8_t> (16 * data[8 + 2 * i] + data[9 + 2 * i]);
                     sum += updated[i];
-                    require (i == 3 || updated[i] == parts[2][i], "preserve every unrelated patch byte");
+                    require (i == static_cast<size_t> (testedOffset) || updated[i] == parts[2][i], "preserve every unrelated patch byte");
                 }
                 require (data[232] == ((sum >> 4) & 15) && data[233] == (sum & 15), "write checksum");
-                require (updated[3] == (writes == 0 ? 233 : 5), "signed tune byte and original restore");
+                require (updated[static_cast<size_t> (testedOffset)] == (writes == 0 ? 233 : 5), "signed tune byte and original restore");
                 parts[2] = updated;
                 ++writes;
             }
@@ -102,8 +103,8 @@ namespace
 
         void knob (int value)
         {
-            parts[2][3] = static_cast<uint8_t> (value);
-            const std::array<std::pair<int, int>, 4> entry {{ { 99, 0 }, { 98, 3 }, { 6, 1 }, { 38, value & 127 } }};
+            parts[2][static_cast<size_t> (testedOffset)] = static_cast<uint8_t> (value);
+            const std::array<std::pair<int, int>, 4> entry {{ { 99, 0 }, { 98, testedOffset }, { 6, 1 }, { 38, value & 127 } }};
             for (const auto& [control, data] : entry)
                 transmit->sendMessageNow (juce::MidiMessage::controllerEvent (3, control, data));
         }
@@ -136,6 +137,7 @@ namespace
             transmit->sendMessageNow (juce::MidiMessage (frame.data(), static_cast<int> (frame.size())));
         }
 
+        const int testedOffset;
         std::array<uint8_t, 84> partData { 97 };
         std::mutex mutex;
         std::vector<juce::MidiMessage> pending;
@@ -158,9 +160,10 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto* dispatcher = juce::MessageManager::getInstance();
-    if (argc == 2 && juce::String (argv[1]) == "--peer")
+    const juce::String mode = argc == 2 ? juce::String (argv[1]) : juce::String();
+    if (mode == "--peer" || mode == "--peer-yam")
     {
-        VirtualAmbika device;
+        VirtualAmbika device (mode == "--peer-yam" ? 105 : 3);
         const auto original = device.parts;
         int cyclesAfterEdit = 0;
         for (int cycle = 0; cycle < 1800; ++cycle)
@@ -181,34 +184,39 @@ int main (int argc, char** argv)
         require (false, "complete the peer exchange before timeout");
     }
 
+    using ambika_plugin::stock_ambika::Firmware;
+    const bool yam = mode == "--yam";
+    const int testedOffset = yam ? 105 : 3;
+    const juce::String testedName = yam ? "Filter cutoff tracking" : "Oscillator 1 tune";
+    const auto expectedFirmware = yam ? Firmware::yam : Firmware::stock;
     juce::ChildProcess peer;
     const auto executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-    require (peer.start (juce::StringArray { executable.getFullPathName(), "--peer" }), "start virtual MIDI peer");
+    require (peer.start (juce::StringArray { executable.getFullPathName(), yam ? "--peer-yam" : "--peer" }), "start virtual MIDI peer");
     int panelTune = 0, panelVolume = 0;
     auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2, {}, {}, {
-        [&] (int part, int offset) -> std::optional<int>
+        [&] (int part, int offset, Firmware firmware) -> std::optional<int>
         {
-            require (part == 2 && offset == 3, "panel send targets Part 3 oscillator tune");
+            require (firmware == expectedFirmware && part == 2 && offset == testedOffset, "panel send targets Part 3 oscillator tune");
             return panelTune;
         },
-        [&] (int part, int offset, int value)
+        [&] (int part, int offset, int value, Firmware firmware)
         {
-            require (part == 2 && (offset == 3 || offset == 112), "copy targets the matching synth part and control");
-            (offset == 3 ? panelTune : panelVolume) = value;
+            require (firmware == expectedFirmware && part == 2 && (offset == testedOffset || offset == 112), "copy targets the matching synth part and control");
+            (offset == testedOffset ? panelTune : panelVolume) = value;
             return true;
         },
-        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware)
+        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware, Firmware firmware)
             -> std::optional<ambika_plugin::stock_ambika::Patch>
         {
-            require (part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped send targets part 3 patch controls");
+            require (firmware == expectedFirmware && part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped send targets part 3 patch controls");
             auto updated = hardware;
-            updated[3] = static_cast<uint8_t> (panelTune);
+            updated[static_cast<size_t> (testedOffset)] = static_cast<uint8_t> (panelTune);
             return updated;
         },
-        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware)
+        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware, Firmware firmware)
         {
-            require (part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped copy targets part 3 patch controls");
-            panelTune = static_cast<int8_t> (hardware[3]);
+            require (firmware == expectedFirmware && part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped copy targets part 3 patch controls");
+            panelTune = static_cast<int8_t> (hardware[static_cast<size_t> (testedOffset)]);
             return true;
         }
     });
@@ -243,7 +251,7 @@ int main (int argc, char** argv)
         require (runUntil ([&] { return button.isEnabled(); }), label);
         button.onClick();
     };
-    const auto labelContains = [&] (const char* text)
+    const auto labelContains = [&] (const juce::String& text)
     {
         for (auto* child : panel.getChildren())
             if (const auto* label = dynamic_cast<juce::Label*> (child); label && label->getText().contains (text))
@@ -260,30 +268,43 @@ int main (int argc, char** argv)
         return deviceExists (juce::MidiInput::getAvailableDevices(), "Shambika QA from Ambika")
             && deviceExists (juce::MidiOutput::getAvailableDevices(), "Shambika QA to Ambika");
     }), "discover the peer's CoreMIDI endpoints");
+    auto& firmwareBox = combo ("Ambika firmware");
+    require (firmwareBox.isEnabled(), "firmware choice is available while disconnected");
+    auto& parameterMenu = combo ("Ambika parameter");
+    if (yam)
+    {
+        firmwareBox.setSelectedId (2, juce::sendNotificationSync);
+        parameterMenu.setSelectedId (106, juce::sendNotificationSync);
+        require (parameterMenu.getText() == "Filter cutoff tracking", "YAM tracking control is selectable");
+        firmwareBox.setSelectedId (1, juce::sendNotificationSync);
+        require (parameterMenu.getSelectedId() == 18, "switching back to stock clears the YAM-only selection");
+        firmwareBox.setSelectedId (2, juce::sendNotificationSync);
+    }
     click ("Refresh ports");
     selectPort (combo ("Ambika MIDI input"), "Shambika QA from Ambika");
     selectPort (combo ("Ambika MIDI output"), "Shambika QA to Ambika");
     click ("Connect");
+    require (! firmwareBox.isEnabled(), "firmware cannot change while a hardware port is open");
     combo ("Ambika controller monitor channel").setSelectedId (3);
-    combo ("Stock Ambika parameter").setSelectedId (4, juce::sendNotificationSync);
+    combo ("Ambika parameter").setSelectedId (testedOffset + 1, juce::sendNotificationSync);
     click ("Read patch");
-    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
+    require (runUntil ([&] { return labelContains ("Readback " + testedName + " 5"); }), "initial read reaches the real dialog");
     click ("Copy patch controls to Shambika");
     require (panelTune == 5, "hardware readback copies into the synth control");
     panelTune = -23;
     click ("Send Shambika patch controls");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
-    require (runUntil ([&] { return labelContains ("Hardware Oscillator 1 tune -31"); }), "incoming NRPN appears in the monitor");
+    require (runUntil ([&] { return labelContains ("Hardware " + testedName + " -31"); }), "incoming NRPN appears in the monitor");
     click ("Read patch");
-    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune -31"); }), "fresh read after simulated knob edit");
+    require (runUntil ([&] { return labelContains ("Readback " + testedName + " -31"); }), "fresh read after simulated knob edit");
     click ("Restore original");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified restore");
-    combo ("Stock Ambika parameter").setSelectedId (113, juce::sendNotificationSync);
+    combo ("Ambika parameter").setSelectedId (113, juce::sendNotificationSync);
     click ("Read part");
     require (runUntil ([&] { return labelContains ("Readback Part volume 97"); }), "part data reaches the real dialog");
     click ("Copy readback to Shambika");
     require (panelVolume == 97, "copy preserves the stock part-data mapping");
-    combo ("Stock Ambika backup type").setSelectedId (4, juce::sendNotificationSync);
+    combo ("Ambika backup type").setSelectedId (4, juce::sendNotificationSync);
     click ("Capture backup");
     require (runUntil ([&] { return labelContains ("Backup complete."); }), "multi capture completes after all thirteen frames");
     click ("Disconnect");

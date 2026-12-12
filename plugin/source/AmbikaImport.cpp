@@ -215,10 +215,7 @@ namespace ambika_plugin::ambika_format
                 else if (yam && (info.address == 0 || info.address == 4))
                 {
                     const uint8_t shape = patch[info.address];
-                    constexpr int map[] = { 1, 41, 42, 43, 44 }; // 38 old saw, 39 QPWM, 40 FMFB, 41 CSAW, 42 vowel2
-                    value = shape == 1 ? 39 : shape == 2 ? 38 : shape == 3 ? 40
-                          : shape >= 38 && shape <= 42 ? map[shape - 38]
-                          : shape <= 37 ? shape : 0;
+                    value = shape < kYamWaveformToEngine.size() ? kYamWaveformToEngine[shape] : 0;
                 }
                 else
                 {

@@ -1,0 +1,68 @@
+name: Shambika Windows Panel render qualification
+
+on:
+  push:
+    branches: [qa/part-colours-render-20261212]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shambika-panel-render
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MSBUILDDISABLENODEREUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify pinned Panel source
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:RUNNER_TEMP 'panel.patch'
+          $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../panel.patch.b64').Path)
+          [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '08D6AAF4B695D0541CFF97241EAB1E1F42B142CF595C5040184A2EBD48CF080C') { throw 'Unexpected patch bytes' }
+          git apply --cached $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git write-tree).Trim() -ne 'e281d86e4cced154a1f400ea008b48c167fdc505') { throw 'Unexpected Panel source tree' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the Windows render fixtures
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 2 --target ambika_editor_snapshot ambika_panel_skin_test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Render and verify the Panel and Pixel colours
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          & 'build/ambika_editor_snapshot_artefacts/Release/ambika_editor_snapshot.exe' 'build/part-colours-render' --panel-part-colours
+          $partExit = $LASTEXITCODE
+          ctest --test-dir build -C Release -R '^ambika_panel_skin$' --output-on-failure --no-tests=error
+          if ($partExit -or $LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-panel-evidence
+          path: |
+            shambika/build/panel-skin-test-data/*.png
+            shambika/build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 3

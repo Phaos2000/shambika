@@ -468,31 +468,52 @@ int main()
     check (writeImagePng (dataRoot.getChildFile ("panel-200.png"), panelTwoX),
            "actual Panel 200% screenshot is written");
 
-    const auto checkHeaderTitles = [] (const juce::Image& image, int scale, const juce::String& skinName)
+    const auto checkHeaderTitles = [] (const juce::Image& image, int quarters, const juce::String& skinName)
     {
+        const double scale = quarters / 4.0;
+        const bool integerScale = quarters % 4 == 0;
+        const int threshold = quarters == 3 ? 150 : 200;
         for (const auto& header : { juce::Rectangle<int> (32, 27, 23, 15), juce::Rectangle<int> (812, 66, 29, 15) })
         {
-            int first = header.getBottom() * scale;
-            int last = header.getY() * scale - 1;
-            for (int y = header.getY() * scale; y < header.getBottom() * scale; ++y)
-                for (int x = header.getX() * scale; x < header.getRight() * scale; ++x)
+            const int left = static_cast<int> (std::floor (header.getX() * scale));
+            const int right = static_cast<int> (std::ceil (header.getRight() * scale));
+            const int top = static_cast<int> (std::floor (header.getY() * scale));
+            const int bottom = static_cast<int> (std::ceil (header.getBottom() * scale));
+            int first = bottom;
+            int last = top - 1;
+            for (int y = top; y < bottom; ++y)
+                for (int x = left; x < right; ++x)
                 {
                     const auto pixel = image.getPixelAt (x, y);
-                    if (pixel.getRed() > 200 && pixel.getGreen() > 200 && pixel.getBlue() > 200)
+                    if (pixel.getRed() > threshold && pixel.getGreen() > threshold && pixel.getBlue() > threshold)
                     {
                         first = juce::jmin (first, y);
                         last = juce::jmax (last, y);
                     }
                 }
             const bool partHeader = header.getY() == 27;
-            check (first == (header.getY() + 4) * scale && last == (header.getBottom() - 4) * scale - 1,
-                   skinName + (partHeader ? " PART" : " SETUP") + " glyphs are centred at " + juce::String (scale) + "x");
+            const auto title = skinName + (partHeader ? " PART" : " SETUP") + " at " + juce::String (scale) + "x";
+            const double topPadding = first - header.getY() * scale;
+            const double bottomPadding = header.getBottom() * scale - last - 1;
+            const int minimumGlyphHeight = static_cast<int> (std::floor (7 * scale));
+            const bool centred = integerScale
+                ? first == (header.getY() + 4) * scale && last == (header.getBottom() - 4) * scale - 1
+                : last - first + 1 >= minimumGlyphHeight && std::abs (topPadding - bottomPadding) <= 1.0;
+            std::cout << title.toStdString() << " padding " << topPadding << "/" << bottomPadding << " px\n";
+            check (centred, title + " glyphs are centred");
         }
     };
-    checkHeaderTitles (panelOneX, 1, "Panel");
-    checkHeaderTitles (panelTwoX, 2, "Panel");
-    checkHeaderTitles (pixelOneX, 1, "Pixel");
-    checkHeaderTitles (pixelTwoX, 2, "Pixel");
+    checkHeaderTitles (panelOneX, 4, "Panel");
+    checkHeaderTitles (panelTwoX, 8, "Panel");
+    checkHeaderTitles (pixelOneX, 4, "Pixel");
+    checkHeaderTitles (pixelTwoX, 8, "Pixel");
+    for (const int quarters : { 3, 6 })
+    {
+        panelScreenshot.setSizeQuarters (quarters, false);
+        pixelView.setSizeQuarters (quarters, false);
+        checkHeaderTitles (panelScreenshot.renderImage(), quarters, "Panel");
+        checkHeaderTitles (pixelView.renderImage(), quarters, "Pixel");
+    }
 
     firstView.setSizeQuarters (8, false);
     secondView.setSizeQuarters (8, false);

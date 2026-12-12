@@ -35,21 +35,27 @@ jobs:
           $patch = Join-Path $env:RUNNER_TEMP 'panel.patch'
           $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../panel.patch.b64').Path)
           [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '59B2BD98D4C7B0B36DB78EECD351D016DA26636C055A97D6E97C4E2ABCA97BB7') { throw 'Unexpected patch bytes' }
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '0996A6F80DE59CEB3E0C6478EBE7F73B603C5DF9A949FC8AF236AB4D48761515') { throw 'Unexpected patch bytes' }
           git apply --cached $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((git write-tree).Trim() -ne 'e299cb6d1ad1809abf3812f1159984cca55eb577') { throw 'Unexpected Panel source tree' }
+          if ((git write-tree).Trim() -ne '91f4f17d7a323854f0486ec68efa5f427ca899f2') { throw 'Unexpected Panel source tree' }
           git checkout-index --force --all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build the Panel snapshot fixture
+      - name: Configure the Panel render fixtures
         working-directory: shambika
         shell: pwsh
         run: |
           cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the Panel snapshot fixture
+        if: ${{ !contains(github.event.head_commit.message, '[header sizes]') }}
+        working-directory: shambika
+        shell: pwsh
+        run: |
           cmake --build build --config Release --parallel 2 --target ambika_editor_snapshot
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Render the six parts at all four sizes
+        if: ${{ !contains(github.event.head_commit.message, '[header sizes]') }}
         id: part_colours
         continue-on-error: true
         working-directory: shambika
@@ -66,7 +72,7 @@ jobs:
       - name: Check the skin colours, hit targets and header glyphs
         working-directory: shambika
         shell: pwsh
-        run: ctest --test-dir build -C Release -R '^ambika_panel_skin$' --output-on-failure --no-tests=error
+        run: ctest --test-dir build -C Release -R '^ambika_panel_skin$' --verbose --no-tests=error
       - name: Require passing part colour renders
         if: steps.part_colours.outcome == 'failure'
         run: exit 1

@@ -1,0 +1,90 @@
+name: Shambika Windows final hardware candidate
+
+on:
+  push:
+    branches: [qa/sd-card-recall-lifecycle-windows]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sd-card-recall-lifecycle-windows
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MSBUILDDISABLENODEREUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify pinned Panel source
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:RUNNER_TEMP 'sd-card-recall-lifecycle.patch'
+          $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../sd-card-recall-lifecycle.patch.b64').Path)
+          [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '3E4F569C664138EEA1E81E7EB7770302BF30AE2C566E144D40468F889DC33A68') { throw 'Unexpected patch bytes' }
+          git apply --cached $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git write-tree).Trim() -ne '2f42b99fa977e356fd7392941223ee5327e37a9d') { throw 'Unexpected Panel source tree' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Wait for the Windows hardware-profile build slot
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($attempt = 0; $attempt -lt 56; $attempt++) {
+            $status = gh run view 49035025308 --repo Phaos2000/shambika --json status --jq .status
+            if ($LASTEXITCODE -eq 0 -and $status -eq 'completed') { exit 0 }
+            Start-Sleep -Seconds 15
+          }
+          throw 'The preceding build slot did not clear.'
+      - name: Configure the Panel render fixtures
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the Panel and Pixel skin fixture
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test AmbikaPlugin_Standalone ambika_plugin_host_test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the skin colours, hit targets and header glyphs
+        working-directory: shambika
+        shell: pwsh
+        run: ctest --test-dir build -C Release -R '^ambika_(panel_skin|hardware_midi|vst3_program_test|vst3_state_footer_test|vst3_offline_test)$' --verbose --no-tests=error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-panel-evidence
+          path: |
+            shambika/build/panel-skin-test-data/*.png
+            shambika/build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: shambika-windows-candidate
+          path: |
+            shambika/build/AmbikaPlugin_artefacts/Release/VST3/
+            shambika/build/AmbikaPlugin_artefacts/Release/Standalone/
+          if-no-files-found: error
+          retention-days: 7

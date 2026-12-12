@@ -1,0 +1,32 @@
+name: Shambika virtual Ambika MIDI
+on:
+  push:
+    branches: [qa/stock-ambika-midi-virtual]
+permissions:
+  contents: read
+concurrency:
+  group: shambika-virtual-midi
+  cancel-in-progress: true
+jobs:
+  coremidi:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 09c641fff6ba2f1110c7fffe41658ea367508643
+          path: shambika
+          submodules: recursive
+      - name: Verify source and build the virtual MIDI fixture
+        working-directory: shambika
+        run: |
+          base64 -D < ../hardware.patch.b64 > "$RUNNER_TEMP/hardware.patch"
+          echo "d0b8cc099212856e864b8c25ccddb8e5ade909cabe531cc7ce8eec82cb02451d  $RUNNER_TEMP/hardware.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/hardware.patch"
+          test "$(git write-tree)" = 4d3529551dad21a05c0746a569731f1b8c93b0fb
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_virtual_midi_test
+      - name: Exercise the dialog through CoreMIDI
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_virtual_midi$'

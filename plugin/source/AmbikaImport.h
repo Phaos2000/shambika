@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 
+#include "AmbikaSysEx.h"
+
 namespace ambika_plugin
 {
     // Reading the Ambika's own data formats (controller/storage.cc):
@@ -29,11 +31,6 @@ namespace ambika_plugin
             kMulti = 3,     // 56 bytes, struct MultiData
             kPart = 4,      // 84 bytes, struct PartData
         };
-
-        constexpr size_t kPatchSize = 112;
-        constexpr size_t kPartSize = 84;
-        constexpr size_t kMultiSize = 56;
-        constexpr size_t kSequenceSize = 72;
 
         struct Object
         {

@@ -303,6 +303,9 @@ endif()
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+	add_executable(ambika_hardware_midi_test tests/ambika_hardware_midi_test.cpp)
+	target_include_directories(ambika_hardware_midi_test PRIVATE source)
+	add_test(NAME ambika_hardware_midi COMMAND ambika_hardware_midi_test)
 	find_package(Threads REQUIRED)
 	add_executable(ambika_root_mailbox_test tests/root_mailbox_test.cpp)
 	target_link_libraries(ambika_root_mailbox_test PRIVATE Threads::Threads)
@@ -766,6 +769,7 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PresetManager.cpp
 		source/PresetManager.h
 		source/PluginEditor.cpp
+		source/AmbikaHardwareMidiDialog.cpp
 		source/PluginEditor.h
 		source/PixelFaceplateView.cpp
 		source/PixelFaceplateView.h
@@ -898,6 +902,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -956,6 +961,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/AmbikaImport.cpp
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -991,6 +997,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -1023,6 +1030,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp

@@ -6,4 +6,4 @@
 - Recall an existing SD-card program or multi by bank and slot. Program recall checks current MIDI routing before sending the command so it targets the selected part.
 - DAW projects remember hardware port selections and the firmware profile. Hardware connection and sending remain explicit.
 
-The hardware MIDI workflows were tested through native MIDI with simulated stock and YAM peers. Physical Ambika testing remains open. See the source documentation for [hardware MIDI](docs/stock-ambika-midi.md) and [Panel skins](docs/user-skins.md).
+The hardware MIDI workflows were tested through native MIDI with simulated stock and YAM peers. Physical Ambika testing remains open. See the source documentation for [hardware MIDI](https://github.com/Phaos2000/shambika/blob/5a167bbcd5ad9e94aaf44147d439e59894d46b77/docs/stock-ambika-midi.md) and [Panel skins](https://github.com/Phaos2000/shambika/blob/5a167bbcd5ad9e94aaf44147d439e59894d46b77/docs/user-skins.md).

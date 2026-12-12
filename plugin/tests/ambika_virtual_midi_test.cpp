@@ -331,18 +331,21 @@ int main (int argc, char** argv)
     if (card)
     {
         combo ("Ambika backup type").setSelectedId (3, juce::sendNotificationSync);
-        click ("Recall SD slot");
-        juce::AlertWindow* alert = nullptr;
-        require (runUntil ([&]
+        const auto findAlert = []
         {
             for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
-                if (auto* found = dynamic_cast<juce::AlertWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
-                {
-                    alert = found;
-                    return true;
-                }
-            return false;
-        }), "the card recall confirmation is visible");
+                if (auto* alert = dynamic_cast<juce::AlertWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+                    return alert;
+            return static_cast<juce::AlertWindow*> (nullptr);
+        };
+        click ("Recall SD slot");
+        require (runUntil ([&] { return findAlert() != nullptr; }), "the card recall confirmation is visible");
+        click ("Disconnect");
+        require (runUntil ([&] { return findAlert() == nullptr; }), "disconnect dismisses the prompt without a recall");
+        click ("Connect");
+        click ("Recall SD slot");
+        require (runUntil ([&] { return findAlert() != nullptr; }), "recall prompt can reopen after reconnecting");
+        auto* alert = findAlert();
         alert->getComboBoxComponent ("bank")->setSelectedItemIndex (25, juce::dontSendNotification);
         alert->getTextEditor ("slot")->setText ("127");
         alert->exitModalState (1);

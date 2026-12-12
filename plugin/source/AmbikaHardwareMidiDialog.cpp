@@ -302,6 +302,11 @@ namespace ambika_plugin
                 stopTimer();
                 pendingCardRecall.reset();
                 recallSettlesAt = 0;
+                if (cardPrompt != nullptr)
+                {
+                    cardPrompt->exitModalState (0);
+                    cardPrompt = nullptr;
+                }
                 if (input != nullptr)
                     input->stop();
                 input.reset();
@@ -331,7 +336,7 @@ namespace ambika_plugin
             bool canRequest() const
             {
                 const auto now = nowMs();
-                return input != nullptr && chooser == nullptr && ! cardPromptOpen && now >= recallSettlesAt
+                return input != nullptr && chooser == nullptr && cardPrompt == nullptr && now >= recallSettlesAt
                     && transfer.canRequest (now) && dump.canRequest (now);
             }
 
@@ -355,13 +360,13 @@ namespace ambika_plugin
                 alert->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
                 const juce::Component::SafePointer<HardwareMidiControls> self (this);
                 const juce::Component::SafePointer<juce::AlertWindow> prompt (alert);
-                cardPromptOpen = true;
+                cardPrompt = alert;
                 updateButtons();
                 alert->enterModalState (true, juce::ModalCallbackFunction::create ([self, prompt, kind, part] (int result)
                 {
                     if (self == nullptr)
                         return;
-                    self->cardPromptOpen = false;
+                    self->cardPrompt = nullptr;
                     self->updateButtons();
                     if (result != 1 || prompt == nullptr || ! self->canRequest())
                         return;
@@ -688,7 +693,7 @@ namespace ambika_plugin
             void updateButtons()
             {
                 const bool connected = input != nullptr;
-                const bool waiting = transfer.waiting() || dump.waiting() || chooser != nullptr || cardPromptOpen || nowMs() < recallSettlesAt;
+                const bool waiting = transfer.waiting() || dump.waiting() || chooser != nullptr || cardPrompt != nullptr || nowMs() < recallSettlesAt;
                 const auto& patch = transfer.patch();
                 const bool canSend = canRequest();
                 const bool editable = canSend && patch && transfer.object() == parameter().object() && (transfer.state() == PatchExchange::State::ready
@@ -770,7 +775,7 @@ namespace ambika_plugin
             juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" }, recallCardButton { "Recall SD slot" };
             std::optional<stock_ambika::CardRecall> pendingCardRecall;
             uint64_t recallSettlesAt = 0;
-            bool cardPromptOpen = false;
+            juce::Component::SafePointer<juce::AlertWindow> cardPrompt;
             juce::Label dumpStatus;
             juce::MemoryBlock loadedBackup;
             std::unique_ptr<juce::FileChooser> chooser;

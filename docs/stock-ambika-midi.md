@@ -1,38 +1,29 @@
 # Stock Ambika MIDI
 
-Open **OPTIONS → HARDWARE MIDI** in the Shambika Standalone Panel.
-Select the MIDI input wired from the Ambika and the MIDI output wired to
-the Ambika. On the hardware, enable SysEx reception and choose
-**controllr** MIDI output for the NRPN monitor.
+Open **OPTIONS → HARDWARE MIDI** in the Panel. Select the MIDI input from the Ambika and the MIDI output to the Ambika, then click **Connect**. Enable SysEx reception on the Ambika. For knob monitoring, select **controllr** for the Ambika's MIDI output and select the matching channel in Shambika. An omni part sends controller changes on MIDI channel 1.
 
-## First physical check
+| Shambika format | Hardware dialog transport | Project reopen |
+| --- | --- | --- |
+| Standalone | Selected system MIDI input and output | Hardware starts disconnected |
+| VST3 | Selected system MIDI input and output | The project restores port identifiers, part and monitor channel. Connect explicitly. |
 
-1. Connect and select a part. Click **Read patch**. Compare the displayed
-   filter resonance and a few other patch values with the Ambika.
-2. Change filter 1 resonance by one step in Shambika and click
-   **Send resonance**. The tool rereads the active patch, writes the edited
-   patch to the selected part, and verifies the entire returned patch before
-   it displays **Verified**.
-3. Select the part's MIDI channel in the monitor, then turn filter 1
-   resonance on the Ambika. Check the **Hardware resonance** readout. If the
-   part is in omni mode, its controller output uses MIDI channel 1.
-4. Read the active patch again, then click **Restore original**. Verify the
-   restored value on the hardware and confirm that Shambika reports
-   **Verified** again.
+The dialog uses dedicated system ports. Keep the DAW from echoing the Ambika input to the same output. The dialog does not add a host MIDI output bus. If a saved device is unavailable, select an available port before connecting.
 
-The original resonance is the value from the first successful read after
-connecting or selecting a different part. Restore uses the same preflight
-and verification as Send. A hardware change detected during preflight
-requires a fresh explicit read.
+## Edit a stock parameter
 
-Stock firmware sends one patch response without a transaction identifier
-or destination alias. Use a dedicated MIDI input for the Ambika and avoid
-starting a front-panel dump during an exchange. The addressed write changes
-the active patch. The firmware does not provide atomic compare-and-write
-between preflight and the edit.
+1. Select the hardware part and a parameter. Click **Read patch** or **Read part**.
+2. Set a value and click **Send value**. Shambika reads the selected object again before sending, edits exactly one byte, then verifies the full object.
+3. For a quick reversal, click **Restore original** to recover that parameter's value from the first read of the selected object.
 
-Select a parameter before sending an edit. Editable stock parameters are both
-oscillators' tune and range, mixer noise, and filter 1 cutoff and resonance.
-Restore returns the selected parameter to the value from the first read.
-The monitor shows incoming NRPN changes for these seven parameters. The
-CoreMIDI qualification uses a separate simulated stock peer.
+Patch controls cover the stock firmware's oscillators, mixer, filters, envelope and LFO fields, modulation rows and modifiers. Part controls include volume, tuning, play mode, arpeggiator and sequence lengths. The monitor displays stock NRPN parameter changes for the chosen channel without sending MIDI in response. Read again to refresh the full object after a front-panel change.
+
+## Back up and restore active hardware
+
+1. Select **Patch**, **Sequence**, **Program**, **Multi** or **Part data**, then click **Capture backup**.
+2. Click **Save backup** to save the captured SysEx file.
+3. To restore, first select the target part or **Multi** for all six active parts. Click **Load backup**, select a matching file, and review the destination.
+4. Click **Send to hardware** to replace active data. The dialog reads back the transferred object or objects and compares all bytes.
+
+A program includes its patch and part data. A multi includes global settings and the six active patch/part pairs. These transfers address active memory. Use the Ambika's own storage controls to save a slot on its card. Stock SysEx has no transaction identifier or atomic multi-object write. A disconnect during transfer can leave partial changes, so capture the active setup before replacing it. Use a dedicated MIDI input and avoid front-panel dumps during an exchange.
+
+The hardware dialog uses the stock format. Shambika's YAM import setting continues to control file import independently.

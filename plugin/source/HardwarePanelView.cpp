@@ -3461,7 +3461,7 @@ namespace ambika_plugin
             lines.push_back (l);
         }
         {
-            // Actions for the manual, credits and standalone hardware window.
+            // Actions for the manual, credits and hardware MIDI window.
             ListLine l;
             l.name = "SHAMBIKA";
             l.note = "HELP: THE MANUAL; ABOUT: CREDITS";
@@ -3472,7 +3472,7 @@ namespace ambika_plugin
             {
                 l.choices.emplace_back ("HARDWARE MIDI", false);
                 l.actions.push_back (onHardwareMidiRequest);
-                l.choiceNotes.push_back ("read and edit a stock Ambika patch");
+                l.choiceNotes.push_back ("read, edit and back up a stock Ambika");
             }
             lines.push_back (l);
         }

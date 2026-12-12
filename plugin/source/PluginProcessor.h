@@ -9,6 +9,7 @@
 #include <memory>
 #include <vector>
 
+#include "AmbikaHardwareMidiDialog.h"
 #include "Extras.h"
 #include "MidiClock.h"
 #include "MidiRootMailbox.h"
@@ -89,6 +90,10 @@ namespace ambika_plugin
 
         void getStateInformation (juce::MemoryBlock& destData) override;
         void setStateInformation (const void* data, int sizeInBytes) override;
+
+        HardwareMidiConfiguration hardwareMidiConfiguration();
+        void setHardwareMidiConfiguration (HardwareMidiConfiguration, unsigned generation);
+        unsigned hardwareMidiStateGeneration() const { return hardwareMidiGeneration.load (std::memory_order_acquire); }
 
         juce::AudioProcessorValueTreeState& parameters() { return state; }
         PresetManager& presets() { return presetManager; }
@@ -368,6 +373,8 @@ namespace ambika_plugin
         // still invalidate delayed producers and FIFO requests during recall.
         MidiRootMailbox rootMailbox;
         juce::CriticalSection programTransaction;
+        HardwareMidiConfiguration hardwareMidiConfig;
+        std::atomic<unsigned> hardwareMidiGeneration { 0 };
         void advanceMidiGeneration (bool resetSelection);
         void finishMidiGeneration();
         void selectMidiBank (uint8_t bank);

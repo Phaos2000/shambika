@@ -1,6 +1,7 @@
 #include "HardwarePanelView.h"
 #include "InfoOverlay.h"
 #include "PanelSkinManager.h"
+#include "PluginEditor.h"
 #include "PluginParameters.h"
 #include "PluginProcessor.h"
 
@@ -396,6 +397,46 @@ int main()
     check (cutoff == nullptr || (reopenedCutoff != nullptr
            && std::abs (reopenedCutoff->getValue() - parameterBefore) < 0.0001f),
            "project reopen restores the automated parameter value");
+
+    {
+        ambika_plugin::AmbikaAudioProcessor processor;
+        ambika_plugin::AmbikaAudioProcessorEditor editor (processor);
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        editor.switchTheme ("ember");
+        const auto switchMs = juce::Time::getMillisecondCounterHiRes() - started;
+        check (editor.view()->preferenceId() == "ember" && processor.theme() == "ember",
+               "the live editor applies and saves the selected custom skin");
+        std::cout << "Live editor Panel-to-Ember switch: " << switchMs << " ms\n";
+    }
+    {
+        ambika_plugin::AmbikaAudioProcessor processor;
+        ambika_plugin::AmbikaAudioProcessorEditor editor (processor);
+        check (processor.theme() == "ember" && editor.view()->preferenceId() == "ember",
+               "a fresh processor and editor reopen the saved custom skin");
+        editor.switchTheme ("pixel");
+        const auto* pixel = dynamic_cast<const ambika_plugin::HardwarePanelView*> (editor.view());
+        check (pixel != nullptr && pixel->currentSkin().renderer == ambika_plugin::PanelSkinRenderer::pixel,
+               "the live editor switches to the installed Pixel skin");
+        editor.switchTheme ("panel");
+        check (editor.view()->preferenceId() == "panel" && processor.theme() == "panel",
+               "the live editor resets to the built-in Panel skin");
+    }
+
+    {
+        ambika_plugin::AmbikaAudioProcessor original;
+        const ambika_plugin::HardwareMidiConfiguration route { "test-midi-input", "test-midi-output", 6, 3 };
+        original.setHardwareMidiConfiguration (route, original.hardwareMidiStateGeneration());
+        juce::MemoryBlock project;
+        original.getStateInformation (project);
+        ambika_plugin::AmbikaAudioProcessor reopened;
+        const auto generation = reopened.hardwareMidiStateGeneration();
+        reopened.setStateInformation (project.getData(), (int) project.getSize());
+        check (reopened.hardwareMidiConfiguration() == route && reopened.hardwareMidiStateGeneration() != generation,
+               "project state reopens hardware MIDI selections");
+        reopened.setHardwareMidiConfiguration ({}, generation);
+        check (reopened.hardwareMidiConfiguration() == route,
+               "stale editor cannot overwrite the restored hardware MIDI selections");
+    }
 
     // Old Pixel colours are applied only as display/LED overrides to the
     // Pixel appearance; third-party Panel skins keep their own palettes.

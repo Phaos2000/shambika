@@ -55,6 +55,7 @@ namespace ambika_plugin
         AmbikaAudioProcessor& audioProcessor;
         std::unique_ptr<ThemeView> current;
         std::unique_ptr<juce::DialogWindow> hardwareMidi;
+        unsigned hardwareMidiGeneration = 0;
         float appliedPixelScale = 1.0f;
         juce::Rectangle<int> lastWorkArea;
         bool fittedWhenShown = false;  // fitted again once on the real display

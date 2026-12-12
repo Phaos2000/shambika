@@ -25,7 +25,9 @@ namespace ambika_plugin
                                            private juce::Timer
         {
         public:
-            explicit HardwareMidiControls (int editedPart)
+            HardwareMidiControls (int editedPart, HardwareMidiConfiguration saved,
+                                  std::function<void (HardwareMidiConfiguration)> callback)
+                : configuration (std::move (saved)), configurationChanged (std::move (callback))
             {
                 for (auto* component : std::initializer_list<juce::Component*> {
                          &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
@@ -41,15 +43,20 @@ namespace ambika_plugin
                 partBox.setTitle ("Ambika patch part");
                 for (int i = 1; i <= stock_ambika::kPartCount; ++i)
                     partBox.addItem ("Part " + juce::String (i), i);
-                partBox.setSelectedId (juce::jlimit (1, stock_ambika::kPartCount, editedPart + 1),
+                partBox.setSelectedId (juce::jlimit (1, stock_ambika::kPartCount, configuration.part > 0 ? configuration.part : editedPart + 1),
                                        juce::dontSendNotification);
                 channelBox.setTitle ("Ambika controller monitor channel");
                 channelBox.setTextWhenNothingSelected ("Monitor off");
                 for (int i = 1; i <= 16; ++i)
                     channelBox.addItem ("Monitor ch. " + juce::String (i), i);
                 channelBox.addItem ("Monitor off", 17);
-                channelBox.setSelectedId (17, juce::dontSendNotification);
-                channelBox.onChange = [this] { monitor = {}; monitorLabel.setText ({}, juce::dontSendNotification); };
+                channelBox.setSelectedId (configuration.monitorChannel, juce::dontSendNotification);
+                channelBox.onChange = [this]
+                {
+                    monitor = {};
+                    monitorLabel.setText ({}, juce::dontSendNotification);
+                    publishConfiguration();
+                };
 
                 parameterBox.setTitle ("Stock Ambika parameter");
                 for (const auto& parameter : stock_ambika::parameters)
@@ -81,6 +88,7 @@ namespace ambika_plugin
                     transfer.reset (nowMs());
                     original.reset();
                     resetBackup();
+                    publishConfiguration();
                     updateStatus();
                 };
                 refreshButton.onClick = [this] { refreshPorts(); };
@@ -127,6 +135,8 @@ namespace ambika_plugin
                 };
 
                 refreshPorts();
+                inputBox.onChange = [this] { publishConfiguration(); };
+                outputBox.onChange = [this] { publishConfiguration(); };
                 updateStatus();
                 setSize (560, 570);
             }
@@ -310,14 +320,31 @@ namespace ambika_plugin
             {
                 inputs = juce::MidiInput::getAvailableDevices();
                 outputs = juce::MidiOutput::getAvailableDevices();
-                const auto populate = [] (juce::ComboBox& box, const auto& devices)
+                const auto populate = [] (juce::ComboBox& box, const auto& devices, const juce::String& id)
                 {
                     box.clear (juce::dontSendNotification);
                     for (int i = 0; i < devices.size(); ++i)
+                    {
                         box.addItem (devices[i].name, i + 1);
+                        if (devices[i].identifier == id)
+                            box.setSelectedId (i + 1, juce::dontSendNotification);
+                    }
                 };
-                populate (inputBox, inputs);
-                populate (outputBox, outputs);
+                populate (inputBox, inputs, configuration.inputId);
+                populate (outputBox, outputs, configuration.outputId);
+            }
+
+            void publishConfiguration()
+            {
+                const int in = inputBox.getSelectedId() - 1;
+                const int out = outputBox.getSelectedId() - 1;
+                configuration = {
+                    in >= 0 && in < inputs.size() ? inputs[in].identifier : configuration.inputId,
+                    out >= 0 && out < outputs.size() ? outputs[out].identifier : configuration.outputId,
+                    partBox.getSelectedId(), channelBox.getSelectedId()
+                };
+                if (configurationChanged)
+                    configurationChanged (configuration);
             }
 
             void connect()
@@ -498,6 +525,8 @@ namespace ambika_plugin
                 updateButtons();
             }
 
+            HardwareMidiConfiguration configuration;
+            std::function<void (HardwareMidiConfiguration)> configurationChanged;
             juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox;
             juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
             juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };
@@ -525,11 +554,12 @@ namespace ambika_plugin
         class HardwareMidiDialog final : public juce::DialogWindow
         {
         public:
-            explicit HardwareMidiDialog (int part)
+            HardwareMidiDialog (int part, HardwareMidiConfiguration config,
+                                std::function<void (HardwareMidiConfiguration)> callback)
                 : DialogWindow ("Stock Ambika MIDI", juce::Colour (0xff252527), true)
             {
                 setUsingNativeTitleBar (true);
-                setContentOwned (new HardwareMidiControls (part), true);
+                setContentOwned (new HardwareMidiControls (part, std::move (config), std::move (callback)), true);
             }
 
             void closeButtonPressed() override
@@ -540,8 +570,9 @@ namespace ambika_plugin
         };
     }
 
-    std::unique_ptr<juce::DialogWindow> createAmbikaHardwareMidiDialog (int part)
+    std::unique_ptr<juce::DialogWindow> createAmbikaHardwareMidiDialog (
+        int part, HardwareMidiConfiguration config, std::function<void (HardwareMidiConfiguration)> callback)
     {
-        return std::make_unique<HardwareMidiDialog> (part);
+        return std::make_unique<HardwareMidiDialog> (part, std::move (config), std::move (callback));
     }
 }

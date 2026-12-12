@@ -2382,6 +2382,19 @@ namespace ambika_plugin
         }
     }
 
+    HardwareMidiConfiguration AmbikaAudioProcessor::hardwareMidiConfiguration()
+    {
+        const juce::ScopedLock transaction (programTransaction);
+        return hardwareMidiConfig;
+    }
+
+    void AmbikaAudioProcessor::setHardwareMidiConfiguration (HardwareMidiConfiguration config, unsigned generation)
+    {
+        const juce::ScopedLock transaction (programTransaction);
+        if (hardwareMidiStateGeneration() == generation)
+            hardwareMidiConfig = std::move (config);
+    }
+
     void AmbikaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         const juce::ScopedLock transaction (programTransaction);
@@ -2392,6 +2405,10 @@ namespace ambika_plugin
         tree.setProperty ("oversampling", oversampling(), nullptr);
         tree.setProperty ("receivePrograms", receivesPrograms(), nullptr);
         tree.setProperty ("yamImport", importsYam(), nullptr);
+        tree.setProperty ("hardwareMidiInput", hardwareMidiConfig.inputId, nullptr);
+        tree.setProperty ("hardwareMidiOutput", hardwareMidiConfig.outputId, nullptr);
+        tree.setProperty ("hardwareMidiPart", hardwareMidiConfig.part, nullptr);
+        tree.setProperty ("hardwareMidiMonitor", hardwareMidiConfig.monitorChannel, nullptr);
         presetManager.writeState (tree);
         if(preparedRenderActive.load(std::memory_order_acquire))
         {
@@ -2423,6 +2440,17 @@ namespace ambika_plugin
                 clearNrpnPending();  // The restored project wins over unpublished NRPN edits.
                 auto tree = juce::ValueTree::fromXml (*xml);
                 setEditedPart (tree.getProperty ("editedPart", 0));
+                hardwareMidiConfig = {
+                    tree.getProperty ("hardwareMidiInput").toString().substring (0, 512),
+                    tree.getProperty ("hardwareMidiOutput").toString().substring (0, 512),
+                    juce::jlimit (0, kNumParts, (int) tree.getProperty ("hardwareMidiPart", 0)),
+                    juce::jlimit (1, 17, (int) tree.getProperty ("hardwareMidiMonitor", 17))
+                };
+                tree.removeProperty ("hardwareMidiInput", nullptr);
+                tree.removeProperty ("hardwareMidiOutput", nullptr);
+                tree.removeProperty ("hardwareMidiPart", nullptr);
+                tree.removeProperty ("hardwareMidiMonitor", nullptr);
+                hardwareMidiGeneration.fetch_add (1, std::memory_order_release);
                 // The project's oversampling, so that it renders the same on
                 // every machine. Older projects keep this instance's setting.
                 if (tree.hasProperty ("oversampling"))

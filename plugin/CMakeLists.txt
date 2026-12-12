@@ -1151,6 +1151,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/Scope.cpp
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PanelSkinManager.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp

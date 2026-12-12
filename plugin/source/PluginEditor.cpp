@@ -55,12 +55,19 @@ namespace ambika_plugin
         current->setHostPixelScale (appliedPixelScale);
         current->fitToScreen();
         juce::Component::SafePointer<AmbikaAudioProcessorEditor> safe (this);
-        if (audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
+        if (audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+            || audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_VST3)
             current->onHardwareMidiRequest = [this]
             {
                 if (hardwareMidi == nullptr || ! hardwareMidi->isVisible())
                 {
-                    hardwareMidi = createAmbikaHardwareMidiDialog (audioProcessor.editedPart());
+                    hardwareMidiGeneration = audioProcessor.hardwareMidiStateGeneration();
+                    hardwareMidi = createAmbikaHardwareMidiDialog (
+                        audioProcessor.editedPart(), audioProcessor.hardwareMidiConfiguration(),
+                        [this] (HardwareMidiConfiguration config)
+                        {
+                            audioProcessor.setHardwareMidiConfiguration (std::move (config), hardwareMidiGeneration);
+                        });
                     hardwareMidi->centreAroundComponent (this, hardwareMidi->getWidth(), hardwareMidi->getHeight());
                     hardwareMidi->setVisible (true);
                 }
@@ -159,6 +166,8 @@ namespace ambika_plugin
 
     void AmbikaAudioProcessorEditor::timerCallback()
     {
+        if (hardwareMidi != nullptr && hardwareMidiGeneration != audioProcessor.hardwareMidiStateGeneration())
+            hardwareMidi.reset();
         if (current != nullptr && isShowing())
         {
             const auto scale = effectivePixelScale();

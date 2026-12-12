@@ -1,0 +1,51 @@
+name: Shambika universal macOS candidate
+on:
+  push:
+    branches: [qa/combined-shambika-macos-package]
+permissions:
+  contents: read
+concurrency:
+  group: combined-shambika-macos-package
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Build and verify the universal candidate bundles
+        working-directory: shambika
+        run: |
+          base64 -D < ../combined-final-candidate.patch.b64 > "$RUNNER_TEMP/combined-final-candidate.patch"
+          echo "e7d1c6a9c69a23b07a4318180263cf706ac57515d41d9f8eb4e081600d5a6f02  $RUNNER_TEMP/combined-final-candidate.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/combined-final-candidate.patch"
+          test "$(git write-tree)" = 59338888a153c35ff00945ad7e0725bc6b5a7646
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+          cmake --build build --parallel 2 --target AmbikaPlugin_Standalone AmbikaPlugin_VST3 AmbikaPlugin_AU
+          mkdir -p dist
+          cp LICENSE dist/
+          root=build/AmbikaPlugin_artefacts/Release
+          ditto "$root/VST3/Shambika.vst3" dist/Shambika.vst3
+          ditto "$root/AU/Shambika.component" dist/Shambika.component
+          ditto "$root/Standalone/Shambika.app" dist/Shambika.app
+          for b in dist/Shambika.vst3 dist/Shambika.component dist/Shambika.app; do
+            x=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$b/Contents/Info.plist")
+            lipo "$b/Contents/MacOS/$x" -verify_arch arm64 x86_64
+            codesign --verify --deep --strict "$b"
+            shasum -a 256 "$b/Contents/MacOS/$x"
+          done
+          ditto -c -k --sequesterRsrc dist Shambika-macos-universal-candidate.zip
+          shasum -a 256 Shambika-macos-universal-candidate.zip > Shambika-macos-universal-candidate.sha256
+          cat Shambika-macos-universal-candidate.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-macos-candidate
+          path: shambika/Shambika-macos-universal-candidate.*
+          if-no-files-found: error
+          retention-days: 7

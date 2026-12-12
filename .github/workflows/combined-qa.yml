@@ -1,0 +1,79 @@
+name: Shambika Windows Panel render qualification
+
+on:
+  push:
+    branches: [qa/panel-control-transfer-windows]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: panel-control-transfer-windows
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MSBUILDDISABLENODEREUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify pinned Panel source
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:RUNNER_TEMP 'panel-control-transfer.patch'
+          $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../panel-control-transfer.patch.b64').Path)
+          [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '16158B6A6A26F790139904CE2833096F0DF032740C86BE68DD9D0823C8F1C29E') { throw 'Unexpected patch bytes' }
+          git apply --cached $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git write-tree).Trim() -ne 'e4e95e6a9faeef2d5d875eafdf4b27ebdcf1a792') { throw 'Unexpected Panel source tree' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Configure the Panel render fixtures
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the Panel and Pixel skin fixture
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test AmbikaPlugin_Standalone ambika_plugin_host_test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the skin colours, hit targets and header glyphs
+        working-directory: shambika
+        shell: pwsh
+        run: ctest --test-dir build -C Release -R '^ambika_(panel_skin|hardware_midi|vst3_program_test|vst3_state_footer_test|vst3_offline_test)$' --verbose --no-tests=error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-panel-evidence
+          path: |
+            shambika/build/panel-skin-test-data/*.png
+            shambika/build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: shambika-windows-candidate
+          path: |
+            shambika/build/AmbikaPlugin_artefacts/Release/VST3/
+            shambika/build/AmbikaPlugin_artefacts/Release/Standalone/
+          if-no-files-found: error
+          retention-days: 7

@@ -6,6 +6,7 @@
 
 #include "engine.h"
 #include "parameters.h"
+#include <optional>
 
 namespace ambika_plugin
 {
@@ -65,6 +66,9 @@ namespace ambika_plugin
 
     // Converts a host parameter's raw value to the engine's integer value.
     int toEngineValue (const ambika::plugin::ParameterInfo& info, float rawValue);
+
+    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset);
+    bool applyStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset, int value);
 
     juce::String noteName (int note);
 }

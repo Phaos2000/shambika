@@ -438,6 +438,27 @@ int main()
                "stale editor cannot overwrite the restored hardware MIDI selections");
     }
 
+    {
+        ambika_plugin::AmbikaAudioProcessor processor;
+        auto& state = processor.parameters();
+        const auto otherPart = ambika_plugin::readStockParameter (state, 1, 3);
+        check (ambika_plugin::applyStockParameter (state, 2, 3, -23)
+               && ambika_plugin::readStockParameter (state, 2, 3) == -23
+               && ambika_plugin::readStockParameter (state, 1, 3) == otherPart,
+               "signed oscillator tune transfers only to the selected synth part");
+        check (ambika_plugin::applyStockParameter (state, 2, 114, -25)
+               && ambika_plugin::readStockParameter (state, 2, 114) == -25
+               && ambika_plugin::readStockParameter (state, 2, 3) == -23,
+               "hardware part tune uses the part parameter independently of patch tune");
+        check (ambika_plugin::applyStockParameter (state, 2, 123, 5)
+               && ambika_plugin::readStockParameter (state, 2, 123) == 5,
+               "indexed arp grid values round trip through the host parameter");
+        check (! ambika_plugin::applyStockParameter (state, 2, 127, 4)
+               && ! ambika_plugin::applyStockParameter (state, 2, 104, 1)
+               && ! ambika_plugin::readStockParameter (state, 6, 3),
+               "CHAIN, reserved patch bytes and invalid parts cannot be copied into Shambika");
+    }
+
     // Old Pixel colours are applied only as display/LED overrides to the
     // Pixel appearance; third-party Panel skins keep their own palettes.
     ambika_plugin::HardwarePanelView pixelView (migrated, shippedPixel.skin);

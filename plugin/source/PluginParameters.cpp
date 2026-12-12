@@ -1,6 +1,7 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "PluginParameters.h"
+#include "AmbikaHardwareMidi.h"
 #include "Extras.h"
 
 namespace ambika_plugin
@@ -224,5 +225,64 @@ namespace ambika_plugin
         const int value = juce::roundToInt (rawValue)
                           + (info.choices != nullptr ? info.min_value : 0);
         return juce::jlimit<int> (info.min_value, info.max_value, value);
+    }
+
+    namespace
+    {
+        const ambika::plugin::ParameterInfo* stockParameterInfo (int offset)
+        {
+            using namespace ambika::plugin;
+            const auto* stock = stock_ambika::findParameter (offset);
+            if (stock == nullptr)
+                return nullptr;
+            constexpr std::array partFields {
+                PART_VOLUME, PART_OCTAVE, PART_TUNING, PART_SPREAD, PART_RAGA, PART_LEGATO, PART_PORTAMENTO,
+                PART_ARP_MODE, PART_ARP_DIRECTION, PART_ARP_OCTAVE, PART_ARP_PATTERN, PART_ARP_DIVIDER,
+                PART_SEQUENCE_LENGTH, static_cast<PartField> (PART_SEQUENCE_LENGTH + 1),
+                static_cast<PartField> (PART_SEQUENCE_LENGTH + 2), PART_POLYPHONY_MODE
+            };
+            const bool part = stock->object() == stock_ambika::Object::part;
+            const int address = part ? partFields.at (stock->payloadOffset()) : offset;
+            for (int i = 0; i < NumParameters(); ++i)
+            {
+                const auto& info = GetParameter (i);
+                if (info.target == (part ? TARGET_PART : TARGET_PATCH) && info.address == address)
+                    return &info;
+            }
+            return nullptr;
+        }
+    }
+
+    std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset)
+    {
+        const auto* info = stockParameterInfo (offset);
+        if (info == nullptr || part < 0 || part >= kNumParts)
+            return {};
+        if (const auto* value = state.getRawParameterValue (partParameterId (part, *info)))
+        {
+            const int decoded = toEngineValue (*info, value->load());
+            if (stock_ambika::findParameter (offset)->accepts (decoded))
+                return decoded;
+        }
+        return {};
+    }
+
+    bool applyStockParameter (juce::AudioProcessorValueTreeState& state, int part, int offset, int value)
+    {
+        const auto* info = stockParameterInfo (offset);
+        if (info == nullptr || part < 0 || part >= kNumParts || value < info->min_value || value > info->max_value
+            || ! stock_ambika::findParameter (offset)->accepts (value))
+            return false;
+        auto* param = state.getParameter (partParameterId (part, *info));
+        if (param == nullptr)
+            return false;
+        const auto normalized = param->convertTo0to1 (static_cast<float> (info->choices != nullptr ? value - info->min_value : value));
+        if (! juce::exactlyEqual (param->getValue(), normalized))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (normalized);
+            param->endChangeGesture();
+        }
+        return true;
     }
 }

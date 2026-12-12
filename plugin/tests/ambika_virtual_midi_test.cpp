@@ -184,7 +184,20 @@ int main (int argc, char** argv)
     juce::ChildProcess peer;
     const auto executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
     require (peer.start (juce::StringArray { executable.getFullPathName(), "--peer" }), "start virtual MIDI peer");
-    auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2);
+    int panelTune = 0, panelVolume = 0;
+    auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2, {}, {}, {
+        [&] (int part, int offset) -> std::optional<int>
+        {
+            require (part == 2 && offset == 3, "panel send targets Part 3 oscillator tune");
+            return panelTune;
+        },
+        [&] (int part, int offset, int value)
+        {
+            require (part == 2 && (offset == 3 || offset == 112), "copy targets the matching synth part and control");
+            (offset == 3 ? panelTune : panelVolume) = value;
+            return true;
+        }
+    });
     auto& panel = *dialog->getContentComponent();
     const auto runUntil = [&] (const auto& predicate)
     {
@@ -241,9 +254,10 @@ int main (int argc, char** argv)
     combo ("Stock Ambika parameter").setSelectedId (4, juce::sendNotificationSync);
     click ("Read patch");
     require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
-    auto& resonance = find<juce::Slider> (panel, [] (auto&) { return true; });
-    resonance.setValue (-23, juce::sendNotificationSync);
-    click ("Send value");
+    click ("Copy readback to Shambika");
+    require (panelTune == 5, "hardware readback copies into the synth control");
+    panelTune = -23;
+    click ("Send Shambika value");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
     require (runUntil ([&] { return labelContains ("Hardware Oscillator 1 tune -31"); }), "incoming NRPN appears in the monitor");
     click ("Read patch");
@@ -253,6 +267,8 @@ int main (int argc, char** argv)
     combo ("Stock Ambika parameter").setSelectedId (113, juce::sendNotificationSync);
     click ("Read part");
     require (runUntil ([&] { return labelContains ("Readback Part volume 97"); }), "part data reaches the real dialog");
+    click ("Copy readback to Shambika");
+    require (panelVolume == 97, "copy preserves the stock part-data mapping");
     combo ("Stock Ambika backup type").setSelectedId (4, juce::sendNotificationSync);
     click ("Capture backup");
     require (runUntil ([&] { return labelContains ("Backup complete."); }), "multi capture completes after all thirteen frames");

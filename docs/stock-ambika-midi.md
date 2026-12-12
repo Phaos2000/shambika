@@ -17,6 +17,10 @@ The dialog uses dedicated system ports. Keep the DAW from echoing the Ambika inp
 
 Patch controls cover the stock firmware's oscillators, mixer, filters, envelope and LFO fields, modulation rows and modifiers. Part controls include volume, tuning, play mode, arpeggiator and sequence lengths. The monitor displays stock NRPN parameter changes for the chosen channel without sending MIDI in response. Read again to refresh the full object after a front-panel change.
 
+## Transfer a control value between the editors
+
+Read the patch or part data first. **Copy readback to Shambika** applies the selected hardware value to the same numbered Shambika part. **Send Shambika value** reads the selected control from Shambika and uses the same hardware preflight and verification as **Send value**. Shambika-only values and hardware-only modes are rejected. An incoming knob message updates the monitor. Copy and send remain explicit.
+
 ## Back up and restore active hardware
 
 1. Select **Patch**, **Sequence**, **Program**, **Multi** or **Part data**, then click **Capture backup**.

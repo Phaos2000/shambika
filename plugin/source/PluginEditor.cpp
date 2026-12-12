@@ -67,6 +67,19 @@ namespace ambika_plugin
                         [this] (HardwareMidiConfiguration config)
                         {
                             audioProcessor.setHardwareMidiConfiguration (std::move (config), hardwareMidiGeneration);
+                        },
+                        {
+                            [this] (int part, int offset) -> std::optional<int>
+                            {
+                                if (hardwareMidiGeneration != audioProcessor.hardwareMidiStateGeneration())
+                                    return {};
+                                return readStockParameter (audioProcessor.parameters(), part, offset);
+                            },
+                            [this] (int part, int offset, int value)
+                            {
+                                return hardwareMidiGeneration == audioProcessor.hardwareMidiStateGeneration()
+                                    && applyStockParameter (audioProcessor.parameters(), part, offset, value);
+                            }
                         });
                     hardwareMidi->centreAroundComponent (this, hardwareMidi->getWidth(), hardwareMidi->getHeight());
                     hardwareMidi->setVisible (true);

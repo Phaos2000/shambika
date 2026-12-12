@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace ambika_plugin
 {
@@ -16,6 +17,13 @@ namespace ambika_plugin
         bool operator== (const HardwareMidiConfiguration&) const = default;
     };
 
+    struct HardwareMidiPanelAccess
+    {
+        std::function<std::optional<int> (int part, int offset)> read;
+        std::function<bool (int part, int offset, int value)> apply;
+    };
+
     std::unique_ptr<juce::DialogWindow> createAmbikaHardwareMidiDialog (
-        int part, HardwareMidiConfiguration = {}, std::function<void (HardwareMidiConfiguration)> = {});
+        int part, HardwareMidiConfiguration = {}, std::function<void (HardwareMidiConfiguration)> = {},
+        HardwareMidiPanelAccess = {});
 }

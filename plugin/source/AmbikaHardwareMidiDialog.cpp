@@ -26,14 +26,14 @@ namespace ambika_plugin
         {
         public:
             HardwareMidiControls (int editedPart, HardwareMidiConfiguration saved,
-                                  std::function<void (HardwareMidiConfiguration)> callback)
-                : configuration (std::move (saved)), configurationChanged (std::move (callback))
+                                  std::function<void (HardwareMidiConfiguration)> callback, HardwareMidiPanelAccess access)
+                : configuration (std::move (saved)), configurationChanged (std::move (callback)), panelAccess (std::move (access))
             {
                 for (auto* component : std::initializer_list<juce::Component*> {
                          &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
                          &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
                          &patchLabel, &monitorLabel, &status, &patchValues, &dumpBox, &captureButton,
-                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus })
+                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus, &copyToPanel, &sendPanelValue })
                     addAndMakeVisible (*component);
 
                 inputBox.setTitle ("Ambika MIDI input");
@@ -106,6 +106,38 @@ namespace ambika_plugin
                     updateStatus();
                 };
 
+                copyToPanel.onClick = [this]
+                {
+                    if (! copyToPanel.isEnabled() || ! transfer.patch())
+                        return;
+                    const auto& field = parameter();
+                    const int value = field.decode ((*transfer.patch())[field.payloadOffset()]);
+                    const bool applied = panelAccess.apply (partBox.getSelectedId() - 1, field.offset, value);
+                    status.setText (applied ? "Copied readback to Shambika Part " + juce::String (partBox.getSelectedId()) + "."
+                                            : "This hardware value has no matching Shambika control value.",
+                                    juce::dontSendNotification);
+                };
+                sendPanelValue.onClick = [this]
+                {
+                    if (! sendPanelValue.isEnabled())
+                        return;
+                    const auto value = panelAccess.read (partBox.getSelectedId() - 1, parameter().offset);
+                    if (! value || ! parameter().accepts (*value))
+                    {
+                        status.setText ("This Shambika value is unavailable on stock Ambika.", juce::dontSendNotification);
+                        return;
+                    }
+                    if (auto request = transfer.editParameter (parameter().offset, *value, nowMs()))
+                    {
+                        send (request);
+                        updateStatus();
+                    }
+                    else
+                        status.setText ("The Shambika value matches the hardware readback.", juce::dontSendNotification);
+                };
+                copyToPanel.setVisible (static_cast<bool> (panelAccess.apply));
+                sendPanelValue.setVisible (static_cast<bool> (panelAccess.read));
+
                 dumpBox.setTitle ("Stock Ambika backup type");
                 const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Multi", "Part data" };
                 for (size_t i = 0; i < dumpNames.size(); ++i)
@@ -168,6 +200,13 @@ namespace ambika_plugin
                 writeButton.setBounds (actions.removeFromLeft (155));
                 actions.removeFromLeft (8);
                 restoreButton.setBounds (actions.removeFromLeft (145));
+                if (panelAccess.read || panelAccess.apply)
+                {
+                    auto panelActions = row();
+                    copyToPanel.setBounds (panelActions.removeFromLeft (215));
+                    panelActions.removeFromLeft (8);
+                    sendPanelValue.setBounds (panelActions.removeFromLeft (215));
+                }
                 auto feedback = row();
                 patchLabel.setBounds (feedback.removeFromLeft (200));
                 monitorLabel.setBounds (feedback);
@@ -482,6 +521,8 @@ namespace ambika_plugin
                 readButton.setEnabled (canRequest);
                 parameterBox.setEnabled (! waiting);
                 editValue.setEnabled (editable);
+                copyToPanel.setEnabled (editable && static_cast<bool> (panelAccess.apply));
+                sendPanelValue.setEnabled (editable && static_cast<bool> (panelAccess.read));
                 const auto& field = parameter();
                 writeButton.setEnabled (editable && juce::roundToInt (editValue.getValue()) != field.decode ((*patch)[field.payloadOffset()]));
                 restoreButton.setEnabled (editable && original && (*original)[field.payloadOffset()] != (*patch)[field.payloadOffset()]
@@ -528,6 +569,8 @@ namespace ambika_plugin
 
             HardwareMidiConfiguration configuration;
             std::function<void (HardwareMidiConfiguration)> configurationChanged;
+            HardwareMidiPanelAccess panelAccess;
+            juce::TextButton copyToPanel { "Copy readback to Shambika" }, sendPanelValue { "Send Shambika value" };
             juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox;
             juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
             juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };
@@ -556,11 +599,11 @@ namespace ambika_plugin
         {
         public:
             HardwareMidiDialog (int part, HardwareMidiConfiguration config,
-                                std::function<void (HardwareMidiConfiguration)> callback)
+                                std::function<void (HardwareMidiConfiguration)> callback, HardwareMidiPanelAccess access)
                 : DialogWindow ("Stock Ambika MIDI", juce::Colour (0xff252527), true)
             {
                 setUsingNativeTitleBar (true);
-                setContentOwned (new HardwareMidiControls (part, std::move (config), std::move (callback)), true);
+                setContentOwned (new HardwareMidiControls (part, std::move (config), std::move (callback), std::move (access)), true);
             }
 
             void closeButtonPressed() override
@@ -572,8 +615,8 @@ namespace ambika_plugin
     }
 
     std::unique_ptr<juce::DialogWindow> createAmbikaHardwareMidiDialog (
-        int part, HardwareMidiConfiguration config, std::function<void (HardwareMidiConfiguration)> callback)
+        int part, HardwareMidiConfiguration config, std::function<void (HardwareMidiConfiguration)> callback, HardwareMidiPanelAccess access)
     {
-        return std::make_unique<HardwareMidiDialog> (part, std::move (config), std::move (callback));
+        return std::make_unique<HardwareMidiDialog> (part, std::move (config), std::move (callback), std::move (access));
     }
 }

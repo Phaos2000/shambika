@@ -415,6 +415,7 @@ namespace ambika_plugin
 
     void HardwarePanelView::loadGeometry()
     {
+        partLedFor = -1;  // the PART LEDs are remade from this size's LED picture
         g.big = quarters == 6 || quarters == 3;
         const bool big = g.big;
         g.U = g.q (16);
@@ -910,6 +911,39 @@ namespace ambika_plugin
 
     //==========================================================================
     // Drawing
+
+    const juce::Image& HardwarePanelView::partLed (bool solid)
+    {
+        // The skin's lit LED with its colour taken out: solid white for the
+        // edited part, the same at half brightness for activity. Remade when
+        // the LED picture changes size (1x / 1.5x).
+        const auto& from = sprites.ledOn;
+        if (partLedFor != from.getWidth())
+        {
+            partLedFor = from.getWidth();
+            // Scaled so the brightest pixel is white, whatever the skin's LED colour.
+            float top = 0.01f;
+            for (int yy = 0; yy < from.getHeight(); ++yy)
+                for (int xx = 0; xx < from.getWidth(); ++xx)
+                    if (const auto c = from.getPixelAt (xx, yy); c.getAlpha() > 0)
+                        top = juce::jmax (top, c.getBrightness());
+            for (int k = 0; k < 2; ++k)
+            {
+                auto& out = partLeds[(size_t) k];
+                out = juce::Image (juce::Image::ARGB, from.getWidth(), from.getHeight(), true, juce::SoftwareImageType());
+                for (int yy = 0; yy < from.getHeight(); ++yy)
+                    for (int xx = 0; xx < from.getWidth(); ++xx)
+                    {
+                        const auto c = from.getPixelAt (xx, yy);
+                        if (c.getAlpha() == 0)
+                            continue;
+                        const float b = juce::jmin (1.0f, c.getBrightness() / top) * (k == 0 ? 1.0f : 0.5f);
+                        out.setPixelAt (xx, yy, juce::Colour (0.0f, 0.0f, b, c.getAlpha()));
+                    }
+            }
+        }
+        return partLeds[solid ? 0 : 1];
+    }
 
     juce::Image& HardwarePanelView::sprite (Led led)
     {
@@ -2070,10 +2104,16 @@ namespace ambika_plugin
             bool sounding = false;
             for (int v = 0; v < kNumVoices; ++v)
                 sounding = sounding || (audioProcessor.voiceOwner (v) == n && voiceLit (v));
-            // Each note flashes the LED orange; the edited part rests green, others orange while sounding.
+            // White only (phaos): the edited part solid, note activity dim. A
+            // note on the edited part dips it to dim for the flash; another
+            // part is dim while it sounds; the rest are off.
             const bool flash = partFlashing (n, juce::Time::getMillisecondCounter());
-            gr.drawImageAt (sprite (flash ? Led::Activity : n == edited ? Led::On : sounding ? Led::Activity : Led::Off),
-                            g.q (x), g.q (y + 5));
+            if (n == edited)
+                gr.drawImageAt (partLed (! flash), g.q (x), g.q (y + 5));
+            else if (flash || sounding)
+                gr.drawImageAt (partLed (false), g.q (x), g.q (y + 5));
+            else
+                gr.drawImageAt (sprite (Led::Off), g.q (x), g.q (y + 5));
             // Every key looks the same, edited or not: the LED says which (M77/M78).
             // A click leaves no outline; only the arrow keys' cursor draws one.
             gr.drawImageAt (sprites.key, g.q (x + 12), g.q (y));

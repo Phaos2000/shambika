@@ -1426,6 +1426,16 @@ namespace ambika_plugin
             const auto xs = buttonRow (kLeft, kPartBoxW, labels, 12);
             for (int i = 0; i < kNumParts; ++i)
                 button (xs[(size_t) i].getStart(), by, xs[(size_t) i].getLength(), labels[i], i == part, [this, i] { editPart (i); });
+            // PART LEDs white only (phaos): the edited part solid, a part
+            // with a sounding voice dim, the rest off (black, not red).
+            for (int i = 0; i < kNumParts; ++i)
+            {
+                bool sounding = false;
+                for (int v = 0; v < kNumVoices; ++v)
+                    sounding = sounding || (audioProcessor.voiceOwner (v) == i && voiceLit (v));
+                const int ledX = xs[(size_t) i].getStart() + (xs[(size_t) i].getLength() >> 1) - 2;
+                canvas.fill (ledX, by - 8, 4, 3, i == part ? WH : sounding ? MID : BLK);
+            }
             if (audioProcessor.partColours())
                 for (int i = 0; i < kNumParts; ++i)
                     canvas.fill (xs[(size_t) i].getStart() + 2, by + Canvas::buttonHeight + 1, xs[(size_t) i].getLength() - 4, 2, pixel::PART1 + i);

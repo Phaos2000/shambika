@@ -297,6 +297,9 @@ namespace ambika_plugin
         void syncLibrarySelection();
         void scrollLibraryTo (int thumbY);
         juce::Image& sprite (Led);
+        const juce::Image& partLed (bool solid);  // PART LEDs: white, solid or dim
+        std::array<juce::Image, 2> partLeds;
+        int partLedFor = -1;
 
         // State.
         juce::RangedAudioParameter* parameter (const juce::String& hostId) const;

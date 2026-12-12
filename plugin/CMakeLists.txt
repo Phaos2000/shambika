@@ -986,6 +986,18 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_recommended_config_flags)
 
 		# Development tool: renders the editor pages to PNG (not a test).
+		if(APPLE)
+			juce_add_console_app(ambika_virtual_midi_test PRODUCT_NAME "ambika_virtual_midi_test")
+			target_sources(ambika_virtual_midi_test PRIVATE
+				tests/ambika_virtual_midi_test.cpp source/AmbikaHardwareMidiDialog.cpp source/AmbikaImport.cpp)
+			target_include_directories(ambika_virtual_midi_test PRIVATE source)
+			target_compile_definitions(ambika_virtual_midi_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1
+				JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+			target_link_libraries(ambika_virtual_midi_test PRIVATE ambika_engine juce::juce_audio_utils)
+			add_test(NAME ambika_virtual_midi COMMAND ambika_virtual_midi_test)
+			set_tests_properties(ambika_virtual_midi PROPERTIES TIMEOUT 30)
+		endif()
+
 		juce_add_console_app(ambika_editor_snapshot PRODUCT_NAME "ambika_editor_snapshot")
 		target_sources(ambika_editor_snapshot PRIVATE
 			tests/editor_snapshot.cpp

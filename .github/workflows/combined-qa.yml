@@ -1,0 +1,32 @@
+name: Shambika panel control transfer
+on:
+  push:
+    branches: [qa/panel-control-transfer]
+permissions:
+  contents: read
+concurrency:
+  group: panel-control-transfer
+  cancel-in-progress: true
+jobs:
+  coremidi:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Verify source and build the virtual MIDI fixture
+        working-directory: shambika
+        run: |
+          base64 -D < ../panel-control-transfer.patch.b64 > "$RUNNER_TEMP/panel-control-transfer.patch"
+          echo "16158b6a6a26f790139904ce2833096f0df032740c86be68dd9d0823c8f1c29e  $RUNNER_TEMP/panel-control-transfer.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/panel-control-transfer.patch"
+          test "$(git write-tree)" = e4e95e6a9faeef2d5d875eafdf4b27ebdcf1a792
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_virtual_midi_test ambika_hardware_midi_test ambika_panel_skin_test
+      - name: Exercise the dialog through CoreMIDI
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_(virtual_midi|hardware_midi|panel_skin)$'

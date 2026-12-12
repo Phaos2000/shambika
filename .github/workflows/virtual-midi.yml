@@ -22,10 +22,10 @@ jobs:
         working-directory: shambika
         run: |
           base64 -D < ../hardware.patch.b64 > "$RUNNER_TEMP/hardware.patch"
-          echo "d0b8cc099212856e864b8c25ccddb8e5ade909cabe531cc7ce8eec82cb02451d  $RUNNER_TEMP/hardware.patch" | shasum -a 256 -c
+          echo "0dc1f8e4dcb61a3062785a088515513eb39d452e05811a9046dd132902dceff9  $RUNNER_TEMP/hardware.patch" | shasum -a 256 -c
           git apply --index "$RUNNER_TEMP/hardware.patch"
-          test "$(git write-tree)" = 4d3529551dad21a05c0746a569731f1b8c93b0fb
-          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          test "$(git write-tree)" = 95746edd2f4e9317c21f695853d10ed4eae4b722
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --parallel 2 --target ambika_virtual_midi_test
       - name: Exercise the dialog through CoreMIDI
         working-directory: shambika

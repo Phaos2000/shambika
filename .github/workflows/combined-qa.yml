@@ -1,0 +1,43 @@
+name: Shambika grouped panel transfer
+on:
+  push:
+    branches: [qa/panel-section-transfer]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: panel-section-transfer
+  cancel-in-progress: true
+jobs:
+  coremidi:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Wait for the preceding CoreMIDI build slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 45); do
+            status=$(gh run view 49033045881 --repo Phaos2000/shambika --json status --jq .status)
+            [ "$status" = completed ] && exit 0
+            sleep 15
+          done
+          exit 1
+      - name: Verify source and build the virtual MIDI fixture
+        working-directory: shambika
+        run: |
+          base64 -D < ../panel-section-transfer.patch.b64 > "$RUNNER_TEMP/panel-section-transfer.patch"
+          echo "5001a286ab7ef2bf82f98147dda0b162e3ceb0cf1981dcb2d14544669ee582b1  $RUNNER_TEMP/panel-section-transfer.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/panel-section-transfer.patch"
+          test "$(git write-tree)" = 19efafb2912e60166dc89b61d9811ead2ac19a1a
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_virtual_midi_test ambika_hardware_midi_test ambika_panel_skin_test
+      - name: Exercise the dialog through CoreMIDI
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_(virtual_midi|hardware_midi|panel_skin)$'

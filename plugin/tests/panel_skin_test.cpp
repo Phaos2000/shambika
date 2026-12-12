@@ -395,6 +395,32 @@ int main()
     check (writeImagePng (dataRoot.getChildFile ("panel-200.png"), panelTwoX),
            "actual Panel 200% screenshot is written");
 
+    const auto checkHeaderTitles = [] (const juce::Image& image, int scale, const juce::String& skinName)
+    {
+        for (const auto& header : { juce::Rectangle<int> (32, 27, 23, 15), juce::Rectangle<int> (812, 66, 29, 15) })
+        {
+            int first = header.getBottom() * scale;
+            int last = header.getY() * scale - 1;
+            for (int y = header.getY() * scale; y < header.getBottom() * scale; ++y)
+                for (int x = header.getX() * scale; x < header.getRight() * scale; ++x)
+                {
+                    const auto pixel = image.getPixelAt (x, y);
+                    if (pixel.getRed() > 200 && pixel.getGreen() > 200 && pixel.getBlue() > 200)
+                    {
+                        first = juce::jmin (first, y);
+                        last = juce::jmax (last, y);
+                    }
+                }
+            const bool partHeader = header.getY() == 27;
+            check (first == (header.getY() + 4) * scale && last == (header.getBottom() - 4) * scale - 1,
+                   skinName + (partHeader ? " PART" : " SETUP") + " glyphs are centred at " + juce::String (scale) + "x");
+        }
+    };
+    checkHeaderTitles (panelOneX, 1, "Panel");
+    checkHeaderTitles (panelTwoX, 2, "Panel");
+    checkHeaderTitles (pixelOneX, 1, "Pixel");
+    checkHeaderTitles (pixelTwoX, 2, "Pixel");
+
     firstView.setSizeQuarters (8, false);
     secondView.setSizeQuarters (8, false);
     const auto firstTwoX = firstView.renderImage();

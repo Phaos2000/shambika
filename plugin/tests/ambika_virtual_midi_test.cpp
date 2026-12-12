@@ -52,7 +52,29 @@ namespace
                 const auto* data = message.getRawData();
                 const auto size = message.getRawDataSize();
                 require (size >= 11 && std::equal (header.begin(), header.end(), data), "stock SysEx frame");
-                require (data[7] == 3 && data[size - 1] == 0xf7, "address part 3 explicitly");
+                require (data[size - 1] == 0xf7, "complete stock frame");
+                if (data[6] == 0x14)
+                {
+                    require (data[7] == 0 && size == 11 && data[8] == 0 && data[9] == 0, "global multi request");
+                    std::array<uint8_t, 56> multi {};
+                    multi[24] = 120;
+                    reply (multi, 4, 0);
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        reply (parts[(size_t) i], 1, i + 1);
+                        reply (partData, 5, i + 1);
+                    }
+                    ++multiReads;
+                    continue;
+                }
+                require (data[7] == 3, "address part 3 explicitly");
+                if (data[6] == 0x15)
+                {
+                    require (size == 11 && data[8] == 0 && data[9] == 0, "part data request");
+                    reply (partData, 5, 0);
+                    ++partReads;
+                    continue;
+                }
                 if (data[6] == 0x11)
                 {
                     require (size == 11 && data[8] == 0 && data[9] == 0, "empty request checksum");
@@ -87,7 +109,7 @@ namespace
         }
 
         std::array<Patch, 6> parts {};
-        int reads = 0, writes = 0, messagesReceived = 0;
+        int reads = 0, writes = 0, messagesReceived = 0, partReads = 0, multiReads = 0;
 
     private:
         void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
@@ -96,12 +118,13 @@ namespace
             pending.push_back (m);
         }
 
-        void reply (const Patch& patch)
+        template <size_t Size>
+        void reply (const std::array<uint8_t, Size>& payload, uint8_t type = 1, uint8_t alias = 0)
         {
             std::vector<uint8_t> frame (header.begin(), header.end());
-            frame.insert (frame.end(), { 1, 0 });
+            frame.insert (frame.end(), { type, alias });
             unsigned sum = 0;
-            for (auto byte : patch)
+            for (auto byte : payload)
             {
                 frame.push_back (byte >> 4);
                 frame.push_back (byte & 15);
@@ -113,6 +136,7 @@ namespace
             transmit->sendMessageNow (juce::MidiMessage (frame.data(), static_cast<int> (frame.size())));
         }
 
+        std::array<uint8_t, 84> partData { 97 };
         std::mutex mutex;
         std::vector<juce::MidiMessage> pending;
         std::unique_ptr<juce::MidiInput> receive;
@@ -145,12 +169,12 @@ int main (int argc, char** argv)
             device.service();
             if (device.reads == 3 && device.writes == 1 && ++cyclesAfterEdit == 30)
                 device.knob (-31);
-            if (device.reads == 6)
+            if (device.reads == 6 && device.partReads == 1 && device.multiReads == 1)
             {
                 require (device.writes == 2 && device.parts == original, "every patch restored");
-                require (device.messagesReceived == 8, "monitor must not echo MIDI");
+                require (device.messagesReceived == 10, "monitor must not echo MIDI");
                 dispatcher->runDispatchLoopUntil (200);
-                std::cout << "PASS: peer observed six addressed reads, two exact writes, and no MIDI echo\n";
+                std::cout << "PASS: peer observed six patch reads, two exact writes, one part read, one multi dump and no MIDI echo\n";
                 return 0;
             }
         }
@@ -226,9 +250,15 @@ int main (int argc, char** argv)
     require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune -31"); }), "fresh read after simulated knob edit");
     click ("Restore original");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified restore");
+    combo ("Stock Ambika parameter").setSelectedId (113, juce::sendNotificationSync);
+    click ("Read part");
+    require (runUntil ([&] { return labelContains ("Readback Part volume 97"); }), "part data reaches the real dialog");
+    combo ("Stock Ambika backup type").setSelectedId (4, juce::sendNotificationSync);
+    click ("Capture backup");
+    require (runUntil ([&] { return labelContains ("Backup complete."); }), "multi capture completes after all thirteen frames");
     click ("Disconnect");
     require (peer.waitForProcessToFinish (2000), "virtual peer exits after restore");
     std::cout << peer.readAllProcessOutput();
     require (peer.getExitCode() == 0, "virtual peer checks pass");
-    std::cout << "PASS: JUCE virtual MIDI dialog read, edit, readback, NRPN and restore\n";
+    std::cout << "PASS: JUCE virtual MIDI dialog read, edit, readback, NRPN, restore and multi capture\n";
 }

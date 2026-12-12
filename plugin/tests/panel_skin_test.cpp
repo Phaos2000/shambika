@@ -472,20 +472,33 @@ int main()
     {
         const double scale = quarters / 4.0;
         const bool integerScale = quarters % 4 == 0;
-        const int threshold = quarters == 3 ? 150 : 200;
+        const double rasterScale = integerScale ? 1.0 : 1.5;
+        const double outputScale = scale / rasterScale;
         for (const auto& header : { juce::Rectangle<int> (32, 27, 23, 15), juce::Rectangle<int> (812, 66, 29, 15) })
         {
             const int left = static_cast<int> (std::floor (header.getX() * scale));
             const int right = static_cast<int> (std::ceil (header.getRight() * scale));
-            const int top = static_cast<int> (std::floor (header.getY() * scale));
-            const int bottom = static_cast<int> (std::ceil (header.getBottom() * scale));
+            const int rasterTop = juce::roundToInt (header.getY() * rasterScale);
+            const int rasterBottom = skinName == "Pixel"
+                ? rasterTop + juce::roundToInt (header.getHeight() * rasterScale)
+                : juce::roundToInt (header.getBottom() * rasterScale);
+            const double stripTop = rasterTop * outputScale, stripBottom = rasterBottom * outputScale;
+            const int top = static_cast<int> (std::floor (stripTop));
+            const int bottom = static_cast<int> (std::ceil (stripBottom));
+            const int sampleX = static_cast<int> (std::floor ((header.getX() - 3) * scale));
             int first = bottom;
             int last = top - 1;
             for (int y = top; y < bottom; ++y)
                 for (int x = left; x < right; ++x)
                 {
                     const auto pixel = image.getPixelAt (x, y);
-                    if (pixel.getRed() > threshold && pixel.getGreen() > threshold && pixel.getBlue() > threshold)
+                    const auto background = image.getPixelAt (sampleX, y);
+                    const bool hasGlyph = quarters == 3
+                        ? pixel.getRed() - background.getRed() > 32
+                          && pixel.getGreen() - background.getGreen() > 32
+                          && pixel.getBlue() - background.getBlue() > 32
+                        : pixel.getRed() > 200 && pixel.getGreen() > 200 && pixel.getBlue() > 200;
+                    if (hasGlyph)
                     {
                         first = juce::jmin (first, y);
                         last = juce::jmax (last, y);
@@ -493,8 +506,8 @@ int main()
                 }
             const bool partHeader = header.getY() == 27;
             const auto title = skinName + (partHeader ? " PART" : " SETUP") + " at " + juce::String (scale) + "x";
-            const double topPadding = first - header.getY() * scale;
-            const double bottomPadding = header.getBottom() * scale - last - 1;
+            const double topPadding = first - stripTop;
+            const double bottomPadding = stripBottom - last - 1;
             const int minimumGlyphHeight = static_cast<int> (std::floor (7 * scale));
             const bool centred = integerScale
                 ? first == (header.getY() + 4) * scale && last == (header.getBottom() - 4) * scale - 1

@@ -208,6 +208,7 @@ namespace ambika_plugin
         // The 1x number of a scaled base coordinate (to go back from E, CX and the like).
         int un (int v) const { return g.big ? juce::roundToInt (v / 1.5) : v; }
         void head (juce::Graphics&, const juce::String& title, int x0, int x1, int y) const;
+        void stripTitle (juce::Graphics&, const juce::String&, int x, int top) const;
         void plateLabel (juce::Graphics&, const juce::String&, int cx, int y,
                          bool active = true, int width = 0, int faceInk = -1) const;  // width: canvas px, 0 = the text's
         void knob (juce::Graphics&, int col, int row, juce::RangedAudioParameter*, const juce::String& label,

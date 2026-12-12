@@ -139,8 +139,6 @@ namespace ambika_plugin
         constexpr int kFrames = 31;
         constexpr int kTouchMs = 2500;
         constexpr int kLine = 24;
-        // 15-pixel header strips and 7-pixel legends leave four pixels on either side.
-        constexpr int kHeaderTitleInsetY = (15 - 7) / 2;
         // A chip in a 60 px table cell: 4 px each side; a pair halves it, 4 px apart.
         constexpr int kTableChip = 48;  // halves of 22 with a 4 px gap (A08-2)
         constexpr int e1 (int k) { return 24 + 60 * k; }
@@ -1444,6 +1442,14 @@ namespace ambika_plugin
         return boxSpan (gr, titles, c0, n, rt1 (r0) + 2, 120 * m - 4);
     }
 
+    void HardwarePanelView::stripTitle (juce::Graphics& gr, const juce::String& title, int x, int top) const
+    {
+        const int rasterTop = g.q (top);
+        const int height = skin.renderer == PanelSkinRenderer::pixel
+                         ? g.q (15) : g.q (top + 15) - rasterTop;
+        drawText (gr, title, g.q (x), rasterTop + (height - g.FH + 1) / 2, ink[kLegend], false);
+    }
+
     HardwarePanelView::Box HardwarePanelView::boxSpan (juce::Graphics& gr,
                                                        std::initializer_list<std::pair<juce::String, int>> titles,
                                                        int c0, int n, int y, int h)
@@ -1465,7 +1471,7 @@ namespace ambika_plugin
         record (LayoutItem::frame, "frames", boxId, sc (b.x, b.y, b.w, b.h), sc (b.x + 1, b.y + 17, b.w - 2, b.h - 18));
         record (LayoutItem::frameHead, "frame-heads", boxId, sc (b.x + 1, b.y + 1, b.w - 2, 15), {}, {}, false);
         for (const auto& [title, c] : titles)
-            text (gr, title, juce::jmax (b.x, e1 (c) + 2) + 6, b.y + 1 + kHeaderTitleInsetY, kLegend);
+            stripTitle (gr, title, juce::jmax (b.x, e1 (c) + 2) + 6, b.y + 1);
         b.top = b.y + 17;
         return b;
     }
@@ -2137,7 +2143,7 @@ namespace ambika_plugin
         }
         else
             fill (gr, stripInk ("PART"), 27, 27, 146, 15);
-        text (gr, "PART", 32, 27 + kHeaderTitleInsetY, kLegend);
+        stripTitle (gr, "PART", 32, 27);
         const auto now = juce::Time::getMillisecondCounter();
         for (int n = 0; n < kNumParts; ++n)
         {
@@ -2223,7 +2229,7 @@ namespace ambika_plugin
         }
         else
             fill (gr, stripInk ("SETUP"), 807, 66, 174, 15);
-        text (gr, "SETUP", 812, 66 + kHeaderTitleInsetY, kLegend);
+        stripTitle (gr, "SETUP", 812, 66);
 
 
 

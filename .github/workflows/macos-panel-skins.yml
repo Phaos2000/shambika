@@ -1,0 +1,33 @@
+name: Shambika macOS Panel skin qualification
+
+on:
+  push:
+    branches: [qa/macos-panel-skins]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Verify the Windows and Linux qualified Panel tree
+        working-directory: shambika
+        run: |
+          base64 -D < ../panel.patch.b64 > "$RUNNER_TEMP/panel.patch"
+          echo "bb2972f0d04d44b86d8d52cdc160c8613393e554559b9420b8f30cc617f10c47  $RUNNER_TEMP/panel.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/panel.patch"
+          test "$(git write-tree)" = 9acf57212890a1087225b60c8aaffd8c3eada7c3
+      - name: Build the Panel skin fixture
+        working-directory: shambika
+        run: |
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_panel_skin_test
+      - name: Exercise macOS skin rendering and persistence
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_panel_skin$'

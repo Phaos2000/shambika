@@ -69,10 +69,10 @@ namespace
                     require (data[8 + 2 * i] < 16 && data[9 + 2 * i] < 16, "valid write nibbles");
                     updated[i] = static_cast<uint8_t> (16 * data[8 + 2 * i] + data[9 + 2 * i]);
                     sum += updated[i];
-                    require (i == 17 || updated[i] == parts[2][i], "preserve every unrelated patch byte");
+                    require (i == 3 || updated[i] == parts[2][i], "preserve every unrelated patch byte");
                 }
                 require (data[232] == ((sum >> 4) & 15) && data[233] == (sum & 15), "write checksum");
-                require (updated[17] <= 63, "stock resonance range");
+                require (updated[3] == (writes == 0 ? 233 : 5), "signed tune byte and original restore");
                 parts[2] = updated;
                 ++writes;
             }
@@ -80,8 +80,8 @@ namespace
 
         void knob (int value)
         {
-            parts[2][17] = static_cast<uint8_t> (value);
-            const std::array<std::pair<int, int>, 4> entry {{ { 99, 0 }, { 98, 17 }, { 6, 0 }, { 38, value } }};
+            parts[2][3] = static_cast<uint8_t> (value);
+            const std::array<std::pair<int, int>, 4> entry {{ { 99, 0 }, { 98, 3 }, { 6, 1 }, { 38, value & 127 } }};
             for (const auto& [control, data] : entry)
                 transmit->sendMessageNow (juce::MidiMessage::controllerEvent (3, control, data));
         }
@@ -144,7 +144,7 @@ int main (int argc, char** argv)
             dispatcher->runDispatchLoopUntil (10);
             device.service();
             if (device.reads == 3 && device.writes == 1 && ++cyclesAfterEdit == 30)
-                device.knob (31);
+                device.knob (-31);
             if (device.reads == 6)
             {
                 require (device.writes == 2 && device.parts == original, "every patch restored");
@@ -214,15 +214,16 @@ int main (int argc, char** argv)
     selectPort (combo ("Ambika MIDI output"), "Shambika QA to Ambika");
     click ("Connect");
     combo ("Ambika controller monitor channel").setSelectedId (3);
+    combo ("Stock patch parameter").setSelectedId (4, juce::sendNotificationSync);
     click ("Read patch");
-    require (runUntil ([&] { return labelContains ("Readback resonance 19"); }), "initial read reaches the real dialog");
+    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
     auto& resonance = find<juce::Slider> (panel, [] (auto&) { return true; });
-    resonance.setValue (23, juce::sendNotificationSync);
-    click ("Send resonance");
+    resonance.setValue (-23, juce::sendNotificationSync);
+    click ("Send value");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
-    require (runUntil ([&] { return labelContains ("Hardware resonance 31"); }), "incoming NRPN appears in the monitor");
+    require (runUntil ([&] { return labelContains ("Hardware Oscillator 1 tune -31"); }), "incoming NRPN appears in the monitor");
     click ("Read patch");
-    require (runUntil ([&] { return labelContains ("Readback resonance 31"); }), "fresh read after simulated knob edit");
+    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune -31"); }), "fresh read after simulated knob edit");
     click ("Restore original");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified restore");
     click ("Disconnect");

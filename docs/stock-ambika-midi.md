@@ -31,6 +31,8 @@ starting a front-panel dump during an exchange. The addressed write changes
 the active patch. The firmware does not provide atomic compare-and-write
 between preflight and the edit.
 
-The current editor changes filter 1 resonance. It displays mapped stock
-patch parameters and monitors incoming resonance NRPN. More editable
-parameters, YAM, and librarian operations are outside this milestone.
+Select a parameter before sending an edit. Editable stock parameters are both
+oscillators' tune and range, mixer noise, and filter 1 cutoff and resonance.
+Restore returns the selected parameter to the value from the first read.
+The monitor shows incoming NRPN changes for these seven parameters. The
+CoreMIDI qualification uses a separate simulated stock peer.

@@ -7,9 +7,35 @@
 namespace ambika_plugin::stock_ambika
 {
     using Patch = std::array<uint8_t, ambika_format::kPatchSize>;
-    inline constexpr size_t kResonanceOffset = 17;
-    inline constexpr int kMaxResonance = 63;
+    inline constexpr int kResonanceOffset = 17;
     inline constexpr int kPartCount = 6;
+
+    struct Parameter
+    {
+        int offset, minimum, maximum;
+        const char* name;
+
+        int decode (uint8_t byte) const { return minimum < 0 && byte >= 128 ? byte - 256 : byte; }
+        bool accepts (int value) const { return value >= minimum && value <= maximum; }
+    };
+
+    // Scalar fields verified against the stock controller's parameter table.
+    inline constexpr std::array parameters {
+        Parameter { 3, -64, 64, "Oscillator 1 tune" },
+        Parameter { 2, -24, 24, "Oscillator 1 range" },
+        Parameter { 7, -64, 64, "Oscillator 2 tune" },
+        Parameter { 6, -24, 24, "Oscillator 2 range" },
+        Parameter { 13, 0, 63, "Mixer noise" },
+        Parameter { 16, 0, 127, "Filter 1 cutoff" },
+        Parameter { kResonanceOffset, 0, 63, "Filter 1 resonance" }
+    };
+
+    inline const Parameter* findParameter (int offset)
+    {
+        const auto it = std::find_if (parameters.begin(), parameters.end(),
+                                      [offset] (const auto& p) { return p.offset == offset; });
+        return it == parameters.end() ? nullptr : &*it;
+    }
 
     struct Frame
     {
@@ -64,11 +90,14 @@ namespace ambika_plugin::stock_ambika
             return request (State::reading, now);
         }
 
-        std::optional<Frame> editResonance (int value, uint64_t now)
+        std::optional<Frame> editParameter (int offset, int value, uint64_t now)
         {
+            const auto* parameter = findParameter (offset);
             if (! snapshot || (phase != State::ready && phase != State::verified) || ! canRequest (now)
-                || value < 0 || value > kMaxResonance || value == (*snapshot)[kResonanceOffset])
+                || parameter == nullptr || ! parameter->accepts (value)
+                || static_cast<uint8_t> (value) == (*snapshot)[offset])
                 return {};
+            requestedOffset = offset;
             requestedValue = static_cast<uint8_t> (value);
             return request (State::checking, now);
         }
@@ -98,7 +127,7 @@ namespace ambika_plugin::stock_ambika
                     return {};
                 }
                 expected = observed;
-                expected[kResonanceOffset] = requestedValue;
+                expected[requestedOffset] = requestedValue;
                 phase = State::settling;
                 deadline = now + kWriteSettleMs;
                 return patchFrame (part, &expected);
@@ -141,27 +170,34 @@ namespace ambika_plugin::stock_ambika
         std::optional<Patch> snapshot;
         Patch expected {};
         uint8_t requestedValue = 0;
+        int requestedOffset = 0;
         int part = 0;
         uint64_t deadline = 0, quietUntil = 0;
     };
 
-    class ResonanceMonitor
+    class ParameterMonitor
     {
     public:
-        std::optional<int> receive (int controller, int value)
+        struct Event { int offset, value; };
+
+        std::optional<Event> receive (int controller, int value)
         {
             if (value < 0 || value > 127)
                 return {};
             switch (controller)
             {
-                case 99: addressMsb = value == 0 ? 0 : 128; dataMsb = 0; break;
-                case 98: address = addressMsb | value; addressMsb = 0; dataMsb = 0; break;
-                case 6: dataMsb = value == 0 ? 0 : 128; break;
+                case 99: addressMsb = value << 7; address = -1; dataMsb = 0; break;
+                case 98: address = addressMsb | value; dataMsb = 0; break;
+                case 6: dataMsb = value << 7; break;
                 case 100:
                 case 101: address = -1; addressMsb = 0; dataMsb = 0; break;
                 case 38:
-                    if (address == kResonanceOffset && dataMsb == 0 && value <= kMaxResonance)
-                        return value;
+                    if (const auto* parameter = findParameter (address); parameter != nullptr && dataMsb <= 128)
+                    {
+                        const int decoded = parameter->decode (static_cast<uint8_t> (dataMsb | value));
+                        if (parameter->accepts (decoded))
+                            return Event { address, decoded };
+                    }
                     break;
                 default: break;
             }

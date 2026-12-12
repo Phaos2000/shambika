@@ -30,7 +30,7 @@ namespace ambika_plugin
             {
                 for (auto* component : std::initializer_list<juce::Component*> {
                          &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
-                         &readButton, &writeButton, &restoreButton, &resonance, &resonanceLabel,
+                         &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
                          &patchLabel, &monitorLabel, &status, &patchValues })
                     addAndMakeVisible (*component);
 
@@ -51,12 +51,16 @@ namespace ambika_plugin
                 channelBox.setSelectedId (17, juce::dontSendNotification);
                 channelBox.onChange = [this] { monitor = {}; monitorLabel.setText ({}, juce::dontSendNotification); };
 
-                resonanceLabel.setText ("Filter 1 resonance", juce::dontSendNotification);
-                resonance.setTitle ("Filter 1 resonance to send");
-                resonance.setRange (0, stock_ambika::kMaxResonance, 1);
-                resonance.setSliderStyle (juce::Slider::LinearHorizontal);
-                resonance.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 24);
-                resonance.onValueChange = [this] { updateButtons(); };
+                parameterBox.setTitle ("Stock patch parameter");
+                for (const auto& parameter : stock_ambika::parameters)
+                    parameterBox.addItem (parameter.name, parameter.offset + 1);
+                parameterBox.setSelectedId (stock_ambika::kResonanceOffset + 1, juce::dontSendNotification);
+                parameterBox.onChange = [this] { syncParameter(); updateStatus(); };
+                editValue.setTitle ("Patch value to send");
+                editValue.setSliderStyle (juce::Slider::LinearHorizontal);
+                editValue.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 24);
+                editValue.onValueChange = [this] { updateButtons(); };
+                syncParameter();
                 status.setJustificationType (juce::Justification::centredLeft);
                 patchValues.setTitle ("Readback patch parameters");
                 patchValues.setMultiLine (true);
@@ -72,11 +76,15 @@ namespace ambika_plugin
                 refreshButton.onClick = [this] { refreshPorts(); };
                 connectButton.onClick = [this] { if (input != nullptr) disconnect(); else connect(); };
                 readButton.onClick = [this] { send (transfer.read (partBox.getSelectedId(), nowMs())); updateStatus(); };
-                writeButton.onClick = [this] { send (transfer.editResonance ((int) resonance.getValue(), nowMs())); updateStatus(); };
+                writeButton.onClick = [this]
+                {
+                    send (transfer.editParameter (parameter().offset, juce::roundToInt (editValue.getValue()), nowMs()));
+                    updateStatus();
+                };
                 restoreButton.onClick = [this]
                 {
                     if (original)
-                        send (transfer.editResonance (*original, nowMs()));
+                        send (transfer.editParameter (parameter().offset, parameter().decode ((*original)[parameter().offset]), nowMs()));
                     updateStatus();
                 };
 
@@ -104,8 +112,9 @@ namespace ambika_plugin
                 target.removeFromLeft (8);
                 channelBox.setBounds (target);
                 auto value = row();
-                resonanceLabel.setBounds (value.removeFromLeft (127));
-                resonance.setBounds (value);
+                parameterBox.setBounds (value.removeFromLeft (185));
+                value.removeFromLeft (8);
+                editValue.setBounds (value);
                 auto actions = row();
                 writeButton.setBounds (actions.removeFromLeft (155));
                 actions.removeFromLeft (8);
@@ -233,7 +242,8 @@ namespace ambika_plugin
                     else if (! transfer.waiting() && message.getChannel() == channelBox.getSelectedId())
                     {
                         if (const auto value = monitor.receive (message.getControllerNumber(), message.getControllerValue()))
-                            monitorLabel.setText ("Hardware resonance " + juce::String (*value), juce::dontSendNotification);
+                            monitorLabel.setText ("Hardware " + juce::String (stock_ambika::findParameter (value->offset)->name)
+                                                    + " " + juce::String (value->value), juce::dontSendNotification);
                     }
                 }
                 send (transfer.tick (nowMs()));
@@ -241,15 +251,27 @@ namespace ambika_plugin
                 {
                     if (const auto& patch = transfer.patch())
                     {
-                        const auto readback = (*patch)[stock_ambika::kResonanceOffset];
                         if (! original && transfer.state() == PatchExchange::State::ready)
-                            original = readback;
-                        resonance.setValue (readback, juce::dontSendNotification);
+                            original = *patch;
+                        syncParameter();
                     }
                     updateStatus();
                 }
                 else
                     updateButtons();
+            }
+
+            const stock_ambika::Parameter& parameter() const
+            {
+                return *stock_ambika::findParameter (parameterBox.getSelectedId() - 1);
+            }
+
+            void syncParameter()
+            {
+                const auto& field = parameter();
+                editValue.setRange (field.minimum, field.maximum, 1);
+                if (const auto& patch = transfer.patch())
+                    editValue.setValue (field.decode ((*patch)[field.offset]), juce::dontSendNotification);
             }
 
             void updateButtons()
@@ -266,9 +288,12 @@ namespace ambika_plugin
                 outputBox.setEnabled (! connected);
                 partBox.setEnabled (! waiting);
                 readButton.setEnabled (canRequest);
-                resonance.setEnabled (editable);
-                writeButton.setEnabled (editable && resonance.getValue() != (*patch)[stock_ambika::kResonanceOffset]);
-                restoreButton.setEnabled (editable && original && *original != (*patch)[stock_ambika::kResonanceOffset]);
+                parameterBox.setEnabled (! waiting);
+                editValue.setEnabled (editable);
+                const auto& field = parameter();
+                writeButton.setEnabled (editable && juce::roundToInt (editValue.getValue()) != field.decode ((*patch)[field.offset]));
+                restoreButton.setEnabled (editable && original && (*original)[field.offset] != (*patch)[field.offset]
+                                          && field.accepts (field.decode ((*original)[field.offset])));
             }
 
             void updateStatus()
@@ -279,7 +304,7 @@ namespace ambika_plugin
                 {
                     case State::idle: if (input != nullptr) label = "Connected. Read the selected part."; break;
                     case State::reading: label = "Reading the active patch…"; break;
-                    case State::ready: label = "Patch read. Set a resonance value to send."; break;
+                    case State::ready: label = "Patch read. Select a parameter and a value to send."; break;
                     case State::checking: label = "Checking that the hardware patch still matches…"; break;
                     case State::settling: label = "Edit sent. Waiting for the hardware…"; break;
                     case State::verifying: label = "Verifying the complete patch…"; break;
@@ -290,7 +315,8 @@ namespace ambika_plugin
                 }
                 status.setText (juce::String::fromUTF8 (label), juce::dontSendNotification);
                 const auto& patch = transfer.patch();
-                patchLabel.setText (patch ? "Readback resonance " + juce::String ((*patch)[stock_ambika::kResonanceOffset])
+                const auto& field = parameter();
+                patchLabel.setText (patch ? "Readback " + juce::String (field.name) + " " + juce::String (field.decode ((*patch)[field.offset]))
                                           : juce::String(),
                                     juce::dontSendNotification);
                 if (patch != displayedPatch)
@@ -313,11 +339,11 @@ namespace ambika_plugin
                 updateButtons();
             }
 
-            juce::ComboBox inputBox, outputBox, partBox, channelBox;
+            juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox;
             juce::TextButton connectButton { "Connect" }, refreshButton { "Refresh ports" }, readButton { "Read patch" };
-            juce::TextButton writeButton { "Send resonance" }, restoreButton { "Restore original" };
-            juce::Slider resonance;
-            juce::Label resonanceLabel, patchLabel, monitorLabel, status;
+            juce::TextButton writeButton { "Send value" }, restoreButton { "Restore original" };
+            juce::Slider editValue;
+            juce::Label patchLabel, monitorLabel, status;
             juce::TextEditor patchValues;
             juce::Array<juce::MidiDeviceInfo> inputs, outputs;
             std::unique_ptr<juce::MidiInput> input;
@@ -326,8 +352,8 @@ namespace ambika_plugin
             std::vector<juce::MidiMessage> pending;
             bool overflow = false;
             PatchExchange transfer;
-            stock_ambika::ResonanceMonitor monitor;
-            std::optional<int> original;
+            stock_ambika::ParameterMonitor monitor;
+            std::optional<stock_ambika::Patch> original;
             std::optional<stock_ambika::Patch> displayedPatch;
         };
 

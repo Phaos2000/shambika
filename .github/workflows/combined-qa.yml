@@ -1,0 +1,43 @@
+name: Shambika stock and YAM hardware profiles
+on:
+  push:
+    branches: [qa/yam-hardware-transfer]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: yam-hardware-transfer
+  cancel-in-progress: true
+jobs:
+  coremidi:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Wait for the preceding Windows build slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 45); do
+            status=$(gh run view 49033120701 --repo Phaos2000/shambika --json status --jq .status)
+            [ "$status" = completed ] && exit 0
+            sleep 15
+          done
+          exit 1
+      - name: Verify source and build the virtual MIDI fixture
+        working-directory: shambika
+        run: |
+          base64 -D < ../yam-hardware-transfer.patch.b64 > "$RUNNER_TEMP/yam-hardware-transfer.patch"
+          echo "bcb580f34fb47bd459e562eb06121a11a75e783bafdcc99ff0ee3f099b0a7c84  $RUNNER_TEMP/yam-hardware-transfer.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/yam-hardware-transfer.patch"
+          test "$(git write-tree)" = f1c78d4a78d0639922f612b487c485331dd713f0
+          cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_virtual_midi_test ambika_hardware_midi_test ambika_panel_skin_test
+      - name: Exercise the dialog through CoreMIDI
+        working-directory: shambika
+        run: ctest --test-dir build --verbose --no-tests=error -R '^ambika_(virtual_midi|virtual_midi_yam|hardware_midi|panel_skin)$'

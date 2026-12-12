@@ -1,0 +1,79 @@
+name: Shambika live skin switching qualification
+on:
+  push:
+    branches: [qa/linux-panel-skin-switch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: Verify exact Panel source and build
+        working-directory: shambika
+        run: |
+          base64 -d ../panel.patch.b64 > "$RUNNER_TEMP/panel.patch"
+          echo "bb2972f0d04d44b86d8d52cdc160c8613393e554559b9420b8f30cc617f10c47  $RUNNER_TEMP/panel.patch" | sha256sum -c
+          git apply --index "$RUNNER_TEMP/panel.patch"
+          test "$(git write-tree)" = 9acf57212890a1087225b60c8aaffd8c3eada7c3
+          git apply --index - <<'PATCH'
+          diff --git a/plugin/tests/panel_skin_test.cpp b/plugin/tests/panel_skin_test.cpp
+          index e3cd186..6e239c5 100644
+          --- a/plugin/tests/panel_skin_test.cpp
+          +++ b/plugin/tests/panel_skin_test.cpp
+          @@ -1,6 +1,7 @@
+           #include "HardwarePanelView.h"
+           #include "InfoOverlay.h"
+           #include "PanelSkinManager.h"
+          +#include "PluginEditor.h"
+           #include "PluginParameters.h"
+           #include "PluginProcessor.h"
+           
+          @@ -397,6 +398,30 @@ int main()
+                      && std::abs (reopenedCutoff->getValue() - parameterBefore) < 0.0001f),
+                      "project reopen restores the automated parameter value");
+           
+          +    {
+          +        ambika_plugin::AmbikaAudioProcessor processor;
+          +        ambika_plugin::AmbikaAudioProcessorEditor editor (processor);
+          +        const auto started = juce::Time::getMillisecondCounterHiRes();
+          +        editor.switchTheme ("ember");
+          +        const auto switchMs = juce::Time::getMillisecondCounterHiRes() - started;
+          +        check (editor.view()->preferenceId() == "ember" && processor.theme() == "ember",
+          +               "the live editor applies and saves the selected custom skin");
+          +        std::cout << "Live editor Panel-to-Ember switch: " << switchMs << " ms\n";
+          +    }
+          +    {
+          +        ambika_plugin::AmbikaAudioProcessor processor;
+          +        ambika_plugin::AmbikaAudioProcessorEditor editor (processor);
+          +        check (processor.theme() == "ember" && editor.view()->preferenceId() == "ember",
+          +               "a fresh processor and editor reopen the saved custom skin");
+          +        editor.switchTheme ("pixel");
+          +        const auto* pixel = dynamic_cast<const ambika_plugin::HardwarePanelView*> (editor.view());
+          +        check (pixel != nullptr && pixel->currentSkin().renderer == ambika_plugin::PanelSkinRenderer::pixel,
+          +               "the live editor switches to the installed Pixel skin");
+          +        editor.switchTheme ("panel");
+          +        check (editor.view()->preferenceId() == "panel" && processor.theme() == "panel",
+          +               "the live editor resets to the built-in Panel skin");
+          +    }
+          +
+               // Old Pixel colours are applied only as display/LED overrides to the
+               // Pixel appearance; third-party Panel skins keep their own palettes.
+               ambika_plugin::HardwarePanelView pixelView (migrated, shippedPixel.skin);
+          PATCH
+          git diff --cached --check
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_panel_skin_test
+      - name: Check native Linux skin behavior
+        working-directory: shambika
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --verbose --no-tests=error -R '^ambika_panel_skin$'

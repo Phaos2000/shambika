@@ -130,12 +130,36 @@ namespace
     }
 }
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto* dispatcher = juce::MessageManager::getInstance();
-    VirtualAmbika device;
-    const auto original = device.parts;
+    if (argc == 2 && juce::String (argv[1]) == "--peer")
+    {
+        VirtualAmbika device;
+        const auto original = device.parts;
+        int cyclesAfterEdit = 0;
+        for (int cycle = 0; cycle < 1800; ++cycle)
+        {
+            dispatcher->runDispatchLoopUntil (10);
+            device.service();
+            if (device.reads == 3 && device.writes == 1 && ++cyclesAfterEdit == 30)
+                device.knob (31);
+            if (device.reads == 6)
+            {
+                require (device.writes == 2 && device.parts == original, "every patch restored");
+                require (device.messagesReceived == 8, "monitor must not echo MIDI");
+                dispatcher->runDispatchLoopUntil (200);
+                std::cout << "PASS: peer observed six addressed reads, two exact writes, and no MIDI echo\n";
+                return 0;
+            }
+        }
+        require (false, "complete the peer exchange before timeout");
+    }
+
+    juce::ChildProcess peer;
+    const auto executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    require (peer.start (juce::StringArray { executable.getFullPathName(), "--peer" }), "start virtual MIDI peer");
     auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2);
     auto& panel = *dialog->getContentComponent();
     const auto runUntil = [&] (const auto& predicate)
@@ -143,7 +167,6 @@ int main()
         for (int cycle = 0; cycle < 300; ++cycle)
         {
             dispatcher->runDispatchLoopUntil (10);
-            device.service();
             if (predicate())
                 return true;
         }
@@ -177,6 +200,16 @@ int main()
         return false;
     };
 
+    const auto deviceExists = [] (const auto& list, const char* name)
+    {
+        return std::any_of (list.begin(), list.end(), [name] (const auto& port) { return port.name == name; });
+    };
+    require (runUntil ([&]
+    {
+        return deviceExists (juce::MidiInput::getAvailableDevices(), "Shambika QA from Ambika")
+            && deviceExists (juce::MidiOutput::getAvailableDevices(), "Shambika QA to Ambika");
+    }), "discover the peer's CoreMIDI endpoints");
+    click ("Refresh ports");
     selectPort (combo ("Ambika MIDI input"), "Shambika QA from Ambika");
     selectPort (combo ("Ambika MIDI output"), "Shambika QA to Ambika");
     click ("Connect");
@@ -186,21 +219,15 @@ int main()
     auto& resonance = find<juce::Slider> (panel, [] (auto&) { return true; });
     resonance.setValue (23, juce::sendNotificationSync);
     click ("Send resonance");
-    require (runUntil ([&] { return labelContains ("Verified.") && device.writes == 1; }), "verified edit");
-    const int beforeMonitor = device.messagesReceived;
-    device.knob (31);
+    require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
     require (runUntil ([&] { return labelContains ("Hardware resonance 31"); }), "incoming NRPN appears in the monitor");
-    for (int tick = 0; tick < 20; ++tick)
-    {
-        dispatcher->runDispatchLoopUntil (10);
-        device.service();
-    }
-    require (device.messagesReceived == beforeMonitor, "monitor must not echo MIDI");
     click ("Read patch");
     require (runUntil ([&] { return labelContains ("Readback resonance 31"); }), "fresh read after simulated knob edit");
     click ("Restore original");
-    require (runUntil ([&] { return labelContains ("Verified.") && device.writes == 2; }), "verified restore");
-    require (device.parts == original && device.reads == 6, "all parts restored with six addressed reads");
+    require (runUntil ([&] { return labelContains ("Verified."); }), "verified restore");
     click ("Disconnect");
+    require (peer.waitForProcessToFinish (2000), "virtual peer exits after restore");
+    std::cout << peer.readAllProcessOutput();
+    require (peer.getExitCode() == 0, "virtual peer checks pass");
     std::cout << "PASS: JUCE virtual MIDI dialog read, edit, readback, NRPN and restore\n";
 }

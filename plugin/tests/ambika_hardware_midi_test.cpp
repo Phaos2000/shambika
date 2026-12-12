@@ -241,6 +241,27 @@ int main()
     const auto yamTracking = yamMonitor.receive (38, 81, Firmware::yam);
     require (yamTracking && yamTracking->offset == 105 && yamTracking->value == -47, "YAM tracking NRPN decoded");
 
+    DumpObject routing { Object::multi, 0 };
+    for (int i = 0; i < 6; ++i)
+        routing.data[static_cast<size_t> (i * 4)] = static_cast<uint8_t> (i + 1);
+    const CardRecall program { Object::program, 3, 25, 127 };
+    const auto direct = resolveCardRecall (program, routing);
+    require (direct && direct->channel == 3 && direct->bank == 25 && direct->program == 127,
+             "program recall uses the selected hardware part's exclusive channel");
+    routing.data[4] = 3;
+    require (! resolveCardRecall (program, routing), "a shared channel would affect another part");
+    routing.data[4] = 0;
+    require (! resolveCardRecall (program, routing), "another omni part blocks a targeted recall");
+    routing.data[4] = 2;
+    routing.data[8] = 0;
+    const auto omni = resolveCardRecall (program, routing);
+    require (omni && omni->channel == 3, "a single omni part can receive on an unused channel");
+    const auto global = resolveCardRecall ({ Object::multi, 3, 0, 1 }, routing);
+    require (global && global->bank == 26 && global->program == 1, "global multi recall uses bank 26 plus the card bank");
+    require (! resolveCardRecall ({ Object::program, 3, 26, 1 }, routing)
+          && ! resolveCardRecall ({ Object::program, 3, 1, 128 }, routing),
+             "invalid card locations cannot create a recall");
+
     ParameterMonitor monitor;
     require (! monitor.receive (38, 31), "orphan NRPN value ignored");
     monitor.receive (99, 0);

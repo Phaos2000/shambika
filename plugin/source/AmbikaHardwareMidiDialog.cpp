@@ -33,7 +33,7 @@ namespace ambika_plugin
                          &inputBox, &outputBox, &partBox, &channelBox, &firmwareBox, &connectButton, &refreshButton,
                          &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
                          &patchLabel, &monitorLabel, &status, &patchValues, &dumpBox, &captureButton,
-                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus, &copyToPanel, &sendPanelValue, &copyControlsToPanel, &sendPanelControls })
+                         &saveButton, &loadButton, &sendDumpButton, &recallCardButton, &dumpStatus, &copyToPanel, &sendPanelValue, &copyControlsToPanel, &sendPanelControls })
                     addAndMakeVisible (*component);
 
                 inputBox.setTitle ("Ambika MIDI input");
@@ -207,6 +207,7 @@ namespace ambika_plugin
                 };
                 saveButton.onClick = [this] { chooseBackup (true); };
                 loadButton.onClick = [this] { chooseBackup (false); };
+                recallCardButton.onClick = [this] { chooseCardRecall(); };
                 sendDumpButton.onClick = [this]
                 {
                     if (loadedBackup.getSize() == 0)
@@ -281,6 +282,8 @@ namespace ambika_plugin
                 loadButton.setBounds (backupActions.removeFromLeft (119));
                 backupActions.removeFromLeft (8);
                 sendDumpButton.setBounds (backupActions.removeFromLeft (170));
+                backupActions.removeFromLeft (8);
+                recallCardButton.setBounds (backupActions.removeFromLeft (145));
                 auto backupSelection = area.removeFromBottom (33).withHeight (28);
                 dumpBox.setBounds (backupSelection.removeFromLeft (115));
                 backupSelection.removeFromLeft (8);
@@ -297,6 +300,8 @@ namespace ambika_plugin
                                     || transfer.state() == PatchExchange::State::settling
                                     || transfer.state() == PatchExchange::State::verifying;
                 stopTimer();
+                pendingCardRecall.reset();
+                recallSettlesAt = 0;
                 if (input != nullptr)
                     input->stop();
                 input.reset();
@@ -323,6 +328,103 @@ namespace ambika_plugin
             }
 
         private:
+            bool canRequest() const
+            {
+                const auto now = nowMs();
+                return input != nullptr && chooser == nullptr && ! cardPromptOpen && now >= recallSettlesAt
+                    && transfer.canRequest (now) && dump.canRequest (now);
+            }
+
+            void chooseCardRecall()
+            {
+                if (! recallCardButton.isEnabled())
+                    return;
+                const auto kind = dumpType();
+                const int part = partBox.getSelectedId();
+                auto* alert = new juce::AlertWindow ("Recall an Ambika SD slot",
+                    kind == stock_ambika::Object::multi ? juce::String ("Recall replaces all six active parts.")
+                        : "Recall replaces the active program on Part " + juce::String (part) + ".",
+                    juce::MessageBoxIconType::NoIcon, this);
+                juce::StringArray banks;
+                for (int bank = 0; bank < 26; ++bank)
+                    banks.add (juce::String::charToString (static_cast<juce::juce_wchar> ('A' + bank)));
+                alert->addComboBox ("bank", banks, "Bank");
+                alert->getComboBoxComponent ("bank")->setSelectedItemIndex (0, juce::dontSendNotification);
+                alert->addTextEditor ("slot", "0", "Slot (000–127)");
+                alert->addButton ("Recall", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                alert->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                const juce::Component::SafePointer<HardwareMidiControls> self (this);
+                const juce::Component::SafePointer<juce::AlertWindow> prompt (alert);
+                cardPromptOpen = true;
+                updateButtons();
+                alert->enterModalState (true, juce::ModalCallbackFunction::create ([self, prompt, kind, part] (int result)
+                {
+                    if (self == nullptr)
+                        return;
+                    self->cardPromptOpen = false;
+                    self->updateButtons();
+                    if (result != 1 || prompt == nullptr || ! self->canRequest())
+                        return;
+                    const auto text = prompt->getTextEditorContents ("slot").trim();
+                    const stock_ambika::CardRecall request { kind, part,
+                        prompt->getComboBoxComponent ("bank")->getSelectedItemIndex(), text.getIntValue() };
+                    if (text.isEmpty() || text.length() > 3 || text.containsAnyOf ("+-")
+                        || ! text.containsOnly ("0123456789") || ! request.valid())
+                    {
+                        self->dumpStatus.setText ("Enter a card slot from 000 through 127.", juce::dontSendNotification);
+                        return;
+                    }
+                    self->beginCardRecall (request);
+                }), true);
+            }
+
+            void beginCardRecall (stock_ambika::CardRecall recall)
+            {
+                if (auto request = dump.read (stock_ambika::Object::multi, recall.part, nowMs()))
+                {
+                    pendingCardRecall = recall;
+                    send (request);
+                    dumpStatus.setText ("Reading hardware routing before recall.", juce::dontSendNotification);
+                    updateButtons();
+                }
+            }
+
+            void finishCardRecall()
+            {
+                using State = stock_ambika::DumpExchange::State;
+                if (dump.state() == State::reading)
+                    return;
+                if (dump.state() != State::ready)
+                {
+                    pendingCardRecall.reset();
+                    dumpStatus.setText ("No complete multi reply. Card recall was cancelled.", juce::dontSendNotification);
+                    updateButtons();
+                    return;
+                }
+
+                const auto address = stock_ambika::resolveCardRecall (*pendingCardRecall, dump.captured().front());
+                pendingCardRecall.reset();
+                dump.reset (nowMs());
+                if (! address)
+                {
+                    dumpStatus.setText ("No exclusive MIDI channel for this part. Card recall was cancelled.", juce::dontSendNotification);
+                    updateButtons();
+                    return;
+                }
+
+                juce::MidiBuffer messages;
+                messages.addEvent (juce::MidiMessage::controllerEvent (address->channel, 0, address->bank), 0);
+                messages.addEvent (juce::MidiMessage::programChange (address->channel, address->program), 4);
+                output->sendBlockOfMessages (messages, juce::Time::getMillisecondCounter() + 4.0, 1000.0);
+                recallSettlesAt = nowMs() + 1000;
+                transfer.reset (nowMs());
+                original.reset();
+                loadedBackup.reset();
+                updateStatus();
+                dumpStatus.setText ("Card recall sent. Read the active data to check the hardware.",
+                                    juce::dontSendNotification);
+            }
+
             stock_ambika::Object dumpType() const
             {
                 return static_cast<stock_ambika::Object> (dumpBox.getSelectedId());
@@ -534,7 +636,12 @@ namespace ambika_plugin
                 }
                 send (dump.tick (nowMs()));
                 if (dump.state() != backupBefore)
-                    updateBackupStatus();
+                {
+                    if (pendingCardRecall)
+                        finishCardRecall();
+                    else
+                        updateBackupStatus();
+                }
                 send (transfer.tick (nowMs()));
                 if (transfer.state() != before)
                 {
@@ -581,10 +688,10 @@ namespace ambika_plugin
             void updateButtons()
             {
                 const bool connected = input != nullptr;
-                const bool waiting = transfer.waiting() || dump.waiting() || chooser != nullptr;
+                const bool waiting = transfer.waiting() || dump.waiting() || chooser != nullptr || cardPromptOpen || nowMs() < recallSettlesAt;
                 const auto& patch = transfer.patch();
-                const bool canRequest = connected && ! waiting && transfer.canRequest (nowMs()) && dump.canRequest (nowMs());
-                const bool editable = canRequest && patch && transfer.object() == parameter().object() && (transfer.state() == PatchExchange::State::ready
+                const bool canSend = canRequest();
+                const bool editable = canSend && patch && transfer.object() == parameter().object() && (transfer.state() == PatchExchange::State::ready
                                                           || transfer.state() == PatchExchange::State::verified);
                 connectButton.setButtonText (connected ? "Disconnect" : "Connect");
                 refreshButton.setEnabled (! connected);
@@ -593,12 +700,13 @@ namespace ambika_plugin
                 outputBox.setEnabled (! connected);
                 partBox.setEnabled (! waiting);
                 dumpBox.setEnabled (! waiting);
-                captureButton.setEnabled (canRequest);
+                captureButton.setEnabled (canSend);
                 saveButton.setEnabled (! waiting && dump.state() == stock_ambika::DumpExchange::State::ready);
                 loadButton.setEnabled (! waiting);
-                sendDumpButton.setEnabled (canRequest && loadedBackup.getSize() > 0);
+                recallCardButton.setEnabled (canSend && (dumpType() == stock_ambika::Object::program || dumpType() == stock_ambika::Object::multi));
+                sendDumpButton.setEnabled (canSend && loadedBackup.getSize() > 0);
                 readButton.setButtonText (parameter().object() == stock_ambika::Object::part ? "Read part" : "Read patch");
-                readButton.setEnabled (canRequest);
+                readButton.setEnabled (canSend);
                 parameterBox.setEnabled (! waiting);
                 editValue.setEnabled (editable);
                 copyToPanel.setEnabled (editable && static_cast<bool> (panelAccess.apply));
@@ -659,7 +767,10 @@ namespace ambika_plugin
             juce::TextButton copyControlsToPanel, sendPanelControls;
             juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox, firmwareBox;
             juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
-            juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };
+            juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" }, recallCardButton { "Recall SD slot" };
+            std::optional<stock_ambika::CardRecall> pendingCardRecall;
+            uint64_t recallSettlesAt = 0;
+            bool cardPromptOpen = false;
             juce::Label dumpStatus;
             juce::MemoryBlock loadedBackup;
             std::unique_ptr<juce::FileChooser> chooser;

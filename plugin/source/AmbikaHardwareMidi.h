@@ -374,6 +374,50 @@ namespace ambika_plugin::stock_ambika
         size_t size() const { return objectSize (type); }
     };
 
+    struct CardRecall
+    {
+        Object kind;
+        int part, bank, slot;
+
+        bool valid() const
+        {
+            return (kind == Object::program || kind == Object::multi) && part >= 1 && part <= kPartCount
+                && bank >= 0 && bank < 26 && slot >= 0 && slot <= 127;
+        }
+    };
+
+    struct CardRecallAddress { int channel, bank, program; };
+
+    inline std::optional<CardRecallAddress> resolveCardRecall (CardRecall recall, const DumpObject& multi)
+    {
+        if (! recall.valid() || multi.type != Object::multi || multi.alias != 0)
+            return {};
+        // The controller selects a whole multi on any channel for bank 26–51.
+        if (recall.kind == Object::multi)
+            return CardRecallAddress { 1, recall.bank + 26, recall.slot };
+
+        // Program Change affects every part with the selected channel or Omni.
+        // Address the target only when the fresh multi proves it is the sole recipient.
+        std::array<int, kPartCount> channels {};
+        for (size_t i = 0; i < channels.size(); ++i)
+        {
+            channels[i] = multi.data[4 * i];
+            if (channels[i] > 16)
+                return {};
+        }
+        const auto part = static_cast<size_t> (recall.part - 1);
+        for (int channel = 1; channel <= 16; ++channel)
+        {
+            if (channels[part] != channel && channels[part] != 0)
+                continue;
+            const auto listeners = std::count_if (channels.begin(), channels.end(),
+                                                 [channel] (int value) { return value == 0 || value == channel; });
+            if (listeners == 1)
+                return CardRecallAddress { channel, recall.bank, recall.slot };
+        }
+        return {};
+    }
+
     // Stock request replies have an ordered shape. Only multi child frames carry part aliases.
     inline std::vector<DumpObject> dumpLayout (Object type)
     {

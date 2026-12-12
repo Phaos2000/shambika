@@ -26,7 +26,7 @@ namespace
     class VirtualAmbika final : private juce::MidiInputCallback
     {
     public:
-        explicit VirtualAmbika (int offset) : testedOffset (offset)
+        VirtualAmbika (int offset, bool card) : testedOffset (offset), expectsCardRecall (card)
         {
             for (size_t part = 0; part < parts.size(); ++part)
                 for (size_t offset = 0; offset < parts[part].size(); ++offset)
@@ -50,6 +50,20 @@ namespace
             for (const auto& message : messages)
             {
                 ++messagesReceived;
+                if (expectsCardRecall && message.isController())
+                {
+                    require (message.getChannel() == 3 && message.getControllerNumber() == 0
+                             && message.getControllerValue() == 25, "recall sends bank Z on the exclusive channel");
+                    receivedCardBank = true;
+                    continue;
+                }
+                if (expectsCardRecall && message.isProgramChange())
+                {
+                    require (receivedCardBank && message.getChannel() == 3 && message.getProgramChangeNumber() == 127,
+                             "recall sends slot 127 after Bank Select");
+                    ++cardRecalls;
+                    continue;
+                }
                 const auto* data = message.getRawData();
                 const auto size = message.getRawDataSize();
                 require (size >= 11 && std::equal (header.begin(), header.end(), data), "stock SysEx frame");
@@ -59,6 +73,8 @@ namespace
                     require (data[7] == 0 && size == 11 && data[8] == 0 && data[9] == 0, "global multi request");
                     std::array<uint8_t, 56> multi {};
                     multi[24] = 120;
+                    for (int i = 0; i < 6; ++i)
+                        multi[static_cast<size_t> (4 * i)] = static_cast<uint8_t> (i + 1);
                     reply (multi, 4, 0);
                     for (int i = 0; i < 6; ++i)
                     {
@@ -110,7 +126,7 @@ namespace
         }
 
         std::array<Patch, 6> parts {};
-        int reads = 0, writes = 0, messagesReceived = 0, partReads = 0, multiReads = 0;
+        int reads = 0, writes = 0, messagesReceived = 0, partReads = 0, multiReads = 0, cardRecalls = 0;
 
     private:
         void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
@@ -138,6 +154,8 @@ namespace
         }
 
         const int testedOffset;
+        const bool expectsCardRecall;
+        bool receivedCardBank = false;
         std::array<uint8_t, 84> partData { 97 };
         std::mutex mutex;
         std::vector<juce::MidiMessage> pending;
@@ -161,9 +179,10 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     auto* dispatcher = juce::MessageManager::getInstance();
     const juce::String mode = argc == 2 ? juce::String (argv[1]) : juce::String();
-    if (mode == "--peer" || mode == "--peer-yam")
+    if (mode == "--peer" || mode == "--peer-yam" || mode == "--peer-card")
     {
-        VirtualAmbika device (mode == "--peer-yam" ? 105 : 3);
+        const bool card = mode == "--peer-card";
+        VirtualAmbika device (mode == "--peer-yam" ? 105 : 3, card);
         const auto original = device.parts;
         int cyclesAfterEdit = 0;
         for (int cycle = 0; cycle < 1800; ++cycle)
@@ -172,10 +191,11 @@ int main (int argc, char** argv)
             device.service();
             if (device.reads == 3 && device.writes == 1 && ++cyclesAfterEdit == 30)
                 device.knob (-31);
-            if (device.reads == 6 && device.partReads == 1 && device.multiReads == 1)
+            if (device.reads == 6 && device.partReads == 1 && device.multiReads == (card ? 2 : 1)
+                && device.cardRecalls == (card ? 1 : 0))
             {
                 require (device.writes == 2 && device.parts == original, "every patch restored");
-                require (device.messagesReceived == 10, "monitor must not echo MIDI");
+                require (device.messagesReceived == (card ? 13 : 10), "monitor must not echo MIDI");
                 dispatcher->runDispatchLoopUntil (200);
                 std::cout << "PASS: peer observed six patch reads, two exact writes, one part read, one multi dump and no MIDI echo\n";
                 return 0;
@@ -186,12 +206,13 @@ int main (int argc, char** argv)
 
     using ambika_plugin::stock_ambika::Firmware;
     const bool yam = mode == "--yam";
+    const bool card = mode == "--card";
     const int testedOffset = yam ? 105 : 3;
     const juce::String testedName = yam ? "Filter cutoff tracking" : "Oscillator 1 tune";
     const auto expectedFirmware = yam ? Firmware::yam : Firmware::stock;
     juce::ChildProcess peer;
     const auto executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-    require (peer.start (juce::StringArray { executable.getFullPathName(), yam ? "--peer-yam" : "--peer" }), "start virtual MIDI peer");
+    require (peer.start (juce::StringArray { executable.getFullPathName(), yam ? "--peer-yam" : card ? "--peer-card" : "--peer" }), "start virtual MIDI peer");
     int panelTune = 0, panelVolume = 0;
     auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2, {}, {}, {
         [&] (int part, int offset, Firmware firmware) -> std::optional<int>
@@ -307,6 +328,29 @@ int main (int argc, char** argv)
     combo ("Ambika backup type").setSelectedId (4, juce::sendNotificationSync);
     click ("Capture backup");
     require (runUntil ([&] { return labelContains ("Backup complete."); }), "multi capture completes after all thirteen frames");
+    if (card)
+    {
+        combo ("Ambika backup type").setSelectedId (3, juce::sendNotificationSync);
+        click ("Recall SD slot");
+        juce::AlertWindow* alert = nullptr;
+        require (runUntil ([&]
+        {
+            for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+                if (auto* found = dynamic_cast<juce::AlertWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+                {
+                    alert = found;
+                    return true;
+                }
+            return false;
+        }), "the card recall confirmation is visible");
+        alert->getComboBoxComponent ("bank")->setSelectedItemIndex (25, juce::dontSendNotification);
+        alert->getTextEditor ("slot")->setText ("127");
+        alert->exitModalState (1);
+        require (runUntil ([&] { return labelContains ("Card recall sent."); }),
+                 "card slot recall follows a fresh whole-multi routing check");
+        require (peer.waitForProcessToFinish (2000), "peer receives the scheduled card recall before disconnect");
+        std::cout << "PASS: JUCE SD slot confirmation, fresh routing read, Bank Select and Program Change\n";
+    }
     click ("Disconnect");
     require (peer.waitForProcessToFinish (2000), "virtual peer exits after restore");
     std::cout << peer.readAllProcessOutput();

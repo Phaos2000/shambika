@@ -30,6 +30,10 @@ The **Copy patch controls** and **Send Shambika patch controls** actions transfe
 3. To restore, first select the target part or **Multi** for all six active parts. Click **Load backup**, select a matching file, and review the destination.
 4. Click **Send to hardware** to replace active data. The dialog reads back the transferred object or objects and compares all bytes.
 
+## Recall an existing SD card slot
+
+Select **Program** or **Multi**, then click **Recall SD slot**. Choose a bank from A through Z and a slot from 000 through 127. Program recall rereads the active multi and proceeds only when the selected part can receive the Program Change without affecting another part. Multi recall targets all six parts. Enable Program Change reception on the Ambika before using recall. A recall sends Bank Select and Program Change. The controller reports no slot-load acknowledgement, so use a fresh read to see the active settings after recall.
+
 A program includes its patch and part data. A multi includes global settings and the six active patch/part pairs. These transfers address active memory. Use the Ambika's own storage controls to save a slot on its card. Stock SysEx has no transaction identifier or atomic multi-object write. A disconnect during transfer can leave partial changes, so capture the active setup before replacing it. Use a dedicated MIDI input and avoid front-panel dumps during an exchange.
 
 The YAM profile adds its waveforms, hardware notch mode, and cutoff velocity and tracking controls. It translates YAM waveforms for Shambika. Hardware-only filter modes stay available in the hardware dialog. The selected firmware is saved with the project and can be changed while disconnected. Use backups from the same firmware profile. Shambika's YAM file import setting remains independent.

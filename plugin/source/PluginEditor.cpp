@@ -79,6 +79,18 @@ namespace ambika_plugin
                             {
                                 return hardwareMidiGeneration == audioProcessor.hardwareMidiStateGeneration()
                                     && applyStockParameter (audioProcessor.parameters(), part, offset, value);
+                            },
+                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+                                -> std::optional<stock_ambika::Patch>
+                            {
+                                if (hardwareMidiGeneration != audioProcessor.hardwareMidiStateGeneration())
+                                    return {};
+                                return captureStockControls (audioProcessor.parameters(), part, object, hardware);
+                            },
+                            [this] (int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+                            {
+                                return hardwareMidiGeneration == audioProcessor.hardwareMidiStateGeneration()
+                                    && applyStockControls (audioProcessor.parameters(), part, object, hardware);
                             }
                         });
                     hardwareMidi->centreAroundComponent (this, hardwareMidi->getWidth(), hardwareMidi->getHeight());

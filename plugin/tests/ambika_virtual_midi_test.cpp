@@ -196,6 +196,20 @@ int main (int argc, char** argv)
             require (part == 2 && (offset == 3 || offset == 112), "copy targets the matching synth part and control");
             (offset == 3 ? panelTune : panelVolume) = value;
             return true;
+        },
+        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware)
+            -> std::optional<ambika_plugin::stock_ambika::Patch>
+        {
+            require (part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped send targets part 3 patch controls");
+            auto updated = hardware;
+            updated[3] = static_cast<uint8_t> (panelTune);
+            return updated;
+        },
+        [&] (int part, ambika_plugin::stock_ambika::Object object, const ambika_plugin::stock_ambika::Patch& hardware)
+        {
+            require (part == 2 && object == ambika_plugin::stock_ambika::Object::patch, "grouped copy targets part 3 patch controls");
+            panelTune = static_cast<int8_t> (hardware[3]);
+            return true;
         }
     });
     auto& panel = *dialog->getContentComponent();
@@ -254,10 +268,10 @@ int main (int argc, char** argv)
     combo ("Stock Ambika parameter").setSelectedId (4, juce::sendNotificationSync);
     click ("Read patch");
     require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
-    click ("Copy readback to Shambika");
+    click ("Copy patch controls to Shambika");
     require (panelTune == 5, "hardware readback copies into the synth control");
     panelTune = -23;
-    click ("Send Shambika value");
+    click ("Send Shambika patch controls");
     require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
     require (runUntil ([&] { return labelContains ("Hardware Oscillator 1 tune -31"); }), "incoming NRPN appears in the monitor");
     click ("Read patch");

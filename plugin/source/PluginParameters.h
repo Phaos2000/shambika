@@ -6,6 +6,7 @@
 
 #include "engine.h"
 #include "parameters.h"
+#include "AmbikaHardwareMidi.h"
 #include <optional>
 
 namespace ambika_plugin
@@ -69,6 +70,10 @@ namespace ambika_plugin
 
     std::optional<int> readStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset);
     bool applyStockParameter (juce::AudioProcessorValueTreeState&, int part, int offset, int value);
+
+    std::optional<stock_ambika::Patch> captureStockControls (
+        juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch& hardware);
+    bool applyStockControls (juce::AudioProcessorValueTreeState&, int part, stock_ambika::Object, const stock_ambika::Patch&);
 
     juce::String noteName (int note);
 }

@@ -1,7 +1,6 @@
 // Modified 2026 by Phaos: changed for Shambika (see the git history for details).
 
 #include "PluginParameters.h"
-#include "AmbikaHardwareMidi.h"
 #include "Extras.h"
 
 namespace ambika_plugin
@@ -283,6 +282,49 @@ namespace ambika_plugin
             param->setValueNotifyingHost (normalized);
             param->endChangeGesture();
         }
+        return true;
+    }
+
+    std::optional<stock_ambika::Patch> captureStockControls (
+        juce::AudioProcessorValueTreeState& state, int part, stock_ambika::Object object, const stock_ambika::Patch& hardware)
+    {
+        if (object != stock_ambika::Object::patch && object != stock_ambika::Object::part)
+            return {};
+        auto updated = hardware;
+        for (const auto& field : stock_ambika::parameters)
+        {
+            if (field.object() != object || stockParameterInfo (field.offset) == nullptr)
+                continue;
+            const auto value = readStockParameter (state, part, field.offset);
+            if (! value)
+                return {};
+            updated[field.payloadOffset()] = static_cast<uint8_t> (*value);
+        }
+        return updated;
+    }
+
+    bool applyStockControls (juce::AudioProcessorValueTreeState& state, int part, stock_ambika::Object object,
+                             const stock_ambika::Patch& hardware)
+    {
+        if (part < 0 || part >= kNumParts
+            || (object != stock_ambika::Object::patch && object != stock_ambika::Object::part))
+            return false;
+        // Validate every control before changing any host parameter.
+        for (const auto& field : stock_ambika::parameters)
+        {
+            if (field.object() != object)
+                continue;
+            const auto* info = stockParameterInfo (field.offset);
+            if (info == nullptr)
+                continue;
+            const int value = field.decode (hardware[field.payloadOffset()]);
+            if (! field.accepts (value) || value < info->min_value || value > info->max_value
+                || state.getParameter (partParameterId (part, *info)) == nullptr)
+                return false;
+        }
+        for (const auto& field : stock_ambika::parameters)
+            if (field.object() == object && stockParameterInfo (field.offset) != nullptr)
+                applyStockParameter (state, part, field.offset, field.decode (hardware[field.payloadOffset()]));
         return true;
     }
 }

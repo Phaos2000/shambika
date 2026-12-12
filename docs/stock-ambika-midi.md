@@ -21,6 +21,8 @@ Patch controls cover the stock firmware's oscillators, mixer, filters, envelope 
 
 Read the patch or part data first. **Copy readback to Shambika** applies the selected hardware value to the same numbered Shambika part. **Send Shambika value** reads the selected control from Shambika and uses the same hardware preflight and verification as **Send value**. Shambika-only values and hardware-only modes are rejected. An incoming knob message updates the monitor. Copy and send remain explicit.
 
+The **Copy patch controls** and **Send Shambika patch controls** actions transfer every compatible control for the selected part. The part-data actions use the same process for the selectable part settings. A grouped transfer requires every shared control value to be representable. Sends preserve the hardware's second filter, reserved bytes and sequence data. Use backup capture and restore to transfer the sequence data itself.
+
 ## Back up and restore active hardware
 
 1. Select **Patch**, **Sequence**, **Program**, **Multi** or **Part data**, then click **Capture backup**.

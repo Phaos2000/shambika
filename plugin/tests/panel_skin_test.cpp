@@ -457,6 +457,31 @@ int main()
                && ! ambika_plugin::applyStockParameter (state, 2, 104, 1)
                && ! ambika_plugin::readStockParameter (state, 6, 3),
                "CHAIN, reserved patch bytes and invalid parts cannot be copied into Shambika");
+        using ambika_plugin::stock_ambika::Object;
+        ambika_plugin::stock_ambika::Patch templateBytes {};
+        templateBytes[30] = 0x81;
+        templateBytes[19] = 17;
+        templateBytes[104] = 0xf1;
+        const auto patchControls = ambika_plugin::captureStockControls (state, 2, Object::patch, templateBytes);
+        check (patchControls && (*patchControls)[3] == 233 && (*patchControls)[30] == 0x81 && (*patchControls)[104] == 0xf1 && (*patchControls)[19] == 17,
+               "grouped patch export preserves reserved bytes and the hardware-only second filter");
+        templateBytes[40] = 0xa5;
+        const auto partControls = ambika_plugin::captureStockControls (state, 2, Object::part, templateBytes);
+        check (partControls && (*partControls)[2] == 231 && (*partControls)[40] == 0xa5,
+               "grouped part export preserves the hardware's sequence data");
+        if (partControls)
+        {
+            auto invalid = *partControls;
+            invalid[0] = 99;
+            invalid[15] = 4;
+            const auto originalVolume = ambika_plugin::readStockParameter (state, 3, 112);
+            check (! ambika_plugin::applyStockControls (state, 3, Object::part, invalid)
+                   && ambika_plugin::readStockParameter (state, 3, 112) == originalVolume,
+                   "a hardware-only mode rejects grouped panel import before applying other values");
+            check (ambika_plugin::applyStockControls (state, 3, Object::part, *partControls)
+                   && ambika_plugin::readStockParameter (state, 3, 114) == -25,
+                   "supported part controls import into the selected Shambika part");
+        }
     }
 
     // Old Pixel colours are applied only as display/LED overrides to the

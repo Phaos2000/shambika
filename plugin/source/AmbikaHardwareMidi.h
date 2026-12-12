@@ -217,12 +217,28 @@ namespace ambika_plugin::stock_ambika
         std::optional<Frame> editParameter (int offset, int value, uint64_t now)
         {
             const auto* parameter = findParameter (offset);
-            if (! snapshot || (phase != State::ready && phase != State::verified) || ! canRequest (now)
-                || parameter == nullptr || parameter->object() != target || ! parameter->accepts (value)
-                || static_cast<uint8_t> (value) == (*snapshot)[parameter->payloadOffset()])
+            if (! snapshot || parameter == nullptr || parameter->object() != target || ! parameter->accepts (value))
                 return {};
-            requestedOffset = parameter->payloadOffset();
-            requestedValue = static_cast<uint8_t> (value);
+            auto candidate = *snapshot;
+            candidate[parameter->payloadOffset()] = static_cast<uint8_t> (value);
+            return editControls (candidate, now);
+        }
+
+        std::optional<Frame> editControls (const Patch& candidate, uint64_t now)
+        {
+            if (! snapshot || (phase != State::ready && phase != State::verified) || ! canRequest (now)
+                || candidate == *snapshot)
+                return {};
+            const int base = target == Object::part ? static_cast<int> (ambika_format::kPatchSize) : 0;
+            for (size_t i = 0; i < candidate.size(); ++i)
+            {
+                if (candidate[i] == (*snapshot)[i])
+                    continue;
+                const auto* field = findParameter (base + static_cast<int> (i));
+                if (i >= payloadSize() || field == nullptr || field->object() != target || ! field->accepts (field->decode (candidate[i])))
+                    return {};
+            }
+            expected = candidate;
             return request (State::checking, now);
         }
 
@@ -250,8 +266,6 @@ namespace ambika_plugin::stock_ambika
                     phase = State::changed;
                     return {};
                 }
-                expected = observed;
-                expected[requestedOffset] = requestedValue;
                 phase = State::settling;
                 deadline = now + kWriteSettleMs;
                 return objectFrame (target, part, std::span (expected).first (payloadSize()));
@@ -295,8 +309,6 @@ namespace ambika_plugin::stock_ambika
         State phase = State::idle;
         std::optional<Patch> snapshot;
         Patch expected {};
-        uint8_t requestedValue = 0;
-        size_t requestedOffset = 0;
         Object target = Object::patch;
         int part = 0;
         uint64_t deadline = 0, quietUntil = 0;

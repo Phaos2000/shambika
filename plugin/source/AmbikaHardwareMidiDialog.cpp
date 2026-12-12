@@ -33,7 +33,7 @@ namespace ambika_plugin
                          &inputBox, &outputBox, &partBox, &channelBox, &connectButton, &refreshButton,
                          &readButton, &writeButton, &restoreButton, &editValue, &parameterBox,
                          &patchLabel, &monitorLabel, &status, &patchValues, &dumpBox, &captureButton,
-                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus, &copyToPanel, &sendPanelValue })
+                         &saveButton, &loadButton, &sendDumpButton, &dumpStatus, &copyToPanel, &sendPanelValue, &copyControlsToPanel, &sendPanelControls })
                     addAndMakeVisible (*component);
 
                 inputBox.setTitle ("Ambika MIDI input");
@@ -138,6 +138,38 @@ namespace ambika_plugin
                 copyToPanel.setVisible (static_cast<bool> (panelAccess.apply));
                 sendPanelValue.setVisible (static_cast<bool> (panelAccess.read));
 
+                copyControlsToPanel.onClick = [this]
+                {
+                    if (! copyControlsToPanel.isEnabled() || ! transfer.patch())
+                        return;
+                    const bool copied = panelAccess.applyControls (
+                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch());
+                    status.setText (copied ? "Copied controls to Shambika Part " + juce::String (partBox.getSelectedId()) + "."
+                                           : "A hardware control value has no equivalent in Shambika.",
+                                    juce::dontSendNotification);
+                };
+                sendPanelControls.onClick = [this]
+                {
+                    if (! sendPanelControls.isEnabled() || ! transfer.patch())
+                        return;
+                    const auto values = panelAccess.readControls (
+                        partBox.getSelectedId() - 1, transfer.object(), *transfer.patch());
+                    if (! values)
+                    {
+                        status.setText ("A Shambika control value is unavailable on stock Ambika.", juce::dontSendNotification);
+                        return;
+                    }
+                    if (auto request = transfer.editControls (*values, nowMs()))
+                    {
+                        send (request);
+                        updateStatus();
+                    }
+                    else
+                        status.setText ("The Shambika controls match the hardware readback.", juce::dontSendNotification);
+                };
+                copyControlsToPanel.setVisible (static_cast<bool> (panelAccess.applyControls));
+                sendPanelControls.setVisible (static_cast<bool> (panelAccess.readControls));
+
                 dumpBox.setTitle ("Stock Ambika backup type");
                 const std::array<const char*, 5> dumpNames { "Patch", "Sequence", "Program", "Multi", "Part data" };
                 for (size_t i = 0; i < dumpNames.size(); ++i)
@@ -171,7 +203,7 @@ namespace ambika_plugin
                 inputBox.onChange = [this] { publishConfiguration(); };
                 outputBox.onChange = [this] { publishConfiguration(); };
                 updateStatus();
-                setSize (560, 570);
+                setSize (560, panelAccess.readControls || panelAccess.applyControls ? 605 : 570);
             }
 
             ~HardwareMidiControls() override { disconnect(); }
@@ -206,6 +238,13 @@ namespace ambika_plugin
                     copyToPanel.setBounds (panelActions.removeFromLeft (215));
                     panelActions.removeFromLeft (8);
                     sendPanelValue.setBounds (panelActions.removeFromLeft (215));
+                }
+                if (panelAccess.readControls || panelAccess.applyControls)
+                {
+                    auto controls = row();
+                    copyControlsToPanel.setBounds (controls.removeFromLeft (245));
+                    controls.removeFromLeft (8);
+                    sendPanelControls.setBounds (controls.removeFromLeft (245));
                 }
                 auto feedback = row();
                 patchLabel.setBounds (feedback.removeFromLeft (200));
@@ -523,6 +562,11 @@ namespace ambika_plugin
                 editValue.setEnabled (editable);
                 copyToPanel.setEnabled (editable && static_cast<bool> (panelAccess.apply));
                 sendPanelValue.setEnabled (editable && static_cast<bool> (panelAccess.read));
+                const juce::String objectName = parameter().object() == stock_ambika::Object::patch ? "patch" : "part";
+                copyControlsToPanel.setButtonText ("Copy " + objectName + " controls to Shambika");
+                sendPanelControls.setButtonText ("Send Shambika " + objectName + " controls");
+                copyControlsToPanel.setEnabled (editable && static_cast<bool> (panelAccess.applyControls));
+                sendPanelControls.setEnabled (editable && static_cast<bool> (panelAccess.readControls));
                 const auto& field = parameter();
                 writeButton.setEnabled (editable && juce::roundToInt (editValue.getValue()) != field.decode ((*patch)[field.payloadOffset()]));
                 restoreButton.setEnabled (editable && original && (*original)[field.payloadOffset()] != (*patch)[field.payloadOffset()]
@@ -571,6 +615,7 @@ namespace ambika_plugin
             std::function<void (HardwareMidiConfiguration)> configurationChanged;
             HardwareMidiPanelAccess panelAccess;
             juce::TextButton copyToPanel { "Copy readback to Shambika" }, sendPanelValue { "Send Shambika value" };
+            juce::TextButton copyControlsToPanel, sendPanelControls;
             juce::ComboBox inputBox, outputBox, partBox, channelBox, parameterBox, dumpBox;
             juce::TextButton captureButton { "Capture backup" }, saveButton { "Save backup" };
             juce::TextButton loadButton { "Load backup" }, sendDumpButton { "Send to hardware" };

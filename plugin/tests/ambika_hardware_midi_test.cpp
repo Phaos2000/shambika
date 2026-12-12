@@ -194,6 +194,25 @@ int main()
     require (dumps.state() == DumpState::verified && dumps.captured() == stockMulti,
              "multi restore verifies all settings and all six active parts");
 
+    PatchExchange controls;
+    controls.read (5, 0);
+    controls.receive (firmwareReply (original), 10);
+    auto section = original;
+    section[3] = static_cast<uint8_t> (-23);
+    section[17] = 43;
+    auto invalidSection = section;
+    invalidSection[104] ^= 1;
+    require (! controls.editControls (invalidSection, 170), "a grouped write cannot change reserved bytes");
+    invalidSection = section;
+    invalidSection[0] = 255;
+    require (! controls.editControls (invalidSection, 170), "a grouped write cannot send an unsupported oscillator");
+    require (bytes (controls.editControls (section, 170)) == request, "grouped write uses the selected part preflight");
+    require (bytes (controls.receive (firmwareReply (original), 200)) == firmwareReply (section, 5),
+             "one grouped write changes only the prepared controls");
+    require (bytes (controls.tick (350)) == request, "grouped write requests full verification");
+    controls.receive (firmwareReply (section), 370);
+    require (controls.state() == State::verified, "grouped controls are verified byte for byte");
+
     ParameterMonitor monitor;
     require (! monitor.receive (38, 31), "orphan NRPN value ignored");
     monitor.receive (99, 0);

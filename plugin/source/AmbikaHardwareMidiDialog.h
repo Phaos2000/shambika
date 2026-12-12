@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AmbikaHardwareMidi.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -21,6 +23,8 @@ namespace ambika_plugin
     {
         std::function<std::optional<int> (int part, int offset)> read;
         std::function<bool (int part, int offset, int value)> apply;
+        std::function<std::optional<stock_ambika::Patch> (int, stock_ambika::Object, const stock_ambika::Patch&)> readControls;
+        std::function<bool (int, stock_ambika::Object, const stock_ambika::Patch&)> applyControls;
     };
 
     std::unique_ptr<juce::DialogWindow> createAmbikaHardwareMidiDialog (

@@ -35,10 +35,10 @@ jobs:
           $patch = Join-Path $env:RUNNER_TEMP 'panel.patch'
           $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../panel.patch.b64').Path)
           [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '0996A6F80DE59CEB3E0C6478EBE7F73B603C5DF9A949FC8AF236AB4D48761515') { throw 'Unexpected patch bytes' }
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne 'BB2972F0D04D44B86D8D52CDC160C8613393E554559B9420B8F30CC617F10C47') { throw 'Unexpected patch bytes' }
           git apply --cached $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((git write-tree).Trim() -ne '91f4f17d7a323854f0486ec68efa5f427ca899f2') { throw 'Unexpected Panel source tree' }
+          if ((git write-tree).Trim() -ne '9acf57212890a1087225b60c8aaffd8c3eada7c3') { throw 'Unexpected Panel source tree' }
           git checkout-index --force --all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Configure the Panel render fixtures

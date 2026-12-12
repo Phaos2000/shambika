@@ -35,28 +35,41 @@ jobs:
           $patch = Join-Path $env:RUNNER_TEMP 'panel.patch'
           $encoded = [IO.File]::ReadAllText((Resolve-Path -LiteralPath '../panel.patch.b64').Path)
           [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '08D6AAF4B695D0541CFF97241EAB1E1F42B142CF595C5040184A2EBD48CF080C') { throw 'Unexpected patch bytes' }
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash -ne '59B2BD98D4C7B0B36DB78EECD351D016DA26636C055A97D6E97C4E2ABCA97BB7') { throw 'Unexpected patch bytes' }
           git apply --cached $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((git write-tree).Trim() -ne 'e281d86e4cced154a1f400ea008b48c167fdc505') { throw 'Unexpected Panel source tree' }
+          if ((git write-tree).Trim() -ne 'e299cb6d1ad1809abf3812f1159984cca55eb577') { throw 'Unexpected Panel source tree' }
           git checkout-index --force --all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build the Windows render fixtures
+      - name: Build the Panel snapshot fixture
         working-directory: shambika
         shell: pwsh
         run: |
           cmake -S plugin -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --parallel 2 --target ambika_editor_snapshot ambika_panel_skin_test
+          cmake --build build --config Release --parallel 2 --target ambika_editor_snapshot
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Render and verify the Panel and Pixel colours
+      - name: Render the six parts at all four sizes
+        id: part_colours
+        continue-on-error: true
         working-directory: shambika
         shell: pwsh
         run: |
           & 'build/ambika_editor_snapshot_artefacts/Release/ambika_editor_snapshot.exe' 'build/part-colours-render' --panel-part-colours
-          $partExit = $LASTEXITCODE
-          ctest --test-dir build -C Release -R '^ambika_panel_skin$' --output-on-failure --no-tests=error
-          if ($partExit -or $LASTEXITCODE) { exit 1 }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the Panel and Pixel skin fixture
+        working-directory: shambika
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2 --target ambika_panel_skin_test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the skin colours, hit targets and header glyphs
+        working-directory: shambika
+        shell: pwsh
+        run: ctest --test-dir build -C Release -R '^ambika_panel_skin$' --output-on-failure --no-tests=error
+      - name: Require passing part colour renders
+        if: steps.part_colours.outcome == 'failure'
+        run: exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

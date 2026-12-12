@@ -127,6 +127,7 @@ namespace ambika_plugin
                     auto message = dump.restore (dumpType(), partBox.getSelectedId(), backupBytes(), nowMs());
                     if (! message)
                         return;
+                    loadedBackup.reset();
                     transfer.reset (nowMs());
                     original.reset();
                     send (message);
@@ -294,7 +295,7 @@ namespace ambika_plugin
                         const auto frame = stock_ambika::objectFrame (object.type, object.alias, std::span (object.data).first (object.size()));
                         bytes.append (frame.bytes.data(), frame.size);
                     }
-                    const bool saved = bytes.getSize() != 0 && file.withFileExtension (".syx").replaceWithData (bytes.getData(), bytes.getSize());
+                    const bool saved = bytes.getSize() != 0 && file.replaceWithData (bytes.getData(), bytes.getSize());
                     dumpStatus.setText (saved ? "Backup saved." : "Could not save the backup.", juce::dontSendNotification);
                     return;
                 }

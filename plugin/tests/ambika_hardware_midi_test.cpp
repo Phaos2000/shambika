@@ -141,7 +141,8 @@ int main()
 
     using DumpState = DumpExchange::State;
     // The layout below is stock Storage::ForEachObject's response to 0x14.
-    const auto stockMulti = dumpLayout (Object::multi);
+    auto stockMulti = dumpLayout (Object::multi);
+    stockMulti.front().data[24] = 120;
     require (stockMulti.size() == 13 && stockMulti[0].type == Object::multi
           && stockMulti[1].type == Object::patch && stockMulti[1].alias == 1
           && stockMulti[12].type == Object::part && stockMulti[12].alias == 6,
@@ -169,6 +170,10 @@ int main()
         backup.insert (backup.end(), reply.bytes.begin(), reply.bytes.begin() + reply.size);
     }
     require (dumps.state() == DumpState::ready && dumps.captured() == stockMulti, "multi captures all thirteen messages");
+    auto unusableClock = backup;
+    const auto zeroBpm = objectFrame (Object::multi, 0, std::array<uint8_t, 56> {});
+    std::copy_n (zeroBpm.bytes.begin(), zeroBpm.size, unusableClock.begin());
+    require (! dumps.restore (Object::multi, 1, unusableClock, 1700), "valid checksum does not permit an invalid multi clock");
     auto damaged = backup;
     damaged.back() = 0;
     require (! dumps.restore (Object::multi, 1, damaged, 1700), "a malformed file sends no writes");

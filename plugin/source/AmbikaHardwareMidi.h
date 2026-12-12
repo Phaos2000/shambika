@@ -358,6 +358,9 @@ namespace ambika_plugin::stock_ambika
             const size_t frameSize = 11 + 2 * object.size();
             if (frameSize > file.size() || ! decodeObject (file.first (frameSize), object))
                 return {};
+            // The controller indexes a groove table and divides by BPM in Multi::Touch.
+            if (object.type == Object::multi && (object.data[24] == 0 || object.data[25] > 5))
+                return {};
             file = file.subspan (frameSize);
         }
         if (! file.empty())

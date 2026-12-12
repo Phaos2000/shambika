@@ -530,7 +530,7 @@ namespace ambika_plugin
             const int markHeight = pixel::Canvas::logoHeight();
             const int wordWidth = pixel::Canvas::logoWordWidth ("SHAMBIKA", 2);
             logo.logoMark ((160 - markHeight) / 2, 0, skin.logoLook);
-            logo.logoWord ("SHAMBIKA", (160 - wordWidth) / 2, markHeight + 3, 2, skin.logoLook);
+            logo.logoWord ("SHAMBIKA", (160 - wordWidth) / 2, markHeight + 2, 2, skin.logoLook);
             sprites.logo = logo.toImage (zoom, skin.pixelColours);
 
             pixel::Canvas key (32, pixel::Canvas::buttonHeight);
@@ -2184,9 +2184,9 @@ namespace ambika_plugin
         gr.drawImageAt (sprites.logo, g.q (813), g.q (34));
         {
             Control c;
-            c.area = { g.q (813), g.q (34),
-                       sprites.logo.getWidth(),
-                       sprites.logo.getHeight() };
+            // Keep the about hit target independent of skin artwork dimensions.
+            // Its 32px height ends exactly where the SETUP strip begins.
+            c.area = { g.q (813), g.q (34), g.q (162), g.q (32) };
             c.label = "about";
            #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
             c.note = "click: about; shift-click: scope; ctrl-click: pixel theme";
@@ -4549,6 +4549,40 @@ namespace ambika_plugin
             out.push_back (item);
         }
     }
+
+   #if defined (AMBIKA_PANEL_SKIN_TEST_HOOKS)
+    void HardwarePanelView::collectHitTargets (std::vector<HitTarget>& out) const
+    {
+        const_cast<HardwarePanelView*> (this)->refresh();
+        out.clear();
+        out.reserve (controls.size());
+        for (const auto& control : controls)
+        {
+            HitTarget target;
+            target.label = control.label;
+            target.section = control.section;
+            target.fixedValue = control.fixedValue;
+            target.note = control.note;
+            target.description = control.description;
+            target.area = control.area;
+            target.cursorTarget = control.cursorTarget;
+            target.kind = static_cast<int> (control.kind);
+            target.keyStrip = control.keyStrip;
+            target.arrowStep = control.arrowStep;
+            target.listGroup = control.listGroup;
+            target.listEntry = control.listEntry;
+            target.presetRow = control.presetRow;
+            target.fixedText = control.fixedText;
+            target.nav = control.nav;
+            target.keyFace = control.keyFace;
+            target.hasParameter = control.param != nullptr;
+            target.hasClick = static_cast<bool> (control.onClick);
+            target.hasStep = static_cast<bool> (control.onStep);
+            target.hasValue = static_cast<bool> (control.valueOf);
+            out.push_back (target);
+        }
+    }
+   #endif
 
     juce::String HardwarePanelView::debugState() const
     {

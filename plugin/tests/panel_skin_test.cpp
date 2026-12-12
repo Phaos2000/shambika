@@ -74,8 +74,16 @@ namespace
     bool sameLayout (const std::vector<ambika_plugin::LayoutItem>& a,
                      const std::vector<ambika_plugin::LayoutItem>& b)
     {
+        const auto rectText = [] (const juce::Rectangle<int>& r)
+        {
+            return juce::String (r.getX()) + "," + juce::String (r.getY()) + ","
+                 + juce::String (r.getWidth()) + "," + juce::String (r.getHeight());
+        };
         if (a.size() != b.size())
+        {
+            std::cerr << "LAYOUT COUNT MISMATCH: " << a.size() << " vs " << b.size() << "\n";
             return false;
+        }
         for (size_t i = 0; i < a.size(); ++i)
         {
             const auto& x = a[i];
@@ -83,7 +91,54 @@ namespace
             if (x.kind != y.kind || x.group != y.group || x.id != y.id
                 || x.box != y.box || x.content != y.content || x.anchor != y.anchor
                 || x.hasClosingLine != y.hasClosingLine || x.layer != y.layer || x.onGrid != y.onGrid)
+            {
+                std::cerr << "LAYOUT MISMATCH AT " << i
+                          << ": kind " << static_cast<int> (x.kind) << "/" << static_cast<int> (y.kind)
+                          << ", group " << x.group.toStdString() << "/" << y.group.toStdString()
+                          << ", id " << x.id.toStdString() << "/" << y.id.toStdString()
+                          << ", box " << rectText (x.box).toStdString() << "/" << rectText (y.box).toStdString()
+                          << ", content " << rectText (x.content).toStdString() << "/" << rectText (y.content).toStdString()
+                          << ", anchor " << rectText (x.anchor).toStdString() << "/" << rectText (y.anchor).toStdString()
+                          << "\n";
                 return false;
+            }
+        }
+        return true;
+    }
+
+    bool sameHitTargets (const std::vector<ambika_plugin::HardwarePanelView::HitTarget>& a,
+                         const std::vector<ambika_plugin::HardwarePanelView::HitTarget>& b)
+    {
+        const auto rectText = [] (const juce::Rectangle<int>& r)
+        {
+            return juce::String (r.getX()) + "," + juce::String (r.getY()) + ","
+                 + juce::String (r.getWidth()) + "," + juce::String (r.getHeight());
+        };
+        if (a.size() != b.size())
+        {
+            std::cerr << "HIT TARGET COUNT MISMATCH: " << a.size() << " vs " << b.size() << "\n";
+            return false;
+        }
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            const auto& x = a[i];
+            const auto& y = b[i];
+            if (x.label != y.label || x.section != y.section || x.fixedValue != y.fixedValue
+                || x.note != y.note || x.description != y.description || x.area != y.area
+                || x.cursorTarget != y.cursorTarget || x.kind != y.kind || x.keyStrip != y.keyStrip
+                || x.arrowStep != y.arrowStep || x.listGroup != y.listGroup || x.listEntry != y.listEntry
+                || x.presetRow != y.presetRow || x.fixedText != y.fixedText || x.nav != y.nav
+                || x.keyFace != y.keyFace || x.hasParameter != y.hasParameter || x.hasClick != y.hasClick
+                || x.hasStep != y.hasStep || x.hasValue != y.hasValue)
+            {
+                std::cerr << "HIT TARGET MISMATCH AT " << i
+                          << ": section " << x.section.toStdString() << "/" << y.section.toStdString()
+                          << ", label " << x.label.toStdString() << "/" << y.label.toStdString()
+                          << ", area " << rectText (x.area).toStdString() << "/" << rectText (y.area).toStdString()
+                          << ", cursor " << rectText (x.cursorTarget).toStdString() << "/" << rectText (y.cursorTarget).toStdString()
+                          << ", kind " << x.kind << "/" << y.kind << "\n";
+                return false;
+            }
         }
         return true;
     }
@@ -371,10 +426,28 @@ int main()
 
     pixelView.setSizeQuarters (4, false);
     const auto pixelOneX = pixelView.renderImage();
-    std::vector<ambika_plugin::LayoutItem> pixelLayout;
-    pixelView.collectLayout (pixelLayout);
     check (imagesDiffer (firstOneX, pixelOneX), "Pixel changes visual treatment");
-    check (sameLayout (firstLayout, pixelLayout), "Pixel skin retains Panel geometry and hit targets");
+    std::vector<ambika_plugin::HardwarePanelView::HitTarget> panelHitTargets, pixelHitTargets;
+    firstView.collectHitTargets (panelHitTargets);
+    pixelView.collectHitTargets (pixelHitTargets);
+    check (sameHitTargets (panelHitTargets, pixelHitTargets),
+           "Pixel skin retains Panel geometry and hit targets");
+    check (firstView.countAccessible (juce::AccessibilityRole::button)
+           == pixelView.countAccessible (juce::AccessibilityRole::button),
+           "Pixel skin retains Panel accessibility control counts");
+
+    firstView.setSizeQuarters (8, false);
+    pixelView.setSizeQuarters (8, false);
+    std::vector<ambika_plugin::HardwarePanelView::HitTarget> panelHitTargets200, pixelHitTargets200;
+    firstView.collectHitTargets (panelHitTargets200);
+    pixelView.collectHitTargets (pixelHitTargets200);
+    check (sameHitTargets (panelHitTargets200, pixelHitTargets200),
+           "Pixel skin retains Panel geometry and hit targets at 200%");
+    check (firstView.countAccessible (juce::AccessibilityRole::button)
+           == pixelView.countAccessible (juce::AccessibilityRole::button),
+           "Pixel skin retains Panel accessibility controls at 200%");
+    firstView.setSizeQuarters (4, false);
+    pixelView.setSizeQuarters (4, false);
     check (writeImagePng (dataRoot.getChildFile ("pixel-100.png"), pixelOneX),
            "actual Pixel skin 100% screenshot is written");
     pixelView.setSizeQuarters (8, false);
@@ -488,7 +561,7 @@ int main()
     std::vector<ambika_plugin::LayoutItem> optionsLayout;
     optionsScreenshot.collectLayout (optionsLayout);
     const bool hasPanelSkinRow = std::any_of (optionsLayout.begin(), optionsLayout.end(),
-        [] (const auto& item) { return item.content == "PANEL SKIN"; });
+        [] (const auto& item) { return item.kind == ambika_plugin::LayoutItem::text && item.id == "PANEL SKIN"; });
     check (hasPanelSkinRow, "Panel Options screenshot contains the new PANEL SKIN row");
     check (writeImagePng (dataRoot.getChildFile ("panel-options.png"), optionsImage),
            "actual Panel Options screenshot is written for Help");

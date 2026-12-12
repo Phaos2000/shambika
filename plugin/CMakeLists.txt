@@ -1143,6 +1143,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			JUCE_WEB_BROWSER=0
 			JUCE_USE_CURL=0
 			AMBIKA_TEST_ISOLATED_PATHS=1
+			AMBIKA_PANEL_SKIN_TEST_HOOKS=1
 			"AMBIKA_TEST_DATA_ROOT=\"${CMAKE_CURRENT_BINARY_DIR}/panel-skin-test-data\""
 			"AMBIKA_PROGRAMS_DIR=\"${AMBIKA_ROOT}/controller/data/programs\""
 			"AMBIKA_EXAMPLE_SKINS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/resources/example-skins\"")

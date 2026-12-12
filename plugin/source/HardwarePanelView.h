@@ -108,6 +108,20 @@ namespace ambika_plugin
         // false if there is none or it is read-only.
         bool setAccessibleValue (const juce::String& title, double normalised);
 
+       #if defined (AMBIKA_PANEL_SKIN_TEST_HOOKS)
+        // Test-only view of the actual interaction regions, not the artwork
+        // rectangles recorded by collectLayout().
+        struct HitTarget
+        {
+            juce::String label, section, fixedValue, note, description;
+            juce::Rectangle<int> area, cursorTarget;
+            int kind = 0, keyStrip = -1, arrowStep = 0, listGroup = -1, listEntry = -1, presetRow = -1;
+            bool fixedText = false, nav = false, keyFace = false;
+            bool hasParameter = false, hasClick = false, hasStep = false, hasValue = false;
+        };
+        void collectHitTargets (std::vector<HitTarget>&) const;
+       #endif
+
     private:
         struct Geometry
         {

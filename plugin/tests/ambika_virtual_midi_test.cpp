@@ -1,0 +1,234 @@
+#include "AmbikaHardwareMidiDialog.h"
+
+#include <juce_audio_devices/juce_audio_devices.h>
+
+#include <array>
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <mutex>
+#include <vector>
+
+namespace
+{
+    void require (bool condition, const char* message)
+    {
+        if (! condition)
+        {
+            std::cerr << "FAIL: " << message << '\n';
+            std::exit (1);
+        }
+    }
+
+    using Patch = std::array<uint8_t, 112>;
+    constexpr std::array<uint8_t, 6> header { 0xf0, 0, 0x21, 2, 0, 4 };
+
+    class VirtualAmbika final : private juce::MidiInputCallback
+    {
+    public:
+        VirtualAmbika()
+        {
+            for (size_t part = 0; part < parts.size(); ++part)
+                for (size_t offset = 0; offset < parts[part].size(); ++offset)
+                    parts[part][offset] = static_cast<uint8_t> (part + offset);
+            receive = juce::MidiInput::createNewDevice ("Shambika QA to Ambika", this);
+            transmit = juce::MidiOutput::createNewDevice ("Shambika QA from Ambika");
+            require (receive != nullptr && transmit != nullptr, "open virtual MIDI endpoints");
+            receive->start();
+        }
+
+        ~VirtualAmbika() override { receive->stop(); }
+
+        void service()
+        {
+            std::vector<juce::MidiMessage> messages;
+            {
+                const std::scoped_lock lock (mutex);
+                messages.swap (pending);
+            }
+            for (const auto& message : messages)
+            {
+                ++messagesReceived;
+                const auto* data = message.getRawData();
+                const auto size = message.getRawDataSize();
+                require (size >= 11 && std::equal (header.begin(), header.end(), data), "stock SysEx frame");
+                require (data[7] == 3 && data[size - 1] == 0xf7, "address part 3 explicitly");
+                if (data[6] == 0x11)
+                {
+                    require (size == 11 && data[8] == 0 && data[9] == 0, "empty request checksum");
+                    reply (parts[2]);
+                    ++reads;
+                    continue;
+                }
+
+                require (data[6] == 1 && size == 235, "stock 112-byte patch write");
+                unsigned sum = 0;
+                Patch updated {};
+                for (size_t i = 0; i < updated.size(); ++i)
+                {
+                    require (data[8 + 2 * i] < 16 && data[9 + 2 * i] < 16, "valid write nibbles");
+                    updated[i] = static_cast<uint8_t> (16 * data[8 + 2 * i] + data[9 + 2 * i]);
+                    sum += updated[i];
+                    require (i == 3 || updated[i] == parts[2][i], "preserve every unrelated patch byte");
+                }
+                require (data[232] == ((sum >> 4) & 15) && data[233] == (sum & 15), "write checksum");
+                require (updated[3] == (writes == 0 ? 233 : 5), "signed tune byte and original restore");
+                parts[2] = updated;
+                ++writes;
+            }
+        }
+
+        void knob (int value)
+        {
+            parts[2][3] = static_cast<uint8_t> (value);
+            const std::array<std::pair<int, int>, 4> entry {{ { 99, 0 }, { 98, 3 }, { 6, 1 }, { 38, value & 127 } }};
+            for (const auto& [control, data] : entry)
+                transmit->sendMessageNow (juce::MidiMessage::controllerEvent (3, control, data));
+        }
+
+        std::array<Patch, 6> parts {};
+        int reads = 0, writes = 0, messagesReceived = 0;
+
+    private:
+        void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
+        {
+            const std::scoped_lock lock (mutex);
+            pending.push_back (m);
+        }
+
+        void reply (const Patch& patch)
+        {
+            std::vector<uint8_t> frame (header.begin(), header.end());
+            frame.insert (frame.end(), { 1, 0 });
+            unsigned sum = 0;
+            for (auto byte : patch)
+            {
+                frame.push_back (byte >> 4);
+                frame.push_back (byte & 15);
+                sum += byte;
+            }
+            frame.push_back ((sum >> 4) & 15);
+            frame.push_back (sum & 15);
+            frame.push_back (0xf7);
+            transmit->sendMessageNow (juce::MidiMessage (frame.data(), static_cast<int> (frame.size())));
+        }
+
+        std::mutex mutex;
+        std::vector<juce::MidiMessage> pending;
+        std::unique_ptr<juce::MidiInput> receive;
+        std::unique_ptr<juce::MidiOutput> transmit;
+    };
+
+    template <class T, class Match>
+    T& find (juce::Component& parent, Match&& matches)
+    {
+        for (auto* child : parent.getChildren())
+            if (auto* typed = dynamic_cast<T*> (child); typed != nullptr && matches (*typed))
+                return *typed;
+        require (false, "find the real hardware dialog control");
+        std::abort();
+    }
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto* dispatcher = juce::MessageManager::getInstance();
+    if (argc == 2 && juce::String (argv[1]) == "--peer")
+    {
+        VirtualAmbika device;
+        const auto original = device.parts;
+        int cyclesAfterEdit = 0;
+        for (int cycle = 0; cycle < 1800; ++cycle)
+        {
+            dispatcher->runDispatchLoopUntil (10);
+            device.service();
+            if (device.reads == 3 && device.writes == 1 && ++cyclesAfterEdit == 30)
+                device.knob (-31);
+            if (device.reads == 6)
+            {
+                require (device.writes == 2 && device.parts == original, "every patch restored");
+                require (device.messagesReceived == 8, "monitor must not echo MIDI");
+                dispatcher->runDispatchLoopUntil (200);
+                std::cout << "PASS: peer observed six addressed reads, two exact writes, and no MIDI echo\n";
+                return 0;
+            }
+        }
+        require (false, "complete the peer exchange before timeout");
+    }
+
+    juce::ChildProcess peer;
+    const auto executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    require (peer.start (juce::StringArray { executable.getFullPathName(), "--peer" }), "start virtual MIDI peer");
+    auto dialog = ambika_plugin::createAmbikaHardwareMidiDialog (2);
+    auto& panel = *dialog->getContentComponent();
+    const auto runUntil = [&] (const auto& predicate)
+    {
+        for (int cycle = 0; cycle < 300; ++cycle)
+        {
+            dispatcher->runDispatchLoopUntil (10);
+            if (predicate())
+                return true;
+        }
+        return false;
+    };
+    const auto combo = [&] (const char* title) -> juce::ComboBox&
+    {
+        return find<juce::ComboBox> (panel, [title] (auto& c) { return c.getTitle() == title; });
+    };
+    const auto selectPort = [] (juce::ComboBox& box, const char* name)
+    {
+        for (int i = 0; i < box.getNumItems(); ++i)
+            if (box.getItemText (i) == name)
+            {
+                box.setSelectedItemIndex (i, juce::dontSendNotification);
+                return;
+            }
+        require (false, "enumerate the matching virtual port");
+    };
+    const auto click = [&] (const char* label)
+    {
+        auto& button = find<juce::TextButton> (panel, [label] (auto& b) { return b.getButtonText() == label; });
+        require (runUntil ([&] { return button.isEnabled(); }), label);
+        button.onClick();
+    };
+    const auto labelContains = [&] (const char* text)
+    {
+        for (auto* child : panel.getChildren())
+            if (const auto* label = dynamic_cast<juce::Label*> (child); label && label->getText().contains (text))
+                return true;
+        return false;
+    };
+
+    const auto deviceExists = [] (const auto& list, const char* name)
+    {
+        return std::any_of (list.begin(), list.end(), [name] (const auto& port) { return port.name == name; });
+    };
+    require (runUntil ([&]
+    {
+        return deviceExists (juce::MidiInput::getAvailableDevices(), "Shambika QA from Ambika")
+            && deviceExists (juce::MidiOutput::getAvailableDevices(), "Shambika QA to Ambika");
+    }), "discover the peer's CoreMIDI endpoints");
+    click ("Refresh ports");
+    selectPort (combo ("Ambika MIDI input"), "Shambika QA from Ambika");
+    selectPort (combo ("Ambika MIDI output"), "Shambika QA to Ambika");
+    click ("Connect");
+    combo ("Ambika controller monitor channel").setSelectedId (3);
+    combo ("Stock patch parameter").setSelectedId (4, juce::sendNotificationSync);
+    click ("Read patch");
+    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune 5"); }), "initial read reaches the real dialog");
+    auto& resonance = find<juce::Slider> (panel, [] (auto&) { return true; });
+    resonance.setValue (-23, juce::sendNotificationSync);
+    click ("Send value");
+    require (runUntil ([&] { return labelContains ("Verified."); }), "verified edit");
+    require (runUntil ([&] { return labelContains ("Hardware Oscillator 1 tune -31"); }), "incoming NRPN appears in the monitor");
+    click ("Read patch");
+    require (runUntil ([&] { return labelContains ("Readback Oscillator 1 tune -31"); }), "fresh read after simulated knob edit");
+    click ("Restore original");
+    require (runUntil ([&] { return labelContains ("Verified."); }), "verified restore");
+    click ("Disconnect");
+    require (peer.waitForProcessToFinish (2000), "virtual peer exits after restore");
+    std::cout << peer.readAllProcessOutput();
+    require (peer.getExitCode() == 0, "virtual peer checks pass");
+    std::cout << "PASS: JUCE virtual MIDI dialog read, edit, readback, NRPN and restore\n";
+}

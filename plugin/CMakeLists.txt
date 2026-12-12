@@ -303,6 +303,9 @@ endif()
 # --- Tests -------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+	add_executable(ambika_hardware_midi_test tests/ambika_hardware_midi_test.cpp)
+	target_include_directories(ambika_hardware_midi_test PRIVATE source)
+	add_test(NAME ambika_hardware_midi COMMAND ambika_hardware_midi_test)
 	find_package(Threads REQUIRED)
 	add_executable(ambika_root_mailbox_test tests/root_mailbox_test.cpp)
 	target_link_libraries(ambika_root_mailbox_test PRIVATE Threads::Threads)
@@ -771,6 +774,7 @@ if(AMBIKA_BUILD_PLUGIN)
 		source/PresetManager.cpp
 		source/PresetManager.h
 		source/PluginEditor.cpp
+		source/AmbikaHardwareMidiDialog.cpp
 		source/PluginEditor.h
 		source/PanelSkinManager.cpp
 		source/PanelSkinManager.h
@@ -904,6 +908,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
 			source/PanelSkinManager.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -965,6 +970,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PixelGfx.cpp
 			source/PluginEditor.cpp
 			source/PanelSkinManager.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -991,6 +997,18 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			juce::juce_recommended_config_flags)
 
 		# Development tool: renders the editor pages to PNG (not a test).
+		if(APPLE)
+			juce_add_console_app(ambika_virtual_midi_test PRODUCT_NAME "ambika_virtual_midi_test")
+			target_sources(ambika_virtual_midi_test PRIVATE
+				tests/ambika_virtual_midi_test.cpp source/AmbikaHardwareMidiDialog.cpp source/AmbikaImport.cpp)
+			target_include_directories(ambika_virtual_midi_test PRIVATE source)
+			target_compile_definitions(ambika_virtual_midi_test PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1
+				JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+			target_link_libraries(ambika_virtual_midi_test PRIVATE ambika_engine juce::juce_audio_utils)
+			add_test(NAME ambika_virtual_midi COMMAND ambika_virtual_midi_test)
+			set_tests_properties(ambika_virtual_midi PROPERTIES TIMEOUT 30)
+		endif()
+
 		juce_add_console_app(ambika_editor_snapshot PRODUCT_NAME "ambika_editor_snapshot")
 		target_sources(ambika_editor_snapshot PRIVATE
 			tests/editor_snapshot.cpp
@@ -1003,6 +1021,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
 			source/PanelSkinManager.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp
@@ -1038,6 +1057,7 @@ target_compile_definitions(AmbikaPlugin PUBLIC
 			source/PresetManager.cpp
 			source/PluginEditor.cpp
 			source/PanelSkinManager.cpp
+			source/AmbikaHardwareMidiDialog.cpp
 			source/PixelFaceplateView.cpp
 			source/HardwarePanelView.cpp
 			source/InfoOverlay.cpp

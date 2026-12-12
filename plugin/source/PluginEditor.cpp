@@ -2,6 +2,7 @@
 
 #include "PluginEditor.h"
 
+#include "AmbikaHardwareMidiDialog.h"
 #include "HardwarePanelView.h"
 #include "PanelSkinManager.h"
 #if defined (AMBIKA_ENABLE_PIXEL_LEGACY_TESTS)
@@ -54,6 +55,17 @@ namespace ambika_plugin
         current->setHostPixelScale (appliedPixelScale);
         current->fitToScreen();
         juce::Component::SafePointer<AmbikaAudioProcessorEditor> safe (this);
+        if (audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
+            current->onHardwareMidiRequest = [this]
+            {
+                if (hardwareMidi == nullptr || ! hardwareMidi->isVisible())
+                {
+                    hardwareMidi = createAmbikaHardwareMidiDialog (audioProcessor.editedPart());
+                    hardwareMidi->centreAroundComponent (this, hardwareMidi->getWidth(), hardwareMidi->getHeight());
+                    hardwareMidi->setVisible (true);
+                }
+                hardwareMidi->toFront (true);
+            };
         current->onDirectThemeRequest = [safe] (const juce::String& id)
         {
             juce::MessageManager::callAsync ([safe, id]

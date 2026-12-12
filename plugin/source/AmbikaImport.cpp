@@ -63,7 +63,6 @@ namespace ambika_plugin::ambika_format
 
         juce::Result parseSysEx (const uint8_t* d, size_t size, Bundle& out)
         {
-            static const uint8_t header[] = { 0xf0, 0x00, 0x21, 0x02, 0x00, 0x04 };
             int messages = 0, bad = 0;
             for (size_t i = 0; i < size; ++i)
             {
@@ -75,7 +74,7 @@ namespace ambika_plugin::ambika_format
                 if (end >= size)
                     return juce::Result::fail ("Unterminated SysEx message");
                 const size_t length = end - i + 1;
-                if (length >= sizeof (header) && memcmp (d + i, header, sizeof (header)) == 0)
+                if (length >= kSysExHeader.size() && std::equal (kSysExHeader.begin(), kSysExHeader.end(), d + i))
                 {
                     if (length < 9)
                         return juce::Result::fail ("Truncated Ambika SysEx command");
@@ -86,30 +85,22 @@ namespace ambika_plugin::ambika_format
                     // Nibbles for the data and the checksum, then F7.
                     if (command >= 1 && command <= 5)
                     {
-                        if (objectSize == 0 || length != 8 + (objectSize + 1) * 2 + 1)
+                        if (objectSize == 0)
                             return juce::Result::fail ("Invalid Ambika SysEx length");
-                        for (size_t p = i + 8; p < end; ++p)
-                            if (d[p] > 15)
-                                return juce::Result::fail ("Invalid Ambika SysEx nibble");
                         Object object;
                         object.type = type;
                         object.alias = argument;
-                        uint8_t checksum = 0;
-                        for (size_t b = 0; b < objectSize; ++b)
+                        object.data.resize (objectSize);
+                        switch (decodeSysExPayload ({ d + i, length }, object.data))
                         {
-                            const auto byte = (uint8_t) (((d[i + 8 + b * 2] & 0x0f) << 4) | (d[i + 9 + b * 2] & 0x0f));
-                            object.data.push_back (byte);
-                            checksum = (uint8_t) (checksum + byte);
+                            case SysExError::length: return juce::Result::fail ("Invalid Ambika SysEx length");
+                            case SysExError::nibble: return juce::Result::fail ("Invalid Ambika SysEx nibble");
+                            case SysExError::checksum: ++bad; break;
+                            case SysExError::none:
+                                out.objects.push_back (std::move (object));
+                                ++messages;
+                                break;
                         }
-                        const auto expected = (uint8_t) (((d[i + 8 + objectSize * 2] & 0x0f) << 4)
-                                                         | (d[i + 9 + objectSize * 2] & 0x0f));
-                        if (expected == checksum)
-                        {
-                            out.objects.push_back (std::move (object));
-                            ++messages;
-                        }
-                        else
-                            ++bad;
                     }
                 }
                 i = end;

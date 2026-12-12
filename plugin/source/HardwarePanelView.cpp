@@ -3461,13 +3461,19 @@ namespace ambika_plugin
             lines.push_back (l);
         }
         {
-            // Two keys, not a choice: the adapted Ambika manual and the credits.
+            // Actions for the manual, credits and standalone hardware window.
             ListLine l;
             l.name = "SHAMBIKA";
             l.note = "HELP: THE MANUAL; ABOUT: CREDITS";
             l.choices = { { "HELP", false }, { "ABOUT", false } };
             l.actions = { [this] { showInfo (false); }, [this] { showInfo (true); } };
             l.choiceNotes = { "the Ambika manual, adapted to the plug-in (F1)", "credits and licences" };
+            if (onHardwareMidiRequest)
+            {
+                l.choices.emplace_back ("HARDWARE MIDI", false);
+                l.actions.push_back (onHardwareMidiRequest);
+                l.choiceNotes.push_back ("read and edit a stock Ambika patch");
+            }
             lines.push_back (l);
         }
         listPage (gr, "OPTIONS", lines, "options", 12);

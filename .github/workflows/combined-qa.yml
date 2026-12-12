@@ -21,10 +21,10 @@ jobs:
       - name: Verify source and build the virtual MIDI fixture
         working-directory: shambika
         run: |
-          base64 -D < ../combined-project-midi.patch.b64 > "$RUNNER_TEMP/combined-project-midi.patch"
-          echo "b643d2ab52e4e448e0eb528b15f493155a966d720e8b2acecd929a74ab0f2509  $RUNNER_TEMP/combined-project-midi.patch" | shasum -a 256 -c
-          git apply --index "$RUNNER_TEMP/combined-project-midi.patch"
-          test "$(git write-tree)" = f076a973bbc53a62efb1e0cbd88c76ea2ab481ee
+          base64 -D < ../combined-final-candidate.patch.b64 > "$RUNNER_TEMP/combined-final-candidate.patch"
+          echo "e7d1c6a9c69a23b07a4318180263cf706ac57515d41d9f8eb4e081600d5a6f02  $RUNNER_TEMP/combined-final-candidate.patch" | shasum -a 256 -c
+          git apply --index "$RUNNER_TEMP/combined-final-candidate.patch"
+          test "$(git write-tree)" = 59338888a153c35ff00945ad7e0725bc6b5a7646
           cmake -S plugin -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --parallel 2 --target ambika_virtual_midi_test ambika_hardware_midi_test ambika_panel_skin_test
       - name: Exercise the dialog through CoreMIDI

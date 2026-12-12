@@ -1,0 +1,47 @@
+name: Shambika Linux hardware and SD card qualification
+on:
+  push:
+    branches: [qa/sd-card-recall-linux]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: cbb85558aaece3f571931ddd402946c78b9e84ac
+          path: shambika
+          submodules: recursive
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libglu1-mesa-dev libcurl4-openssl-dev xvfb xauth
+      - name: Wait for the CoreMIDI build slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 48); do
+            status=$(gh run view 49034947100 --repo Phaos2000/shambika --json status --jq .status)
+            if [ "$status" = completed ]; then
+              test "$(gh run view 49034947100 --repo Phaos2000/shambika --json conclusion --jq .conclusion)" = success
+              exit $?
+            fi
+            sleep 15
+          done
+          exit 1
+      - name: Verify exact Panel source and build
+        working-directory: shambika
+        run: |
+          base64 -d ../sd-card-recall.patch.b64 > "$RUNNER_TEMP/sd-card-recall.patch"
+          echo "a57d2c6185bbfceff8126585bce41f95b768e9039e71acb9830e2b30eae7e2e6  $RUNNER_TEMP/sd-card-recall.patch" | sha256sum -c
+          git apply --index "$RUNNER_TEMP/sd-card-recall.patch"
+          test "$(git write-tree)" = 69e4c2e487b9604e500f1bcccb5c50a122599fb9
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2 --target ambika_panel_skin_test ambika_hardware_midi_test AmbikaPlugin_Standalone AmbikaPlugin_VST3 ambika_preset_test
+      - name: Check native Linux skin behavior
+        working-directory: shambika
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" ctest --test-dir build --output-on-failure --no-tests=error -R '^ambika_(panel_skin|hardware_midi|preset_test)$'

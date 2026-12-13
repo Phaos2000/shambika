@@ -126,11 +126,13 @@ def bench(baseline, candidate, root):
                 or not math.isfinite(float(row[14])) or float(row[14]) <= 0):
             raise ValueError((label, row))
         trace = tuple(line for line in process.stderr.splitlines() if line.startswith("RESONANCE,"))
-        # Both sides render identical native spans. All internal timing
-        # witnesses must match, including the floating resonance hash.
+        # Different amounts of analog lookahead at callback return.
+        # Compare digital witnesses across arms and require deterministic
+        # raw floating state at every repeated measurement of each arm.
+        digital = tuple(tuple(line.split(",")[i] for i in (1,2,3,8,9)) for line in trace)
         if reference.setdefault((case,duration,arm),trace) != trace:
             raise ValueError(f"Non-repeatable resonance: {label}")
-        expected = (row[8], row[13], row[14], row[15], trace)
+        expected = (row[8], row[13], row[14], row[15], digital)
         if fixture[5] == 2 and len(trace) != 6:
             raise ValueError(f"Missing active six-voice resonance witness: {label}")
         if reference.setdefault((case, duration), expected) != expected:

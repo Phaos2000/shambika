@@ -1,7 +1,16 @@
 diff --git a/plugin/engine/ambika_filters.h b/plugin/engine/ambika_filters.h
-index 2554c80..5cbbf85 100644
+index 2554c80..dd1ad31 100644
 --- a/plugin/engine/ambika_filters.h
 +++ b/plugin/engine/ambika_filters.h
+@@ -694,7 +694,7 @@ class VoiceFilter {
+   static bool Process4PSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+   template<int Count = 6>
+   static bool ProcessSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold);
+-  template<int Count = 6>
++  template<int Count = 6, bool Moving = false>
+   static bool ProcessSvfSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold,
+                             float (*zener)(float, float, float));
+   // True when the VCA is shut and settled and the output has died away:
 @@ -790,6 +790,33 @@ class VoiceFilter {
    static PreparationMode CurrentPreparationMode() noexcept {
      return {std::fegetround(), PairSimdMode()};
@@ -37,7 +46,7 @@ index 2554c80..5cbbf85 100644
      return decimator_mode_ == other.decimator_mode_ &&
             smoothing_mode_ == other.smoothing_mode_ &&
 diff --git a/plugin/engine/ambika_filters_avx2.cc b/plugin/engine/ambika_filters_avx2.cc
-index a971310..33f5ffa 100644
+index a971310..3891823 100644
 --- a/plugin/engine/ambika_filters_avx2.cc
 +++ b/plugin/engine/ambika_filters_avx2.cc
 @@ -44,10 +44,13 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
@@ -107,6 +116,94 @@ index a971310..33f5ffa 100644
    float smr[8], four[8];
    _mm256_storeu_ps(smr, v.smr);
    _mm256_storeu_ps(four, v.four);
+@@ -876,7 +890,7 @@ bool VoiceFilter::Process4PBatch(VoiceFilter* const* f, const float* input,
+ #endif
+   }
+ 
+-template<int Count>
++template<int Count, bool Moving>
+ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float* output, int samples, int input_hold,
+                                 float (*zener)(float, float, float)) {
+ #if defined(_M_AVX2) || defined(__AVX2__)
+@@ -892,6 +906,26 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
+         return false;
+       }
+     }
++    struct Coefficients { __m256 g, damping, inv, vca, level; };
++    Coefficients frames[Moving ? 16 : 1];
++    if constexpr (Moving) {
++      static_assert(Count == 2);
++#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
++      return false;
++#endif
++      if ((input_hold != 2 && input_hold != 4) || samples <= 0 ||
++          samples > input_hold * 16 || samples % input_hold || f[0] == f[1]) return false;
++      // All rejection paths precede the first Tick. No audio state
++      // participates in the computation of the next filter coefficients.
++      for (int t = 0; t < samples / input_hold; ++t) {
++        f[0]->Tick();
++        f[1]->Tick();
++        auto pair = [&](float x, float y) { return _mm256_setr_ps(x,y,x,y,x,y,x,y); };
++        frames[t] = {pair(f[0]->g_,f[1]->g_), pair(f[0]->damping_,f[1]->damping_),
++                     pair(f[0]->inv_denom_,f[1]->inv_denom_), pair(f[0]->vca_gain_,f[1]->vca_gain_),
++                     pair(f[0]->level_gain_,f[1]->level_gain_)};
++      }
++    }
+     auto pack = [&](auto get) {
+       return _mm256_set_ps(get(*f[1]), get(*f[0]), get(*f[5]), get(*f[4]),
+                            get(*f[3]), get(*f[2]), get(*f[1]), get(*f[0]));
+@@ -907,9 +941,9 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
+     auto clip = [&](const __m256 x, float limit) {
+       return _mm256_min_ps(_mm256_max_ps(x, b(-limit)), b(limit));
+     };
+-    const __m256 g = pack([](auto& q) { return q.g_; });
+-    const __m256 damping = pack([](auto& q) { return q.damping_; });
+-    const __m256 dg = _mm256_add_ps(damping, g);
++    __m256 g = pack([](auto& q) { return q.g_; });
++    __m256 damping = pack([](auto& q) { return q.damping_; });
++    __m256 dg = _mm256_add_ps(damping, g);
+ #if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
+     const __m256i midRows = _mm256_cvttps_epi32(pack([](auto& q) {
+       return static_cast<float>(q.midpoint_lookup_.rowOffset); }));
+@@ -936,8 +970,8 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
+       return q.midpoint_lookup_.combinedValid ? 0.f : q.midpoint_lookup_.mix; });
+ #endif
+ #endif
+-    const __m256 inv = pack([](auto& q) { return q.inv_denom_; });
+-    const __m256 vca = pack([](auto& q) { return q.vca_gain_; });
++    __m256 inv = pack([](auto& q) { return q.inv_denom_; });
++    __m256 vca = pack([](auto& q) { return q.vca_gain_; });
+     const __m256 lpcoeff = pack([](auto& q) { return q.out_lp_coeff_; });
+     const __m256 bpMask = _mm256_castsi256_ps(_mm256_set_epi32(
+         f[1]->mode_ == 1 ? -1 : 0, f[0]->mode_ == 1 ? -1 : 0,
+@@ -969,8 +1003,18 @@ bool VoiceFilter::ProcessSvfSix(VoiceFilter* const* f, const float* input, float
+     __m256d inHpLo = _mm256_set_pd(f[3]->in_hp_low_, f[2]->in_hp_low_, f[1]->in_hp_low_, f[0]->in_hp_low_);
+     __m256d inHpHi = _mm256_set_pd(f[1]->in_hp_low_, f[0]->in_hp_low_, f[5]->in_hp_low_, f[4]->in_hp_low_);
+     const __m256d inCoeff = _mm256_set1_pd(f[0]->in_hp_coeff_);
+-    const __m256 levelGain = pack([](auto& q) { return q.level_gain_; });
++    __m256 levelGain = pack([](auto& q) { return q.level_gain_; });
++    int tick = 0;
+     for (int sample = 0, held = 0; sample < samples; ++sample) {
++      if constexpr (Moving) if (held == 0) {
++        const auto& frame = frames[tick++];
++        g = frame.g;
++        damping = frame.damping;
++        dg = _mm256_add_ps(damping, g);
++        inv = frame.inv;
++        vca = frame.vca;
++        levelGain = frame.level;
++      }
+       noise = _mm256_add_epi32(_mm256_mullo_epi32(noise, _mm256_set1_epi32(1664525)), _mm256_set1_epi32(1013904223));
+       const __m256 raw = _mm256_add_ps(_mm256_set_ps(input[1],input[0],input[5],input[4],input[3],input[2],input[1],input[0]),
+               _mm256_mul_ps(_mm256_cvtepi32_ps(noise), b(1e-5f / 2147483648.0f)));
+@@ -1148,6 +1192,7 @@ template bool VoiceFilter::Process4PSix<4>(VoiceFilter* const*, const float*, fl
+ template bool VoiceFilter::Process4PSix<5>(VoiceFilter* const*, const float*, float*, int, int);
+ template bool VoiceFilter::Process4PSix<6>(VoiceFilter* const*, const float*, float*, int, int);
+ template bool VoiceFilter::ProcessSvfSix<2>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
++template bool VoiceFilter::ProcessSvfSix<2, true>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
+ template bool VoiceFilter::ProcessSvfSix<3>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
+ template bool VoiceFilter::ProcessSvfSix<4>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
+ template bool VoiceFilter::ProcessSvfSix<5>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
 diff --git a/plugin/engine/ambika_filters_moving_smr_avx2.cc b/plugin/engine/ambika_filters_moving_smr_avx2.cc
 index 8f14c51..e2aaeac 100644
 --- a/plugin/engine/ambika_filters_moving_smr_avx2.cc
@@ -129,3 +226,48 @@ index 8f14c51..e2aaeac 100644
            frame.w[j] = filter.w_;
            frame.k[j] = filter.k_;
            frame.vca[j] = filter.vca_gain_;
+diff --git a/plugin/engine/analog.cc b/plugin/engine/analog.cc
+index b0f24bf..8249db6 100644
+--- a/plugin/engine/analog.cc
++++ b/plugin/engine/analog.cc
+@@ -241,7 +241,14 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
+   const int os = voices[0]->oversampling_;
+   bool settled = os > 0 && os <= 4;
+   for (int k = 0; k < Count; ++k) settled &= filters[k]->ControlsSettled();
+-  if (settled) {
++  // A mixed six-card layout typically leaves two SVFs. Keep their
++  // recursive state packed through up to 16 moving control ticks.
++#if defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
++  constexpr bool span_pair = false;
++#else
++  constexpr bool span_pair = Count == 2;
++#endif
++  if (settled || (span_pair && (os == 2 || os == 4))) {
+     for (int i = 0; i < num_samples; i += 16) {
+       const int ticks = std::min(16, num_samples - i);
+       float input[16 * 6] = {}, output[16 * 4 * 6];
+@@ -251,10 +258,20 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
+           input[t * 6 + k] = voices[k]->dac_value_;
+         }
+       bool processed;
+-      processed = ambika_filters::VoiceFilter::ProcessSvfSix<Count>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
+-      if (!processed)
+-        for (int n = 0; n < ticks * os; ++n)
+-          for (int k = 0; k < Count; ++k) output[n * 6 + k] = filters[k]->Process(input[(n / os) * 6 + k]);
++      if constexpr (span_pair) {
++        processed = settled
++            ? ambika_filters::VoiceFilter::ProcessSvfSix<2>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp)
++            : ambika_filters::VoiceFilter::ProcessSvfSix<2, true>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
++      } else {
++        processed = ambika_filters::VoiceFilter::ProcessSvfSix<Count>(filters, input, output, ticks * os, os, ambika_filters::ZenerClamp);
++      }
++      if (!processed) {
++        for (int t = 0; t < ticks; ++t) {
++          if (!settled) for (int k = 0; k < Count; ++k) filters[k]->Tick();
++          for (int h = 0; h < os; ++h) for (int k = 0; k < Count; ++k)
++            output[(t * os + h) * 6 + k] = filters[k]->Process(input[t * 6 + k]);
++        }
++      }
+       for (int n = 0; n < ticks * os; ++n)
+         for (int k = 0; k < Count; ++k) *out[k]++ += output[n * 6 + k] * (1.0f / kDacVolts);
+     }

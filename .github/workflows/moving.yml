@@ -1,0 +1,111 @@
+name: Shambika moving resonance and mixed-card CPU versus sliced baseline
+on:
+  push:
+    branches: [qa/shambika-026-callback]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: fixture
+          persist-credentials: false
+      - name: Build paired native Release engines
+        shell: bash
+        run: |
+          mkdir evidence
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = 04aade7ab89b4f7796b18ca841ea594ff086cb1d
+          uname -a | tee evidence/os.txt
+          export CC=clang CXX=clang++
+          clang++ --version | tee evidence/compiler.txt
+          extra=()
+          if [[ "$(uname)" = Darwin ]]; then
+            test "$(uname -m)" = arm64
+            sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+            extra=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          else
+            [[ "$(uname -m)" = aarch64 || "$(uname -m)" = x86_64 ]]
+            lscpu > evidence/cpu.txt
+          fi
+          cp -R source candidate
+          for side in source candidate; do
+            git -C "$side" apply "$PWD/shambika-026-filter-zero.patch"
+          done
+          git -C candidate apply "$PWD/moving.patch"
+          git -C candidate apply "$PWD/zero-test.patch"
+          git -C candidate apply "$PWD/clock-test.patch"
+          python3 bench.py prepare source candidate fixture/isolated-smr4-donor.patch
+          git -C candidate diff --check
+          mode=ON
+          if [[ "$(uname -m)" = x86_64 ]]; then mode=OFF; fi
+          for side in source candidate; do
+            targets=(realtime_check smr_resonance_release switches)
+            slice=ON
+            fixed=ON
+            if [[ "$side" = candidate ]]; then
+              fixed=ON
+              targets+=(ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test ambika_engine_test ambika_lfo_compat_test ambika_host_lfo_timing_test)
+            fi
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_4P=$mode -DAMBIKA_EXPERIMENTAL_SLICED_ANALOG=$slice -DAMBIKA_EXPERIMENTAL_FIXED_SMR=$fixed -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
+          done
+      - name: Compare all buses and engine state over irregular callbacks
+        shell: bash
+        run: |
+          for side in source candidate; do
+            "$side-build/switches" "$RUNNER_TEMP/$side.pcm" | tee "evidence/$side-switches.csv"
+            shasum -a 256 "$RUNNER_TEMP/$side.pcm" >> evidence/switches.sha256
+          done
+          cmp "$RUNNER_TEMP/source.pcm" "$RUNNER_TEMP/candidate.pcm"
+          source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
+          candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/sliced.csv
+          cmp evidence/reference.csv evidence/sliced.csv
+      - name: Check fixed and moving spans and complete engine regressions
+        shell: bash
+        run: |
+          for test in ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test ambika_engine_test ambika_lfo_compat_test ambika_host_lfo_timing_test; do
+            candidate-build/plugin/"$test" | tee "evidence/$test.log"
+          done
+      - name: Compare paired callbacks with identical slicing
+        shell: bash
+        run: |
+          PAIRS=6 REVERSE=0 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - name: Measure actual control sharing in untimed binaries
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for file in ('ambika_filters_moving_smr_avx2.cc','ambika_filters_avx2.cc'):
+            p=Path('candidate/plugin/engine')/file
+            data=p.read_text()
+            assert data.count('if (follow[j])')==1
+            p.write_text('#include <cstdio>\nnamespace {struct Probe{unsigned shared=0,all=0;~Probe(){std::fprintf(stderr,"HITS,'+file+',%u,%u\\n",shared,all);}} probe;}\n'+data.replace('if (follow[j])','++probe.all; probe.shared+=follow[j]; if (follow[j])'))
+          PY
+          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
+          for params in '4 4 6 96000 64 2 1' '6 4 6 48000 64 1 1' '4 4 6 48000 64 0 0'; do
+            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: moving-${{ matrix.host }}
+          path: evidence/
+          retention-days: 14

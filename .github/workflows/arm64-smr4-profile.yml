@@ -1,0 +1,60 @@
+name: Profile current Shambika SMR4 on native Apple Silicon
+on:
+  push:
+    branches: [qa/shambika-026-arm64-smr4-profile]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: fixture
+          persist-credentials: false
+      - name: Build the exact scalar ARM baseline with symbols
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = 04aade7ab89b4f7796b18ca841ea594ff086cb1d
+          echo 'aa14576f63511d635abb43409a1a17753902a0b60f446e88dfd25e3621b57ee6  fixture/isolated-smr4-donor.patch' | shasum -a 256 -c
+          git -C source apply --include=plugin/tests/perf/realtime_check.cc "$PWD/fixture/isolated-smr4-donor.patch"
+          mkdir evidence
+          sw_vers | tee evidence/os.txt
+          sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+          clang++ --version | tee evidence/compiler.txt
+          cmake -S source/plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD/source" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAMBIKA_BUILD_PLUGIN=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_CXX_FLAGS_RELEASE='-O3 -DNDEBUG -g'
+          nice -n 5 cmake --build build --parallel 2 --target realtime_check
+          lipo -verify_arch arm64 build/realtime_check
+          dsymutil build/realtime_check
+      - name: Sample the scalar SMR4 path and retain the callback records
+        shell: bash
+        run: |
+          for item in 'lp2 3 2' 'lp4 4 2' 'mixed 6 1'; do
+            read -r name path stress <<< "$item"
+            build/realtime_check "$path" 4 6 96000 64 "$stress" 1 90000 "evidence/$name-callbacks.ns" > "evidence/$name.log" 2>&1 &
+            render=$!
+            sample_status=0
+            sleep 0.4
+            /usr/bin/sample "$render" 4 1 -file "evidence/$name-sample.txt" > "evidence/$name-sampler.log" 2>&1 || sample_status=$?
+            wait "$render"
+            grep -E 'RESONANCE|^[0-9],' "evidence/$name.log"
+            echo "sample_status=$sample_status" | tee -a "evidence/$name-sampler.log"
+            test "$sample_status" -eq 0
+            test -s "evidence/$name-sample.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-026-arm64-smr4-profile
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

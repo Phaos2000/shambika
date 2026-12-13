@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ShambikaPhysicalAsioAB LANGUAGES C CXX)
+project(ShambikaPhysicalAsioAB VERSION 0.2.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_subdirectory("${JUCE_SOURCE}" juce)

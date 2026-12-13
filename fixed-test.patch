@@ -1,0 +1,87 @@
+diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
+index 6f74a30..063a2a2 100644
+--- a/plugin/tests/moving_smr_span_test.cc
++++ b/plugin/tests/moving_smr_span_test.cc
+@@ -175,11 +175,82 @@ bool partial(int os, af::Card card) {
+ }
+ #endif
+ 
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
++bool settled_test(int os) {
++  const double rate = 20000000.0 / 510.0;
++  std::array<Filter, 6> a, b;
++  for (int i=0; i<6; ++i) {
++    a[i].Init(rate*os,rate,2);
++    a[i].SetCard(af::CARD_SMR4);
++    a[i].SetTwoPole(i&1);
++    a[i].SetLevelMatch(i%3==2);
++    a[i].SetTunedWhistle(i%3==1);
++    a[i].SetControls(80+i*30, i*51, 0, .94f-i*.1f);
++    for (int j=0; j<1024; ++j) a[i].Tick();
++    if (!a[i].ControlsSettled()) return false;
++    b[i]=a[i];
++  }
++  uint32_t seed=987;
++  int exact=0,accepted=0,declined=0;
++  for(int span=0; span<480; ++span) {
++    const int ticks=1+span%16;
++    if (span%96==45) {
++      const int i=span/96;
++      for (auto* f : {&a[i],&b[i]}) f->SetControls(250-i*18,255-i*21,0,.23f);
++    }
++    Filter* f[6];
++    bool stable=true;
++    for (int j=0;j<6;++j) {
++      f[j]=&b[(span+j)%6];
++      stable &= f[j]->ControlsSettled();
++    }
++    std::array<float,17*6> input{};
++    std::array<float,17*4*6> out;
++    out.fill(canary);
++    for (auto& x:input) {
++      seed=seed*1664525u+1013904223u;
++      x=float(std::bit_cast<int32_t>(seed))*((span%5==0?10.f:2.f)/2147483648.f);
++    }
++    auto run=[&](int n,int h) { return Filter::ProcessSettledSmr6(f,input.data(),out.data(),n,h); };
++    if(run(0,os)||run(17*os,os)||run(os+1,os)||run(6-os,6-os)||run(3,3)) return false;
++    auto* last=f[5];
++    f[5]=f[0];
++    if(run(os,os)) return false;
++    f[5]=last;
++    if(!std::all_of(out.begin(),out.end(),[](float x){return x==canary;})) return false;
++    const bool try_batch=span%13!=1;
++    const bool packed=try_batch && run(ticks*os,os);
++    if(packed!=(try_batch && stable)) return false;
++    accepted+=packed;
++    declined+=try_batch && !stable;
++    for(int t=0;t<ticks;++t) {
++      for(int j=0;j<6;++j) {
++        a[(span+j)%6].Tick();
++        if(!packed) f[j]->Tick();
++      }
++      for(int h=0;h<os;++h) for(int j=0;j<6;++j) {
++        const float x=input[t*6+j];
++        const float ref=a[(span+j)%6].Process(x);
++        const float got=packed ? out[(t*os+h)*6+j] : f[j]->Process(x);
++        if(!std::isfinite(got)||std::bit_cast<uint32_t>(ref)!=std::bit_cast<uint32_t>(got)) return false;
++        ++exact;
++      }
++    }
++    for(size_t i=packed?ticks*os*6:0;i<out.size();++i) if(out[i]!=canary) return false;
++  }
++  std::printf("SETTLED,%d,%d,%d,%d\n",os,exact,accepted,declined);
++  return accepted>100 && declined>0;
++}
++#endif
++
+ int main() {
+ #if !defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
+   if (!ambika::plugin::DspAvx2Enabled()) return 77;
+ #endif
+   const int saved = std::fegetround();
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
++  if (!settled_test(2) || !settled_test(4)) return 1;
++#endif
+   Counts counts;
+   bool ok = true;
+   for (int factor : {2, 4}) for (bool mixed : {false, true}) ok = ok && compare(factor, mixed, counts);

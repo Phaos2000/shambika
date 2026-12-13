@@ -1,0 +1,225 @@
+diff --git a/plugin/CMakeLists.txt b/plugin/CMakeLists.txt
+index 8f35b48..1f6048c 100644
+--- a/plugin/CMakeLists.txt
++++ b/plugin/CMakeLists.txt
+@@ -161,6 +161,18 @@ set(AMBIKA_UPSTREAM_SOURCES
+ 	"${AMBIKA_ROOT}/voicecard/resources.cc"
+ 	"${AMBIKA_ROOT}/controller/voice_allocator.cc")
+ 
++option(AMBIKA_EXPERIMENTAL_ARM_SMR "Native ARM64 Clang moving six-voice SMR4" OFF)
++if(AMBIKA_EXPERIMENTAL_ARM_SMR)
++    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR
++       NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
++       (APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
++        message(FATAL_ERROR "ARM SMR experiment requires a native ARM64-only Clang build")
++    endif()
++    set(_moving_smr_source engine/ambika_filters_moving_smr_neon.cc)
++else()
++    set(_moving_smr_source engine/ambika_filters_moving_smr_avx2.cc)
++endif()
++
+ add_library(ambika_engine STATIC
+ 	${AMBIKA_UPSTREAM_SOURCES}
+ 	"${AMBIKA_GENERATED_DIR}/controller_tables.cc"
+@@ -168,7 +180,7 @@ add_library(ambika_engine STATIC
+ 	engine/analog.h
+ 	engine/ambika_filters.h
+ 	engine/ambika_filters_avx2.cc
+-	engine/ambika_filters_moving_smr_avx2.cc
++	${_moving_smr_source}
+ 	engine/analog_moving_smr.cc
+ 	engine/dsp_cpu.cc
+ 	engine/resampler_avx2.cc
+@@ -189,6 +201,10 @@ add_library(ambika_engine STATIC
+ 	engine/yam_oscillator.cc
+ 	engine/yam_oscillator.h)
+ 
++if(AMBIKA_EXPERIMENTAL_ARM_SMR)
++    target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_ARM_SMR=1)
++endif()
++
+ 
+ # Include order matters: the generated op.h and the shims must win over the
+ # upstream avrlib headers of the same name.
+diff --git a/plugin/engine/ambika_filters_moving_smr_neon.cc b/plugin/engine/ambika_filters_moving_smr_neon.cc
+new file mode 100644
+index 0000000..50ceb6b
+--- /dev/null
++++ b/plugin/engine/ambika_filters_moving_smr_neon.cc
+@@ -0,0 +1,116 @@
++// Native AArch64 experiment. Each vector holds the same pole of four voices.
++// Keep the scalar expression boundaries, including Clang's per-expression FMAs.
++#include "ambika_filters.h"
++#include <arm_neon.h>
++
++namespace ambika_filters {
++namespace {
++using V = float32x4_t;
++inline V splat(float x) { return vdupq_n_f32(x); }
++
++inline V saturate(V x, V square) {
++  const V n = x * vfmaq_f32(splat(135135.f), square,
++      vfmaq_f32(splat(17325.f), square, splat(378.f) + square));
++  const V d = vfmaq_f32(splat(135135.f), square,
++      vfmaq_f32(splat(62370.f), square,
++          vfmaq_f32(splat(3150.f), square, splat(28.f))));
++  const V sign = vbslq_f32(vcltq_f32(x, splat(0)), splat(-1.f), splat(1.f));
++  return vbslq_f32(vcgtq_f32(vabsq_f32(x), splat(4.97f)), sign, vdivq_f32(n, d));
++}
++
++struct Ladder { V p[4]; };
++constexpr float feedbackScale = kThermal2 / .0909f;
++
++inline Ladder slope(const Ladder& state, V in, V ff, V wS, V kSfb) {
++  const V drive = vdivq_f32(vfmsq_n_f32(state.p[3], ff, .237f), splat(feedbackScale));
++  V prev = vfmsq_f32(in, kSfb, saturate(drive, drive * drive));
++  Ladder d;
++  for (int p = 0; p < 4; ++p) {
++    const V e = (prev - state.p[p]) * splat(.0211f / kThermal2);
++    const V e2 = e * e;
++    d.p[p] = wS * (saturate(e, e2) + vdivq_f32(splat(.02f) * e2, splat(1.f) + e2));
++    prev = state.p[p];
++  }
++  return d;
++}
++
++inline void advance(Ladder& state, V in, V ff, V wS, V kSfb, float h) {
++  Ladder sum = slope(state, in, ff, wS, kSfb);
++  Ladder mid;
++  for (int p = 0; p < 4; ++p)
++    mid.p[p] = vfmaq_n_f32(state.p[p], sum.p[p], .5f * h);
++  for (int stage = 2; stage <= 3; ++stage) {
++    const auto d = slope(mid, in, ff, wS, kSfb);
++    for (int p = 0; p < 4; ++p) {
++      sum.p[p] = vfmaq_n_f32(sum.p[p], d.p[p], 2.f);
++      mid.p[p] = vfmaq_n_f32(state.p[p], d.p[p], stage == 2 ? .5f * h : h);
++    }
++  }
++  const auto last = slope(mid, in, ff, wS, kSfb);
++  for (int p = 0; p < 4; ++p) {
++    const V next = vfmaq_n_f32(state.p[p], sum.p[p] + last.p[p], h / 6.f);
++    state.p[p] = vminq_f32(splat(6.5f), vmaxq_f32(splat(-6.5f), next));
++  }
++}
++}  // namespace
++
++bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
++                                    float* output, int samples, int hold) {
++  // Declines leave every control, noise generator, state and output untouched.
++  if ((hold != 2 && hold != 4) || samples <= 0 || samples > hold * 16 ||
++      samples % hold || f[0]->inner_ != 8 / hold || f[0]->substeps_ != 1)
++    return false;
++  for (int j = 0; j < 6; ++j) {
++    if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
++        f[j]->substeps_ != 1 || f[j]->step_ != f[0]->step_ ||
++        f[j]->core_rate_ != f[0]->core_rate_ ||
++        !f[j]->SharedCoefficientsMatch(*f[0])) return false;
++    for (int k = 0; k < j; ++k) if (f[j] == f[k]) return false;
++  }
++  Ladder state;
++  for (int p = 0; p < 4; ++p)
++    state.p[p] = V{f[0]->v_[p], f[1]->v_[p], f[2]->v_[p], f[3]->v_[p]};
++  for (int tick = 0; tick < samples / hold; ++tick, input += 6) {
++    for (int j = 0; j < 6; ++j) f[j]->Tick();
++    const V wS = V{f[0]->w_, f[1]->w_, f[2]->w_, f[3]->w_} * splat(kThermal2 / .0211f);
++    const V kSfb = V{f[0]->k_, f[1]->k_, f[2]->k_, f[3]->k_} * splat(feedbackScale);
++    for (int h = 0; h < hold; ++h, output += 6) {
++      float raw[4], coupled[4], y[4];
++      for (int j = 0; j < 4; ++j) {
++        auto& q = *f[j];
++        q.noise_ = q.noise_ * 1664525u + 1013904223u;
++        raw[j] = input[j] + static_cast<float>(static_cast<int32_t>(q.noise_)) *
++                           (1e-5f / 2147483648.f);
++        q.in_hp_low_ += q.in_hp_coeff_ * (raw[j] - q.in_hp_low_);
++        coupled[j] = raw[j] - static_cast<float>(q.in_hp_low_);
++      }
++      for (int c = 0; c < f[0]->inner_; ++c) {
++        float ff[4];
++        for (int j = 0; j < 4; ++j) {
++          auto& q = *f[j];
++          q.ff_low_ += q.ff_coeff_ * (raw[j] - q.ff_low_);
++          ff[j] = raw[j] - q.ff_low_;
++        }
++        advance(state, vld1q_f32(coupled), vld1q_f32(ff), wS, kSfb, f[0]->step_);
++        float lp2[4], lp4[4];
++        vst1q_f32(lp2, state.p[1]);
++        vst1q_f32(lp4, state.p[3]);
++        for (int j = 0; j < 4; ++j) {
++          auto& q = *f[j];
++          const float out = q.OutputHighPass(q.two_pole_ ? lp2[j] : lp4[j]);
++          const float vca = q.vca_scale_ * FastTanh(out * q.vca_inv_scale_) * q.vca_gain_;
++          y[j] = q.Decimate(q.OutputLowPass(vca));
++        }
++      }
++      for (int j = 0; j < 4; ++j) output[j] = y[j] * f[j]->level_gain_;
++      for (int j = 4; j < 6; ++j) output[j] = f[j]->Process(input[j]);
++    }
++  }
++  for (int p = 0; p < 4; ++p) {
++    float lane[4];
++    vst1q_f32(lane, state.p[p]);
++    for (int j = 0; j < 4; ++j) f[j]->v_[p] = lane[j];
++  }
++  return true;
++}
++}  // namespace ambika_filters
+diff --git a/plugin/engine/analog.cc b/plugin/engine/analog.cc
+index 266c632..21a5e09 100644
+--- a/plugin/engine/analog.cc
++++ b/plugin/engine/analog.cc
+@@ -279,6 +279,29 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
+ }
+ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
+                                int count, int num_samples, bool* sounding) {
++#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
++  if (count == 6 && (voices[0].oversampling_ == 2 || voices[0].oversampling_ == 4)) {
++    bool compatible = true;
++    for (int i = 0; i < 6; ++i)
++      compatible &= voices[i].card() == ambika_filters::CARD_SMR4 &&
++                    voices[i].oversampling_ == voices[0].oversampling_;
++    if (compatible) {
++      AnalogVoice* batch[6];
++      const Block* frames[6];
++      bool all_active = true;
++      for (int i = 0; i < 6; ++i) {
++        batch[i] = &voices[i];
++        frames[i] = &blocks[i];
++        sounding[i] = voices[i].PrepareBlock(blocks[i], num_samples);
++        all_active &= sounding[i];
++      }
++      if (all_active && TryRenderMovingSmr6(batch, frames, num_samples)) return;
++      for (int i = 0; i < 6; ++i)
++        if (sounding[i]) voices[i].RenderPrepared(blocks[i], num_samples);
++      return;
++    }
++  }
++#endif
+   const int group_limit = DspAvx2Enabled() ? 6 : 4;
+   AnalogVoice* group[6];
+   const Block* inputs[6];
+diff --git a/plugin/engine/analog_moving_smr.cc b/plugin/engine/analog_moving_smr.cc
+index 4ced4fe..ab414fa 100644
+--- a/plugin/engine/analog_moving_smr.cc
++++ b/plugin/engine/analog_moving_smr.cc
+@@ -1,6 +1,6 @@
+ // Six homogeneous SMR4 voices only. All other configurations continue
+ // through the frozen RenderSix implementation; never mutate on a declined span.
+-// Baseline ISA: AVX2 capability is checked by ProcessBatch before this call.
++// ProcessBatch checks AVX2 capability or the opt-in native ARM64 path.
+ #include "analog.h"
+ #include <algorithm>
+ 
+diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
+index 8f823f0..ea10bb5 100644
+--- a/plugin/tests/moving_smr_span_test.cc
++++ b/plugin/tests/moving_smr_span_test.cc
+@@ -96,7 +96,9 @@ bool compare(int factor, bool mixed, Counts& counts) {
+ }
+ 
+ int main() {
++#if !defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
+   if (!ambika::plugin::DspAvx2Enabled()) return 77;
++#endif
+   const int saved = std::fegetround();
+   Counts counts;
+   bool ok = true;

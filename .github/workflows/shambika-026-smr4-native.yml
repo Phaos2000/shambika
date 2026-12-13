@@ -12,6 +12,9 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       MSBUILDDISABLENODEREUSE: "1"
     steps:
+      - name: Preserve exact source and donor line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

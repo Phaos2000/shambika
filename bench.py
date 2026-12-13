@@ -73,6 +73,12 @@ static uint64_t thread_ns() {
                            'now()-start')
         src = replace_once(src, 'rate!=48000 && rate!=96000', 'rate!=48000 && rate!=96000 && rate!=192000')
         src = replace_once(src, 'block!=64 && block!=256', 'block!=32 && block!=64 && block!=128 && block!=256')
+        if os.name == 'nt':
+            # Wall samples only on Windows. Do not label coarse thread
+            # accounting or raw cycle counts as nanosecond durations.
+            a = src.index('static uint64_t thread_ns() {')
+            b = src.index('}',src.index('return uint64_t(t.tv_sec)',a))
+            src = src[:a] + 'static uint64_t thread_ns() { std::abort(); }' + src[b+1:]
         test.write_text(src)
         cmake = test.parent / "CMakeLists.txt"
         cmake.write_text(cmake.read_text()+"""
@@ -151,7 +157,7 @@ def bench(baseline, candidate, root):
     print("PASS all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
-    for kind in ("wall", "thread"):
+    for kind in (("wall",) if os.name=="nt" else ("wall", "thread")):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
             for index in range(4):

@@ -22,6 +22,8 @@ struct Diagnostic {
   uint64_t wall, cpu, analog, calls, ticks;
 };
 extern Diagnostic current;
+namespace ambika { namespace plugin { class Engine; } }
+void trace_block(const ambika::plugin::Engine&);
 static uint64_t diagnostic_cpu() {
   timespec t{};
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) std::abort();
@@ -33,9 +35,10 @@ static uint64_t diagnostic_cpu() {
     if 'AnalogVoice::ProcessSpan(' in engine.read_text():
         work = 'ticks'
         process = '  AnalogVoice::ProcessSpan(analog_, analog_blocks, kNumVoices, ticks,\n                           analog_sounding_, offset ? -1 : kAudioBlockSize);'
+    boundary = "if (analog_remaining_ == ticks) " if work=="ticks" else ""
     engine.write_text(helper + change(engine.read_text(),process,
         '  const auto cpu_before = diagnostic_cpu();\n' + process +
-        '\n  current.analog += diagnostic_cpu() - cpu_before;\n  ++current.calls; current.ticks += '+work+';'))
+        '\n  current.analog += diagnostic_cpu() - cpu_before;\n  ++current.calls; current.ticks += '+work+'; '+boundary+'trace_block(*this);'))
     src = fixture.read_text()
     src = change(src,'const auto start=now();',
         'current = {}; const auto start=wall_ns(); const auto cpu_start=diagnostic_cpu();')
@@ -47,6 +50,28 @@ static uint64_t diagnostic_cpu() {
         'std::vector<Diagnostic> records(static_cast<size_t>(count));\n  std::vector<uint64_t> timings(static_cast<size_t>(count));')
     src = change(src,'std::fwrite(timings.data(),sizeof(uint64_t),timings.size(),raw)',
         'std::fwrite(records.data(),sizeof(Diagnostic),records.size(),raw)')
+    src += r'''
+namespace {
+struct History {
+  float values[8192][6];
+  int n = 0;
+  ~History() {
+    FILE* f = std::fopen(std::getenv("BLOCK_HISTORY"), "wb");
+    if (!f || std::fwrite(values, sizeof(values[0]), n, f) != size_t(n)
+        || std::fclose(f)) std::abort();
+  }
+} history;
+}
+void trace_block(const ambika::plugin::Engine& engine) {
+  using namespace sweep;
+  if (history.n >= 8192) std::abort();
+  for (int i=0;i<6;++i) {
+    const auto& analog=(engine.*read(sweep::Cards{}))[i];
+    history.values[history.n][i]=(analog.*read(sweep::VoiceFilter{})).*read(sweep::Resonance{});
+  }
+  ++history.n;
+}
+'''
     fixture.write_text(helper + 'Diagnostic current{};\n' + src)
 
 def capture(root):
@@ -58,6 +83,7 @@ def capture(root):
         'steady': (4,4,6,48000,64,0,0),
         'mixed': (6,4,6,48000,64,1,1),
         'mixed96': (6,4,6,96000,64,1,0),
+        'moving2': (3,4,6,96000,64,2,1),
         'moving': (4,4,6,96000,64,2,1),
         'four': (5,4,6,96000,64,1,1),
     }
@@ -69,7 +95,8 @@ def capture(root):
         for arm in order:
             trace = root / (case+'-'+arm+'.bin')
             result = subprocess.run([arm+'-build/realtime_check',*map(str,params),'4000',str(trace)],
-                                    check=True,capture_output=True,text=True)
+                                    check=True,capture_output=True,text=True,
+                                    env={**os.environ,'BLOCK_HISTORY':str(trace.with_suffix('.rc'))})
             trace.with_suffix('.log').write_text(result.stdout+result.stderr)
             fields=result.stdout.strip().split(',')
             if fields[10:12]!=['0','0'] or reference.setdefault(case,fields[13:])!=fields[13:]:
@@ -90,6 +117,9 @@ def capture(root):
                     wall99=p99(0),cpu99=p99(1),analog99=p99(2),
                     worst_wall=round(worst[0]/1000,2),same_cpu=round(worst[1]/1000,2),
                     same_analog=round(worst[2]/1000,2)))
+        orig, sliced = [(root/(case+'-'+arm+'.rc')).read_bytes() for arm in ('source','candidate')]
+        assert len(orig)>24*4000 and len(orig)-len(sliced) in (0,24) and orig.startswith(sliced), case
+        print(case,'exact completed control blocks',len(sliced)//24)
     with (root/'breakdown.csv').open('w',newline='') as stream:
         out=csv.DictWriter(stream,fieldnames=rows[0])
         out.writeheader()

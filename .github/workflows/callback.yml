@@ -55,11 +55,11 @@ jobs:
           mode=ON
           if [[ "$(uname -m)" = x86_64 ]]; then mode=OFF; fi
           for side in source candidate; do
-            targets=(realtime_check smr_resonance_release switches)
+            targets=(realtime_check smr_resonance_release switches ambika_lfo_compat_test)
             slice=OFF
             if [[ "$side" = candidate ]]; then
               slice=ON
-              targets+=(ambika_engine_test ambika_host_lfo_timing_test ambika_lfo_compat_test ambika_analog_batch_test)
+              targets+=(ambika_engine_test ambika_host_lfo_timing_test ambika_analog_batch_test)
             fi
             cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_4P=$mode -DAMBIKA_EXPERIMENTAL_SLICED_ANALOG=$slice -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
             nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
@@ -78,7 +78,18 @@ jobs:
       - name: Exercise engine and host clock regressions
         shell: bash
         run: |
-          for test in ambika_analog_batch_test ambika_engine_test ambika_host_lfo_timing_test ambika_lfo_compat_test; do
+          for side in source candidate; do
+            status=0
+            "$side-build/plugin/ambika_lfo_compat_test" > "evidence/$side-original.log" || status=$?
+            echo "$status" >> evidence/original-status.txt
+            git -C "$side" apply "$PWD/clock-test.patch"
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target ambika_lfo_compat_test
+            "$side-build/plugin/ambika_lfo_compat_test" > "evidence/$side-updated.log"
+            tail -1 "evidence/$side-updated.log"
+          done
+          cmp evidence/source-original.log evidence/candidate-original.log
+          cmp evidence/source-updated.log evidence/candidate-updated.log
+          for test in ambika_analog_batch_test ambika_engine_test ambika_host_lfo_timing_test; do
             candidate-build/plugin/"$test" | tee "evidence/$test.log"
           done
       - name: Compare audio, latency, allocations and paired CPU

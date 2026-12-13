@@ -115,7 +115,13 @@ def bench(baseline, candidate, root):
                 or not math.isfinite(float(row[14])) or float(row[14]) <= 0):
             raise ValueError((label, row))
         trace = tuple(line for line in process.stderr.splitlines() if line.startswith("RESONANCE,"))
-        expected = (row[8], row[13], row[14], row[15], trace)
+        # The in-flight RC value belongs to a different native tick for
+        # each arm. Compare it across repeats of that arm, and use the
+        # diagnostic pass for bit equality at every common block end.
+        digital = tuple(tuple(line.split(",")[i] for i in (1,2,3,8,9)) for line in trace)
+        if reference.setdefault((case,duration,arm),trace) != trace:
+            raise ValueError(f"Non-repeatable resonance: {label}")
+        expected = (row[8], row[13], row[14], row[15], digital)
         if fixture[5] == 2 and len(trace) != 6:
             raise ValueError(f"Missing active six-voice resonance witness: {label}")
         if reference.setdefault((case, duration), expected) != expected:

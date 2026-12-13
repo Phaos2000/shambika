@@ -1,0 +1,103 @@
+name: Shambika ARM64 steady and mixed groups
+on:
+  push:
+    branches: [qa/shambika-026-arm64-groups]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        host: [macos-26, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: fixture
+          persist-credentials: false
+      - name: Build paired native Release engines
+        shell: bash
+        run: |
+          mkdir evidence
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = 04aade7ab89b4f7796b18ca841ea594ff086cb1d
+          uname -a | tee evidence/os.txt
+          export CC=clang CXX=clang++
+          clang++ --version | tee evidence/compiler.txt
+          extra=()
+          if [[ "$(uname)" = Darwin ]]; then
+            test "$(uname -m)" = arm64
+            sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+            extra=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          else
+            test "$(uname -m)" = aarch64
+            lscpu > evidence/cpu.txt
+          fi
+          cp -R source candidate
+          cp -R source scalar
+          for side in source candidate; do
+            git -C "$side" apply "$PWD/prior.patch"
+          done
+          git -C candidate apply "$PWD/groups.patch"
+          python3 compare.py prepare source candidate scalar fixture/isolated-smr4-donor.patch
+          git -C candidate diff --check
+          for side in scalar source candidate; do
+            mode=ON
+            targets=(realtime_check smr_resonance_release)
+            if [[ "$side" = scalar ]]; then mode=OFF; fi
+            if [[ "$side" = candidate ]]; then targets+=(ambika_moving_smr_span_test ambika_analog_batch_test ambika_arm_group_src_test); fi
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
+          done
+      - name: Compare partial spans, card changes, silent and waking voices
+        shell: bash
+        run: |
+          candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
+          candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
+          scalar-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
+          candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
+          cmp evidence/reference.csv evidence/arm.csv
+          candidate-build/plugin/ambika_analog_batch_test | tee evidence/analog.log
+      - name: All-bus captures against scalar and alternating comparison against previous ARM engine
+        shell: bash
+        run: |
+          if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
+          python3 compare.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - name: Check dispatch in a separate untimed build
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("candidate/plugin/engine/analog_moving_smr.cc")
+          s=p.read_text()
+          assert s.count("if (!processed) {")==1
+          p.write_text('#include <cstdio>\nnamespace { struct Probe { unsigned used[7]={}; ~Probe(){for(int n=0;n<=6;++n)std::fprintf(stderr,"GROUP,%d,%u\\n",n,used[n]);} } probe; }\n' + s.replace("if (!processed) {","++probe.used[processed?count:0]; if (!processed) {"))
+          PY
+          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
+          for params in '3 4 6 96000 64 2 1' '6 4 6 48000 64 1 1' '4 4 6 48000 64 0 0' '0 4 6 48000 64 0 0'; do
+            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
+          done
+          python3 - <<'PY'
+          import re
+          counts=list(map(int,re.findall(r'GROUP,\d,(\d+)',open('evidence/probe.log').read())))
+          print(counts)
+          assert len(counts)==28 and counts[6]>0 and counts[9]>0 and counts[20]>0 and not any(counts[21:])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: groups-${{ matrix.host }}
+          path: evidence/
+          retention-days: 14

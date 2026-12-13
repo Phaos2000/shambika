@@ -18,6 +18,10 @@ CASES = {
     "mixed-direct": (6, 4, 6, 48000, 64, 1, 1),
     "mixed-main": (6, 4, 6, 48000, 64, 1, 0),
     "steady-smr4-main": (4, 4, 6, 48000, 64, 0, 0),
+    "steady-smr4-direct": (4, 4, 6, 48000, 64, 0, 1),
+    "steady-lp2-2x": (3, 2, 6, 44100, 64, 0, 0),
+    "mixed-direct-2x": (6, 2, 6, 44100, 64, 1, 1),
+    "mixed-main-96": (6, 4, 6, 96000, 64, 1, 0),
     "steady-svf-main": (0, 4, 6, 48000, 64, 0, 0),
 }
 
@@ -33,10 +37,10 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def prepare(baseline, candidate, patch):
+def prepare(baseline, candidate, scalar, patch):
     if sha(patch) != DONOR_HASH:
         raise ValueError("Unexpected donor patch hash")
-    for root in (baseline, candidate):
+    for root in (baseline, candidate, scalar):
         subprocess.run(["git", "apply", "--include=plugin/tests/perf/*", str(patch)], cwd=root, check=True)
         test = root / "plugin/tests/perf/realtime_check.cc"
         src = test.read_text()
@@ -72,8 +76,7 @@ static uint64_t thread_ns() {
 def bench(baseline, candidate, root):
     cpu = "native scheduler, no affinity override"
     root.mkdir()
-    runners = {"base": baseline, "first": candidate.parent / "first",
-               "pair": candidate.parent / "pair", "donor": candidate}
+    runners = {"base": baseline, "donor": candidate, "scalar": baseline.parent.parent / "scalar-build/realtime_check"}
     (root / "runners.json").write_text(json.dumps({
         "cpu": cpu, "hashes": {name: sha(path) for name, path in runners.items()}
     }))
@@ -126,19 +129,19 @@ def bench(baseline, candidate, root):
         if any(pcm != base_pcm for pcm in captures[1:]):
             raise ValueError(f"All-bus float capture mismatch: {case}")
         summary[case] = {"pcm": base_pcm, "workload": fixture}
-    print("PASS eight all-bus renders, latency and resonance witnesses", flush=True)
+    del runners["scalar"]
+    print("PASS twelve all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
     for kind in ("wall", "thread"):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
             for index in range(4):
-                # Balanced four-arm ordering. Every arm occupies each position once.
-                ids = (0,1,3,2)
-                order = [list(runners)[(i+index+case_index)%4] for i in ids]
+                order = list(runners)
+                if (index+case_index+int(os.getenv("REVERSE","0")))%2: order.reverse()
                 pair = {}
                 for arm in order:
-                    row = run(case, fixture, arm, kind, index, 2000)
+                    row = run(case, fixture, arm, kind, index, 1500)
                     trials.append({"case": case, "clock": kind, "pair": index, "arm": arm, **row})
                     pair[arm] = row
                 pairs.append(pair)
@@ -147,7 +150,7 @@ def bench(baseline, candidate, root):
                 return [round((statistics.median(ratios)-1)*100,3),sum(r>1 for r in ratios)]
             result = {"effects": {
                 f"{a}-to-{b}": {m:delta(a,b,m) for m in ("mean_us","p99_us")}
-                for a,b in (("base","first"),("first","pair"),("pair","donor"),("base","donor"))}}
+                for a,b in (("base","donor"),)}}
             for metric in ("mean_us", "p50_us", "p99_us", "max_us"):
                 result[metric] = {
                     **{arm: statistics.median(p[arm][metric] for p in pairs) for arm in runners},

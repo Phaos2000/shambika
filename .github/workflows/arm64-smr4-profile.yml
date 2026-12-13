@@ -33,7 +33,7 @@ jobs:
           clang++ --version | tee evidence/compiler.txt
           cmake -S source/plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD/source" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAMBIKA_BUILD_PLUGIN=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_CXX_FLAGS_RELEASE='-O3 -DNDEBUG -g'
           nice -n 5 cmake --build build --parallel 2 --target realtime_check
-          lipo -verify_arch arm64 build/realtime_check
+          lipo build/realtime_check -verify_arch arm64
           dsymutil build/realtime_check
       - name: Sample the scalar SMR4 path and retain the callback records
         shell: bash

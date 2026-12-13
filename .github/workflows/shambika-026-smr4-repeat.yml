@@ -1,0 +1,53 @@
+name: Repeat Windows SMR4 VST3 timing with verified binaries
+on:
+  push:
+    branches: [qa/shambika-026-smr4-native-repeat]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeat:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f80396ded66d70f928b52dace60217e95efb5de4
+          path: harness
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: shambika-026-smr4-native-binaries
+          run-id: 49050557458
+          github-token: ${{ github.token }}
+          path: retained
+      - uses: actions/download-artifact@v4
+        with:
+          name: shambika-026-smr4-native-vst3-evidence
+          run-id: 49050557458
+          github-token: ${{ github.token }}
+          path: original
+      - name: Verify mapped bundle and host hashes before repeating timing
+        shell: pwsh
+        run: |
+          $identity = Get-Content -LiteralPath original/pairs/identity.json -Raw | ConvertFrom-Json
+          $hostPath = Get-ChildItem -LiteralPath retained -Recurse -File -Filter ambika_native_smr4_host.exe | Select-Object -First 1
+          if (!$hostPath -or (Get-FileHash -LiteralPath $hostPath.FullName).Hash -ne $identity.host_sha256) { throw 'Host hash mismatch' }
+          foreach ($arm in @('base','donor')) {
+            $path = "retained/$arm-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/Contents/x86_64-win/Shambika.vst3"
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $identity.modules.$arm.sha256) { throw "VST3 hash mismatch for $arm" }
+          }
+          New-Item -ItemType Directory evidence | Out-Null
+          Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors | Out-File evidence/cpu.txt
+          $process = [Diagnostics.Process]::GetCurrentProcess()
+          $initial = $process.PriorityClass
+          $process.PriorityClass = 'Normal'
+          "Hosted timing shell priority: initial=$initial, requested=Normal, actual=$($process.PriorityClass). Host pins logical CPU 2 and uses Highest render thread." | Tee-Object evidence/timing-scheduling.txt
+          python harness/native-vst3-pairs.py $hostPath.FullName 'retained/base-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' 'retained/donor-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' evidence/pairs
+          if ($LASTEXITCODE) { throw 'Native VST3 repeat failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-026-smr4-native-repeat-evidence
+          path: evidence/
+          retention-days: 14

@@ -1,0 +1,59 @@
+name: Build the Shambika 0.2.6 physical ASIO comparison host
+on:
+  push:
+    branches: [qa/shambika-026-physical-asio-host]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: windows-2022
+    timeout-minutes: 23
+    env:
+      MSBUILDDISABLENODEREUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: shambika-026-smr4-native-binaries
+          run-id: 49050557458
+          github-token: ${{ github.token }}
+          path: retained
+      - name: Compile the host only
+        shell: pwsh
+        run: |
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
+          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 "-DJUCE_SOURCE=$PWD/source/plugin/third_party/JUCE"
+          if ($LASTEXITCODE) { throw 'ASIO host configure failed' }
+          cmake --build build --config Release --parallel 2 --target shambika_physical_asio_ab
+          if ($LASTEXITCODE) { throw 'ASIO host compile failed' }
+      - name: Verify guard and existing software VST3 path
+        shell: pwsh
+        run: |
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal'
+          $exe = (Get-ChildItem build -Recurse -Filter shambika_physical_asio_ab.exe | Select-Object -First 1).FullName
+          $bundle = (Resolve-Path 'retained/donor-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3').Path
+          Remove-Item Env:SHAMBIKA_STUDIO_ASIO_AB -ErrorAction SilentlyContinue
+          $guard = & $exe $bundle smr4 96000 64 4 63 1 "$PWD/guard.csv" 2 asio 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $guard -notmatch 'requires the confirmed exclusive') { throw "Missing ASIO admission refusal: $guard" }
+          if (Test-Path guard.csv) { throw 'ASIO path advanced without admission' }
+          & $exe $bundle smr4 96000 64 4 63 1 "$PWD/software-smoke.csv" 2
+          if ($LASTEXITCODE) { throw 'Existing VST3 software witness failed' }
+          New-Item -ItemType Directory evidence | Out-Null
+          Copy-Item $exe,software-smoke.csv evidence
+          $guard | Set-Content evidence/admission-refusal.txt
+          Get-FileHash -Algorithm SHA256 -LiteralPath $exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shambika-physical-asio-host
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

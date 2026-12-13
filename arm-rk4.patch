@@ -43,7 +43,7 @@ index 8f35b48..1f6048c 100644
  # upstream avrlib headers of the same name.
 diff --git a/plugin/engine/ambika_filters_moving_smr_neon.cc b/plugin/engine/ambika_filters_moving_smr_neon.cc
 new file mode 100644
-index 0000000..50ceb6b
+index 0000000..e1790e7
 --- /dev/null
 +++ b/plugin/engine/ambika_filters_moving_smr_neon.cc
 @@ -0,0 +1,116 @@
@@ -68,7 +68,7 @@ index 0000000..50ceb6b
 +}
 +
 +struct Ladder { V p[4]; };
-+constexpr float feedbackScale = kThermal2 / .0909f;
++const float feedbackScale = kThermal2 / .0909f;
 +
 +inline Ladder slope(const Ladder& state, V in, V ff, V wS, V kSfb) {
 +  const V drive = vdivq_f32(vfmsq_n_f32(state.p[3], ff, .237f), splat(feedbackScale));

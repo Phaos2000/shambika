@@ -364,12 +364,22 @@ static int run(int argc, char** argv)
         asio->scanForDevices();
         const juce::String name("Studio USB ASIO Driver");
         if (!asio->getDeviceNames(false).contains(name)) throw std::runtime_error("Studio USB ASIO unavailable");
-        std::unique_ptr<juce::AudioIODevice> device(asio->createDevice(name, {}));
+        std::unique_ptr<juce::AudioIODevice> device(asio->createDevice(name, name));
         if (!device || device->getTypeName() != "ASIO") throw std::runtime_error("Studio ASIO binding failed");
-        juce::BigInteger outputs;
+        const auto rates = device->getAvailableSampleRates();
+        const auto sizes = device->getAvailableBufferSizes();
+        std::fprintf(stderr, "ASIO_CAPS,initial_rate=%.0f,initial_frames=%d,default_frames=%d\n",
+                     device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(), device->getDefaultBufferSize());
+        for (const auto value : rates) std::fprintf(stderr, "ASIO_RATE,%.0f\n", value);
+        for (const auto value : sizes) std::fprintf(stderr, "ASIO_FRAMES,%d\n", value);
+        // Open the same duplex geometry as the existing Studio 1810c fixture.
+        // ASIO inputs are discarded by the benchmark callback.
+        juce::BigInteger inputs, outputs;
+        inputs.setBit(0);
+        inputs.setBit(1);
         outputs.setBit(0);
         outputs.setBit(1);
-        const auto error = device->open({}, outputs, rate, frames);
+        const auto error = device->open(inputs, outputs, rate, frames);
         if (error.isNotEmpty()) throw std::runtime_error(error.toStdString());
         if (device->getCurrentSampleRate() != rate || device->getCurrentBufferSizeSamples() != frames)
             throw std::runtime_error("Studio ASIO did not negotiate 96 kHz / 64 frames");

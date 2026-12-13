@@ -10,7 +10,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04-arm]
+        host: [ubuntu-24.04-arm, macos-26]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 25
     steps:
@@ -87,7 +87,7 @@ jobs:
       - name: All-bus PCM and alternating timing
         shell: bash
         run: |
-          if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
+          export CHECK_ONLY=1
           python3 paired-arm.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
       - name: Check dispatch counts in a separate untimed build
         shell: bash

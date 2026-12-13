@@ -68,6 +68,16 @@ jobs:
             Copy-Item "$build/CMakeCache.txt" "evidence/$arm-cache.txt"
           }
           Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors | Out-File evidence/cpu.txt
+      - name: Preserve the exact matched binaries for timing retries
+        uses: actions/upload-artifact@v4
+        with:
+          name: shambika-026-smr4-native-binaries
+          path: |
+            base-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/
+            donor-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3/
+            base-build/ambika_native_smr4_host_artefacts/Release/ambika_native_smr4_host.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify native span and VST3 program state offline regressions
         shell: pwsh
         run: |
@@ -80,7 +90,11 @@ jobs:
       - name: Compare all-bus float output and paired processBlock timing
         shell: pwsh
         run: |
-          if ([Diagnostics.Process]::GetCurrentProcess().PriorityClass -ne 'Normal') { throw 'Unexpected timing priority' }
+          $process = [Diagnostics.Process]::GetCurrentProcess()
+          $initial = $process.PriorityClass
+          $process.PriorityClass = 'Normal'
+          "Hosted timing shell priority: initial=$initial, requested=Normal, actual=$($process.PriorityClass). Host pins logical CPU 2 and uses Highest render thread." | Tee-Object evidence/timing-scheduling.txt
+          if ($process.PriorityClass -ne 'Normal') { throw 'Could not establish planned timing priority' }
           $hostPath = Get-ChildItem -LiteralPath base-build -Recurse -File -Filter ambika_native_smr4_host.exe | Where-Object FullName -Match 'Release' | Select-Object -First 1
           if (!$hostPath) { throw 'Missing same native host for both arms' }
           python native-vst3-pairs.py $hostPath.FullName 'base-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' 'donor-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' evidence/pairs

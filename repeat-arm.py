@@ -134,7 +134,7 @@ def bench(baseline, candidate, root):
             pairs = []
             for index in range(4):
                 # Balanced four-arm ordering. Every arm occupies each position once.
-                ids = (0,1,3,2)
+                ids = (2,3,1,0)
                 order = [list(runners)[(i+index+case_index)%4] for i in ids]
                 pair = {}
                 for arm in order:

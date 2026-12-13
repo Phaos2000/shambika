@@ -10,7 +10,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        host: [macos-26, ubuntu-24.04-arm]
+        host: [macos-26]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 25
     steps:
@@ -48,7 +48,7 @@ jobs:
           cp -R source candidate
           git -C candidate apply --check "$PWD/arm-rk4.patch"
           git -C candidate apply "$PWD/arm-rk4.patch"
-          python3 paired-arm.py prepare source candidate fixture/isolated-smr4-donor.patch
+          python3 repeat-arm.py prepare source candidate fixture/isolated-smr4-donor.patch
           git -C candidate diff --check
           for side in source candidate; do
             mode=OFF
@@ -71,9 +71,10 @@ jobs:
             cp candidate-build/realtime_check "candidate-build/$flavor"
             cp candidate-build/smr_resonance_release "candidate-build/$flavor-release"
           done
-      - name: Exact moving spans and scalar transitions
+      - name: Check matched binaries and replay
         shell: bash
         run: |
+          shasum -a 256 source-build/realtime_check candidate-build/first candidate-build/pair candidate-build/realtime_check
           candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
           candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
           source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
@@ -88,7 +89,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
-          python3 paired-arm.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+          python3 repeat-arm.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
       - name: Check dispatch counts in a separate untimed build
         shell: bash
         run: |

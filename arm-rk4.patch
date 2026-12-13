@@ -255,10 +255,10 @@ index 4ced4fe..ab414fa 100644
  #include <algorithm>
  
 diff --git a/plugin/engine/resampler.cc b/plugin/engine/resampler.cc
-index a253b64..ec36625 100644
+index a253b64..23fa1db 100644
 --- a/plugin/engine/resampler.cc
 +++ b/plugin/engine/resampler.cc
-@@ -388,6 +388,43 @@ int Resampler::PopStereoRun(Resampler& other, float* out, float* other_out, int
+@@ -388,6 +388,45 @@ int Resampler::PopStereoRun(Resampler& other, float* out, float* other_out, int
    return count;
  }
  
@@ -271,9 +271,11 @@ index a253b64..ec36625 100644
 +                      int taps, float blend, float* result) {
 +  float sum[Channels] = {};
 +  for (int j = 0; j < taps; ++j) {
-+    const float w = a[j] + blend * (b[j] - a[j]);
++    // Force a single rounding even when the compiler splits an odd
++    // number of channels between a vector and a scalar remainder.
++    const float w = std::fma(blend, b[j] - a[j], a[j]);
 +#pragma clang loop unroll(full)
-+    for (int c = 0; c < Channels; ++c) sum[c] += input[c][j] * w;
++    for (int c = 0; c < Channels; ++c) sum[c] = std::fma(input[c][j], w, sum[c]);
 +  }
 +  for (int c = 0; c < Channels; ++c) result[c] = sum[c];
 +}
@@ -302,7 +304,7 @@ index a253b64..ec36625 100644
  void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
                                 float* const* out, float* const* other_out, int pairs, int frame) {
    auto sequential = [&] {
-@@ -395,7 +432,11 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+@@ -395,7 +434,11 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
        if(out[p]) left[p]->PopStereo(*right[p],out[p]+frame,other_out[p]+frame);
        else left[p]->DiscardStereo(*right[p]);
    };
@@ -314,7 +316,7 @@ index a253b64..ec36625 100644
    const auto& first=*left[0];
    const int64_t base=static_cast<int64_t>(first.position_);
    const int taps=2*first.half_width_;
-@@ -424,8 +465,12 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+@@ -424,8 +467,12 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
      const int row=std::min(kTableResolution-1,static_cast<int>(phase));
      const float blend=static_cast<float>(phase-row);
      const float* a=first.table_->data()+row*taps;const float* b=a+taps;
@@ -329,10 +331,10 @@ index a253b64..ec36625 100644
    for(int p=0;p<pairs;++p) {
 diff --git a/plugin/tests/arm_group_src_test.cc b/plugin/tests/arm_group_src_test.cc
 new file mode 100644
-index 0000000..d17ee66
+index 0000000..2441c3d
 --- /dev/null
 +++ b/plugin/tests/arm_group_src_test.cc
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +// Grouped direct outputs must match independent, ordered stereo pops.
 +#include "resampler.h"
 +#include <array>
@@ -393,6 +395,8 @@ index 0000000..d17ee66
 +              std::bit_cast<uint32_t>(l) != std::bit_cast<uint32_t>(a[p][1]) ||
 +              std::bit_cast<uint32_t>(r) != std::bit_cast<uint32_t>(b[p][1])) {
 +            std::printf("FAIL os=%d rate=%d block=%d p=%d\n", os, rate, block, p);
++            std::printf("L reference %a group %a R reference %a group %a\n",
++                        double(l), double(a[p][1]), double(r), double(b[p][1]));
 +            return 1;
 +          }
 +          if (p < pairs) comparisons += 2;

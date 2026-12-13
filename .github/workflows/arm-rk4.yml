@@ -75,12 +75,14 @@ jobs:
         shell: bash
         run: |
           candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
+          # Change the diagnostic object only. Preserve the timing executables.
+          candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
+
           source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
           for flavor in first pair; do
             candidate-build/"$flavor-release" verify "$RUNNER_TEMP/input.bin" | tee "evidence/$flavor.csv"
             cmp evidence/reference.csv "evidence/$flavor.csv"
           done
-          candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
           candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
           cmp evidence/reference.csv evidence/arm.csv
           candidate-build/plugin/ambika_analog_batch_test | tee evidence/analog.log
@@ -110,6 +112,30 @@ jobs:
           assert len(counts)==5 and all(int(c[0])>0 for c in counts[:2])
           assert counts[2]==counts[4]==('0','0')
           PY
+      - name: Isolate SRC rounding in test-only variants
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          path=candidate/plugin/engine/resampler.cc
+          cp "$path" "$RUNNER_TEMP/exact.cc"
+          for config in ordinary weight accumulation; do
+            python3 - "$RUNNER_TEMP/exact.cc" "$path" "$config" <<'PY'
+          from pathlib import Path
+          import sys
+          _,src,dest,config=sys.argv
+          s=Path(src).read_text()
+          if config!='weight':
+              s=s.replace('std::fma(blend, b[j] - a[j], a[j])','a[j] + blend * (b[j] - a[j])')
+          if config!='accumulation':
+              s=s.replace('sum[c] = std::fma(input[c][j], w, sum[c]);','sum[c] += input[c][j] * w;')
+          Path(dest).write_text(s)
+          PY
+            nice -n 5 cmake --build candidate-build --parallel 2 --target ambika_arm_group_src_test
+            rc=0
+            candidate-build/plugin/ambika_arm_group_src_test > "evidence/diagnostic-$config.log" || rc=$?
+            cat "evidence/diagnostic-$config.log"
+            echo "$config rc=$rc"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

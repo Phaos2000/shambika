@@ -1,8 +1,8 @@
 diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
-index 6f74a30..5b38919 100644
+index 6f74a30..8ef1142 100644
 --- a/plugin/tests/moving_smr_span_test.cc
 +++ b/plugin/tests/moving_smr_span_test.cc
-@@ -175,11 +175,148 @@ bool partial(int os, af::Card card) {
+@@ -175,11 +175,201 @@ bool partial(int os, af::Card card) {
  }
  #endif
  
@@ -136,11 +136,64 @@ index 6f74a30..5b38919 100644
 +}
 +#endif
 +
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR) && !defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
++static bool moving_svf(int os) {
++  const double rate=20000000.0/510.0;
++  Filter ref[2], candidate[2];
++  for(int j=0;j<2;++j) {
++    ref[j].Init(rate*os,rate,2);
++    ref[j].SetCard(af::CARD_SVF);
++    candidate[j]=ref[j];
++  }
++  Filter* f[6]={candidate,candidate+1,candidate,candidate,candidate,candidate};
++  unsigned exact=0, seed=27;
++  for(int span=0;span<384;++span) {
++    const int ticks=span%16+1;
++    std::array<float,16*6> in{};
++    std::array<float,16*6*4> out;
++    out.fill(canary);
++    for(auto& x:in) {
++      seed=seed*1664525u+1013904223u;
++      x=float(std::bit_cast<int32_t>(seed))*((span%13?2.04f:8.f)/2147483648.f);
++    }
++    for(int j=0;j<2;++j) for(auto* q:{&ref[j],f[j]}) {
++      q->SetLevelMatch(((span/9+j)&1)!=0);
++      q->SetControls((span*23+71*j)%256,(span*13+211*j)%256,(span/7+j)%4,(span+11*j)%27/26.f);
++    }
++    auto run=[&](int n,int hold) {
++      return Filter::ProcessSvfSix<2,true>(f,in.data(),out.data(),n,hold,af::ZenerClamp);
++    };
++    if(run(0,os)||run(17*os,os)||run(os+1,os)||run(os,0)) return false;
++    f[1]=candidate;
++    if(run(os,os)) return false;
++    f[1]=candidate+1;
++    if(!std::all_of(out.begin(),out.end(),[](float x){return x==canary;})) return false;
++    const bool scalar=span%11==3;
++    if(!scalar && !run(ticks*os,os)) return false;
++    for(int t=0;t<ticks;++t) {
++      for(int j=0;j<2;++j) {ref[j].Tick();if(scalar) f[j]->Tick();}
++      for(int h=0;h<os;++h) for(int j=0;j<2;++j) {
++        const float x=in[t*6+j], target=ref[j].Process(x);
++        const float got=scalar?f[j]->Process(x):out[(t*os+h)*6+j];
++        if(!std::isfinite(got)||std::bit_cast<uint32_t>(target)!=std::bit_cast<uint32_t>(got)) return false;
++        ++exact;
++      }
++    }
++    for(int i=0;i<16*6*4;++i) if((scalar||i>=ticks*os*6||i%6>=2)&&out[i]!=canary) return false;
++  }
++  std::printf("SVF,%d,%u\n",os,exact);
++  return true;
++}
++#endif
++
  int main() {
  #if !defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
    if (!ambika::plugin::DspAvx2Enabled()) return 77;
  #endif
    const int saved = std::fegetround();
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR) && !defined(AMBIKA_EXPERIMENTAL_SVF_MIDPOINT)
++  if (!moving_svf(2) || !moving_svf(4)) return 1;
++#endif
 +#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
 +  for (int os : {2,4}) for (bool mixed : {false,true})
 +    if (!control_groups(os,mixed)) return 1;

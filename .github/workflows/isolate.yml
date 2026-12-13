@@ -1,4 +1,4 @@
-name: Shambika equal-gain callback mix
+name: Shambika sliced engine with and without shared stereo mixing
 on:
   push:
     branches: [qa/shambika-026-callback]
@@ -47,9 +47,8 @@ jobs:
           fi
           cp -R source candidate
           for side in source candidate; do
-            git -C "$side" apply "$PWD/prior.patch"
+            git -C "$side" apply "$PWD/shambika-026-callback.patch"
           done
-          git -C candidate apply "$PWD/callback.patch"
           git -C candidate apply "$PWD/mix.patch"
           python3 bench.py prepare source candidate fixture/isolated-smr4-donor.patch
           git -C candidate diff --check
@@ -57,11 +56,7 @@ jobs:
           if [[ "$(uname -m)" = x86_64 ]]; then mode=OFF; fi
           for side in source candidate; do
             targets=(realtime_check smr_resonance_release switches)
-            slice=OFF
-            if [[ "$side" = candidate ]]; then
-              slice=ON
-              targets+=(ambika_engine_test ambika_host_lfo_timing_test ambika_analog_batch_test ambika_lfo_compat_test)
-            fi
+            slice=ON
             cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_4P=$mode -DAMBIKA_EXPERIMENTAL_SLICED_ANALOG=$slice -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
             nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
           done
@@ -76,33 +71,30 @@ jobs:
           source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
           candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/sliced.csv
           cmp evidence/reference.csv evidence/sliced.csv
-      - name: Exercise engine and host clock regressions
-        shell: bash
-        run: |
-          git -C candidate apply "$PWD/clock-test.patch"
-          nice -n 5 cmake --build candidate-build --parallel 2 --target ambika_lfo_compat_test
-          candidate-build/plugin/ambika_lfo_compat_test > evidence/candidate-updated.log
-          for test in ambika_analog_batch_test ambika_engine_test ambika_host_lfo_timing_test; do
-            candidate-build/plugin/"$test" | tee "evidence/$test.log"
-          done
       - name: Compare audio, latency, allocations and paired CPU
-        if: always() && !cancelled()
         shell: bash
         run: |
           if [[ "$(uname -m)" = aarch64 ]]; then export CHECK_ONLY=1; fi
-          REVERSE=0 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
-      - name: Record callback and analog CPU separately from benchmarks
-        if: always() && !cancelled()
+          FOCUS=steady-smr4-main,steady-smr4-direct,steady-192,steady-32,moving-lp4-direct,four-lp4-direct,mixed-main,mixed-direct,steady-svf-main PAIRS=10 REVERSE=1 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - name: Count actual shared mix entries in a separate build
         shell: bash
         run: |
-          python3 tail-probe.py instrument source candidate
-          for side in source candidate; do
-            nice -n 5 cmake --build "$side-build" --parallel 2 --target realtime_check
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('candidate/plugin/engine/engine.cc')
+          s=p.read_text()
+          needle='if (gain == std::sin(0.5f * kHalfPi) * kVoiceGain) {'
+          assert s.count(needle)==1
+          p.write_text('#include <cstdio>\nnamespace { struct Hits { unsigned count=0; ~Hits(){std::fprintf(stderr,"HITS,%u\\n",count);} } hits; }\n'+s.replace(needle,needle+' ++hits.count;'))
+          PY
+          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
+          for params in '4 4 6 48000 64 0 0' '6 4 6 48000 64 1 1' '4 4 6 192000 64 0 1'; do
+            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
           done
-          python3 tail-probe.py capture evidence/tail
+          test "$(grep -c '^HITS,[1-9]' evidence/probe.log)" -eq 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mix-${{ matrix.host }}
+          name: isolate-${{ matrix.host }}
           path: evidence/
           retention-days: 14

@@ -60,11 +60,27 @@ jobs:
             cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
             nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
           done
+          cp candidate-build/realtime_check candidate-build/first
+          cp candidate-build/smr_resonance_release candidate-build/first-release
+          for flavor in pair combined; do
+            src=OFF
+            targets=(realtime_check smr_resonance_release ambika_moving_smr_span_test ambika_analog_batch_test)
+            if [[ "$flavor" = combined ]]; then src=ON; targets+=(ambika_arm_group_src_test); fi
+            cmake -S candidate/plugin/tests/perf -B candidate-build -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=ON -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$src
+            nice -n 5 cmake --build candidate-build --parallel 2 --target "${targets[@]}" | tee "evidence/$flavor-build.log"
+            cp candidate-build/realtime_check "candidate-build/$flavor"
+            cp candidate-build/smr_resonance_release "candidate-build/$flavor-release"
+          done
       - name: Exact moving spans and scalar transitions
         shell: bash
         run: |
           candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
           source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
+          for flavor in first pair; do
+            candidate-build/"$flavor-release" verify "$RUNNER_TEMP/input.bin" | tee "evidence/$flavor.csv"
+            cmp evidence/reference.csv "evidence/$flavor.csv"
+          done
+          candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
           candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
           cmp evidence/reference.csv evidence/arm.csv
           candidate-build/plugin/ambika_analog_batch_test | tee evidence/analog.log

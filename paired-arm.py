@@ -72,7 +72,8 @@ static uint64_t thread_ns() {
 def bench(baseline, candidate, root):
     cpu = "native scheduler, no affinity override"
     root.mkdir()
-    runners = {"base": baseline, "donor": candidate}
+    runners = {"base": baseline, "first": candidate.parent / "first",
+               "pair": candidate.parent / "pair", "donor": candidate}
     (root / "runners.json").write_text(json.dumps({
         "cpu": cpu, "hashes": {name: sha(path) for name, path in runners.items()}
     }))
@@ -120,8 +121,9 @@ def bench(baseline, candidate, root):
 
     summary = {}
     for case, fixture in CASES.items():
-        base_pcm, opt_pcm = [run(case, fixture, arm, "pcm", 0, 1500) for arm in runners]
-        if base_pcm != opt_pcm:
+        captures = [run(case, fixture, arm, "pcm", 0, 1500) for arm in runners]
+        base_pcm = captures[0]
+        if any(pcm != base_pcm for pcm in captures[1:]):
             raise ValueError(f"All-bus float capture mismatch: {case}")
         summary[case] = {"pcm": base_pcm, "workload": fixture}
     print("PASS eight all-bus renders, latency and resonance witnesses", flush=True)
@@ -130,15 +132,22 @@ def bench(baseline, candidate, root):
     for kind in ("wall", "thread"):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
-            for index in range(int(os.environ.get("PAIRS","6"))):
-                order = ("base", "donor") if (index + case_index) % 2 == 0 else ("donor", "base")
+            for index in range(4):
+                # Balanced four-arm ordering. Every arm occupies each position once.
+                ids = (0,1,3,2)
+                order = [list(runners)[(i+index+case_index)%4] for i in ids]
                 pair = {}
                 for arm in order:
                     row = run(case, fixture, arm, kind, index, 2000)
                     trials.append({"case": case, "clock": kind, "pair": index, "arm": arm, **row})
                     pair[arm] = row
                 pairs.append(pair)
-            result = {}
+            def delta(a,b,metric):
+                ratios = [p[b][metric]/p[a][metric] for p in pairs]
+                return [round((statistics.median(ratios)-1)*100,3),sum(r>1 for r in ratios)]
+            result = {"effects": {
+                f"{a}-to-{b}": {m:delta(a,b,m) for m in ("mean_us","p99_us")}
+                for a,b in (("base","first"),("first","pair"),("pair","donor"),("base","donor"))}}
             for metric in ("mean_us", "p50_us", "p99_us", "max_us"):
                 result[metric] = {
                     **{arm: statistics.median(p[arm][metric] for p in pairs) for arm in runners},
@@ -149,7 +158,7 @@ def bench(baseline, candidate, root):
             result["budget_exceedances"] = {
                 arm: sum(p[arm]["budget_exceedances"] for p in pairs) for arm in runners}
             summary[case][kind] = result
-            print(case, kind, json.dumps(result), flush=True)
+            print(case, kind, json.dumps(result["effects"]), flush=True)
     with (root / "trials.csv").open("w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=trials[0])
         writer.writeheader()

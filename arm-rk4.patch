@@ -1,18 +1,25 @@
 diff --git a/plugin/CMakeLists.txt b/plugin/CMakeLists.txt
-index 8f35b48..1f6048c 100644
+index 8f35b48..e566e07 100644
 --- a/plugin/CMakeLists.txt
 +++ b/plugin/CMakeLists.txt
-@@ -161,6 +161,18 @@ set(AMBIKA_UPSTREAM_SOURCES
+@@ -161,6 +161,25 @@ set(AMBIKA_UPSTREAM_SOURCES
  	"${AMBIKA_ROOT}/voicecard/resources.cc"
  	"${AMBIKA_ROOT}/controller/voice_allocator.cc")
  
 +option(AMBIKA_EXPERIMENTAL_ARM_SMR "Native ARM64 Clang moving six-voice SMR4" OFF)
-+if(AMBIKA_EXPERIMENTAL_ARM_SMR)
++option(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR "Pack final two moving voices into a second vector" OFF)
++if(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR AND NOT AMBIKA_EXPERIMENTAL_ARM_SMR)
++    message(FATAL_ERROR "ARM pair mode requires AMBIKA_EXPERIMENTAL_ARM_SMR")
++endif()
++option(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC "Share direct output weights on native ARM64 Clang" OFF)
++if(AMBIKA_EXPERIMENTAL_ARM_SMR OR AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
 +    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR
 +       NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
 +       (APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
-+        message(FATAL_ERROR "ARM SMR experiment requires a native ARM64-only Clang build")
++        message(FATAL_ERROR "ARM DSP experiment requires a native ARM64-only Clang build")
 +    endif()
++endif()
++if(AMBIKA_EXPERIMENTAL_ARM_SMR)
 +    set(_moving_smr_source engine/ambika_filters_moving_smr_neon.cc)
 +else()
 +    set(_moving_smr_source engine/ambika_filters_moving_smr_avx2.cc)
@@ -21,7 +28,7 @@ index 8f35b48..1f6048c 100644
  add_library(ambika_engine STATIC
  	${AMBIKA_UPSTREAM_SOURCES}
  	"${AMBIKA_GENERATED_DIR}/controller_tables.cc"
-@@ -168,7 +180,7 @@ add_library(ambika_engine STATIC
+@@ -168,7 +187,7 @@ add_library(ambika_engine STATIC
  	engine/analog.h
  	engine/ambika_filters.h
  	engine/ambika_filters_avx2.cc
@@ -30,10 +37,16 @@ index 8f35b48..1f6048c 100644
  	engine/analog_moving_smr.cc
  	engine/dsp_cpu.cc
  	engine/resampler_avx2.cc
-@@ -189,6 +201,10 @@ add_library(ambika_engine STATIC
+@@ -189,6 +208,16 @@ add_library(ambika_engine STATIC
  	engine/yam_oscillator.cc
  	engine/yam_oscillator.h)
  
++if(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++    set_property(SOURCE engine/resampler.cc APPEND PROPERTY COMPILE_DEFINITIONS AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=1)
++endif()
++if(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR)
++    set_property(SOURCE engine/ambika_filters_moving_smr_neon.cc APPEND PROPERTY COMPILE_DEFINITIONS AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=1)
++endif()
 +if(AMBIKA_EXPERIMENTAL_ARM_SMR)
 +    target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_ARM_SMR=1)
 +endif()
@@ -41,12 +54,24 @@ index 8f35b48..1f6048c 100644
  
  # Include order matters: the generated op.h and the shims must win over the
  # upstream avrlib headers of the same name.
+@@ -330,6 +359,11 @@ if(BUILD_TESTING)
+ 	add_executable(ambika_pair_filter_mixed_env_test tests/pair_filter_mixed_env_test.cc)
+ 	target_link_libraries(ambika_pair_filter_mixed_env_test PRIVATE ambika_engine)
+ 	add_test(NAME ambika_pair_filter_mixed_env COMMAND ambika_pair_filter_mixed_env_test)
++    if(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++        add_executable(ambika_arm_group_src_test tests/arm_group_src_test.cc)
++        target_link_libraries(ambika_arm_group_src_test PRIVATE ambika_engine)
++        add_test(NAME ambika_arm_group_src COMMAND ambika_arm_group_src_test)
++    endif()
+ 	add_executable(ambika_moving_smr_span_test tests/moving_smr_span_test.cc)
+ 	target_link_libraries(ambika_moving_smr_span_test PRIVATE ambika_engine)
+ 	add_test(NAME ambika_moving_smr_span COMMAND ambika_moving_smr_span_test)
 diff --git a/plugin/engine/ambika_filters_moving_smr_neon.cc b/plugin/engine/ambika_filters_moving_smr_neon.cc
 new file mode 100644
-index 0000000..e1790e7
+index 0000000..16c28a4
 --- /dev/null
 +++ b/plugin/engine/ambika_filters_moving_smr_neon.cc
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,136 @@
 +// Native AArch64 experiment. Each vector holds the same pole of four voices.
 +// Keep the scalar expression boundaries, including Clang's per-expression FMAs.
 +#include "ambika_filters.h"
@@ -116,50 +141,70 @@ index 0000000..e1790e7
 +        !f[j]->SharedCoefficientsMatch(*f[0])) return false;
 +    for (int k = 0; k < j; ++k) if (f[j] == f[k]) return false;
 +  }
-+  Ladder state;
-+  for (int p = 0; p < 4; ++p)
-+    state.p[p] = V{f[0]->v_[p], f[1]->v_[p], f[2]->v_[p], f[3]->v_[p]};
-+  for (int tick = 0; tick < samples / hold; ++tick, input += 6) {
-+    for (int j = 0; j < 6; ++j) f[j]->Tick();
-+    const V wS = V{f[0]->w_, f[1]->w_, f[2]->w_, f[3]->w_} * splat(kThermal2 / .0211f);
-+    const V kSfb = V{f[0]->k_, f[1]->k_, f[2]->k_, f[3]->k_} * splat(feedbackScale);
-+    for (int h = 0; h < hold; ++h, output += 6) {
-+      float raw[4], coupled[4], y[4];
-+      for (int j = 0; j < 4; ++j) {
-+        auto& q = *f[j];
-+        q.noise_ = q.noise_ * 1664525u + 1013904223u;
-+        raw[j] = input[j] + static_cast<float>(static_cast<int32_t>(q.noise_)) *
-+                           (1e-5f / 2147483648.f);
-+        q.in_hp_low_ += q.in_hp_coeff_ * (raw[j] - q.in_hp_low_);
-+        coupled[j] = raw[j] - static_cast<float>(q.in_hp_low_);
-+      }
-+      for (int c = 0; c < f[0]->inner_; ++c) {
-+        float ff[4];
-+        for (int j = 0; j < 4; ++j) {
++  // Only the live lanes touch filter state. Dummy lanes have zero input,
++  // zero gain and zero initial state for the full span.
++  auto render = [&]<int N>(VoiceFilter* const* f, const float* src, float* dest) {
++    auto pack = [&](auto field) {
++      if constexpr (N == 4) return V{field(*f[0]), field(*f[1]), field(*f[2]), field(*f[3])};
++      else return V{field(*f[0]), field(*f[1]), 0.f, 0.f};
++    };
++    Ladder state;
++    for (int p = 0; p < 4; ++p)
++      state.p[p] = pack([&](auto& q) { return q.v_[p]; });
++    for (int tick = 0; tick < samples / hold; ++tick) {
++      const float* input = src + 6 * tick;
++      for (int j = 0; j < N; ++j) f[j]->Tick();
++      const V wS = pack([](auto& q) { return q.w_; }) * splat(kThermal2 / .0211f);
++      const V kSfb = pack([](auto& q) { return q.k_; }) * splat(feedbackScale);
++      for (int h = 0; h < hold; ++h) {
++        float* output = dest + 6 * (tick * hold + h);
++        float raw[4], coupled[4] = {}, y[4];
++        for (int j = 0; j < N; ++j) {
 +          auto& q = *f[j];
-+          q.ff_low_ += q.ff_coeff_ * (raw[j] - q.ff_low_);
-+          ff[j] = raw[j] - q.ff_low_;
++          q.noise_ = q.noise_ * 1664525u + 1013904223u;
++          raw[j] = input[j] + static_cast<float>(static_cast<int32_t>(q.noise_)) *
++                             (1e-5f / 2147483648.f);
++          q.in_hp_low_ += q.in_hp_coeff_ * (raw[j] - q.in_hp_low_);
++          coupled[j] = raw[j] - static_cast<float>(q.in_hp_low_);
 +        }
-+        advance(state, vld1q_f32(coupled), vld1q_f32(ff), wS, kSfb, f[0]->step_);
-+        float lp2[4], lp4[4];
-+        vst1q_f32(lp2, state.p[1]);
-+        vst1q_f32(lp4, state.p[3]);
-+        for (int j = 0; j < 4; ++j) {
-+          auto& q = *f[j];
-+          const float out = q.OutputHighPass(q.two_pole_ ? lp2[j] : lp4[j]);
-+          const float vca = q.vca_scale_ * FastTanh(out * q.vca_inv_scale_) * q.vca_gain_;
-+          y[j] = q.Decimate(q.OutputLowPass(vca));
++        for (int c = 0; c < f[0]->inner_; ++c) {
++          float ff[4] = {};
++          for (int j = 0; j < N; ++j) {
++            auto& q = *f[j];
++            q.ff_low_ += q.ff_coeff_ * (raw[j] - q.ff_low_);
++            ff[j] = raw[j] - q.ff_low_;
++          }
++          advance(state, vld1q_f32(coupled), vld1q_f32(ff), wS, kSfb, f[0]->step_);
++          float lp2[4], lp4[4];
++          vst1q_f32(lp2, state.p[1]);
++          vst1q_f32(lp4, state.p[3]);
++          for (int j = 0; j < N; ++j) {
++            auto& q = *f[j];
++            const float out = q.OutputHighPass(q.two_pole_ ? lp2[j] : lp4[j]);
++            const float vca = q.vca_scale_ * FastTanh(out * q.vca_inv_scale_) * q.vca_gain_;
++            y[j] = q.Decimate(q.OutputLowPass(vca));
++          }
 +        }
++        for (int j = 0; j < N; ++j) output[j] = y[j] * f[j]->level_gain_;
 +      }
-+      for (int j = 0; j < 4; ++j) output[j] = y[j] * f[j]->level_gain_;
-+      for (int j = 4; j < 6; ++j) output[j] = f[j]->Process(input[j]);
 +    }
++    for (int p = 0; p < 4; ++p) {
++      float lane[4];
++      vst1q_f32(lane, state.p[p]);
++      for (int j = 0; j < N; ++j) f[j]->v_[p] = lane[j];
++    }
++  };
++  render.template operator()<4>(f, input, output);
++#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR)
++  render.template operator()<2>(f + 4, input + 4, output + 4);
++#else
++  for (int t = 0; t < samples / hold; ++t) {
++    for (int j = 4; j < 6; ++j) f[j]->Tick();
++    for (int h = 0; h < hold; ++h)
++      for (int j = 4; j < 6; ++j)
++        output[(t * hold + h) * 6 + j] = f[j]->Process(input[t * 6 + j]);
 +  }
-+  for (int p = 0; p < 4; ++p) {
-+    float lane[4];
-+    vst1q_f32(lane, state.p[p]);
-+    for (int j = 0; j < 4; ++j) f[j]->v_[p] = lane[j];
-+  }
++#endif
 +  return true;
 +}
 +}  // namespace ambika_filters
@@ -209,11 +254,183 @@ index 4ced4fe..ab414fa 100644
  #include "analog.h"
  #include <algorithm>
  
+diff --git a/plugin/engine/resampler.cc b/plugin/engine/resampler.cc
+index a253b64..ec36625 100644
+--- a/plugin/engine/resampler.cc
++++ b/plugin/engine/resampler.cc
+@@ -388,6 +388,43 @@ int Resampler::PopStereoRun(Resampler& other, float* out, float* other_out, int
+   return count;
+ }
+ 
++#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++namespace {
++// Synchronised streams use the same interpolated coefficient. Parallelise
++// across channels so every dot product keeps its original ARM tap order.
++template<int Channels>
++void ConvolveArmGroup(const float* a, const float* b, const float* const* input,
++                      int taps, float blend, float* result) {
++  float sum[Channels] = {};
++  for (int j = 0; j < taps; ++j) {
++    const float w = a[j] + blend * (b[j] - a[j]);
++#pragma clang loop unroll(full)
++    for (int c = 0; c < Channels; ++c) sum[c] += input[c][j] * w;
++  }
++  for (int c = 0; c < Channels; ++c) result[c] = sum[c];
++}
++
++bool TryArmGroup(const float* a, const float* b, const float* const* input,
++                 int channels, int taps, float blend, float* result) {
++  switch (channels) {
++    case 3: ConvolveArmGroup<3>(a, b, input, taps, blend, result); return true;
++    case 4: ConvolveArmGroup<4>(a, b, input, taps, blend, result); return true;
++    case 5: ConvolveArmGroup<5>(a, b, input, taps, blend, result); return true;
++    case 6: ConvolveArmGroup<6>(a, b, input, taps, blend, result); return true;
++    case 7: ConvolveArmGroup<7>(a, b, input, taps, blend, result); return true;
++    case 8: ConvolveArmGroup<8>(a, b, input, taps, blend, result); return true;
++    case 9: ConvolveArmGroup<9>(a, b, input, taps, blend, result); return true;
++    case 10: ConvolveArmGroup<10>(a, b, input, taps, blend, result); return true;
++    case 11: ConvolveArmGroup<11>(a, b, input, taps, blend, result); return true;
++    case 12: ConvolveArmGroup<12>(a, b, input, taps, blend, result); return true;
++    case 13: ConvolveArmGroup<13>(a, b, input, taps, blend, result); return true;
++    case 14: ConvolveArmGroup<14>(a, b, input, taps, blend, result); return true;
++    default: return false;
++  }
++}
++}  // namespace
++#endif
++
+ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+                                float* const* out, float* const* other_out, int pairs, int frame) {
+   auto sequential = [&] {
+@@ -395,7 +432,11 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+       if(out[p]) left[p]->PopStereo(*right[p],out[p]+frame,other_out[p]+frame);
+       else left[p]->DiscardStereo(*right[p]);
+   };
++#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++  if (pairs < 2 || pairs > 7) { sequential(); return; }
++#else
+   if(pairs<2 || pairs>7 || !DspAvx2Enabled()) { sequential(); return; }
++#endif
+   const auto& first=*left[0];
+   const int64_t base=static_cast<int64_t>(first.position_);
+   const int taps=2*first.half_width_;
+@@ -424,8 +465,12 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+     const int row=std::min(kTableResolution-1,static_cast<int>(phase));
+     const float blend=static_cast<float>(phase-row);
+     const float* a=first.table_->data()+row*taps;const float* b=a+taps;
++#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++    const bool ok = TryArmGroup(a, b, inputs, channels, taps, blend, values);
++#else
+     const bool ok=channels<=2 ? ConvolveAvx2(a,b,inputs[0],channels==2?inputs[1]:nullptr,taps,blend,values,channels==2?values+1:nullptr)
+                            : ConvolveGroupAvx2(a,b,inputs,channels,taps,blend,values);
++#endif
+     if(!ok){sequential();return;}
+   }
+   for(int p=0;p<pairs;++p) {
+diff --git a/plugin/tests/arm_group_src_test.cc b/plugin/tests/arm_group_src_test.cc
+new file mode 100644
+index 0000000..d17ee66
+--- /dev/null
++++ b/plugin/tests/arm_group_src_test.cc
+@@ -0,0 +1,70 @@
++// Grouped direct outputs must match independent, ordered stereo pops.
++#include "resampler.h"
++#include <array>
++#include <bit>
++#include <cmath>
++#include <cstdio>
++#include <cstdint>
++
++using ambika::plugin::Resampler;
++
++int main() {
++  unsigned comparisons = 0;
++  uint32_t seed = 0x394ce1u;
++  for (int os : {2,4}) for (int rate : {44100,48000,96000}) {
++    std::array<Resampler,14> ref, group;
++    ref[0].Init(20000000.0 / 510.0 * os, rate);
++    for (int i = 0; i < 14; ++i) {
++      group[i].InitLike(ref[0]);
++      if (i) ref[i].InitLike(ref[0]);
++    }
++    Resampler *left[7], *right[7];
++    for (int p = 0; p < 7; ++p) {
++      left[p] = &group[p*2];
++      right[p] = &group[p*2+1];
++    }
++    for (int block = 0; block < 280; ++block) {
++      const int pairs = 2 + (block / 7) % 6;
++      for (int p = 0; p < 7; ++p) {
++        float x[80], y[80];
++        for (int i = 0; i < 80; ++i) {
++          seed = seed * 1664525u + 1013904223u;
++          const float sample = float(std::bit_cast<int32_t>(seed)) * 0x1p-31f;
++          x[i] = (block / 14 + p) % 8 == 0 ? -0.f : sample;
++          y[i] = (block / 14 + p) % 3 == 0 ? x[i] : sample * -.125f;
++        }
++        ref[2*p].PushStereo(ref[2*p+1], x, y, 80);
++        left[p]->PushStereo(*right[p], x, y, 80);
++      }
++      while (ref[0].CanPop()) {
++        float a[7][3] = {}, b[7][3] = {};
++        float *out[7], *other[7];
++        for (int p = 0; p < 7; ++p) {
++          out[p] = (block+p)%11 == 0 ? nullptr : a[p];
++          other[p] = b[p];
++          if (!left[p]->CanPop() || !right[p]->CanPop()) return 2;
++        }
++        Resampler::PopStereoGroup(left, right, out, other, pairs, 1);
++        for (int p = 0; p < 7; ++p) {
++          float l, r;
++          ref[2*p].PopStereo(ref[2*p+1], &l, &r);
++          if (p >= pairs) left[p]->PopStereo(*right[p], a[p]+1, b[p]+1);
++          if (a[p][0] || a[p][2] || b[p][0] || b[p][2]) return 3;
++          if (p < pairs && !out[p]) {
++            if (a[p][1] || b[p][1]) return 4;
++            continue;
++          }
++          if (!std::isfinite(l) || !std::isfinite(r) ||
++              std::bit_cast<uint32_t>(l) != std::bit_cast<uint32_t>(a[p][1]) ||
++              std::bit_cast<uint32_t>(r) != std::bit_cast<uint32_t>(b[p][1])) {
++            std::printf("FAIL os=%d rate=%d block=%d p=%d\n", os, rate, block, p);
++            return 1;
++          }
++          if (p < pairs) comparisons += 2;
++        }
++      }
++    }
++  }
++  std::printf("PASS %u exact connected grouped samples\n", comparisons);
++  return comparisons == 0;
++}
 diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
-index 8f823f0..ea10bb5 100644
+index 8f823f0..02b230d 100644
 --- a/plugin/tests/moving_smr_span_test.cc
 +++ b/plugin/tests/moving_smr_span_test.cc
-@@ -96,7 +96,9 @@ bool compare(int factor, bool mixed, Counts& counts) {
+@@ -64,6 +64,22 @@ bool compare(int factor, bool mixed, Counts& counts) {
+       if (run(17*factor, factor) || run(3*factor-1, factor) || run(0, factor) || run(1, 0)) return false;
+       if (!std::all_of(output.begin(), output.end(), [](float x) {return x == canary;})) return false;
+       counts.rejected += 4;
++#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
++      // Ensure aliases and unsupported or mismatched rates cannot partially
++      // consume a tick. The following scalar/packed stream exposes mutations.
++      const auto saved = filters[5];
++      filters[5] = filters[0];
++      if (run(factor, factor)) return false;
++      filters[5] = saved;
++      if (run(1, 1) || run(3, 3) || run(6 - factor, 6 - factor)) return false;
++      Filter incompatible = *saved;
++      incompatible.SetCard(af::CARD_4P);
++      filters[5] = &incompatible;
++      if (run(factor, factor)) return false;
++      filters[5] = saved;
++      if (!std::all_of(output.begin(), output.end(), [](float x) {return x == canary;})) return false;
++      counts.rejected += 5;
++#endif
+     }
+     // Periodic scalar handoff exposes a stale register or missed writeback.
+     const bool attempt = span % 7 != 0;
+@@ -96,7 +112,9 @@ bool compare(int factor, bool mixed, Counts& counts) {
  }
  
  int main() {

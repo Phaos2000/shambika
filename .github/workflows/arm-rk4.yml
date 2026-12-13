@@ -1,0 +1,34 @@
+name: Shambika ARM64 RK4 experiment
+on:
+  push:
+    branches: [qa/shambika-026-arm64-rk4]
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - name: Inspect Release scalar ARM arithmetic
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          clang++ --version
+          cmake -S source/plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD/source" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAMBIKA_BUILD_PLUGIN=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          python3 - <<'PY'
+          import json, shlex, subprocess, re
+          e=next(c for c in json.load(open('build/compile_commands.json')) if c['file'].endswith('/engine/analog.cc'))
+          print(e['command'])
+          cmd=shlex.split(e['command'])
+          cmd=cmd[:cmd.index('-o')] + ['-S','-emit-llvm',e['file'],'-o','-']
+          ir=subprocess.check_output(['nice','-n','5',*cmd],cwd=e['directory'],text=True)
+          for fn in re.findall(r'^define [^\n]*(?:DerivativeSmr4|ProcessSmr4|RenderPrepared|ProcessCore)[^\n]*\n.*?^}',ir,re.S|re.M):
+              print(fn.splitlines()[0])
+              print('\n'.join(s for s in fn.splitlines() if re.search(r'fmul|fma|fadd|fsub|fdiv',s))[:3400])
+          PY

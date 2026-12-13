@@ -1,9 +1,0 @@
-{
-  "schema_version": 1,
-  "id": "pixel",
-  "name": "Pixel",
-  "author": "Shambika",
-  "renderer": "pixel",
-  "header_style": 5,
-  "logo_look": 0
-}

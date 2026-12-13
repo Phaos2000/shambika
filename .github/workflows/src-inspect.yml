@@ -1,0 +1,46 @@
+name: Shambika ARM64 RK4 experiment
+on:
+  push:
+    branches: [qa/shambika-026-arm64-rk4]
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          sparse-checkout: plugin/engine
+          persist-credentials: false
+      - name: Compare native mono and stereo accumulation
+        shell: bash
+        run: |
+          cd source
+          git apply --include=plugin/engine/resampler.cc --include=plugin/tests/arm_group_src_test.cc ../arm-rk4.patch
+          flags=(-O3 -DNDEBUG -std=c++20 -mmacosx-version-min=11.0 -Iplugin/engine)
+          nice -n 5 clang++ "${flags[@]}" -S plugin/engine/resampler.cc -o scalar.s
+          sed -n '/^__.*9Resampler8Convolve.*:/,/^.*end function/p' scalar.s | grep -E 'fmul|fmadd|fmla|fadd|fsub|LBB' || true
+          for mode in split mixed inverse; do
+            python3 - "$mode" <<'PY'
+          from pathlib import Path
+          import sys
+          mode=sys.argv[1]
+          s=Path('plugin/engine/resampler.cc').read_text()
+          if mode!='split':
+              s=s.replace('const float* inputs[14];', 'bool mono[14]={}; const float* inputs[14];')
+              s=s.replace('map[2*p+1]=map[2*p];','{ map[2*p+1]=map[2*p]; mono[map[2*p]]=true; }')
+              s=s.replace('const float* const* input,','const float* const* input, const bool* mono,').replace('(a, b, input, taps,','(a, b, input, mono, taps,').replace('(a, b, inputs, channels,','(a, b, inputs, mono, channels,')
+          test='false' if mode=='split' else 'mono[c]' if mode=='mixed' else '!mono[c]'
+          s=s.replace('for (int c = 0; c < Channels; ++c) sum[c] = std::fma(input[c][j], w, sum[c]);','for (int c = 0; c < Channels; ++c) {\n#pragma clang fp contract(off)\n sum[c] = '+test+' ? std::fma(input[c][j], w, sum[c]) : sum[c] + input[c][j] * w; }')
+          Path("probe.cc").write_text(s)
+          PY
+            nice -n 5 clang++ "${flags[@]}" -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=1 probe.cc plugin/engine/dsp_cpu.cc plugin/engine/resampler_avx2.cc plugin/tests/arm_group_src_test.cc -o probe
+            echo "$mode"
+            ./probe || echo "difference $mode"
+          done

@@ -81,6 +81,7 @@ jobs:
       - name: Check dispatch in a separate untimed build
         shell: bash
         run: |
+          cp candidate/plugin/engine/analog_moving_smr.cc "$RUNNER_TEMP/no-counters.cc"
           python3 - <<'PY'
           from pathlib import Path
           p=Path("candidate/plugin/engine/analog_moving_smr.cc")
@@ -102,6 +103,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          cp "$RUNNER_TEMP/no-counters.cc" candidate/plugin/engine/analog_moving_smr.cc
           python3 tail-probe.py instrument source candidate
           for side in source candidate; do
             nice -n 5 cmake --build "$side-build" --parallel 2 --target realtime_check
@@ -111,5 +113,38 @@ jobs:
         if: always()
         with:
           name: ladders-${{ matrix.host }}
+          path: evidence/
+          retention-days: 14
+  controls:
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - name: Check unchanged default x86 dispatch
+        shell: bash
+        run: |
+          mkdir evidence
+          git -C source apply "$PWD/prior.patch"
+          git -C source apply "$PWD/ladders.patch"
+          cmake -S source/plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD/source" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF
+          grep -E '^AMBIKA_EXPERIMENTAL_ARM.*:BOOL=' build/CMakeCache.txt | tee evidence/options.txt
+          test "$(grep -c ':BOOL=OFF' evidence/options.txt)" -eq 4
+          nice -n 5 cmake --build build --parallel 2 --target ambika_moving_smr_span_test ambika_analog_batch_test ambika_mixed_ladder_pair_test
+          for test in ambika_moving_smr_span_test ambika_analog_batch_test ambika_mixed_ladder_pair_test; do
+            build/plugin/"$test" | tee "evidence/$test.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: controls-ubuntu-24.04
           path: evidence/
           retention-days: 14

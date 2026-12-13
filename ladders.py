@@ -22,6 +22,9 @@ CASES = {
     "steady-lp2-2x": (3, 2, 6, 44100, 64, 0, 0),
     "mixed-direct-2x": (6, 2, 6, 44100, 64, 1, 1),
     "mixed-main-96": (6, 4, 6, 96000, 64, 1, 0),
+    "four-lp4-main": (5, 4, 6, 96000, 64, 1, 0),
+    "four-lp4-direct": (5, 4, 6, 96000, 64, 1, 1),
+    "four-lp4-2x": (5, 2, 6, 48000, 64, 0, 0),
     "steady-svf-main": (0, 4, 6, 48000, 64, 0, 0),
 }
 
@@ -130,7 +133,7 @@ def bench(baseline, candidate, root):
             raise ValueError(f"All-bus float capture mismatch: {case}")
         summary[case] = {"pcm": base_pcm, "workload": fixture}
     del runners["scalar"]
-    print("PASS twelve all-bus renders, latency and resonance witnesses", flush=True)
+    print("PASS fifteen all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
     for kind in ("wall", "thread"):

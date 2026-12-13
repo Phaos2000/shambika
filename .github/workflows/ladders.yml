@@ -1,4 +1,4 @@
-name: Shambika ARM64 steady and mixed groups
+name: Shambika ARM64 grouped ladder and callback study
 on:
   push:
     branches: [qa/shambika-026-arm64-groups]
@@ -50,21 +50,24 @@ jobs:
           for side in source candidate; do
             git -C "$side" apply "$PWD/prior.patch"
           done
-          git -C candidate apply "$PWD/groups.patch"
-          python3 compare.py prepare source candidate scalar fixture/isolated-smr4-donor.patch
+          git -C candidate apply "$PWD/ladders.patch"
+          python3 ladders.py prepare source candidate scalar fixture/isolated-smr4-donor.patch
           git -C candidate diff --check
           for side in scalar source candidate; do
+            four=OFF
+            if [[ "$side" = candidate ]]; then four=ON; fi
             mode=ON
             targets=(realtime_check smr_resonance_release)
             if [[ "$side" = scalar ]]; then mode=OFF; fi
             if [[ "$side" = candidate ]]; then targets+=(ambika_moving_smr_span_test ambika_analog_batch_test ambika_arm_group_src_test); fi
-            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_4P=$four -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
             nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
           done
       - name: Compare partial spans, card changes, silent and waking voices
         shell: bash
         run: |
           candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
+          AMBIKA_PAIR_LAW=1 AMBIKA_PAIR_LAW_4P=1 candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/pair-law.log
           candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
           scalar-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
           candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
@@ -74,7 +77,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
-          python3 compare.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+          REVERSE=1 python3 ladders.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
       - name: Check dispatch in a separate untimed build
         shell: bash
         run: |
@@ -95,9 +98,18 @@ jobs:
           print(counts)
           assert len(counts)==28 and counts[6]>0 and counts[9]>0 and counts[20]>0 and not any(counts[21:])
           PY
+      - name: Record callback and analog CPU separately from benchmarks
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 tail-probe.py instrument source candidate
+          for side in source candidate; do
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target realtime_check
+          done
+          python3 tail-probe.py capture evidence/tail
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: groups-${{ matrix.host }}
+          name: ladders-${{ matrix.host }}
           path: evidence/
           retention-days: 14

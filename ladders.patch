@@ -1,20 +1,34 @@
 diff --git a/plugin/CMakeLists.txt b/plugin/CMakeLists.txt
-index e566e07..2daaec6 100644
+index e566e07..4cde210 100644
 --- a/plugin/CMakeLists.txt
 +++ b/plugin/CMakeLists.txt
-@@ -161,8 +161,8 @@ set(AMBIKA_UPSTREAM_SOURCES
+@@ -161,8 +161,12 @@ set(AMBIKA_UPSTREAM_SOURCES
  	"${AMBIKA_ROOT}/voicecard/resources.cc"
  	"${AMBIKA_ROOT}/controller/voice_allocator.cc")
  
 -option(AMBIKA_EXPERIMENTAL_ARM_SMR "Native ARM64 Clang moving six-voice SMR4" OFF)
 -option(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR "Pack final two moving voices into a second vector" OFF)
 +option(AMBIKA_EXPERIMENTAL_ARM_SMR "Native ARM64 Clang groups of two to six SMR4 voices" OFF)
++option(AMBIKA_EXPERIMENTAL_ARM_4P "Group native ARM64 4P cards alongside SMR4" OFF)
++if(AMBIKA_EXPERIMENTAL_ARM_4P AND NOT AMBIKA_EXPERIMENTAL_ARM_SMR)
++    message(FATAL_ERROR "ARM 4P requires the native ARM ladder engine")
++endif()
 +option(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR "Pack the final pair of five or six SMR4 voices into a second vector" OFF)
  if(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR AND NOT AMBIKA_EXPERIMENTAL_ARM_SMR)
      message(FATAL_ERROR "ARM pair mode requires AMBIKA_EXPERIMENTAL_ARM_SMR")
  endif()
+@@ -216,6 +220,9 @@ if(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR)
+ endif()
+ if(AMBIKA_EXPERIMENTAL_ARM_SMR)
+     target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_ARM_SMR=1)
++    if(AMBIKA_EXPERIMENTAL_ARM_4P)
++        target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_ARM_4P=1)
++    endif()
+ endif()
+ 
+ 
 diff --git a/plugin/engine/ambika_filters.h b/plugin/engine/ambika_filters.h
-index 26fee09..bc04e6a 100644
+index 26fee09..8643d70 100644
 --- a/plugin/engine/ambika_filters.h
 +++ b/plugin/engine/ambika_filters.h
 @@ -678,6 +678,11 @@ class VoiceFilter {
@@ -23,24 +37,70 @@ index 26fee09..bc04e6a 100644
                                        float* output, int samples, int input_hold);
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
 +  // Only the first count lanes are live. Input and output use six-float rows.
-+  static bool ProcessArmSmrGroup(VoiceFilter* const* filters, const float* input,
++  static bool ProcessArmLadderGroup(VoiceFilter* const* filters, const float* input,
 +                                 float* output, int samples, int hold, int count);
 +#endif
    static bool ProcessMovingSmr6(VoiceFilter* const* filters, const float* input,
                                  float* output, int samples, int input_hold);
    bool Plain4PBatchEligible() const { return card_ == CARD_4P; }
 diff --git a/plugin/engine/ambika_filters_moving_smr_neon.cc b/plugin/engine/ambika_filters_moving_smr_neon.cc
-index 16c28a4..46cfe8a 100644
+index 16c28a4..6c02c91 100644
 --- a/plugin/engine/ambika_filters_moving_smr_neon.cc
 +++ b/plugin/engine/ambika_filters_moving_smr_neon.cc
-@@ -56,11 +56,16 @@ inline void advance(Ladder& state, V in, V ff, V wS, V kSfb, float h) {
+@@ -21,7 +21,18 @@ inline V saturate(V x, V square) {
+ struct Ladder { V p[4]; };
+ const float feedbackScale = kThermal2 / .0909f;
+ 
++template<bool FourPole>
+ inline Ladder slope(const Ladder& state, V in, V ff, V wS, V kSfb) {
++  if constexpr (FourPole) {
++    // Preserve the separate feedforward multiplication of ProcessAmbika4P.
++    const V feed = ff * splat(kFourPoleFeedforwardRatio);
++    const V drive = vdivq_f32(state.p[3] - feed, splat(kThermal2 / kFourPoleFeedbackDivider));
++    const V x = vfmsq_f32(in, kSfb, saturate(drive, drive * drive));
++    Ladder d;
++    d.p[0] = wS * (x + state.p[0]);
++    for (int p = 1; p < 4; ++p) d.p[p] = wS * (state.p[p-1] + state.p[p]);
++    return d;
++  }
+   const V drive = vdivq_f32(vfmsq_n_f32(state.p[3], ff, .237f), splat(feedbackScale));
+   V prev = vfmsq_f32(in, kSfb, saturate(drive, drive * drive));
+   Ladder d;
+@@ -34,34 +45,46 @@ inline Ladder slope(const Ladder& state, V in, V ff, V wS, V kSfb) {
+   return d;
+ }
+ 
++template<bool FourPole>
+ inline void advance(Ladder& state, V in, V ff, V wS, V kSfb, float h) {
+-  Ladder sum = slope(state, in, ff, wS, kSfb);
++  Ladder sum = slope<FourPole>(state, in, ff, wS, kSfb);
+   Ladder mid;
+   for (int p = 0; p < 4; ++p)
+     mid.p[p] = vfmaq_n_f32(state.p[p], sum.p[p], .5f * h);
+   for (int stage = 2; stage <= 3; ++stage) {
+-    const auto d = slope(mid, in, ff, wS, kSfb);
++    const auto d = slope<FourPole>(mid, in, ff, wS, kSfb);
+     for (int p = 0; p < 4; ++p) {
+       sum.p[p] = vfmaq_n_f32(sum.p[p], d.p[p], 2.f);
+       mid.p[p] = vfmaq_n_f32(state.p[p], d.p[p], stage == 2 ? .5f * h : h);
+     }
+   }
+-  const auto last = slope(mid, in, ff, wS, kSfb);
++  const auto last = slope<FourPole>(mid, in, ff, wS, kSfb);
+   for (int p = 0; p < 4; ++p) {
+     const V next = vfmaq_n_f32(state.p[p], sum.p[p] + last.p[p], h / 6.f);
+-    state.p[p] = vminq_f32(splat(6.5f), vmaxq_f32(splat(-6.5f), next));
++    state.p[p] = FourPole && p == 0 ? next : vminq_f32(splat(6.5f), vmaxq_f32(splat(-6.5f), next));
+   }
+ }
+ }  // namespace
  
  bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
                                      float* output, int samples, int hold) {
-+  return ProcessArmSmrGroup(f, input, output, samples, hold, 6);
++  return f[0]->card_ == CARD_SMR4 && ProcessArmLadderGroup(f, input, output, samples, hold, 6);
 +}
 +
-+bool VoiceFilter::ProcessArmSmrGroup(VoiceFilter* const* f, const float* input,
++bool VoiceFilter::ProcessArmLadderGroup(VoiceFilter* const* f, const float* input,
 +                                     float* output, int samples, int hold, int count) {
    // Declines leave every control, noise generator, state and output untouched.
 -  if ((hold != 2 && hold != 4) || samples <= 0 || samples > hold * 16 ||
@@ -48,47 +108,112 @@ index 16c28a4..46cfe8a 100644
        samples % hold || f[0]->inner_ != 8 / hold || f[0]->substeps_ != 1)
      return false;
 -  for (int j = 0; j < 6; ++j) {
+-    if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
++  const Card card = f[0]->card_;
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++  if (card != CARD_SMR4 && card != CARD_4P) return false;
++#else
++  if (card != CARD_SMR4) return false;
++#endif
 +  for (int j = 0; j < count; ++j) {
-     if (f[j]->card_ != CARD_SMR4 || f[j]->inner_ != f[0]->inner_ ||
++    if (f[j]->card_ != card || f[j]->inner_ != f[0]->inner_ ||
          f[j]->substeps_ != 1 || f[j]->step_ != f[0]->step_ ||
          f[j]->core_rate_ != f[0]->core_rate_ ||
-@@ -72,6 +77,7 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
-   auto render = [&]<int N>(VoiceFilter* const* f, const float* src, float* dest) {
+         !f[j]->SharedCoefficientsMatch(*f[0])) return false;
+@@ -69,9 +92,10 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
+   }
+   // Only the live lanes touch filter state. Dummy lanes have zero input,
+   // zero gain and zero initial state for the full span.
+-  auto render = [&]<int N>(VoiceFilter* const* f, const float* src, float* dest) {
++  auto render = [&]<int N, bool FourPole>(VoiceFilter* const* f, const float* src, float* dest) {
      auto pack = [&](auto field) {
        if constexpr (N == 4) return V{field(*f[0]), field(*f[1]), field(*f[2]), field(*f[3])};
 +      else if constexpr (N == 3) return V{field(*f[0]), field(*f[1]), field(*f[2]), 0.f};
        else return V{field(*f[0]), field(*f[1]), 0.f, 0.f};
      };
      Ladder state;
-@@ -120,14 +126,19 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
+@@ -80,8 +104,8 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
+     for (int tick = 0; tick < samples / hold; ++tick) {
+       const float* input = src + 6 * tick;
+       for (int j = 0; j < N; ++j) f[j]->Tick();
+-      const V wS = pack([](auto& q) { return q.w_; }) * splat(kThermal2 / .0211f);
+-      const V kSfb = pack([](auto& q) { return q.k_; }) * splat(feedbackScale);
++      const V wS = pack([](auto& q) { return q.w_; }) * splat(FourPole ? -1.f : kThermal2 / .0211f);
++      const V kSfb = pack([](auto& q) { return q.k_; }) * splat(FourPole ? kThermal2 / kFourPoleFeedbackDivider : feedbackScale);
+       for (int h = 0; h < hold; ++h) {
+         float* output = dest + 6 * (tick * hold + h);
+         float raw[4], coupled[4] = {}, y[4];
+@@ -100,13 +124,25 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
+             q.ff_low_ += q.ff_coeff_ * (raw[j] - q.ff_low_);
+             ff[j] = raw[j] - q.ff_low_;
+           }
+-          advance(state, vld1q_f32(coupled), vld1q_f32(ff), wS, kSfb, f[0]->step_);
++          advance<FourPole>(state, vld1q_f32(coupled), vld1q_f32(ff), wS, kSfb, f[0]->step_);
++          if constexpr (FourPole) {
++            // Only the first 4P integrator uses the nonlinear paired-Zener
++            // limiter. Reuse the exact scalar law and each voice's table.
++            float first[4];
++            vst1q_f32(first, state.p[0]);
++            for (int j = 0; j < N; ++j) {
++              auto& q = *f[j];
++              first[j] = q.pair_law_4p_ ? PairLimit(q.pair_inv_4p_->data(), first[j])
++                                         : Continuous4PClamp(first[j], q.step_);
++            }
++            state.p[0] = vld1q_f32(first);
++          }
+           float lp2[4], lp4[4];
+           vst1q_f32(lp2, state.p[1]);
+           vst1q_f32(lp4, state.p[3]);
+           for (int j = 0; j < N; ++j) {
+             auto& q = *f[j];
+-            const float out = q.OutputHighPass(q.two_pole_ ? lp2[j] : lp4[j]);
++            const float out = q.OutputHighPass(!FourPole && q.two_pole_ ? lp2[j] : lp4[j]);
+             const float vca = q.vca_scale_ * FastTanh(out * q.vca_inv_scale_) * q.vca_gain_;
+             y[j] = q.Decimate(q.OutputLowPass(vca));
+           }
+@@ -120,17 +156,29 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* f, const float* input,
        for (int j = 0; j < N; ++j) f[j]->v_[p] = lane[j];
      }
    };
 -  render.template operator()<4>(f, input, output);
-+  // A five-voice group splits 3+2 to avoid a lone scalar tail.
-+  if (count == 2) render.template operator()<2>(f, input, output);
-+  else if (count == 3 || count == 5) render.template operator()<3>(f, input, output);
-+  else render.template operator()<4>(f, input, output);
-+  if (count <= 4) return true;
-+  const int offset = count - 2;
++  auto run = [&]<bool FourPole>() {
++    // A five-voice group splits 3+2 to avoid a lone scalar tail.
++    if (count == 2) render.template operator()<2, FourPole>(f, input, output);
++    else if (count == 3 || count == 5) render.template operator()<3, FourPole>(f, input, output);
++    else render.template operator()<4, FourPole>(f, input, output);
++    if (count <= 4) return;
++    const int offset = count - 2;
  #if defined(AMBIKA_EXPERIMENTAL_ARM_SMR_PAIR)
 -  render.template operator()<2>(f + 4, input + 4, output + 4);
-+  render.template operator()<2>(f + offset, input + offset, output + offset);
++    render.template operator()<2, FourPole>(f + offset, input + offset, output + offset);
  #else
-   for (int t = 0; t < samples / hold; ++t) {
+-  for (int t = 0; t < samples / hold; ++t) {
 -    for (int j = 4; j < 6; ++j) f[j]->Tick();
-+    for (int j = offset; j < count; ++j) f[j]->Tick();
-     for (int h = 0; h < hold; ++h)
+-    for (int h = 0; h < hold; ++h)
 -      for (int j = 4; j < 6; ++j)
-+      for (int j = offset; j < count; ++j)
-         output[(t * hold + h) * 6 + j] = f[j]->Process(input[t * 6 + j]);
-   }
+-        output[(t * hold + h) * 6 + j] = f[j]->Process(input[t * 6 + j]);
+-  }
++    for (int t = 0; t < samples / hold; ++t) {
++      for (int j = offset; j < count; ++j) f[j]->Tick();
++      for (int h = 0; h < hold; ++h)
++        for (int j = offset; j < count; ++j)
++          output[(t * hold + h) * 6 + j] = f[j]->Process(input[t * 6 + j]);
++    }
++#endif
++  };
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++  if (card == CARD_4P) run.template operator()<true>();
++  else
  #endif
++    run.template operator()<false>();
+   return true;
+ }
+ }  // namespace ambika_filters
 diff --git a/plugin/engine/analog.cc b/plugin/engine/analog.cc
-index 21a5e09..d36771d 100644
+index 21a5e09..2cb957e 100644
 --- a/plugin/engine/analog.cc
 +++ b/plugin/engine/analog.cc
-@@ -280,28 +280,32 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
+@@ -280,28 +280,45 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
  void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
                                 int count, int num_samples, bool* sounding) {
  #if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
@@ -111,37 +236,49 @@ index 21a5e09..d36771d 100644
 -      for (int i = 0; i < 6; ++i)
 -        if (sounding[i]) voices[i].RenderPrepared(blocks[i], num_samples);
 -      return;
-+  // Preparation independently advances silent cards. Only collect sounding
-+  // SMR4 voices, preserving each card's own input, output and oversampling.
-+  AnalogVoice* batch[6];
-+  const Block* frames[6];
-+  int used = 0;
-+  auto flush = [&] {
-+    if (used == 1) batch[0]->RenderPrepared(*frames[0], num_samples);
-+    else if (used > 1) RenderArmSmrGroup(batch, frames, num_samples, used);
-+    used = 0;
++  // Each voice is prepared once. Collect compatible, sounding ladders
++  // independently, without changing the subsequent per-card mix order.
++  struct Group {
++    AnalogVoice* voices[6];
++    const Block* frames[6];
++    int used = 0;
++  };
++  Group smr;
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++  Group four;
++#endif
++  auto flush = [&](Group& g) {
++    if (g.used == 1) g.voices[0]->RenderPrepared(*g.frames[0], num_samples);
++    else if (g.used > 1) RenderArmLadderGroup(g.voices, g.frames, num_samples, g.used);
++    g.used = 0;
 +  };
 +  for (int i = 0; i < count; ++i) {
 +    auto& voice = voices[i];
 +    sounding[i] = voice.PrepareBlock(blocks[i], num_samples);
 +    if (!sounding[i]) continue;
-+    if (voice.card() != ambika_filters::CARD_SMR4 ||
-+        (voice.oversampling_ != 2 && voice.oversampling_ != 4)) {
++    Group* g = nullptr;
++    if (voice.card() == ambika_filters::CARD_SMR4) g = &smr;
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++    if (voice.card() == ambika_filters::CARD_4P) g = &four;
++#endif
++    if (!g || (voice.oversampling_ != 2 && voice.oversampling_ != 4)) {
 +      voice.RenderPrepared(blocks[i], num_samples);
 +      continue;
      }
-+    if (used && batch[0]->oversampling_ != voice.oversampling_) flush();
-+    batch[used] = &voice;
-+    frames[used++] = &blocks[i];
-+    if (used == 6) flush();
++    if (g->used && g->voices[0]->oversampling_ != voice.oversampling_) flush(*g);
++    g->voices[g->used] = &voice;
++    g->frames[g->used++] = &blocks[i];
++    if (g->used == 6) flush(*g);
    }
--#endif
-+  flush();
++  flush(smr);
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++  flush(four);
+ #endif
 +#else
    const int group_limit = DspAvx2Enabled() ? 6 : 4;
    AnalogVoice* group[6];
    const Block* inputs[6];
-@@ -414,6 +418,7 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
+@@ -414,6 +431,7 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
      RenderFour<3, true>(svf_group, svf_inputs, num_samples);
    else
      for (int k = 0; k < svf_size; ++k) svf_group[k]->RenderPrepared(*svf_inputs[k], num_samples);
@@ -150,7 +287,7 @@ index 21a5e09..d36771d 100644
  
  }  // namespace plugin
 diff --git a/plugin/engine/analog.h b/plugin/engine/analog.h
-index dd2ed33..cfd7fbc 100644
+index dd2ed33..6542e7b 100644
 --- a/plugin/engine/analog.h
 +++ b/plugin/engine/analog.h
 @@ -77,8 +77,13 @@ class AnalogVoice {
@@ -158,7 +295,7 @@ index dd2ed33..cfd7fbc 100644
    void AdvanceDac(uint8_t sample, uint8_t crush);
    void RenderPrepared(const Block& block, int num_samples);
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
-+  static void RenderArmSmrGroup(AnalogVoice* const* voices, const Block* const* blocks,
++  static void RenderArmLadderGroup(AnalogVoice* const* voices, const Block* const* blocks,
 +                                int num_samples, int count);
 +#else
    static bool TryRenderMovingSmr6(AnalogVoice* const* voices,
@@ -168,7 +305,7 @@ index dd2ed33..cfd7fbc 100644
    static void RenderSix(AnalogVoice* const* voices, const Block* const* blocks, int num_samples);
    template<int Count = 6>
 diff --git a/plugin/engine/analog_moving_smr.cc b/plugin/engine/analog_moving_smr.cc
-index ab414fa..9f8486d 100644
+index ab414fa..6496070 100644
 --- a/plugin/engine/analog_moving_smr.cc
 +++ b/plugin/engine/analog_moving_smr.cc
 @@ -1,12 +1,16 @@
@@ -184,7 +321,7 @@ index ab414fa..9f8486d 100644
  namespace plugin {
  
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
-+void AnalogVoice::RenderArmSmrGroup(AnalogVoice* const* voices, const Block* const* blocks,
++void AnalogVoice::RenderArmLadderGroup(AnalogVoice* const* voices, const Block* const* blocks,
 +                                    int num_samples, int count) {
 +  const int os = voices[0]->oversampling_;
 +#else
@@ -215,7 +352,7 @@ index ab414fa..9f8486d 100644
          input[t * 6 + k] = voices[k]->dac_value_;
        }
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
-+    const bool processed = ambika_filters::VoiceFilter::ProcessArmSmrGroup(
++    const bool processed = ambika_filters::VoiceFilter::ProcessArmLadderGroup(
 +        filters, input, output, ticks * os, os, count);
 +#else
      const bool processed = ambika_filters::VoiceFilter::ProcessMovingSmr6(
@@ -244,7 +381,7 @@ index ab414fa..9f8486d 100644
  
  }  // namespace plugin
 diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
-index 02b230d..0a7a9f4 100644
+index 02b230d..6f74a30 100644
 --- a/plugin/tests/moving_smr_span_test.cc
 +++ b/plugin/tests/moving_smr_span_test.cc
 @@ -111,6 +111,70 @@ bool compare(int factor, bool mixed, Counts& counts) {
@@ -254,12 +391,12 @@ index 02b230d..0a7a9f4 100644
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
 +// Repack a rotating subset of live voices, leaving holes in each six-wide
 +// row. The scalar continuations expose stale state and any inactive writes.
-+bool partial(int os) {
++bool partial(int os, af::Card card) {
 +  constexpr double rate = 20000000.0 / 510.0;
 +  std::array<Filter, 6> ref, test;
 +  for (int v = 0; v < 6; ++v) {
 +    ref[v].Init(rate * os, rate, 2);
-+    ref[v].SetCard(af::CARD_SMR4);
++    ref[v].SetCard(card);
 +    ref[v].SetTwoPole(v % 2 == 0);
 +    test[v] = ref[v];
 +  }
@@ -282,7 +419,7 @@ index 02b230d..0a7a9f4 100644
 +    out.fill(canary);
 +    for (int i = 0; i < ticks*6; ++i) x[i] = ((b*37 + i*13) % 127 - 63) * .1f;
 +    auto run = [&](int count) {
-+      return Filter::ProcessArmSmrGroup(f, x.data(), out.data(), ticks*os, os, count);
++      return Filter::ProcessArmLadderGroup(f, x.data(), out.data(), ticks*os, os, count);
 +    };
 +    if (run(-1) || run(0) || run(1) || run(7)) return false;
 +    Filter* last = f[n-1];
@@ -310,7 +447,7 @@ index 02b230d..0a7a9f4 100644
 +    }
 +    for (size_t i = ticks*os*6; i < out.size(); ++i) if (out[i] != canary) return false;
 +  }
-+  std::printf("PASS partial os=%d samples=%u spans=320 declined=1600\n", os, exact);
++  std::printf("PASS partial card=%d os=%d samples=%u spans=320 declined=1600\n", int(card), os, exact);
 +  return true;
 +}
 +#endif
@@ -318,12 +455,17 @@ index 02b230d..0a7a9f4 100644
  int main() {
  #if !defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
    if (!ambika::plugin::DspAvx2Enabled()) return 77;
-@@ -119,6 +183,9 @@ int main() {
+@@ -119,6 +183,14 @@ int main() {
    Counts counts;
    bool ok = true;
    for (int factor : {2, 4}) for (bool mixed : {false, true}) ok = ok && compare(factor, mixed, counts);
 +#if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
-+  for (int os : {2, 4}) ok = ok && partial(os);
++  for (int os : {2, 4}) {
++    ok = ok && partial(os, af::CARD_SMR4);
++#if defined(AMBIKA_EXPERIMENTAL_ARM_4P)
++    ok = ok && partial(os, af::CARD_4P);
++#endif
++  }
 +#endif
    if (std::fesetround(saved)) ok = false;
    std::printf("%s %u exact finite samples; %u valid spans; %u rejected requests; %u scalar handoffs\n",

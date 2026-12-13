@@ -11,6 +11,10 @@ import sys
 
 DONOR_HASH = "aa14576f63511d635abb43409a1a17753902a0b60f446e88dfd25e3621b57ee6"
 CASES = {
+    "cutoff-2x": (3,2,6,44100,64,1,0),
+    "cutoff-4x": (4,4,6,48000,64,1,1),
+    "cutoff-192": (4,4,6,192000,64,1,0),
+    "release-feedback": (4,4,6,48000,64,1,0),
     "moving-lp2-direct": (3, 4, 6, 96000, 64, 2, 1),
     "moving-lp4-direct": (4, 4, 6, 96000, 64, 2, 1),
     "steady-192": (4, 4, 6, 192000, 64, 0, 1),
@@ -84,6 +88,14 @@ static uint64_t thread_ns() {
             a = src.index('static uint64_t thread_ns() {')
             b = src.index('}',src.index('return uint64_t(t.tv_sec)',a))
             src = src[:a] + 'static uint64_t thread_ns() { std::abort(); }' + src[b+1:]
+        src=replace_once(src, '  std::array<int,6> notes=', """  const bool release_feedback = std::getenv("RELEASE_FEEDBACK") != nullptr;
+  if (std::getenv("CUTOFF_ONLY"))
+    part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE,0);
+  std::array<int,6> notes=""")
+        src=replace_once(src,'      render();',
+                         """      if (release_feedback && b%32==0)
+        part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE,(b/32)%2?60:0);
+      render();""")
         test.write_text(src)
         cmake = test.parent / "CMakeLists.txt"
         cmake.write_text(cmake.read_text()+"""
@@ -119,6 +131,8 @@ def bench(baseline, candidate, root):
         pcm = root / (label + ".f32")
         args = (*fixture, duration)
         env = environment if kind != "thread" else {**environment, "SHAMBIKA_AB_THREAD_CLOCK": "1"}
+        if case.startswith("cutoff-"): env={**env,"CUTOFF_ONLY":"1"}
+        if case=="release-feedback": env={**env,"RELEASE_FEEDBACK":"1"}
         process = subprocess.run([str(runners[arm]), *map(str, args), str(raw),
                                   *([str(pcm)] if kind == "pcm" else [])],
                                  capture_output=True, text=True, env=env, timeout=60)

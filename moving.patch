@@ -229,10 +229,43 @@ index a971310..3891823 100644
  template bool VoiceFilter::ProcessSvfSix<4>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
  template bool VoiceFilter::ProcessSvfSix<5>(VoiceFilter* const*, const float*, float*, int, int, float (*)(float, float, float));
 diff --git a/plugin/engine/ambika_filters_moving_smr_avx2.cc b/plugin/engine/ambika_filters_moving_smr_avx2.cc
-index 8f14c51..e2aaeac 100644
+index 8f14c51..0af20d7 100644
 --- a/plugin/engine/ambika_filters_moving_smr_avx2.cc
 +++ b/plugin/engine/ambika_filters_moving_smr_avx2.cc
-@@ -71,11 +71,16 @@ bool VoiceFilter::ProcessMovingSmrBatch(VoiceFilter* const* f, const float* inpu
+@@ -1,5 +1,4 @@
+ // Isolated post-freeze six-SMR4 moving-control specialization.
+-// The original ambika_filters_avx2.cc remains byte-identical to ef9f6a0.
+ // The optional settled specialization shares the solver and its FP order.
+ #include "ambika_filters.h"
+ #if defined(_M_AVX2) || defined(__AVX2__)
+@@ -38,6 +37,21 @@ bool VoiceFilter::ProcessMovingSmr6(VoiceFilter* const* filters, const float* in
+                                     float* output, int samples, int input_hold) {
+ #if defined(_M_AVX2) || defined(__AVX2__)
+   if (filters[0]->substeps_ == 1) {
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
++    // A cutoff sweep can run at exactly zero feedback. Check the target,
++    // smoother and loop gain, including every lane, before dropping the
++    // feedback term for a span. A release from resonance keeps the full law.
++    if (AllLoopGainsZero<6>(filters)) {
++      bool zero = true;
++      for (int i = 0; i < 6; ++i)
++        zero &= std::bit_cast<uint32_t>(filters[i]->reso_) == 0u &&
++                std::bit_cast<uint32_t>(filters[i]->reso_target_) == 0u;
++      if (zero && input_hold == 4 && filters[0]->inner_ == 2)
++        return ProcessMovingSmrBatch<6, true, true, 2>(filters, input, output, samples, input_hold);
++      if (zero && input_hold == 2 && filters[0]->inner_ == 4)
++        return ProcessMovingSmrBatch<6, true, true, 4>(filters, input, output, samples, input_hold);
++    }
++#endif
+     if (input_hold == 4 && filters[0]->inner_ == 2)
+       return ProcessMovingSmrBatch<6, false, true, 2>(filters, input, output, samples, input_hold);
+     if (input_hold == 2 && filters[0]->inner_ == 4)
+@@ -67,15 +81,20 @@ bool VoiceFilter::ProcessMovingSmrBatch(VoiceFilter* const* f, const float* inpu
+     Controls frames[Moving ? 16 : 1];
+     Inputs source[64];
+     {
+-      static_assert(Count == 6 && (!ZeroFeedback || !Moving));
++      static_assert(Count == 6);
        if (input_hold <= 0 || input_hold > 4 || samples <= 0 ||
            samples % input_hold != 0 || samples / input_hold > 16) return false;
        const int ticks = samples / input_hold;
@@ -250,6 +283,34 @@ index 8f14c51..e2aaeac 100644
            frame.w[j] = filter.w_;
            frame.k[j] = filter.k_;
            frame.vca[j] = filter.vca_gain_;
+@@ -253,10 +272,23 @@ bool VoiceFilter::ProcessMovingSmrBatch(VoiceFilter* const* f, const float* inpu
+           const __m256 drive = div(feedback, b(Sfb));
+           prev = sub(in, mul(kSfb, tanhWithSquare.template operator()<Bounded>(drive, mul(drive, drive))));
+         }
+-        for (int i = 0; i < 4; ++i) {
+-          const __m256 e = mul(sub(prev, state[i]), b(invS)), e2 = mul(e, e);
+-          d[i] = mul(wS, add(tanhWithSquare.template operator()<Bounded>(e, e2), div(mul(b(0.02f), e2), add(b(1.f), e2))));
+-          prev = state[i];
++        // Poles 2..4 depend only on the incoming state. Expose those
++        // independent divisions while the feedback for pole 1 is pending.
++        auto slope = [&](__m256 before, __m256 here) {
++          const __m256 e = mul(sub(before, here), b(invS)), e2 = mul(e, e);
++          return mul(wS, add(tanhWithSquare.template operator()<Bounded>(e, e2),
++                             div(mul(b(0.02f), e2), add(b(1.f), e2))));
++        };
++        if constexpr (Moving && !ZeroFeedback) {
++          d[3] = slope(state[2], state[3]);
++          d[2] = slope(state[1], state[2]);
++          d[1] = slope(state[0], state[1]);
++          d[0] = slope(prev, state[0]);
++        } else {
++          for (int i = 0; i < 4; ++i) {
++            d[i] = slope(prev, state[i]);
++            prev = state[i];
++          }
+         }
+       };
+       for (int c = 0; c < (FixedInner ? FixedInner : f[0]->inner_); ++c) {
 diff --git a/plugin/engine/analog.cc b/plugin/engine/analog.cc
 index b0f24bf..8249db6 100644
 --- a/plugin/engine/analog.cc
@@ -295,3 +356,26 @@ index b0f24bf..8249db6 100644
        for (int n = 0; n < ticks * os; ++n)
          for (int k = 0; k < Count; ++k) *out[k]++ += output[n * 6 + k] * (1.0f / kDacVolts);
      }
+diff --git a/plugin/engine/analog_moving_smr.cc b/plugin/engine/analog_moving_smr.cc
+index 6410c0c..b661827 100644
+--- a/plugin/engine/analog_moving_smr.cc
++++ b/plugin/engine/analog_moving_smr.cc
+@@ -17,13 +17,17 @@ bool AnalogVoice::TryRenderMovingSmr6(AnalogVoice* const* voices,
+   const int os = voices[0]->oversampling_;
+   if (os <= 0 || os > 4 || num_samples <= 0) return false;
+   bool settled = true;
++#if !defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
+   bool nonzero_resonance = false;
++#endif
+   for (int k = 0; k < 6; ++k) {
+     settled &= voices[k]->filter_.ControlsSettled();
++#if !defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
+     nonzero_resonance |= blocks[k]->resonance != 0;
++#endif
+   }
+ #if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
+-  if (settled ? (os != 2 && os != 4) : !nonzero_resonance) return false;
++  if (os != 2 && os != 4) return false;
+ #else
+   if (settled || !nonzero_resonance) return false;
+ #endif

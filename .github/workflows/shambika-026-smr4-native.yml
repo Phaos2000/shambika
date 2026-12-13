@@ -1,0 +1,91 @@
+name: Shambika 0.2.6-alpha native Windows SMR4 VST3 A/B
+on:
+  push:
+    branches: [qa/shambika-026-smr4-native]
+permissions:
+  contents: read
+jobs:
+  vst3:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MSBUILDDISABLENODEREUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: donor-input
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: base
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: donor
+          submodules: recursive
+          persist-credentials: false
+      - name: Pin the source and build matched Release VST3 bundles
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
+          New-Item -ItemType Directory evidence | Out-Null
+          foreach ($arm in @('base','donor')) {
+            if ((git -C $arm rev-parse 'HEAD^{tree}').Trim() -ne 'd688b6dcb582e574e6eb4a4ba253bb6931b4952b') { throw 'Unexpected build source' }
+            git -C $arm submodule status | Set-Content "evidence/$arm-submodules.txt"
+          }
+          if (Compare-Object (Get-Content evidence/base-submodules.txt) (Get-Content evidence/donor-submodules.txt)) { throw 'Submodules differ' }
+          python donor-input/paired-smr4.py prepare base donor donor-input/isolated-smr4-donor.patch
+          if ($LASTEXITCODE) { throw 'Donor preparation failed' }
+          $hostBuild = @'
+          juce_add_console_app(ambika_native_smr4_host PRODUCT_NAME "ambika_native_smr4_host")
+          target_sources(ambika_native_smr4_host PRIVATE "../../native-vst3-host.cpp")
+          target_compile_definitions(ambika_native_smr4_host PRIVATE
+            JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+          target_link_libraries(ambika_native_smr4_host PRIVATE
+            juce::juce_audio_processors juce::juce_gui_basics juce::juce_recommended_config_flags)
+          '@
+          Add-Content -LiteralPath 'base/plugin/CMakeLists.txt' -Value $hostBuild
+          foreach ($arm in @('base','donor')) {
+            $build = "$arm-build"
+            cmake -S "$arm/plugin" -B $build -G 'Visual Studio 17 2022' -A x64 -DBUILD_TESTING=ON -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON 2>&1 | Tee-Object "evidence/$arm-configure.log"
+            if ($LASTEXITCODE) { throw "Configure failed for $arm" }
+            $targets = @('AmbikaPlugin_VST3')
+            if ($arm -eq 'base') { $targets += 'ambika_native_smr4_host' } else { $targets += @('ambika_plugin_host_test','ambika_moving_smr_span_test') }
+            cmake --build $build --config Release --parallel 2 --target @targets 2>&1 | Tee-Object "evidence/$arm-build.log"
+            if ($LASTEXITCODE) { throw "Build failed for $arm" }
+            Copy-Item "$build/CMakeCache.txt" "evidence/$arm-cache.txt"
+          }
+          Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors | Out-File evidence/cpu.txt
+      - name: Verify native span and VST3 program state offline regressions
+        shell: pwsh
+        run: |
+          $span = Get-ChildItem -LiteralPath donor-build -Recurse -File -Filter ambika_moving_smr_span_test.exe | Select-Object -First 1
+          if (!$span) { throw 'Missing native span test' }
+          & $span.FullName | Tee-Object evidence/native-span-test.log
+          if ($LASTEXITCODE) { throw 'Moving span test failed' }
+          ctest --test-dir donor-build -C Release --output-on-failure --no-tests=error -R '^ambika_vst3_(program_test|state_footer_test|offline_test)$' | Tee-Object evidence/vst3-regressions.log
+          if ($LASTEXITCODE) { throw 'VST3 regression failed' }
+      - name: Compare all-bus float output and paired processBlock timing
+        shell: pwsh
+        run: |
+          if ([Diagnostics.Process]::GetCurrentProcess().PriorityClass -ne 'Normal') { throw 'Unexpected timing priority' }
+          $hostPath = Get-ChildItem -LiteralPath base-build -Recurse -File -Filter ambika_native_smr4_host.exe | Where-Object FullName -Match 'Release' | Select-Object -First 1
+          if (!$hostPath) { throw 'Missing same native host for both arms' }
+          python native-vst3-pairs.py $hostPath.FullName 'base-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' 'donor-build/AmbikaPlugin_artefacts/Release/VST3/Shambika.vst3' evidence/pairs
+          if ($LASTEXITCODE) { throw 'Native VST3 pairs failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-026-smr4-native-vst3-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

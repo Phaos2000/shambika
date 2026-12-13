@@ -11,6 +11,8 @@ import sys
 
 DONOR_HASH = "aa14576f63511d635abb43409a1a17753902a0b60f446e88dfd25e3621b57ee6"
 CASES = {
+    "hold-res-4x": (4,4,6,48000,64,0,0),
+    "hold-res-2x": (3,2,6,44100,64,0,0),
     "moving-lp2-direct": (3, 4, 6, 96000, 64, 2, 1),
     "moving-lp4-direct": (4, 4, 6, 96000, 64, 2, 1),
     "steady-192": (4, 4, 6, 192000, 64, 0, 1),
@@ -84,6 +86,8 @@ static uint64_t thread_ns() {
             a = src.index('static uint64_t thread_ns() {')
             b = src.index('}',src.index('return uint64_t(t.tv_sec)',a))
             src = src[:a] + 'static uint64_t thread_ns() { std::abort(); }' + src[b+1:]
+        anchor="  std::array<int,6> notes="
+        src=replace_once(src, anchor, '  if (std::getenv("HOLD_RESONANCE")) part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE,53);\n'+anchor)
         test.write_text(src)
         cmake = test.parent / "CMakeLists.txt"
         cmake.write_text(cmake.read_text()+"""
@@ -114,6 +118,8 @@ def bench(baseline, candidate, root):
         pcm = root / (label + ".f32")
         args = (*fixture, duration)
         env = environment if kind != "thread" else {**environment, "SHAMBIKA_AB_THREAD_CLOCK": "1"}
+        if case.startswith('hold-res-'):
+            env={**env,'HOLD_RESONANCE':'1'}
         process = subprocess.run([str(runners[arm]), *map(str, args), str(raw),
                                   *([str(pcm)] if kind == "pcm" else [])],
                                  capture_output=True, text=True, env=env, timeout=60)
@@ -126,13 +132,11 @@ def bench(baseline, candidate, root):
                 or not math.isfinite(float(row[14])) or float(row[14]) <= 0):
             raise ValueError((label, row))
         trace = tuple(line for line in process.stderr.splitlines() if line.startswith("RESONANCE,"))
-        # Different amounts of analog lookahead at callback return.
-        # Compare digital witnesses across arms and require deterministic
-        # raw floating state at every repeated measurement of each arm.
-        digital = tuple(tuple(line.split(",")[i] for i in (1,2,3,8,9)) for line in trace)
+        # Both sides render identical native spans. All internal timing
+        # witnesses must match, including the floating resonance hash.
         if reference.setdefault((case,duration,arm),trace) != trace:
             raise ValueError(f"Non-repeatable resonance: {label}")
-        expected = (row[8], row[13], row[14], row[15], digital)
+        expected = (row[8], row[13], row[14], row[15], trace)
         if fixture[5] == 2 and len(trace) != 6:
             raise ValueError(f"Missing active six-voice resonance witness: {label}")
         if reference.setdefault((case, duration), expected) != expected:
@@ -162,7 +166,7 @@ def bench(baseline, candidate, root):
     print("PASS all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
-    for kind in (("wall",) if os.name=="nt" else ("wall", "thread")):
+    for kind in ("thread","wall"):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
             for index in range(PAIRS):

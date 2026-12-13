@@ -89,6 +89,27 @@ jobs:
         run: |
           if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
           python3 paired-arm.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - name: Check dispatch counts in a separate untimed build
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("candidate/plugin/engine/analog_moving_smr.cc")
+          s = p.read_text()
+          assert s.count("if (!processed) {") == 1
+          p.write_text('#include <cstdio>\nnamespace { struct Probe { unsigned used=0, refused=0; ~Probe(){std::fprintf(stderr,"SPANS,%u,%u\\n",used,refused);} } probe; }\n' + s.replace("if (!processed) {","if (processed) ++probe.used; else ++probe.refused; if (!processed) {"))
+          PY
+          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
+          for params in '3 4 6 96000 64 2 1' '4 4 6 96000 64 2 0' '6 4 6 48000 64 1 1' '4 4 6 48000 64 0 0' '0 4 6 48000 64 0 0'; do
+            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
+          done
+          python3 - <<'PY'
+          import re
+          counts = re.findall(r'SPANS,(\d+),(\d+)',open('evidence/probe.log').read())
+          print(counts)
+          assert len(counts)==5 and all(int(c[0])>0 for c in counts[:2])
+          assert counts[2]==counts[4]==('0','0')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,4 +1,4 @@
-name: Shambika ARM64 grouped ladder and callback study
+name: Isolate the ARM64 4P option on the final grouped source
 on:
   push:
     branches: [qa/shambika-026-arm64-groups]
@@ -10,7 +10,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        host: [macos-26, ubuntu-24.04-arm]
+        host: [macos-26]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 25
     steps:
@@ -50,6 +50,7 @@ jobs:
           for side in source candidate; do
             git -C "$side" apply "$PWD/prior.patch"
           done
+          git -C source apply "$PWD/ladders.patch"
           git -C candidate apply "$PWD/ladders.patch"
           python3 ladders.py prepare source candidate scalar fixture/isolated-smr4-donor.patch
           git -C candidate diff --check
@@ -68,6 +69,7 @@ jobs:
         run: |
           candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
           AMBIKA_PAIR_LAW=1 AMBIKA_PAIR_LAW_4P=1 candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/pair-law.log
+          shasum -a 256 source-build/realtime_check candidate-build/realtime_check scalar-build/realtime_check
           candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
           scalar-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
           candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
@@ -77,74 +79,10 @@ jobs:
         shell: bash
         run: |
           if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
-          REVERSE=1 python3 ladders.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
-      - name: Check dispatch in a separate untimed build
-        shell: bash
-        run: |
-          cp candidate/plugin/engine/analog_moving_smr.cc "$RUNNER_TEMP/no-counters.cc"
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("candidate/plugin/engine/analog_moving_smr.cc")
-          s=p.read_text()
-          assert s.count("if (!processed) {")==1
-          p.write_text('#include <cstdio>\nnamespace { struct Probe { unsigned used[7]={}; ~Probe(){for(int n=0;n<=6;++n)std::fprintf(stderr,"GROUP,%d,%u\\n",n,used[n]);} } probe; }\n' + s.replace("if (!processed) {","++probe.used[processed?count:0]; if (!processed) {"))
-          PY
-          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
-          for params in '3 4 6 96000 64 2 1' '6 4 6 48000 64 1 1' '4 4 6 48000 64 0 0' '0 4 6 48000 64 0 0'; do
-            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
-          done
-          python3 - <<'PY'
-          import re
-          counts=list(map(int,re.findall(r'GROUP,\d,(\d+)',open('evidence/probe.log').read())))
-          print(counts)
-          assert len(counts)==28 and counts[6]>0 and counts[9]>0 and counts[20]>0 and not any(counts[21:])
-          PY
-      - name: Record callback and analog CPU separately from benchmarks
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          cp "$RUNNER_TEMP/no-counters.cc" candidate/plugin/engine/analog_moving_smr.cc
-          python3 tail-probe.py instrument source candidate
-          for side in source candidate; do
-            nice -n 5 cmake --build "$side-build" --parallel 2 --target realtime_check
-          done
-          python3 tail-probe.py capture evidence/tail
+          REVERSE=0 python3 ladders.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ladders-${{ matrix.host }}
-          path: evidence/
-          retention-days: 14
-  controls:
-    needs: compare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: d021ed3689401af531659119902bb8bd76f3dc3c
-          path: source
-          submodules: recursive
-          persist-credentials: false
-      - name: Check unchanged default x86 dispatch
-        shell: bash
-        run: |
-          mkdir evidence
-          git -C source apply "$PWD/prior.patch"
-          git -C source apply "$PWD/ladders.patch"
-          cmake -S source/plugin/tests/perf -B build -G Ninja -DSHAMBIKA_SOURCE="$PWD/source" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF
-          grep -E '^AMBIKA_EXPERIMENTAL_ARM.*:BOOL=' build/CMakeCache.txt | tee evidence/options.txt
-          test "$(grep -c ':BOOL=OFF' evidence/options.txt)" -eq 4
-          nice -n 5 cmake --build build --parallel 2 --target ambika_moving_smr_span_test ambika_analog_batch_test ambika_mixed_ladder_pair_test
-          for test in ambika_moving_smr_span_test ambika_analog_batch_test ambika_mixed_ladder_pair_test; do
-            build/plugin/"$test" | tee "evidence/$test.log"
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: controls-ubuntu-24.04
+          name: repeat-${{ matrix.host }}
           path: evidence/
           retention-days: 14

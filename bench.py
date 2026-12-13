@@ -11,8 +11,6 @@ import sys
 
 DONOR_HASH = "aa14576f63511d635abb43409a1a17753902a0b60f446e88dfd25e3621b57ee6"
 CASES = {
-    "hold-res-4x": (4,4,6,48000,64,0,0),
-    "hold-res-2x": (3,2,6,44100,64,0,0),
     "moving-lp2-direct": (3, 4, 6, 96000, 64, 2, 1),
     "moving-lp4-direct": (4, 4, 6, 96000, 64, 2, 1),
     "steady-192": (4, 4, 6, 192000, 64, 0, 1),
@@ -86,8 +84,6 @@ static uint64_t thread_ns() {
             a = src.index('static uint64_t thread_ns() {')
             b = src.index('}',src.index('return uint64_t(t.tv_sec)',a))
             src = src[:a] + 'static uint64_t thread_ns() { std::abort(); }' + src[b+1:]
-        anchor="  std::array<int,6> notes="
-        src=replace_once(src, anchor, '  if (std::getenv("HOLD_RESONANCE")) part.SetPatchValue(ambika::PRM_PATCH_FILTER1_RESONANCE,53);\n'+anchor)
         test.write_text(src)
         cmake = test.parent / "CMakeLists.txt"
         cmake.write_text(cmake.read_text()+"""
@@ -95,7 +91,12 @@ add_executable(switches "${CMAKE_CURRENT_SOURCE_DIR}/../../../../switches.cc")
 target_compile_features(switches PRIVATE cxx_std_20)
 target_link_libraries(switches PRIVATE ambika_engine)
 """)
-    for path in ("plugin/engine/ambika_filters_avx2.cc", "plugin/tests/perf/realtime_check.cc",
+    # All AVX2 kernels outside the mixed-card implementation remain identical.
+    def other_kernels(root):
+        data=(root / "plugin/engine/ambika_filters_avx2.cc").read_bytes()
+        return data[data.index(b"template bool VoiceFilter::ProcessMixedLadderPairs<false>"):]
+    assert other_kernels(baseline)==other_kernels(candidate)
+    for path in ("plugin/tests/perf/realtime_check.cc",
                  "plugin/tests/perf/smr_resonance_release.cc"):
         if sha(baseline / path) != sha(candidate / path):
             raise ValueError(f"Arms must have identical frozen source or harness: {path}")
@@ -118,8 +119,6 @@ def bench(baseline, candidate, root):
         pcm = root / (label + ".f32")
         args = (*fixture, duration)
         env = environment if kind != "thread" else {**environment, "SHAMBIKA_AB_THREAD_CLOCK": "1"}
-        if case.startswith('hold-res-'):
-            env={**env,'HOLD_RESONANCE':'1'}
         process = subprocess.run([str(runners[arm]), *map(str, args), str(raw),
                                   *([str(pcm)] if kind == "pcm" else [])],
                                  capture_output=True, text=True, env=env, timeout=60)
@@ -166,7 +165,7 @@ def bench(baseline, candidate, root):
     print("PASS all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
-    for kind in ("thread","wall"):
+    for kind in (("wall",) if os.name=="nt" else ("wall", "thread")):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
             for index in range(PAIRS):

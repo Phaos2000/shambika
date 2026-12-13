@@ -1,0 +1,131 @@
+diff --git a/plugin/engine/ambika_filters.h b/plugin/engine/ambika_filters.h
+index 2554c80..5cbbf85 100644
+--- a/plugin/engine/ambika_filters.h
++++ b/plugin/engine/ambika_filters.h
+@@ -790,6 +790,33 @@ class VoiceFilter {
+   static PreparationMode CurrentPreparationMode() noexcept {
+     return {std::fegetround(), PairSimdMode()};
+   }
++  // Complete inputs to the cutoff/resonance recurrence for a ladder.
++  // Compare bit patterns so FTZ/DAZ cannot merge different control states.
++  // A group has already checked the integrator step and core rate.
++  bool SameLadderControls(const VoiceFilter& q) const {
++    const auto same = [](float a, float b) {
++      return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b);
++    };
++    return card_ == q.card_ && same(cutoff_, q.cutoff_) && same(reso_, q.reso_) &&
++           same(cutoff_target_, q.cutoff_target_) && same(reso_target_, q.reso_target_) &&
++           same(cutoff_coeff_, q.cutoff_coeff_) && same(reso_coeff_, q.reso_coeff_) &&
++           tuned_whistle_ == q.tuned_whistle_ && level_match_ == q.level_match_ &&
++           two_pole_ == q.two_pole_ && same(hz_, q.hz_) && same(w_, q.w_) &&
++           same(k_, q.k_) && same(level_gain_, q.level_gain_);
++  }
++
++  // Called only after the matching leader has advanced this tick. Audio
++  // history and the VCA (including its own target and RC) stay per voice.
++  void FollowLadderControls(const VoiceFilter& leader) {
++    cutoff_ = leader.cutoff_;
++    reso_ = leader.reso_;
++    hz_ = leader.hz_;
++    w_ = leader.w_;
++    k_ = leader.k_;
++    level_gain_ = leader.level_gain_;
++    if (Slew(&vca_, vca_target_, vca_coeff_, 1e-6f)) UpdateVcaGain();
++  }
++
+   bool SharedCoefficientsMatch(const VoiceFilter& other) const noexcept {
+     return decimator_mode_ == other.decimator_mode_ &&
+            smoothing_mode_ == other.smoothing_mode_ &&
+diff --git a/plugin/engine/ambika_filters_avx2.cc b/plugin/engine/ambika_filters_avx2.cc
+index a971310..33f5ffa 100644
+--- a/plugin/engine/ambika_filters_avx2.cc
++++ b/plugin/engine/ambika_filters_avx2.cc
+@@ -44,10 +44,13 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
+   if constexpr (Moving) {
+     if (input_hold <= 0 || samples <= 0 || (samples - 1) / input_hold >= 16) return false;
+     const int count = 1 + (samples - 1) / input_hold;
++    const bool follow[4] = {false, f[1] != f[0] && f[1]->SameLadderControls(*f[0]),
++                            false, f[3] != f[2] && f[3]->SameLadderControls(*f[2])};
+     for (int t = 0; t < count; ++t) {
+       for (int j = 0; j < 4; ++j) {
+         auto& q = *f[j];
+-        q.Tick();
++        if (follow[j]) q.FollowLadderControls(*f[j & ~1]);
++        else q.Tick();
+         frames[t].w[j] = q.w_;
+         frames[t].k[j] = q.k_;
+         frames[t].vca[j] = q.vca_gain_;
+@@ -120,6 +123,13 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
+             _mm256_add_ps(base.four, _mm256_mul_ps(scale, increment.four))};
+   };
+   const auto rail = [&](__m256 x) { return _mm256_min_ps(B(6.5f), _mm256_max_ps(B(-6.5f), x)); };
++  // The four filters are independent. Keep the coupling recurrence in
++  // double precision, rounding only where the scalar implementation does.
++  __m128i rng = _mm_setr_epi32(f[0]->noise_, f[1]->noise_, f[2]->noise_, f[3]->noise_);
++  const __m256d in_coeff = _mm256_setr_pd(f[0]->in_hp_coeff_, f[1]->in_hp_coeff_,
++                                           f[2]->in_hp_coeff_, f[3]->in_hp_coeff_);
++  __m256d in_hp = _mm256_setr_pd(f[0]->in_hp_low_, f[1]->in_hp_low_,
++                                 f[2]->in_hp_low_, f[3]->in_hp_low_);
+   int tick = 0;
+   for (int sample = 0, held = 0; sample < samples; ++sample) {
+     if constexpr (Moving) {
+@@ -133,16 +143,12 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
+         level_gain = _mm_load_ps(frame.level);
+       }
+     }
+-    float coupled[4], raw[4];
+-    for (int j = 0; j < 4; ++j) {
+-      auto& q = *f[j];
+-      q.noise_ = q.noise_ * 1664525u + 1013904223u;
+-      raw[j] = input[j] + static_cast<float>(static_cast<int32_t>(q.noise_)) * (1e-5f / 2147483648.f);
+-      q.in_hp_low_ += q.in_hp_coeff_ * (raw[j] - q.in_hp_low_);
+-      coupled[j] = raw[j] - static_cast<float>(q.in_hp_low_);
+-    }
+-    const __m128 audio = _mm_loadu_ps(coupled);
+-    const __m128 raw_input = _mm_loadu_ps(raw);
++    rng = _mm_add_epi32(_mm_mullo_epi32(rng, _mm_set1_epi32(1664525)), _mm_set1_epi32(1013904223));
++    const auto noise = _mm_mul_ps(_mm_cvtepi32_ps(rng), b(1e-5f / 2147483648.f));
++    const __m128 raw_input = _mm_add_ps(_mm_loadu_ps(input), noise);
++    const auto delta = _mm256_sub_pd(_mm256_cvtps_pd(raw_input), in_hp);
++    in_hp = _mm256_add_pd(in_hp, _mm256_mul_pd(in_coeff, delta));
++    const __m128 audio = _mm_sub_ps(raw_input, _mm256_cvtpd_ps(in_hp));
+     __m128 y = _mm_setzero_ps();
+     for (int c = 0; c < f[0]->inner_; ++c) {
+       ff_low = _mm_add_ps(ff_low, _mm_mul_ps(ff_coeff, _mm_sub_ps(raw_input, ff_low)));
+@@ -208,6 +214,14 @@ bool VoiceFilter::ProcessMixedLadderBatch(VoiceFilter* const* f, const float* in
+     output += 6;
+     if (++held == input_hold) { input += 6; held = 0; }
+   }
++  alignas(16) uint32_t seeds[4];
++  _mm_store_si128(reinterpret_cast<__m128i*>(seeds), rng);
++  double input_low[4];
++  _mm256_storeu_pd(input_low, in_hp);
++  for (int j = 0; j < 4; ++j) {
++    f[j]->noise_ = seeds[j];
++    f[j]->in_hp_low_ = input_low[j];
++  }
+   float smr[8], four[8];
+   _mm256_storeu_ps(smr, v.smr);
+   _mm256_storeu_ps(four, v.four);
+diff --git a/plugin/engine/ambika_filters_moving_smr_avx2.cc b/plugin/engine/ambika_filters_moving_smr_avx2.cc
+index 8f14c51..e2aaeac 100644
+--- a/plugin/engine/ambika_filters_moving_smr_avx2.cc
++++ b/plugin/engine/ambika_filters_moving_smr_avx2.cc
+@@ -71,11 +71,16 @@ bool VoiceFilter::ProcessMovingSmrBatch(VoiceFilter* const* f, const float* inpu
+       if (input_hold <= 0 || input_hold > 4 || samples <= 0 ||
+           samples % input_hold != 0 || samples / input_hold > 16) return false;
+       const int ticks = samples / input_hold;
++      // Immutable targets make the match valid for the entire native span.
++      bool follow[6] = {};
++      if constexpr (Moving) for (int j = 1; j < 6; ++j)
++        follow[j] = f[j] != f[0] && f[j]->SameLadderControls(*f[0]);
+       if constexpr (Moving) for (int t = 0; t < ticks; ++t) {
+         auto& frame = frames[t];
+         for (int j = 0; j < 6; ++j) {
+           auto& filter = *f[j];
+-          filter.Tick();
++          if (follow[j]) filter.FollowLadderControls(*f[0]);
++          else filter.Tick();
+           frame.w[j] = filter.w_;
+           frame.k[j] = filter.k_;
+           frame.vca[j] = filter.vca_gain_;

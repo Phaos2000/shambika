@@ -1,13 +1,13 @@
 diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
-index 6f74a30..063a2a2 100644
+index 6f74a30..d63f3a4 100644
 --- a/plugin/tests/moving_smr_span_test.cc
 +++ b/plugin/tests/moving_smr_span_test.cc
-@@ -175,11 +175,82 @@ bool partial(int os, af::Card card) {
+@@ -175,11 +175,88 @@ bool partial(int os, af::Card card) {
  }
  #endif
  
 +#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
-+bool settled_test(int os) {
++bool settled_test(int os, bool zero) {
 +  const double rate = 20000000.0 / 510.0;
 +  std::array<Filter, 6> a, b;
 +  for (int i=0; i<6; ++i) {
@@ -16,7 +16,7 @@ index 6f74a30..063a2a2 100644
 +    a[i].SetTwoPole(i&1);
 +    a[i].SetLevelMatch(i%3==2);
 +    a[i].SetTunedWhistle(i%3==1);
-+    a[i].SetControls(80+i*30, i*51, 0, .94f-i*.1f);
++    a[i].SetControls(80+i*30, zero ? 0 : i*51, 0, .94f-i*.1f);
 +    for (int j=0; j<1024; ++j) a[i].Tick();
 +    if (!a[i].ControlsSettled()) return false;
 +    b[i]=a[i];
@@ -25,6 +25,10 @@ index 6f74a30..063a2a2 100644
 +  int exact=0,accepted=0,declined=0;
 +  for(int span=0; span<480; ++span) {
 +    const int ticks=1+span%16;
++    if (span%96==90 && zero) {
++      for (int i=0;i<6;++i)
++        for (auto* f : {&a[i],&b[i]}) f->SetControls(80+i*30,0,0,.94f-i*.1f);
++    }
 +    if (span%96==45) {
 +      const int i=span/96;
 +      for (auto* f : {&a[i],&b[i]}) f->SetControls(250-i*18,255-i*21,0,.23f);
@@ -80,7 +84,9 @@ index 6f74a30..063a2a2 100644
  #endif
    const int saved = std::fegetround();
 +#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
-+  if (!settled_test(2) || !settled_test(4)) return 1;
++  for (bool zero : {false, true}) {
++    if (!settled_test(2,zero) || !settled_test(4,zero)) return 1;
++  }
 +#endif
    Counts counts;
    bool ok = true;

@@ -1,0 +1,68 @@
+name: Shambika staged 0.2.6-alpha moving SMR4 A/B
+on:
+  push:
+    branches: [qa/shambika-026-smr4-ab]
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: baseline
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a167bbcd5ad9e94aaf44147d439e59894d46b77
+          path: candidate
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify source and build both matched AVX2 engines
+        shell: bash
+        run: |
+          mkdir -p evidence
+          for side in baseline candidate; do
+            test "$(git -C "$side" rev-parse 'HEAD^{tree}')" = d688b6dcb582e574e6eb4a4ba253bb6931b4952b
+            git -C "$side" submodule status > "evidence/$side-submodules.txt"
+          done
+          cmp evidence/baseline-submodules.txt evidence/candidate-submodules.txt
+          python3 paired-smr4.py prepare baseline candidate isolated-smr4-donor.patch
+          git -C baseline status --short | tee evidence/baseline-status.txt
+          git -C candidate status --short | tee evidence/candidate-status.txt
+          git -C candidate diff --check
+          lscpu > evidence/cpu.txt
+          g++ --version > evidence/compiler.txt
+          for side in baseline candidate; do
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_ENABLE_AVX2_BATCH=ON -DAMBIKA_CPU_FAST_PATHS=ON -DAMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC=ON -DAMBIKA_EXPERIMENTAL_FUSED_DIRECT_SRC=ON | tee "evidence/$side-configure.log"
+            targets=(realtime_check smr_resonance_release)
+            if [ "$side" = candidate ]; then targets+=(ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test); fi
+            nice -n 5 cmake --build "$side-build" --target "${targets[@]}" --parallel 2 | tee "evidence/$side-build.log"
+          done
+      - name: Check nonlinear transitions and exact float PCM
+        shell: bash
+        run: |
+          for test in ambika_moving_smr_span_test ambika_mixed_ladder_pair_test ambika_analog_batch_test; do
+            candidate-build/plugin/"$test" | tee "evidence/$test.log"
+          done
+          baseline-build/smr_resonance_release capture "$RUNNER_TEMP/reference.f32" | tee evidence/reference.csv
+          candidate-build/smr_resonance_release verify "$RUNNER_TEMP/reference.f32" | tee evidence/donor.csv
+          cmp evidence/reference.csv evidence/donor.csv
+          sha256sum "$RUNNER_TEMP/reference.f32" | tee evidence/transition-reference.sha256
+      - name: Alternating render-thread CPU and callback timing
+        shell: bash
+        run: |
+          python3 paired-smr4.py bench baseline-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shambika-026-smr4-paired-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

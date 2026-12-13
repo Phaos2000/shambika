@@ -31,6 +31,14 @@ CASES = {
 }
 
 
+PAIRS = 4
+if os.getenv("REPEAT_MAC"):
+    PAIRS = 10
+    CASES = {name: CASES[name] for name in (
+        "steady-smr4-main","four-lp4-direct","steady-128",
+        "mixed-main","mixed-direct-2x","steady-192","steady-32")}
+
+
 def sha(path):
     with path.open("rb") as source:
         return hashlib.sha256(source.read()).hexdigest()
@@ -160,7 +168,7 @@ def bench(baseline, candidate, root):
     for kind in (("wall",) if os.name=="nt" else ("wall", "thread")):
         for case_index, (case, fixture) in enumerate(CASES.items()):
             pairs = []
-            for index in range(4):
+            for index in range(PAIRS):
                 order = list(runners)
                 if (index+case_index+int(os.getenv("REVERSE","0")))%2: order.reverse()
                 pair = {}

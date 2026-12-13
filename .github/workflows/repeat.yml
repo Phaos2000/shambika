@@ -1,0 +1,75 @@
+name: Shambika repeated callback measurements
+on:
+  push:
+    branches: [qa/shambika-026-callback]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        host: [macos-26]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: fixture
+          persist-credentials: false
+      - name: Build paired native Release engines
+        shell: bash
+        run: |
+          mkdir evidence
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = 04aade7ab89b4f7796b18ca841ea594ff086cb1d
+          uname -a | tee evidence/os.txt
+          export CC=clang CXX=clang++
+          clang++ --version | tee evidence/compiler.txt
+          extra=()
+          if [[ "$(uname)" = Darwin ]]; then
+            test "$(uname -m)" = arm64
+            sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+            extra=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          else
+            [[ "$(uname -m)" = aarch64 || "$(uname -m)" = x86_64 ]]
+            lscpu > evidence/cpu.txt
+          fi
+          cp -R source candidate
+          for side in source candidate; do
+            git -C "$side" apply "$PWD/prior.patch"
+          done
+          git -C candidate apply "$PWD/callback.patch"
+          python3 bench.py prepare source candidate fixture/isolated-smr4-donor.patch
+          git -C candidate diff --check
+          mode=ON
+          if [[ "$(uname -m)" = x86_64 ]]; then mode=OFF; fi
+          for side in source candidate; do
+            targets=(realtime_check)
+            slice=OFF
+            if [[ "$side" = candidate ]]; then
+              slice=ON
+            fi
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_4P=$mode -DAMBIKA_EXPERIMENTAL_SLICED_ANALOG=$slice -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=$mode -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
+          done
+      - name: Ten alternating pairs per workload and clock
+        shell: bash
+        run: |
+          REPEAT_MAC=1 REVERSE=0 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repeat-${{ matrix.host }}
+          path: evidence/
+          retention-days: 14

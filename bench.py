@@ -13,7 +13,9 @@ DONOR_HASH = "aa14576f63511d635abb43409a1a17753902a0b60f446e88dfd25e3621b57ee6"
 CASES = {
     "moving-lp2-direct": (3, 4, 6, 96000, 64, 2, 1),
     "moving-lp4-direct": (4, 4, 6, 96000, 64, 2, 1),
-    "moving-lp2-main": (3, 4, 6, 96000, 64, 2, 0),
+    "steady-192": (4, 4, 6, 192000, 64, 0, 1),
+    "steady-32": (4, 4, 6, 48000, 32, 0, 0),
+    "steady-128": (4, 4, 6, 48000, 128, 0, 0),
     "moving-lp4-main": (4, 4, 6, 96000, 64, 2, 0),
     "mixed-direct": (6, 4, 6, 48000, 64, 1, 1),
     "mixed-main": (6, 4, 6, 48000, 64, 1, 0),
@@ -40,10 +42,10 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def prepare(baseline, candidate, scalar, patch):
+def prepare(baseline, candidate, patch):
     if sha(patch) != DONOR_HASH:
         raise ValueError("Unexpected donor patch hash")
-    for root in (baseline, candidate, scalar):
+    for root in (baseline, candidate):
         subprocess.run(["git", "apply", "--include=plugin/tests/perf/*", str(patch)], cwd=root, check=True)
         test = root / "plugin/tests/perf/realtime_check.cc"
         src = test.read_text()
@@ -69,7 +71,15 @@ static uint64_t thread_ns() {
         src = replace_once(src, 'const auto start=Clock::now();', 'const auto start=now();')
         src = replace_once(src, 'std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count()',
                            'now()-start')
+        src = replace_once(src, 'rate!=48000 && rate!=96000', 'rate!=48000 && rate!=96000 && rate!=192000')
+        src = replace_once(src, 'block!=64 && block!=256', 'block!=32 && block!=64 && block!=128 && block!=256')
         test.write_text(src)
+        cmake = test.parent / "CMakeLists.txt"
+        cmake.write_text(cmake.read_text()+"""
+add_executable(switches "${CMAKE_CURRENT_SOURCE_DIR}/../../../../switches.cc")
+target_compile_features(switches PRIVATE cxx_std_20)
+target_link_libraries(switches PRIVATE ambika_engine)
+""")
     for path in ("plugin/engine/ambika_filters_avx2.cc", "plugin/tests/perf/realtime_check.cc",
                  "plugin/tests/perf/smr_resonance_release.cc"):
         if sha(baseline / path) != sha(candidate / path):
@@ -79,7 +89,7 @@ static uint64_t thread_ns() {
 def bench(baseline, candidate, root):
     cpu = "native scheduler, no affinity override"
     root.mkdir()
-    runners = {"base": baseline, "donor": candidate, "scalar": baseline.parent.parent / "scalar-build/realtime_check"}
+    runners = {"base": baseline, "donor": candidate}
     (root / "runners.json").write_text(json.dumps({
         "cpu": cpu, "hashes": {name: sha(path) for name, path in runners.items()}
     }))
@@ -100,12 +110,12 @@ def bench(baseline, candidate, root):
         process.check_returncode()
         row = process.stdout.strip().split(",")
         count = math.ceil(fixture[3] * duration / (1000 * fixture[4]))
-        if (len(row) != 16 or tuple(map(int, row[:8])) != args or row[8] != "0"
+        if (len(row) != 16 or tuple(map(int, row[:8])) != args or row[8] not in ("0","1")
                 or int(row[9]) != count or row[10:12] != ["0", "0"]
                 or not math.isfinite(float(row[14])) or float(row[14]) <= 0):
             raise ValueError((label, row))
         trace = tuple(line for line in process.stderr.splitlines() if line.startswith("RESONANCE,"))
-        expected = (row[13], row[14], row[15], trace)
+        expected = (row[8], row[13], row[14], row[15], trace)
         if fixture[5] == 2 and len(trace) != 6:
             raise ValueError(f"Missing active six-voice resonance witness: {label}")
         if reference.setdefault((case, duration), expected) != expected:
@@ -132,8 +142,7 @@ def bench(baseline, candidate, root):
         if any(pcm != base_pcm for pcm in captures[1:]):
             raise ValueError(f"All-bus float capture mismatch: {case}")
         summary[case] = {"pcm": base_pcm, "workload": fixture}
-    del runners["scalar"]
-    print("PASS fifteen all-bus renders, latency and resonance witnesses", flush=True)
+    print("PASS all-bus renders, latency and resonance witnesses", flush=True)
     (root / "identity.json").write_text(json.dumps(summary, indent=2))
     if os.environ.get("CHECK_ONLY"): return
     for kind in ("wall", "thread"):

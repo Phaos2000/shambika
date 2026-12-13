@@ -1,0 +1,306 @@
+diff --git a/plugin/CMakeLists.txt b/plugin/CMakeLists.txt
+index 4cde210..44254f6 100644
+--- a/plugin/CMakeLists.txt
++++ b/plugin/CMakeLists.txt
+@@ -161,6 +161,7 @@ set(AMBIKA_UPSTREAM_SOURCES
+ 	"${AMBIKA_ROOT}/voicecard/resources.cc"
+ 	"${AMBIKA_ROOT}/controller/voice_allocator.cc")
+ 
++option(AMBIKA_EXPERIMENTAL_SLICED_ANALOG "Render the analog tail on host demand" OFF)
+ option(AMBIKA_EXPERIMENTAL_ARM_SMR "Native ARM64 Clang groups of two to six SMR4 voices" OFF)
+ option(AMBIKA_EXPERIMENTAL_ARM_4P "Group native ARM64 4P cards alongside SMR4" OFF)
+ if(AMBIKA_EXPERIMENTAL_ARM_4P AND NOT AMBIKA_EXPERIMENTAL_ARM_SMR)
+@@ -236,6 +237,9 @@ target_include_directories(ambika_engine SYSTEM PUBLIC
+ 	"${CMAKE_CURRENT_SOURCE_DIR}/engine"
+ 	"${AMBIKA_ROOT}")
+ set_target_properties(ambika_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
++if(AMBIKA_EXPERIMENTAL_SLICED_ANALOG)
++    target_compile_definitions(ambika_engine PUBLIC AMBIKA_EXPERIMENTAL_SLICED_ANALOG=1)
++endif()
+ 
+ # The voicecard resources define a 2-byte stand-in for the LFO wavetables;
+ # rename it so the controller's full table (controller_tables.cc) is used.
+diff --git a/plugin/engine/analog.cc b/plugin/engine/analog.cc
+index 2cb957e..b0f24bf 100644
+--- a/plugin/engine/analog.cc
++++ b/plugin/engine/analog.cc
+@@ -279,6 +279,11 @@ void AnalogVoice::RenderSvfSix(AnalogVoice* const* voices, const Block* const* b
+ }
+ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
+                                int count, int num_samples, bool* sounding) {
++  ProcessSpan(voices, blocks, count, num_samples, sounding, num_samples);
++}
++
++void AnalogVoice::ProcessSpan(AnalogVoice* voices, const Block* blocks,
++                              int count, int num_samples, bool* sounding, int prepare_samples) {
+ #if defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
+   // Each voice is prepared once. Collect compatible, sounding ladders
+   // independently, without changing the subsequent per-card mix order.
+@@ -298,7 +303,7 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
+   };
+   for (int i = 0; i < count; ++i) {
+     auto& voice = voices[i];
+-    sounding[i] = voice.PrepareBlock(blocks[i], num_samples);
++    if (prepare_samples >= 0) sounding[i] = voice.PrepareBlock(blocks[i], prepare_samples);
+     if (!sounding[i]) continue;
+     Group* g = nullptr;
+     if (voice.card() == ambika_filters::CARD_SMR4) g = &smr;
+@@ -332,7 +337,7 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
+   for (int i = 0; i < count; ++i) {
+     AnalogVoice& voice = voices[i];
+     const Block& block = blocks[i];
+-    sounding[i] = voice.PrepareBlock(block, num_samples);
++    if (prepare_samples >= 0) sounding[i] = voice.PrepareBlock(block, prepare_samples);
+     if (!sounding[i]) continue;
+ #if defined(_M_X64) || defined(__SSE2__)
+     if (group_limit == 6 && voice.filter_.Plain4PBatchEligible() &&
+diff --git a/plugin/engine/analog.h b/plugin/engine/analog.h
+index 6542e7b..4a191cd 100644
+--- a/plugin/engine/analog.h
++++ b/plugin/engine/analog.h
+@@ -73,6 +73,11 @@ class AnalogVoice {
+   static double CutoffToHz(double cutoff_cv);
+ 
+  private:
++  friend class Engine;
++  // Prepare silence and DAC state once for the entire control block.
++  // A continuation uses prepare_samples == -1 and the original sounding mask.
++  static void ProcessSpan(AnalogVoice* voices, const Block* blocks, int count,
++                          int num_samples, bool* sounding, int prepare_samples);
+   bool PrepareBlock(const Block& block, int num_samples);
+   void UpdateDac(uint8_t sample, uint8_t crush);
+   void AdvanceDac(uint8_t sample, uint8_t crush);
+diff --git a/plugin/engine/engine.cc b/plugin/engine/engine.cc
+index f84b526..99a8c45 100644
+--- a/plugin/engine/engine.cc
++++ b/plugin/engine/engine.cc
+@@ -6,6 +6,7 @@
+ #if defined(AMBIKA_EXPERIMENTAL_THREE_DIRECT_SRC)
+ #include <bit>
+ #endif
++#include <algorithm>
+ #include <cmath>
+ #include <cstring>
+ 
+@@ -32,6 +33,7 @@ int OversamplingFactor(int requested) {
+ }  // namespace
+ 
+ void Engine::Init(double host_sample_rate) {
++  analog_remaining_ = 0;
+   host_sample_rate_ = host_sample_rate;
+   controller_rng_ = 0x21;
+   for (uint8_t i = 0; i < kNumVoices; ++i) {
+@@ -112,6 +114,7 @@ bool Engine::InstallPreparedOversampling(int factor, PreparedOversampling& prepa
+   if (!prepared || prepared->factor_ != factor || prepared->hostRate_ != host_sample_rate_)
+     return false;
+   if (oversampling_ != factor) {
++    FinishAnalogBlock();  // pan smoothing survives a live rate switch
+     resamplers_.swap(prepared);
+     oversampling_ = factor;
+     InitAnalogPath();
+@@ -188,7 +191,7 @@ void Engine::SetTransport(bool playing, double ppq_position, bool discontinuity,
+   if (playing) {
+     // One native timebase for the host-synchronized clock domains. This is
+     // the existing qualified LFO anchor, including the SRC native offset.
+-    const double native_offset = resamplers_->left.input_frames_ahead_of_host();
++    const double native_offset = resamplers_->left.input_frames_ahead_of_host(analog_remaining_ * oversampling_);
+     const double native_ticks = ticks + native_offset * (tempo_bpm_ * 24.0 / 60.0)
+         / (kNativeSampleRate * oversampling_);
+     const bool start = !transport_playing_;
+@@ -319,6 +322,7 @@ void Engine::SetVoiceAssignment(const uint8_t* voice_parts) {
+ }
+ 
+ void Engine::SetAdditions(uint32_t mask) {
++  if ((mask & kAllExtras) != additions_) FinishAnalogBlock();
+   additions_ = mask & kAllExtras;
+   for (auto& voice : voices_) {
+     voice.set_pan(extra(kExtraPan));
+@@ -335,7 +339,9 @@ void Engine::SetTunedWhistle(bool on) {
+ 
+ void Engine::SetVoiceCard(uint8_t voice, uint8_t card, bool two_pole) {
+   if (voice >= kNumVoices) return;
+-  voice_card_[voice] = card < ambika_filters::CARD_COUNT ? card : 0;
++  if (card >= ambika_filters::CARD_COUNT) card = 0;
++  if (voice_card_[voice] != card || voice_two_pole_[voice] != two_pole) FinishAnalogBlock();
++  voice_card_[voice] = card;
+   voice_two_pole_[voice] = two_pole;
+   ApplyVoiceCard(voice);
+ }
+@@ -352,6 +358,7 @@ void Engine::ApplyVoiceCard(uint8_t voice) {
+ 
+ void Engine::SetDirectOutputs(uint8_t mask) {
+   mask &= (1 << kNumVoices) - 1;
++  if (mask != direct_mask_) FinishAnalogBlock();
+   for (uint8_t v = 0; v < kNumVoices; ++v) {
+     if ((mask & (1 << v)) && !(direct_mask_ & (1 << v))) {
+       // Joins from silence, aligned with the main output.
+@@ -762,44 +769,74 @@ void Engine::RenderControlBlock() {
+       parts_[i].UpdateLfos(lfo_refresh_cycle_ & 1);
+   }
+ 
+-  // Voicecards, each panned into the stereo mix.
+-  const int n = kAudioBlockSize * oversampling_;
+-  memset(block_left_, 0, sizeof(block_left_));
+-  memset(block_right_, 0, sizeof(block_right_));
+-  // Generate digital cards in the original order, then batch independent
+-  // analog paths. Mix/resample in the original order as before.
+-  AnalogVoice::Block analog_blocks[kNumVoices];
+-  bool sounding[kNumVoices];
+-  memset(voice_block_, 0, sizeof(voice_block_));
+   for (uint8_t i = 0; i < kNumVoices; ++i) {
+     VoiceCard& voice = voices_[i];
+     voice.ProcessBlock();
+-    analog_blocks[i] = {voice.output(), voice.cutoff(), voice.resonance(),
+-                        voice.filter_mode(), voice.vca(), voice.crush(), voice_block_[i]};
+-  }
+-  AnalogVoice::ProcessBatch(analog_, analog_blocks, kNumVoices, kAudioBlockSize, sounding);
++    auto& frame = analog_frame_[i];
++    std::memcpy(frame.samples, voice.output(), sizeof(frame.samples));
++    frame.cutoff = voice.cutoff();
++    frame.resonance = voice.resonance();
++    frame.mode = voice.filter_mode();
++    frame.vca = voice.vca();
++    frame.crush = voice.crush();
++    frame.pan = voice.pan();
++  }
++  analog_remaining_ = kAudioBlockSize;
++}
++
++void Engine::SupplyAudio(int remaining) {
++  if (!analog_remaining_) RenderControlBlock();
++  int ticks = analog_remaining_;
++#if defined(AMBIKA_EXPERIMENTAL_SLICED_ANALOG)
++  // Forecast through the last host frame. This is only a work estimate:
++  // CanPop still decides when another slice is needed. Never start a new
++  // digital control block speculatively. Keep 8-sample pan steps intact.
++  constexpr int quantum = 4;
++  static_assert(kAudioBlockSize % quantum == 0);
++  const double needed = (remaining - 1) * (kNativeSampleRate / host_sample_rate_)
++      - resamplers_->left.input_frames_ahead_of_host() / oversampling_;
++  if (needed >= 0 && needed < ticks)
++    ticks = (static_cast<int>(needed) / quantum + 1) * quantum;
++#endif
++  RenderAnalogSpan(ticks);
++}
++
++void Engine::RenderAnalogSpan(int ticks) {
++  const int offset = kAudioBlockSize - analog_remaining_;
++  const int n = ticks * oversampling_;
++  AnalogVoice::Block analog_blocks[kNumVoices];
++  std::fill_n(block_left_, n, 0.f);
++  std::fill_n(block_right_, n, 0.f);
++  for (uint8_t i = 0; i < kNumVoices; ++i) {
++    const auto& f = analog_frame_[i];
++    std::fill_n(voice_block_[i], n, 0.f);
++    analog_blocks[i] = {f.samples + offset, f.cutoff, f.resonance, f.mode,
++                        f.vca, f.crush, voice_block_[i]};
++  }
++  AnalogVoice::ProcessSpan(analog_, analog_blocks, kNumVoices, ticks,
++                           analog_sounding_, offset ? -1 : kAudioBlockSize);
++  analog_remaining_ -= ticks;
+   for (uint8_t i = 0; i < kNumVoices; ++i) {
+-    VoiceCard& voice = voices_[i];
+     const bool direct = direct_mask_ & (1 << i);
+     float* mix_left = block_left_;
+     float* mix_right = block_right_;
+     if (direct) {
+       mix_left = voice_left_[i];
+       mix_right = voice_right_[i];
+-      memset(mix_left, 0, sizeof(voice_left_[i]));
+-      memset(mix_right, 0, sizeof(voice_right_[i]));
++      std::fill_n(mix_left, n, 0.f);
++      std::fill_n(mix_right, n, 0.f);
+     }
+ 
+     // Constant-power pan, smoothed (the pan CV updates once per block).
+     // 128 is exactly centre; 0 and 255 are hard left and right. With both
+     // pan EXTRAS off the voice card holds it at 128: the hardware's centre.
+-    const uint8_t pan_cv = voice.pan();
++    const uint8_t pan_cv = analog_frame_[i].pan;
+     const float target = pan_cv >= 255 ? 1.0f : static_cast<float>(pan_cv) / 256.0f;
+     float pan = pan_[i];
+     if (pan == target) {
+       // All original per-eight-sample RC updates would add exactly zero.
+       // Evaluate the unchanged pan law once, not for every group.
+-      if (sounding[i]) {
++      if (analog_sounding_[i]) {
+         const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
+         const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
+         for (int k = 0; k < n; ++k) {
+@@ -813,7 +850,7 @@ void Engine::RenderControlBlock() {
+         if (pan < 0.0f) pan = 0.0f;
+         if (pan > 1.0f) pan = 1.0f;
+         // A silent voice adds nothing; only its pan smoothing moves on.
+-        if (!sounding[i]) continue;
++        if (!analog_sounding_[i]) continue;
+         const float gain_left = std::cos(pan * kHalfPi) * kVoiceGain;
+         const float gain_right = std::sin(pan * kHalfPi) * kVoiceGain;
+         for (int k = s; k < s + 8 && k < n; ++k) {
+@@ -845,7 +882,7 @@ bool Engine::RenderDenseDirect(float* left,float* right,int n,float* const* voic
+     outs[v+1]=voice_outputs[2*v]; rights[v+1]=voice_outputs[2*v+1];
+   }
+   for(int i=0;i<n;++i){
+-    while(!resamplers_->left.CanPop()) RenderControlBlock();
++    while(!resamplers_->left.CanPop()) SupplyAudio(n - i);
+     Resampler::PopStereoGroup(ls,rs,outs,rights,kNumVoices+1,i);
+   }
+   return true;
+@@ -879,7 +916,7 @@ bool Engine::RenderThreeDirect(float* left, float* right, int num_samples,
+ 
+   // Include silent routes so every routed stream advances with the main mix.
+   for (int frame = 0; frame < num_samples; ++frame) {
+-    while (!resamplers_->left.CanPop()) RenderControlBlock();
++    while (!resamplers_->left.CanPop()) SupplyAudio(num_samples - frame);
+     Resampler::PopStereoGroup(left_resamplers, right_resamplers, left_outputs,
+                               right_outputs, kPairs, frame);
+   }
+@@ -903,7 +940,7 @@ void Engine::Render(float* left, float* right, int num_samples,
+ #endif
+   for (int i = 0; i < num_samples; ++i) {
+     while (!resamplers_->left.CanPop()) {
+-      RenderControlBlock();
++      SupplyAudio(num_samples - i);
+     }
+     if (!direct_mask_) {
+       // Main mix only: pop the outputs already available together. Control
+diff --git a/plugin/engine/engine.h b/plugin/engine/engine.h
+index 0dab150..5d17148 100644
+--- a/plugin/engine/engine.h
++++ b/plugin/engine/engine.h
+@@ -238,6 +238,20 @@ class Engine : private PartNoteSink {
+   bool RenderDenseDirect(float* left,float* right,int n,float* const* voice_outputs);
+   bool RenderThreeDirect(float* left, float* right, int num_samples, float* const* voice_outputs);
+   void RenderControlBlock();
++  void SupplyAudio(int remaining);
++  void RenderAnalogSpan(int ticks);
++  void FinishAnalogBlock() {
++    if (analog_remaining_) RenderAnalogSpan(analog_remaining_);
++  }
++  // Own the original DAC bytes and controls across host callbacks. MIDI
++  // edits are allowed to change VoiceCard before the next control tick.
++  struct AnalogFrame {
++    uint8_t samples[kAudioBlockSize];
++    uint8_t cutoff, resonance, mode, vca, crush, pan;
++  };
++  AnalogFrame analog_frame_[kNumVoices];
++  bool analog_sounding_[kNumVoices];
++  int analog_remaining_ = 0;
+ 
+   // Engine-level allocation (cyclic / poly). slot is the MIDI channel
+   // (0..15) for keys, or kPartSlot + part for notes a part's arpeggiator or
+diff --git a/plugin/engine/resampler.h b/plugin/engine/resampler.h
+index 3bef6c9..7851eb0 100644
+--- a/plugin/engine/resampler.h
++++ b/plugin/engine/resampler.h
+@@ -53,8 +53,9 @@ class Resampler {
+   int latency_in_input_samples() const { return half_width_; }
+   // The next input block's time relative to the host's next output sample,
+   // after removing the intentional SRC latency (Reset gives zero).
+-  double input_frames_ahead_of_host() const {
+-    return static_cast<double>(written_) - position_ - half_width_;
++  double input_frames_ahead_of_host(int pending = 0) const {
++    // Count any already-clocked digital tail before the floating subtraction.
++    return static_cast<double>(written_ + pending) - position_ - half_width_;
+   }
+ 
+  private:

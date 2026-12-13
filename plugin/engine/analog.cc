@@ -310,8 +310,10 @@ void AnalogVoice::ProcessBatch(AnalogVoice* voices, const Block* blocks,
       group[size] = &voice;
       inputs[size++] = &block;
       if (size == group_limit) {
-        if (DspAvx2Enabled()) RenderSix(group, inputs, num_samples);
-        else RenderFour<4>(group, inputs, num_samples);
+        if (DspAvx2Enabled()) {
+          if (!TryRenderMovingSmr6(group, inputs, num_samples))
+            RenderSix(group, inputs, num_samples);
+        } else RenderFour<4>(group, inputs, num_samples);
         size = 0;
       }
       continue;

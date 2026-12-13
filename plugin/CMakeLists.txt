@@ -168,6 +168,8 @@ add_library(ambika_engine STATIC
 	engine/analog.h
 	engine/ambika_filters.h
 	engine/ambika_filters_avx2.cc
+	engine/ambika_filters_moving_smr_avx2.cc
+	engine/analog_moving_smr.cc
 	engine/dsp_cpu.cc
 	engine/resampler_avx2.cc
 	engine/controller_tables.h
@@ -247,6 +249,7 @@ if(AMBIKA_ENABLE_AVX2_BATCH)
     endif()
     if(_ambika_avx2_options)
         set_property(SOURCE engine/ambika_filters_avx2.cc engine/resampler_avx2.cc
+                     engine/ambika_filters_moving_smr_avx2.cc
                      APPEND PROPERTY COMPILE_OPTIONS ${_ambika_avx2_options})
         target_compile_definitions(ambika_engine PRIVATE AMBIKA_HAVE_AVX2_BATCH=1)
     endif()
@@ -327,6 +330,10 @@ if(BUILD_TESTING)
 	add_executable(ambika_pair_filter_mixed_env_test tests/pair_filter_mixed_env_test.cc)
 	target_link_libraries(ambika_pair_filter_mixed_env_test PRIVATE ambika_engine)
 	add_test(NAME ambika_pair_filter_mixed_env COMMAND ambika_pair_filter_mixed_env_test)
+	add_executable(ambika_moving_smr_span_test tests/moving_smr_span_test.cc)
+	target_link_libraries(ambika_moving_smr_span_test PRIVATE ambika_engine)
+	add_test(NAME ambika_moving_smr_span COMMAND ambika_moving_smr_span_test)
+	set_tests_properties(ambika_moving_smr_span PROPERTIES SKIP_RETURN_CODE 77)
 	add_executable(ambika_mixed_ladder_pair_test tests/mixed_ladder_pair_test.cc)
 	target_link_libraries(ambika_mixed_ladder_pair_test PRIVATE ambika_engine)
 	add_test(NAME ambika_mixed_ladder_pair COMMAND ambika_mixed_ladder_pair_test)

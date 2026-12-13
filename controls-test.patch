@@ -1,8 +1,8 @@
 diff --git a/plugin/tests/moving_smr_span_test.cc b/plugin/tests/moving_smr_span_test.cc
-index 6f74a30..d63f3a4 100644
+index 6f74a30..5b38919 100644
 --- a/plugin/tests/moving_smr_span_test.cc
 +++ b/plugin/tests/moving_smr_span_test.cc
-@@ -175,11 +175,88 @@ bool partial(int os, af::Card card) {
+@@ -175,11 +175,148 @@ bool partial(int os, af::Card card) {
  }
  #endif
  
@@ -78,12 +78,72 @@ index 6f74a30..d63f3a4 100644
 +}
 +#endif
 +
++#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
++// Start with identical cutoff and resonance, but different inputs and VCA.
++// Split the controls, reconverge, then read the histories through scalar DSP.
++static bool control_groups(int os, bool mixed) {
++  constexpr double rate = 20000000.0/510.0;
++  const int lanes = mixed ? 4 : 6;
++  Filter ref[6], packed[6];
++  Filter* f[6];
++  for (int j=0; j<lanes; ++j) {
++    ref[j].Init(rate*os,rate,2);
++    ref[j].SetCard(mixed && j>=2 ? af::CARD_4P : af::CARD_SMR4);
++    packed[j]=ref[j];
++    f[j]=&packed[j];
++  }
++  unsigned exact=0, seed=37;
++  for (int span=0; span<384; ++span) {
++    const int n=1+span%16, phase=span%96;
++    float input[16*6], output[16*4*6];
++    std::fill_n(output,16*4*6,canary);
++    for (auto& x:input) {
++      seed=seed*1664525u+1013904223u;
++      x=float(std::bit_cast<int32_t>(seed))*((span%17?2.04f:8.f)/2147483648.f);
++    }
++    for(int j=0; j<lanes; ++j) {
++      const int split=j%2 && phase>=24 && phase<34;
++      for(auto* q : {&ref[j],f[j]}) {
++        q->SetLevelMatch(!(j%2 && phase>=11 && phase<16));
++        q->SetTwoPole(j%2 && phase>=17 && phase<22);
++        q->SetTunedWhistle(!(j%2 && phase>=36 && phase<41));
++        q->SetControls(phase>=48 ? 135 : 65+((phase*11+split*3)%176),
++                       phase>=48 ? 184 : 130+((phase*5+split)%126),0,
++                       (10+((span*7+j*13)%81))*.01f);
++      }
++    }
++    const bool scalar=span%19==18;
++    if(!scalar && !(mixed ? Filter::ProcessMixedLadderPairs<true>(f,input,output,n*os,os)
++                          : Filter::ProcessMovingSmr6(f,input,output,n*os,os))) return false;
++    for(int t=0;t<n;++t) {
++      for(int j=0;j<lanes;++j) {ref[j].Tick(); if(scalar) f[j]->Tick();}
++      for(int h=0;h<os;++h) for(int j=0;j<lanes;++j) {
++        const float x=input[6*t+j];
++        const auto expected=ref[j].Process(x);
++        const auto got=scalar?f[j]->Process(x):output[(t*os+h)*6+j];
++        if(!std::isfinite(got)||std::bit_cast<uint32_t>(expected)!=std::bit_cast<uint32_t>(got)) {
++          std::printf("FAIL controls os=%d lanes=%d span=%d tick=%d lane=%d\n",os,lanes,span,t,j);
++          return false;
++        }
++        ++exact;
++      }
++    }
++    for(int i=0;i<16*4*6;++i)
++      if((scalar||i>=n*os*6||i%6>=lanes) && output[i]!=canary) return false;
++  }
++  std::printf("CONTROLS,%d,%d,%u\n",os,lanes,exact);
++  return true;
++}
++#endif
++
  int main() {
  #if !defined(AMBIKA_EXPERIMENTAL_ARM_SMR)
    if (!ambika::plugin::DspAvx2Enabled()) return 77;
  #endif
    const int saved = std::fegetround();
 +#if defined(AMBIKA_EXPERIMENTAL_FIXED_SMR)
++  for (int os : {2,4}) for (bool mixed : {false,true})
++    if (!control_groups(os,mixed)) return 1;
 +  for (bool zero : {false, true}) {
 +    if (!settled_test(2,zero) || !settled_test(4,zero)) return 1;
 +  }

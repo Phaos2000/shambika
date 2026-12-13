@@ -1,5 +1,5 @@
 diff --git a/plugin/engine/ambika_filters.h b/plugin/engine/ambika_filters.h
-index 2554c80..dd1ad31 100644
+index 2554c80..4038f28 100644
 --- a/plugin/engine/ambika_filters.h
 +++ b/plugin/engine/ambika_filters.h
 @@ -694,7 +694,7 @@ class VoiceFilter {
@@ -45,6 +45,30 @@ index 2554c80..dd1ad31 100644
    bool SharedCoefficientsMatch(const VoiceFilter& other) const noexcept {
      return decimator_mode_ == other.decimator_mode_ &&
             smoothing_mode_ == other.smoothing_mode_ &&
+@@ -922,7 +949,7 @@ class VoiceFilter {
+     // Interpolate actual smoothed control CVs; independent of UI parameter values.
+     constexpr float c[] = {0.f,40.f,88.f,136.f,184.f,232.f,255.f};
+     constexpr float r[] = {0.f,64.f,128.f,160.f,192.f,224.f,252.f};
+-    constexpr float db[2][7][7] = {
++    static constexpr float db[2][7][7] = {
+ {
+   { 0.00f, 2.02f, 1.52f, -0.36f, -1.29f, -1.34f, -1.37f },
+   { 0.00f, 4.00f, 4.00f, 3.04f, 2.12f, 1.70f, 1.54f },
+@@ -1029,8 +1056,12 @@ class VoiceFilter {
+             const float x = w_ * step_;
+             float corrected = x;
+             for (int i = 0; i < 2; ++i) {
+-              corrected = x * std::exp2(WhistleCents(card_, reso_, corrected) *
+-                                        (-1.0f / 1200.0f));
++              const float cents = WhistleCents(card_, reso_, corrected);
++              // Below the fade the correction is exactly zero. The next
++              // evaluation would have the very same input and result.
++              const float next = cents == 0.f ? x : x * std::exp2(cents * (-1.0f / 1200.0f));
++              if (next == corrected) break;
++              corrected = next;
+             }
+             w_ = corrected / step_;
+           }
 diff --git a/plugin/engine/ambika_filters_avx2.cc b/plugin/engine/ambika_filters_avx2.cc
 index a971310..3891823 100644
 --- a/plugin/engine/ambika_filters_avx2.cc

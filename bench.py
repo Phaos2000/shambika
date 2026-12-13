@@ -91,10 +91,10 @@ add_executable(switches "${CMAKE_CURRENT_SOURCE_DIR}/../../../../switches.cc")
 target_compile_features(switches PRIVATE cxx_std_20)
 target_link_libraries(switches PRIVATE ambika_engine)
 """)
-    # All AVX2 kernels outside the mixed-card implementation remain identical.
+    # Keep the independent SMR4 and 4P kernels between the mixed and SVF code identical.
     def other_kernels(root):
         data=(root / "plugin/engine/ambika_filters_avx2.cc").read_bytes()
-        return data[data.index(b"template bool VoiceFilter::ProcessMixedLadderPairs<false>"):]
+        return data[data.index(b"template bool VoiceFilter::ProcessMixedLadderPairs<false>"):data.index(b"bool VoiceFilter::ProcessSvfSix(")].rsplit(b"template<int Count",1)[0]
     assert other_kernels(baseline)==other_kernels(candidate)
     for path in ("plugin/tests/perf/realtime_check.cc",
                  "plugin/tests/perf/smr_resonance_release.cc"):

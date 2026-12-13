@@ -50,7 +50,7 @@ jobs:
             git -C "$side" apply "$PWD/shambika-026-filter-zero.patch"
           done
           git -C candidate apply "$PWD/moving.patch"
-          git -C candidate apply "$PWD/zero-test.patch"
+          git -C candidate apply "$PWD/controls-test.patch"
           git -C candidate apply "$PWD/clock-test.patch"
           python3 bench.py prepare source candidate fixture/isolated-smr4-donor.patch
           git -C candidate diff --check
@@ -87,7 +87,7 @@ jobs:
       - name: Compare paired callbacks with identical slicing
         shell: bash
         run: |
-          PAIRS=6 REVERSE=0 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+          PAIRS=6 REVERSE=1 python3 bench.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
       - name: Measure actual control sharing in untimed binaries
         shell: bash
         run: |
@@ -106,6 +106,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: moving-${{ matrix.host }}
+          name: mixed-${{ matrix.host }}
           path: evidence/
           retention-days: 14

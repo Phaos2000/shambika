@@ -255,14 +255,18 @@ index 4ced4fe..ab414fa 100644
  #include <algorithm>
  
 diff --git a/plugin/engine/resampler.cc b/plugin/engine/resampler.cc
-index a253b64..eff250f 100644
+index a253b64..9bd3c7a 100644
 --- a/plugin/engine/resampler.cc
 +++ b/plugin/engine/resampler.cc
-@@ -388,6 +388,52 @@ int Resampler::PopStereoRun(Resampler& other, float* out, float* other_out, int
+@@ -388,6 +388,60 @@ int Resampler::PopStereoRun(Resampler& other, float* out, float* other_out, int
    return count;
  }
  
-+#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++// The ordered reduction width is a property of the native compiler build.
++// Keep other toolchains on the existing stereo implementation.
++#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC) && defined(__OPTIMIZE__) && !defined(__FAST_MATH__) && \
++    ((defined(__APPLE__) && __clang_major__ == 21) || (defined(__linux__) && __clang_major__ == 18))
++#define AMBIKA_ARM_ORDERED_SRC 1
 +namespace {
 +// Synchronised streams use the same interpolated coefficient. Parallelise
 +// across channels so every dot product keeps its original ARM tap order.
@@ -270,10 +274,14 @@ index a253b64..eff250f 100644
 +void ConvolveArmGroup(const float* a, const float* b, const float* const* input,
 +                      int taps, float blend, float* result) {
 +  float sum[Channels] = {};
-+  // The native Clang reference vectorises complete four-tap groups:
++  // The native Release reference vectorises complete tap groups:
 +  // rounded products are added in order, then the scalar tail uses FMA.
 +  // Both paths use a fused interpolation of the phase rows.
++#if defined(__linux__) && __clang_major__ == 18
++  const int bulk = taps - taps % 8;
++#else
 +  const int bulk = taps - taps % 4;
++#endif
 +  for (int j = 0; j < bulk; ++j) {
 +#pragma clang fp contract(off)
 +    const float w = std::fma(blend, b[j] - a[j], a[j]);
@@ -311,11 +319,11 @@ index a253b64..eff250f 100644
  void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
                                 float* const* out, float* const* other_out, int pairs, int frame) {
    auto sequential = [&] {
-@@ -395,7 +441,11 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+@@ -395,7 +449,11 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
        if(out[p]) left[p]->PopStereo(*right[p],out[p]+frame,other_out[p]+frame);
        else left[p]->DiscardStereo(*right[p]);
    };
-+#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++#if defined(AMBIKA_ARM_ORDERED_SRC)
 +  if (pairs < 2 || pairs > 7) { sequential(); return; }
 +#else
    if(pairs<2 || pairs>7 || !DspAvx2Enabled()) { sequential(); return; }
@@ -323,11 +331,11 @@ index a253b64..eff250f 100644
    const auto& first=*left[0];
    const int64_t base=static_cast<int64_t>(first.position_);
    const int taps=2*first.half_width_;
-@@ -424,8 +474,12 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
+@@ -424,8 +482,12 @@ void Resampler::PopStereoGroup(Resampler* const* left, Resampler* const* right,
      const int row=std::min(kTableResolution-1,static_cast<int>(phase));
      const float blend=static_cast<float>(phase-row);
      const float* a=first.table_->data()+row*taps;const float* b=a+taps;
-+#if defined(AMBIKA_EXPERIMENTAL_ARM_GROUP_SRC)
++#if defined(AMBIKA_ARM_ORDERED_SRC)
 +    const bool ok = TryArmGroup(a, b, inputs, channels, taps, blend, values);
 +#else
      const bool ok=channels<=2 ? ConvolveAvx2(a,b,inputs[0],channels==2?inputs[1]:nullptr,taps,blend,values,channels==2?values+1:nullptr)

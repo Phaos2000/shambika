@@ -1,0 +1,118 @@
+name: Shambika ARM64 RK4 experiment
+on:
+  push:
+    branches: [qa/shambika-026-arm64-rk4]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d021ed3689401af531659119902bb8bd76f3dc3c
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b52b248cee5a03e07db09b53c8e698c40ffd6509
+          path: fixture
+          persist-credentials: false
+      - name: Build paired native Release engines
+        shell: bash
+        run: |
+          mkdir evidence
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = 04aade7ab89b4f7796b18ca841ea594ff086cb1d
+          uname -a | tee evidence/os.txt
+          export CC=clang CXX=clang++
+          clang++ --version | tee evidence/compiler.txt
+          extra=()
+          if [[ "$(uname)" = Darwin ]]; then
+            test "$(uname -m)" = arm64
+            sysctl -n machdep.cpu.brand_string | tee evidence/cpu.txt
+            extra=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          else
+            test "$(uname -m)" = aarch64
+            lscpu > evidence/cpu.txt
+          fi
+          cp -R source candidate
+          git -C candidate apply --check "$PWD/arm-rk4.patch"
+          git -C candidate apply "$PWD/arm-rk4.patch"
+          python3 paired-arm.py prepare source candidate fixture/isolated-smr4-donor.patch
+          git -C candidate diff --check
+          for side in source candidate; do
+            mode=OFF
+            targets=(realtime_check smr_resonance_release)
+            if [[ "$side" = candidate ]]; then
+              mode=ON
+              targets+=(ambika_moving_smr_span_test ambika_analog_batch_test)
+            fi
+            cmake -S "$side/plugin/tests/perf" -B "$side-build" -G Ninja -DSHAMBIKA_SOURCE="$PWD/$side" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAMBIKA_BUILD_PLUGIN=OFF -DAMBIKA_EXPERIMENTAL_ARM_SMR=$mode "${extra[@]}" | tee "evidence/$side-configure.log"
+            nice -n 5 cmake --build "$side-build" --parallel 2 --target "${targets[@]}" | tee "evidence/$side-build.log"
+          done
+          cp candidate-build/realtime_check candidate-build/first
+          cp candidate-build/smr_resonance_release candidate-build/first-release
+          for flavor in pair combined; do
+            src=OFF
+            targets=(realtime_check smr_resonance_release ambika_moving_smr_span_test ambika_analog_batch_test)
+            if [[ "$flavor" = combined ]]; then src=ON; targets+=(ambika_arm_group_src_test); fi
+            cmake -S candidate/plugin/tests/perf -B candidate-build -DAMBIKA_EXPERIMENTAL_ARM_SMR_PAIR=ON -DAMBIKA_EXPERIMENTAL_ARM_GROUP_SRC=$src
+            nice -n 5 cmake --build candidate-build --parallel 2 --target "${targets[@]}" | tee "evidence/$flavor-build.log"
+            cp candidate-build/realtime_check "candidate-build/$flavor"
+            cp candidate-build/smr_resonance_release "candidate-build/$flavor-release"
+          done
+      - name: Exact moving spans and scalar transitions
+        shell: bash
+        run: |
+          candidate-build/plugin/ambika_moving_smr_span_test | tee evidence/spans.log
+          candidate-build/plugin/ambika_arm_group_src_test | tee evidence/group-src.log
+          source-build/smr_resonance_release capture "$RUNNER_TEMP/input.bin" | tee evidence/reference.csv
+          for flavor in first pair; do
+            candidate-build/"$flavor-release" verify "$RUNNER_TEMP/input.bin" | tee "evidence/$flavor.csv"
+            cmp evidence/reference.csv "evidence/$flavor.csv"
+          done
+          candidate-build/smr_resonance_release verify "$RUNNER_TEMP/input.bin" | tee evidence/arm.csv
+          cmp evidence/reference.csv evidence/arm.csv
+          candidate-build/plugin/ambika_analog_batch_test | tee evidence/analog.log
+      - name: All-bus PCM and alternating timing
+        shell: bash
+        run: |
+          if [[ "$(uname)" != Darwin ]]; then export CHECK_ONLY=1; fi
+          python3 paired-arm.py bench source-build/realtime_check candidate-build/realtime_check evidence/pairs
+      - name: Check dispatch counts in a separate untimed build
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("candidate/plugin/engine/analog_moving_smr.cc")
+          s = p.read_text()
+          assert s.count("if (!processed) {") == 1
+          p.write_text('#include <cstdio>\nnamespace { struct Probe { unsigned used=0, refused=0; ~Probe(){std::fprintf(stderr,"SPANS,%u,%u\\n",used,refused);} } probe; }\n' + s.replace("if (!processed) {","if (processed) ++probe.used; else ++probe.refused; if (!processed) {"))
+          PY
+          nice -n 5 cmake --build candidate-build --parallel 2 --target realtime_check
+          for params in '3 4 6 96000 64 2 1' '4 4 6 96000 64 2 0' '6 4 6 48000 64 1 1' '4 4 6 48000 64 0 0' '0 4 6 48000 64 0 0'; do
+            candidate-build/realtime_check $params 1500 "$RUNNER_TEMP/probe.ns" 2>&1 | tee -a evidence/probe.log
+          done
+          python3 - <<'PY'
+          import re
+          counts = re.findall(r'SPANS,(\d+),(\d+)',open('evidence/probe.log').read())
+          print(counts)
+          assert len(counts)==5 and all(int(c[0])>0 for c in counts[:2])
+          assert counts[2]==counts[4]==('0','0')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rk4-${{ matrix.host }}
+          path: evidence/
+          retention-days: 14
